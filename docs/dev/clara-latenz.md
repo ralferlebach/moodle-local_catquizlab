@@ -75,5 +75,5 @@ Eine fehlende Stichprobe ist eine fehlende Stichprobe: nicht 0 und kein PASS (`c
 - **Werkzeug:** `request_report.php` weist die Seiten-Perzentile, die Ausreißer und die synchronen Spitzen aus;
   `load_matrix.sh` misst standardmäßig auch die Stufe 20.
 - **Messung auf CLARA:** steht aus und ist Sache des Betriebs. Erst ihre Rohdaten entscheiden AK1 bis AK3 von #177.
-- **Langlauf-Vollständigkeit und Trace-Integrität:** Sie werden getrennt davon im Acceptance-Job `long-run` belegt
+- **Langlauf-Vollständigkeit und Trace-Integrität:** Sie werden getrennt davon in den Acceptance-Jobs `long-run-*` belegt
   (#172 bis #175).

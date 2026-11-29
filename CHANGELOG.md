@@ -6,6 +6,32 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.87] — 2026-11-28 — Version 2026112801. Acceptance CI of 0.7.86: the long runs side by side, the twenty past 1000 with the time of a whole job
+
+No database change, no change to the plugin's code. Found by the Acceptance CI of 0.7.86 (28.11.2026, commit caa97763).
+
+### Changed (CI)
+- **`acceptance.yml`, job `long-run` split into four jobs that run side by side** (as the other acceptance jobs do),
+  each with its own Moodle: `long-run-twenty` (#172), `long-run-retry` (#173, with the lifecycle of #176),
+  `long-run-paired` (#174), `long-run-failure` (#175). The manifest job waits for all four. The steps themselves are
+  unchanged; each job writes its own request report and manifest.
+- **`long-run-twenty`: the time of a whole job.**
+  - The CI of 0.7.86 was red only there: twenty classical sittings of 1101 items at once on the runner's four cores.
+    After the 140 minutes the step had, eighteen sittings stood at 857–954 answers and two at 392 and 461. None had
+    failed, none was retried; the check reported "not finished".
+  - About 2.2 answers a second for all twenty together. The time per answer grows with the answers already given
+    (engine and question usage, #177: about 0.5 ms of server time and 61 KB more per answer); it is capacity, not a
+    fault.
+  - Now: job 358 minutes (GitHub ends a job at 360), step 340, the run 325 — with nothing else in the job before it.
+    Estimated from the measured pace: about 210–230 minutes. That is an estimate, not a measurement: the two slower
+    sittings have no explanation in the job log.
+- The scope stays as ordered: 1101 × 20 is a partial proof; the acceptance of 2500 × 20 is on CLARA.
+
+### Engine pins
+- Unchanged since 0.7.86: the heads of 28.11.2026 (checked again at 16:00).
+
+---
+
 ## [0.7.86] — 2026-11-28 — Version 2026112800. CI of 0.7.85: the end-to-end checks follow the population guard and the execution identity; a sitting waiting for its trace is not "collected"
 
 No database change. Found by the Worker CI and the Interface CI of 0.7.85 (28.11.2026); the local gate of 0.7.85 had
