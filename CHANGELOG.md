@@ -6,6 +6,25 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.88] — 2026-11-29 — Version 2026112900. Acceptance CI of 0.7.87: the retry of #173 starts where the engine stands — 1099, as the fault makes it
+
+No database change, no change to the plugin's code or to the worker.
+
+### Fixed (CI)
+- **`acceptance.yml`, job `long-run-retry`, step "Issue 173 — a retry past 1000 answers".**
+  - Red on the CI of 0.7.87 (29.11.2026). On the CI of 0.7.86 it had not run: it stood behind "twenty past 1000" in
+    the same job, which failed first (its log has no line of this step).
+  - Both sittings played, were retried and finished (smoke: PASS, 2 of 2 with estimates); the check failed with
+    "execution 2 started at 1099 answers" against `--min-baseline=1100`.
+  - The fault `endexecution@1100` fails the 1100th answer's POST before it reaches the server (worker, `injectFaults`):
+    the engine holds 1099 answers, and the retry continues from them — as it should. The expectation was off by one.
+    It now asks for 1099, the engine's count; still past 1000. The comments say what the fault does.
+
+### Engine pins
+- Unchanged: the heads of 28.11.2026, checked again on 29.11.2026 at 20:45.
+
+---
+
 ## [0.7.87] — 2026-11-28 — Version 2026112801. Acceptance CI of 0.7.86: the long runs side by side, the twenty past 1000 with the time of a whole job
 
 No database change, no change to the plugin's code. Found by the Acceptance CI of 0.7.86 (28.11.2026, commit caa97763).

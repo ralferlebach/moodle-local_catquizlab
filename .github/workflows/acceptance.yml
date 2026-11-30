@@ -25,7 +25,7 @@
 #                     previous against release (.github/engine-pins*.env).
 #   long-run-*  #172–#176  a classical sitting of 2502 items (long-run-2500),
 #                     twenty of 1101 at once (long-run-twenty); every first execution
-#                     ended after 1100 answers and continued (long-run-retry); the
+#                     ended at its 1100th answer and continued (long-run-retry); the
 #                     same twins played through twice and interrupted, compared
 #                     twin by twin, CLASSIC and FASTEST (long-run-paired); a broken
 #                     invariant against a transient fault (long-run-failure). Side
@@ -442,8 +442,10 @@ jobs:
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
 
-      # #173 DoD 2: every first execution ends after 1100 answers; the retry continues the same engine attempt from
-      # the engine's count, more than 1000, and finishes it.
+      # #173 DoD 2: every first execution ends at its 1100th answer — that answer's POST never reaches the server
+      # (endexecution@1100), so the engine holds 1099 —; the retry continues the same engine attempt from the engine's
+      # count, more than 1000, and finishes it. The baseline asked for is that count: 1099 (CI of 0.7.87, 29.11.2026:
+      # both retries started at 1099, the check asked for 1100).
       - name: Issue 173 — a retry past 1000 answers, continued from the engine's count
         working-directory: ${{ env.MOODLE_ROOT }}
         timeout-minutes: 90
@@ -461,7 +463,7 @@ jobs:
             --no-navigation-failures --require-all --keep --expect-injected-ends=2 --summary="$out/resumed.json" \
             | tee "$out/resumed.txt"
           e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/resumed.json")
-          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=1302 --min-baseline=1100 \
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=1302 --min-baseline=1099 \
             --allowed-failures=execution_context_destroyed | tee "$out/resumed-check.txt"
 
       # #176 DoD 3: the lifecycle of the retried sittings, complete, without the requests beside it.
