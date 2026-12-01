@@ -80,7 +80,7 @@ $pagedurations = [];
 $raw = (string) $options['raw'] !== '' ? fopen((string) $options['raw'], 'w') : null;
 if ($raw) {
     fputcsv($raw, ['unixms', 'page', 'method', 'status', 'durationms', 'peakmb', 'rssmb', 'queries', 'connection', 'pid',
-        'attemptid', 'correlationid']);
+        'attemptid', 'correlationid', 'wsfunction']);
 }
 $weblimits = [];
 foreach (request_trace::each($from, $until) as $line) {
@@ -91,14 +91,14 @@ foreach (request_trace::each($from, $until) as $line) {
     }
     if (isset($line['durationms'])) {
         $durations[] = (int) $line['durationms'];
-        $pagedurations[(string) strtok((string) ($line['path'] ?? ''), '?')][] = (int) $line['durationms'];
+        $pagedurations[request_report_page($line)][] = (int) $line['durationms'];
     }
     if ($raw) {
         fputcsv($raw, [(int) ($line['unixms'] ?? 0), (string) strtok((string) ($line['path'] ?? ''), '?'),
             (string) ($line['method'] ?? ''), (int) ($line['status'] ?? 0), (int) ($line['durationms'] ?? -1),
             (float) ($line['peakmb'] ?? 0), $line['rssmb'] ?? '', $line['queries'] ?? '',
             (string) ($line['connection'] ?? 'normal'), (int) ($line['pid'] ?? 0), (int) ($line['attemptid'] ?? 0),
-            (string) ($line['correlationid'] ?? '')]);
+            (string) ($line['correlationid'] ?? ''), (string) ($line['wsfunction'] ?? '')]);
     }
     $status = (int) ($line['status'] ?? 0);
     $figures['status'][$status] = ($figures['status'][$status] ?? 0) + 1;
@@ -124,8 +124,8 @@ foreach (request_trace::each($from, $until) as $line) {
     if ($cid !== '' && (!isset($starts[$cid]) || $ms < $starts[$cid])) {
         $starts[$cid] = $ms;
     }
-    // The page without its query: attempt.php, not attempt.php?cmid=….
-    $page = (string) strtok((string) ($line['path'] ?? ''), '?');
+    // The page without its query: attempt.php, not attempt.php?cmid=…; a web service call by its function.
+    $page = request_report_page($line);
     $figures['bypage'][$page]['n'] = ($figures['bypage'][$page]['n'] ?? 0) + 1;
     $figures['bypage'][$page]['peakmb'] = max((float) ($figures['bypage'][$page]['peakmb'] ?? 0), $peak);
     $figures['bypage'][$page]['http5xx'] = ($figures['bypage'][$page]['http5xx'] ?? 0) + ($status >= 500 ? 1 : 0);
@@ -399,3 +399,17 @@ if (!empty($options['json'])) {
     }
 }
 exit($broken === [] ? 0 : 1);
+
+/**
+ * The page a request is counted under: its path without the query, and for a web service call its function
+ * (server.php#local_catquizlab_oracle_answer) — every function measured apart (#183 AK04, #177; since 0.7.89).
+ *
+ * @param array $line A request trace line.
+ * @return string
+ */
+function request_report_page(array $line): string {
+    $page = (string) strtok((string) ($line['path'] ?? ''), '?');
+    $function = (string) ($line['wsfunction'] ?? '');
+
+    return $function !== '' ? $page . '#' . $function : $page;
+}

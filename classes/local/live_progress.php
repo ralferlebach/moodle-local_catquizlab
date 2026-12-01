@@ -112,19 +112,23 @@ class live_progress {
             return self::empty_snapshot($experimentid);
         }
         $rows = [];
-        $totals = ['done' => 0, 'total' => 0, 'running' => 0, 'queued' => 0, 'failed' => 0, 'cancelled' => 0];
+        $totals = ['done' => 0, 'total' => 0, 'running' => 0, 'queued' => 0, 'failed' => 0, 'held' => 0, 'cancelled' => 0];
 
         foreach ($runs as $run) {
             $f = $figures['runs'][(int) $run->id];
             $inflight = (int) $f['inflight'];
             $done = (int) $f['collected'];
             $total = (int) $f['total'];
-            $failed = (int) $f['failed'];
+            // Failed for good and on hold apart, by the persisted disposition (#180 AK05): the table, the header, the
+            // poll and the export say the same.
+            $held = (int) $f['heldsittings'];
+            $failed = max(0, (int) $f['failed'] - $held);
             $cancelled = (int) $f['cancelled'];
 
             $totals['done'] += $done;
             $totals['total'] += $total;
             $totals['failed'] += $failed;
+            $totals['held'] += $held;
             $totals['cancelled'] += $cancelled;
             $totals['running'] += $inflight;
             $totals['queued'] += max(0, (int) $f['open'] - $inflight);
@@ -144,6 +148,11 @@ class live_progress {
                 'inflight' => $inflight,
                 'tracepending' => (int) $f['tracepending'],
                 'failed'   => $failed,
+                'heldsittings' => $held,
+                // Waiting in the queue, and executions that ended without a whole sitting (failed, given up, the part of
+                // a sitting that was retried): sittings, executions and questions said apart (#180 AK05).
+                'queued'   => (int) $f['queued'],
+                'partialexecutions' => (int) $f['partial'],
                 // Closed by an operator (#166): apart from failed, in every figure.
                 'cancelled' => $cancelled,
                 'complete' => $total > 0 && $done >= $total,
@@ -169,17 +178,25 @@ class live_progress {
             $rows[$i]['bartext'] = $byquestions
                 ? get_string('progress:runbarquestions', $component, (object) ['text' => $q['text'], 'kind' => $q['kindlabel']])
                 : $row['sittingstext'];
+            // The sittings, and beside them what is neither done nor ahead: on hold, failed for good, executions that
+            // ended without a whole sitting — sittings and executions said apart, as the header says them (#180 AK05).
+            $apart = [];
+            $said = ['heldsittings' => 'progress:runheld', 'failed' => 'progress:runfailed',
+                'partialexecutions' => 'progress:runpartial'];
+            foreach ($said as $key => $string) {
+                if ($row[$key] > 0) {
+                    $apart[] = get_string($string, $component, $row[$key]);
+                }
+            }
+            $rows[$i]['sittingsapart'] = implode(' · ', $apart);
             $rows[$i]['sittingsshort'] = get_string(
                 'progress:sittingsshort',
                 $component,
                 (object) ['done' => $row['done'], 'total' => $row['total']]
-            );
+            ) . ($apart === [] ? '' : ' · ' . $rows[$i]['sittingsapart']);
         }
         $questiontotal = self::question_text(question_progress::total($questions));
-        $onhold = 0;
-        foreach ($questions as $q) {
-            $onhold += (int) ($q['sittings']['held'] ?? 0);
-        }
+        $onhold = $totals['held'];
 
         $workers = $figures['workers'];
         $state = self::derive($runs, $totals, $workers, $experimentid, $rows);
@@ -207,8 +224,9 @@ class live_progress {
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],
-                // Failed for good; those on hold (engine attempt open, resumable after a decision) apart (#181 AK06).
-                'failed'    => max(0, $totals['failed'] - $onhold),
+                // Failed for good; those on hold (by their persisted disposition, resumable after a decision; 0.7.90)
+                // apart (#181 AK06).
+                'failed'    => $totals['failed'],
                 'heldsittings' => $onhold,
                 'cancelled' => $totals['cancelled'],
             ],
@@ -261,7 +279,10 @@ class live_progress {
 
         // Nothing left to play: collected, failed for good or closed by an operator. A run that ended
         // with a failed sitting used to stay "Waiting" for ever (#128).
-        if ($totals['total'] > 0 && $totals['done'] + $totals['failed'] + $totals['cancelled'] >= $totals['total']) {
+        // Those on hold count as ended here, as until 0.7.89 (failed included them): whether an experiment with sittings
+        // on hold is finished is not decided by the split of the counts (0.7.90).
+        $ended = $totals['done'] + $totals['failed'] + $totals['held'] + $totals['cancelled'];
+        if ($totals['total'] > 0 && $ended >= $totals['total']) {
             if (in_array(registry::STATUS_AGGREGATING, $statuses, true)) {
                 return ['state' => self::AGGREGATING, 'reason' => ''];
             }
@@ -396,6 +417,7 @@ class live_progress {
                 'queued'    => 0,
                 'collected' => 0,
                 'failed'    => 0,
+                'heldsittings' => 0,
                 'cancelled' => 0,
             ],
             'time'         => eta::estimate(0, []),

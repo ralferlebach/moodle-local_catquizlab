@@ -106,6 +106,26 @@ class local_catquizlab_generator extends component_generator_base {
     }
 
     /**
+     * A run's root scale in an engine context of its own, as the materialiser provisions it (#174 AK04): the population
+     * guard reads a run's contexts from its scale map, and a run whose test is a stand-in activity has no other (0.7.90:
+     * the forecast applies the guard as job_claim does, #181 AK11).
+     *
+     * @param int $runid The run.
+     * @param int|null $contextid Its engine context; null for one of its own.
+     * @return \stdClass The scale map row including its id.
+     */
+    public function create_root_scale(int $runid, ?int $contextid = null): \stdClass {
+        global $DB;
+
+        $row = (object) ['runid' => $runid, 'catscaleid' => 1, 'parentcatscaleid' => 0,
+            'contextid' => $contextid ?? 1000000 + $runid, 'level' => 0, 'nodekey' => 'root', 'generation' => 1,
+            'name' => 'root', 'timecreated' => time(), 'timemodified' => time()];
+        $row->id = $DB->insert_record('local_catquizlab_scalemap', $row);
+
+        return $row;
+    }
+
+    /**
      * Create a pool variant for an experiment.
      *
      * @param array $record Field overrides; 'experimentid' is created on the fly when omitted.

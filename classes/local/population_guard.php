@@ -31,8 +31,14 @@ namespace local_catquizlab\local;
  *
  * Guarded by construction, not by timing: a run hands out a sitting only while the admissible abilities in its
  * contexts, plus the run's other sittings being played (each of which may end before it is collected), stay below the
- * engine's threshold. Then no estimate of any sitting can start from a population, whatever finishes when. When the
- * engine's thresholds cannot be read, nothing is blocked and the guard says so.
+ * engine's threshold. Then no estimate of any sitting can start from a population, whatever finishes when.
+ *
+ * Fail-closed since 0.7.89 (#174 AK04, order of 30.11.2026): a run whose threshold or contexts the guard cannot
+ * establish is held, with the reason ("unknown": "threshold" or "context") — until 0.7.88 an unreadable threshold
+ * let everything through. The contexts are the run's scale map; a run without one is taken at its test's CAT context
+ * and scale; a run with a test whose context cannot be read is held. A run with neither scale map nor test has no
+ * engine context at all — no engine attempt can be started for it, so no population can arise: the guard does not
+ * apply ("context": "none"), and says so.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -67,21 +73,20 @@ class population_guard {
      *
      * @param int $runid The run.
      * @param int $exclude A sitting not to count among those being played (the one asked about).
-     * @return array{blocked: bool, admissible: int, running: int, threshold: ?int}
+     * @return array{blocked: bool, admissible: int, running: int, threshold: ?int, unknown: string}
      */
     public static function state(int $runid, int $exclude = 0): array {
         global $DB;
 
-        $threshold = self::threshold();
+        $threshold = static::threshold();
         $admissible = 0;
+        $unknown = $threshold === null ? 'threshold' : '';
+        $context = 'none';
         if (class_exists('\local_catquiz\catquiz') && $DB->get_manager()->table_exists('local_catquizlab_scalemap')) {
-            $scales = $DB->get_records_select(
-                'local_catquizlab_scalemap',
-                'runid = :runid AND contextid > 0 AND level = 0',
-                ['runid' => $runid],
-                '',
-                'id, contextid, catscaleid'
-            );
+            [$scales, $context] = static::scales($runid);
+            if ($context === 'unknown' && $unknown === '') {
+                $unknown = 'context';
+            }
             $seen = [];
             foreach ($scales as $scale) {
                 $key = (int) $scale->contextid . ':' . (int) $scale->catscaleid;
@@ -120,10 +125,142 @@ class population_guard {
         );
 
         return [
-            'blocked' => $threshold !== null && $admissible + $running >= $threshold,
+            // Unknown is held, never let through (#174 AK04).
+            'blocked' => $context !== 'none' && ($unknown !== '' || $admissible + $running >= $threshold),
             'admissible' => $admissible,
             'running' => $running,
             'threshold' => $threshold,
+            'unknown' => $unknown,
+            // Where the contexts came from: scalemap, test, none (no engine context), unknown.
+            'context' => $context,
         ];
+    }
+
+    /**
+     * The guard scopes of runs, for the forecast's queue (#181 AK11, 0.7.90): which runs share a count of sittings in
+     * play, and how many that count may reach.
+     *
+     * The same conditions as state(), read for many runs at once: runs that share an engine context share one count (a
+     * scope); a scope hands out while fewer than the engine's threshold are in play in it. A run whose threshold or
+     * contexts cannot be established is a scope of its own that hands out nothing (0), as state() holds it. A run with
+     * no engine context, or a site without the engine, has no scope (null): the guard does not apply.
+     *
+     * Not foreseen: admissible abilities waiting for their collection (state()'s "admissible"). They lower the count a
+     * scope may reach while they wait; in the normal course the collector removes them as it stores the trace.
+     *
+     * @param int[] $runids The runs.
+     * @return array{threshold: ?int, runs: array<int, array{scope: ?string, source: string}>, caps: array<string, int>}
+     */
+    public static function scopes(array $runids): array {
+        global $DB;
+
+        $runids = array_values(array_unique(array_map('intval', $runids)));
+        $threshold = static::threshold();
+        $out = ['threshold' => $threshold, 'runs' => [], 'caps' => []];
+        if ($runids === []) {
+            return $out;
+        }
+        if (!class_exists('\local_catquiz\catquiz') || !$DB->get_manager()->table_exists('local_catquizlab_scalemap')) {
+            foreach ($runids as $runid) {
+                $out['runs'][$runid] = ['scope' => null, 'source' => 'none'];
+            }
+
+            return $out;
+        }
+        // Every run's contexts in one read; a run without a scale map is read as state() reads it.
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'gs');
+        $contexts = [];
+        $rows = $DB->get_recordset_sql(
+            "SELECT DISTINCT runid, contextid FROM {local_catquizlab_scalemap} WHERE runid {$insql} AND contextid > 0",
+            $params
+        );
+        foreach ($rows as $row) {
+            $contexts[(int) $row->runid][] = (int) $row->contextid;
+        }
+        $rows->close();
+        // Runs sharing a context share a scope: the scope is named after the smallest context of its runs.
+        $parent = [];
+        $find = static function (string $x) use (&$parent, &$find): string {
+            return ($parent[$x] ?? $x) === $x ? $x : ($parent[$x] = $find($parent[$x]));
+        };
+        $sources = [];
+        // The tests of runs without a scale map, in one read too: a run with neither has no engine context, without a
+        // query of its own (#181 AK08: the overview does not cost more with more runs).
+        $unmapped = array_values(array_diff($runids, array_keys($contexts)));
+        $tests = $unmapped === [] ? [] : $DB->get_records_list('local_catquizlab_run', 'id', $unmapped, '', 'id, testcmid');
+        foreach ($runids as $runid) {
+            if (isset($contexts[$runid])) {
+                $sources[$runid] = 'scalemap';
+                continue;
+            }
+            if ((int) ($tests[$runid]->testcmid ?? 0) <= 0) {
+                $sources[$runid] = 'none';
+                continue;
+            }
+            // A test without a scale map: read as state() reads it (rare: a materialised run has its scale map).
+            [, $source] = static::scales($runid);
+            $sources[$runid] = $source;
+            if ($source === 'test') {
+                // Without a scale map, state() counts only the run itself.
+                $contexts[$runid] = [];
+            }
+        }
+        foreach ($contexts as $runid => $list) {
+            $node = 'run:' . $runid;
+            foreach ($list as $contextid) {
+                $a = $find($node);
+                $b = $find('ctx:' . $contextid);
+                if ($a !== $b) {
+                    $parent[$a > $b ? $a : $b] = $a > $b ? $b : $a;
+                }
+            }
+        }
+        foreach ($runids as $runid) {
+            $source = $sources[$runid];
+            if ($source === 'none') {
+                $out['runs'][$runid] = ['scope' => null, 'source' => 'none'];
+                continue;
+            }
+            $known = $threshold !== null && $source !== 'unknown';
+            $scope = $known ? $find('run:' . $runid) : 'held:' . $runid;
+            $out['runs'][$runid] = ['scope' => $scope, 'source' => $known ? $source : 'unknown'];
+            $out['caps'][$scope] = $known ? (int) $threshold : 0;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The run's root scales and their contexts: its scale map, else its test's CAT context and scale.
+     *
+     * @param int $runid The run.
+     * @return array{0: array<int, \stdClass>, 1: string} The scales (contextid, catscaleid) and where they came from:
+     *     scalemap, test, none (no scale map and no test: no engine context) or unknown (a test whose context cannot
+     *     be read).
+     */
+    protected static function scales(int $runid): array {
+        global $DB;
+
+        $scales = array_values($DB->get_records_select(
+            'local_catquizlab_scalemap',
+            'runid = :runid AND contextid > 0 AND level = 0',
+            ['runid' => $runid],
+            '',
+            'id, contextid, catscaleid'
+        ));
+        if ($scales !== []) {
+            return [$scales, 'scalemap'];
+        }
+        $testcmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
+        if ($testcmid <= 0) {
+            return [[], 'none'];
+        }
+        $config = test_binder::read_test_config($testcmid);
+        if (!empty($config['contextid']) && !empty($config['catscaleid'])) {
+            return [[(object) ['id' => 0, 'contextid' => (int) $config['contextid'],
+                'catscaleid' => (int) $config['catscaleid']]], 'test'];
+        }
+
+        return [[], 'unknown'];
     }
 }

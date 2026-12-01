@@ -74,6 +74,9 @@ final class progress_overview_test extends \advanced_testcase {
                     $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid,
                         'personid' => 0, 'status' => $state, 'tries' => 1,
                         'leaseexpires' => $state === attempt_scheduler::STATUS_RUNNING ? time() + 3600 : 0,
+                        // Collected and judged regular, as the collector judges it: only those are samples (0.7.90).
+                        'completionjson' => $state === attempt_scheduler::STATUS_COLLECTED
+                            ? json_encode(['class' => 'regular']) : null,
                         'runtimems' => 30000, 'timecreated' => time(), 'timemodified' => time()]);
                     if ($state !== attempt_scheduler::STATUS_QUEUED) {
                         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
@@ -206,7 +209,12 @@ final class progress_overview_test extends \advanced_testcase {
         // one: later than the running one alone, by its work over the capacity.
         foreach ($waiting['runs'] as $runid) {
             for ($i = 0; $i < 3; $i++) {
-                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => 900000 + $runid * 10 + $i,
+                // Sittings it played before, collected and judged regular (only those are samples, 0.7.90).
+                $played = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid,
+                    'personid' => 0, 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
+                    'completionjson' => json_encode(['class' => 'regular']), 'runtimems' => 30000,
+                    'timecreated' => time() - DAYSECS, 'timemodified' => time() - DAYSECS]);
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $played,
                     'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::COLLECTED, 'runtimems' => 30000,
                     'timecreated' => time() - DAYSECS]);
             }

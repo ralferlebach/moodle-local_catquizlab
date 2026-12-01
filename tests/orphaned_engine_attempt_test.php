@@ -62,6 +62,11 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => 4712, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context
+        // the population guard could read, and a context it cannot establish is held (#174 AK04).
+        $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id, 'catscaleid' => 1,
+            'parentcatscaleid' => 0, 'contextid' => 1000000 + (int) $run->id, 'level' => 0, 'nodekey' => 'root',
+            'generation' => 1, 'name' => 'root', 'timecreated' => time(), 'timemodified' => time()]);
         $person = $generator->create_person(['runid' => $run->id, 'moodleuserid' => $user->id]);
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
             'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
@@ -69,8 +74,12 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
             'timecreated' => time() - 900, 'timemodified' => time() - 900]);
         $engine = 0;
         if ($state !== null) {
+            // A stand-in with its question usage, empty: no trace in it (#138); an attempt without any usage is not
+            // found (#173 AK09).
+            $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
+                'preferredbehaviour' => 'deferredfeedback']);
             $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => 4712, 'userid' => $user->id,
-                'uniqueid' => 0, 'attemptstate' => $state, 'attemptstopcriteria' => '', 'questionsattempted' => 12,
+                'uniqueid' => $usage, 'attemptstate' => $state, 'attemptstopcriteria' => '', 'questionsattempted' => 12,
                 'timecreated' => time() - 900, 'timemodified' => time() - 60]);
         }
 

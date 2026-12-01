@@ -79,4 +79,49 @@ final class run_exporter_test extends \advanced_testcase {
             ['runid' => $run->id, 'format' => 'csv', 'dataset' => 'answermatrix']
         ));
     }
+
+    /**
+     * Beside the answer matrix, the export task stores how far the run was (#180 AK05, 0.7.90): one row per figure
+     * with its unit, from the snapshot the page shows — one sitting collected, one queued, none on hold or failed.
+     *
+     * @return void
+     */
+    public function test_the_export_says_how_far_the_run_was(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run(['status' => \local_catquizlab\local\registry::STATUS_RUNNING]);
+        $now = time();
+        foreach ([attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_QUEUED] as $status) {
+            $person = $generator->create_person(['runid' => $run->id]);
+            $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id, 'personid' => $person->id,
+                'status' => $status, 'timecreated' => $now, 'timemodified' => $now]);
+        }
+
+        $task = new \local_catquizlab\task\export_run();
+        $task->set_custom_data((object) ['runid' => (int) $run->id, 'formats' => ['csv', 'json']]);
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+
+        $names = array_column(run_exporter::stored_files((int) $run->id), 'filename');
+        sort($names);
+        $this->assertSame(["run-{$run->id}-answermatrix.csv", "run-{$run->id}-answermatrix.json",
+            "run-{$run->id}-progress.csv", "run-{$run->id}-progress.json"], $names);
+        $contextid = \context_system::instance()->id;
+        $name = "run-{$run->id}-progress.json";
+        $file = get_file_storage()->get_file($contextid, 'local_catquizlab', run_exporter::FILEAREA, 0, '/', $name);
+        $figures = [];
+        foreach (json_decode($file->get_content(), true) as $figure) {
+            $figures[$figure['unit'] . ':' . $figure['measure']] = $figure['value'];
+        }
+        $this->assertSame([2, 1, 1, 0, 0, 0], [$figures['sittings:planned'], $figures['sittings:collected'],
+            $figures['sittings:queued'], $figures['sittings:held'], $figures['sittings:failedforgood'],
+            $figures['executions:partial']]);
+        $logged = ['runid' => $run->id, 'format' => 'json', 'dataset' => 'progress'];
+        $this->assertTrue($DB->record_exists('local_catquizlab_exportlog', $logged));
+    }
 }

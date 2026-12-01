@@ -51,7 +51,7 @@ require_once($CFG->libdir . '/clilib.php');
 use local_catquizlab\local\live_correlation;
 
 [$options] = cli_get_params(['from' => 0, 'until' => 0, 'json' => false, 'rows' => 20, 'querylog' => '',
-    'help' => false]);
+    'spans-ndjson' => '', 'help' => false]);
 // Moodle's query log on or off for the requests that follow (#164 AK02): config.php turns dboptions logall on while
 // the flag file exists. Nothing else is changed.
 if ((string) $options['querylog'] !== '') {
@@ -65,7 +65,8 @@ if ((string) $options['querylog'] !== '') {
     exit(0);
 }
 if (!empty($options['help']) || (int) $options['from'] <= 0) {
-    cli_writeln('php cli/trace_report.php --from=UNIXTIME [--until=UNIXTIME] [--json] [--rows=20] | --querylog=on|off');
+    cli_writeln('php cli/trace_report.php --from=UNIXTIME [--until=UNIXTIME] [--json] [--rows=20] '
+        . '[--spans-ndjson=FILE] | --querylog=on|off');
     exit((int) $options['from'] > 0 ? 0 : 1);
 }
 $from = (int) $options['from'];
@@ -76,7 +77,7 @@ $report = [
     'tracing' => (bool) get_config('local_catquiz', 'attempttrace'),
     'debuglevel' => \local_catquizlab\local\debug_trace::level(),
     'traces' => 0, 'kinds' => [], 'spans' => [], 'bytes' => 0, 'links' => [], 'debug' => [], 'bysitting' => [],
-    'selections' => 0, 'unlinked' => [], 'selector' => null, 'selectorspan' => null,
+    'selections' => 0, 'unlinked' => [], 'selector' => null, 'selectorspan' => null, 'allspans' => null,
 ];
 $manager = $DB->get_manager();
 
@@ -85,14 +86,18 @@ if ($manager->table_exists('local_catquiz_trace')) {
     $spanms = [];
     $bytes = [];
     $traces = [];
+    // The question position and the request's queries where the engine stores them (#177, 0.7.89).
+    $columns = $DB->get_columns('local_catquiz_trace');
+    $extra = array_values(array_intersect(['questionnumber', 'dbqueries', 'timecreated'], array_keys($columns)));
     $rs = $DB->get_recordset_select(
         'local_catquiz_trace',
         'timecreated >= ? AND timecreated <= ?',
         [$from, $until],
         'id ASC',
-        'id, adaptiveattemptid, userid, kind, requestms, spans'
+        implode(', ', array_merge(['id', 'adaptiveattemptid', 'userid', 'kind', 'requestms', 'spans'], $extra))
     );
     $spansof = [];
+    $rows = [];
     foreach ($rs as $trace) {
         $kind = (string) $trace->kind;
         $report['traces']++;
@@ -101,7 +106,15 @@ if ($manager->table_exists('local_catquiz_trace')) {
         $report['bytes'] += $size;
         $named = [];
         $selections = 0;
-        foreach ((array) (json_decode((string) $trace->spans, true) ?: []) as $span) {
+        $decoded = (array) (json_decode((string) $trace->spans, true) ?: []);
+        // Every span by name (#177): the spans of a name summed per request, nothing estimated.
+        $rows[(int) $trace->id] = ['id' => (int) $trace->id, 'time' => (int) ($trace->timecreated ?? 0), 'kind' => $kind,
+            'position' => isset($trace->questionnumber) && is_numeric($trace->questionnumber)
+                ? (int) $trace->questionnumber : null,
+            'requestms' => is_numeric($trace->requestms) ? (float) $trace->requestms : null,
+            'dbqueries' => isset($trace->dbqueries) && is_numeric($trace->dbqueries) ? (int) $trace->dbqueries : null,
+            'spans' => \local_catquizlab\local\trace_spans::per_trace($decoded)];
+        foreach ($decoded as $span) {
             if (isset($span['name'], $span['ms'])) {
                 $named[(string) $span['name']][] = (float) $span['ms'];
             }
@@ -141,6 +154,27 @@ if ($manager->table_exists('local_catquiz_trace')) {
         if (!empty($spanms[$name])) {
             $report['spans'][$name] = trace_report_stats($spanms[$name]);
         }
+    }
+    // All spans, of the traces of lab sittings (#177, 0.7.89): by name, by question position, the queries against the
+    // position, the pool reloads in time.
+    $linked = array_filter($rows, static fn(array $r): bool => ($links[$r['id']]['how'] ?? live_correlation::NONE)
+        !== live_correlation::NONE);
+    $report['allspans'] = \local_catquizlab\local\trace_spans::summary($linked);
+    if ((string) $options['spans-ndjson'] !== '') {
+        // One line per trace of a lab sitting: its spans by name and the sitting it belongs to — lab ids only, no user,
+        // token or answer.
+        $out = fopen((string) $options['spans-ndjson'], 'w');
+        foreach ($linked as $id => $row) {
+            $link = $links[$id];
+            fwrite($out, json_encode(
+                ['trace' => $id, 'time' => $row['time'], 'kind' => $row['kind'],
+                'position' => $row['position'], 'requestms' => $row['requestms'], 'dbqueries' => $row['dbqueries'],
+                'sitting' => (int) $link['labattemptid'], 'run' => (int) $link['runid'],
+                'engineattempt' => (int) $traces[$id]['adaptiveattemptid'], 'spans' => $row['spans']],
+                JSON_UNESCAPED_SLASHES
+            ) . "\n");
+        }
+        fclose($out);
     }
     $report['selector'] = $report['spans']['strategy'] ?? $report['spans']['strategy:select_question'] ?? null;
     $report['selectorspan'] = isset($report['spans']['strategy']) ? 'strategy'
@@ -212,6 +246,10 @@ if (!empty($options['json'])) {
     foreach (['kinds', 'spans', 'links', 'debug', 'executions', 'capacitycauses', 'bysitting'] as $key) {
         $json[$key] = (object) ($json[$key] ?? []);
     }
+    if ($json['allspans'] !== null) {
+        $json['allspans']['spans'] = (object) $json['allspans']['spans'];
+        $json['allspans']['buckets'] = (object) $json['allspans']['buckets'];
+    }
     $json['bysitting'] = (object) array_map(
         static function (array $row): array {
             ksort($row['sequence']);
@@ -264,6 +302,42 @@ if ($report['traces'] === 0) {
             isset($s['bytes']) ? (string) round($s['bytes'] / 1024) : '–'
         ));
     }
+    $all = $report['allspans'];
+    if ($all !== null && $all['spans'] !== []) {
+        cli_writeln('Every span of the lab sittings\' traces, summed per request (#177; nearest-rank quantiles):');
+        foreach ($all['spans'] as $name => $span) {
+            cli_writeln(sprintf(
+                '  %-40s %6d traces, ms p50 %9.1f p95 %9.1f max %9.1f; queries p50 %s',
+                $name,
+                $span['traces'],
+                $span['ms']['p50'],
+                $span['ms']['p95'],
+                $span['ms']['max'],
+                $span['queries'] === null ? '–' : (string) round($span['queries']['p50'])
+            ));
+        }
+        foreach ($all['buckets'] as $label => $bucket) {
+            cli_writeln(sprintf(
+                '  questions %-10s n %5d, request median %s ms, queries median %s, PHP peak median %s KiB',
+                $label,
+                $bucket['n'],
+                $bucket['requestms'] === null ? '–' : (string) round($bucket['requestms']),
+                $bucket['dbqueries'] === null ? '–' : (string) round($bucket['dbqueries']),
+                $bucket['peakkb'] === null ? '–' : (string) round($bucket['peakkb'])
+            ));
+        }
+        if ($all['regression'] !== null) {
+            cli_writeln(sprintf(
+                '  queries ≈ %.2f + %.3f × question position (least squares over %d traces; descriptive, not a cause)',
+                $all['regression']['intercept'],
+                $all['regression']['slope'],
+                $all['regression']['n']
+            ));
+        }
+        foreach ($all['poolwaves'] as $wave) {
+            cli_writeln(sprintf('  pool reload %s: %d trace(s), %.0f ms in all', $wave['minute'], $wave['traces'], $wave['ms']));
+        }
+    }
     cli_writeln('Linked to their lab sitting: ' . json_encode($report['links']) . '.');
     foreach ($report['latest'] as $l) {
         cli_writeln(sprintf(
@@ -307,21 +381,5 @@ cli_writeln('  client (runtime less server busy, per sitting): ' . $q($d['client
  * @return array{n: int, mean: float, sd: float, cilow: float, cihigh: float, p50: float, p95: float, p99: float, max: float}
  */
 function trace_report_stats(array $values): array {
-    sort($values);
-    $n = count($values);
-    $mean = array_sum($values) / max(1, $n);
-    $var = $n > 1 ? array_sum(array_map(static fn(float $v): float => ($v - $mean) ** 2, $values)) / ($n - 1) : 0.0;
-    $sd = sqrt($var);
-    // 1.96 for large samples; for small ones Student's t at 97.5 %, read from a short table.
-    $t = $n >= 120 ? 1.96 : ([2 => 12.71, 3 => 4.30, 4 => 3.18, 5 => 2.78, 6 => 2.57, 8 => 2.36, 10 => 2.26, 15 => 2.14,
-        20 => 2.09, 30 => 2.05, 60 => 2.00][array_reduce(
-            [2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 60],
-            static fn(int $c, int $k): int => $n >= $k ? $k : $c,
-            2
-        )]);
-    $half = $n > 1 ? $t * $sd / sqrt($n) : 0.0;
-    $q = static fn(float $p): float => $n === 0 ? 0.0 : $values[(int) min($n - 1, max(0, ceil($p * $n) - 1))];
-
-    return ['n' => $n, 'mean' => $mean, 'sd' => $sd, 'cilow' => $mean - $half, 'cihigh' => $mean + $half,
-        'p50' => $q(0.5), 'p95' => $q(0.95), 'p99' => $q(0.99), 'max' => $n === 0 ? 0.0 : $values[$n - 1]];
+    return \local_catquizlab\local\trace_spans::stats($values);
 }

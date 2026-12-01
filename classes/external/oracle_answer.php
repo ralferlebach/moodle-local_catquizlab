@@ -31,6 +31,7 @@ use core_external\external_value;
 use local_catquizlab\local\environment;
 use local_catquizlab\local\item_repository;
 use local_catquizlab\local\materialiser;
+use local_catquizlab\local\oracle_binding;
 use local_catquizlab\local\test_binder;
 use local_catquizlab\local\twin_response;
 
@@ -73,6 +74,18 @@ class oracle_answer extends external_api {
                 0
             ),
             'slot'       => new external_value(PARAM_INT, 'Slot within the question usage.', VALUE_DEFAULT, 0),
+            'workerid'   => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling worker: only the lease holder is answered (#183).',
+                VALUE_DEFAULT,
+                ''
+            ),
+            'executionid' => new external_value(
+                PARAM_INT,
+                'The calling execution (the claim\'s executionid): only the lease holder is answered (#183).',
+                VALUE_DEFAULT,
+                0
+            ),
         ]);
     }
 
@@ -84,6 +97,8 @@ class oracle_answer extends external_api {
      * @param int $attemptid The lab attempt, naming the person the worker is playing.
      * @param int $qubaid Question usage id from the page markup.
      * @param int $slot Slot within that usage.
+     * @param string $workerid The calling worker.
+     * @param int $execution The calling execution (described as executionid).
      * @return array The oracle response.
      */
     public static function execute(
@@ -91,7 +106,9 @@ class oracle_answer extends external_api {
         int $questionid,
         int $attemptid = 0,
         int $qubaid = 0,
-        int $slot = 0
+        int $slot = 0,
+        string $workerid = '',
+        int $execution = 0
     ): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'runid'      => $runid,
@@ -99,6 +116,8 @@ class oracle_answer extends external_api {
             'attemptid'  => $attemptid,
             'qubaid'     => $qubaid,
             'slot'       => $slot,
+            'workerid'   => $workerid,
+            'executionid' => $execution,
         ]);
         unset($params);
 
@@ -110,24 +129,22 @@ class oracle_answer extends external_api {
             return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
         }
 
-        // The caller is the simulated test-taker driving their own attempt through
-        // the UI. Resolve the run's bound test, the person and the presented item;
-        // then answer with the seed-deterministic, subscale-aware response oracle.
-        // The page markup identifies a question by usage and slot, not by
-        // question id: Moodle renders question-{qubaid}-{slot}. The worker used
-        // to read the first number out of that and send it as a question id,
-        // which is the usage id — so the oracle looked up an item that could
-        // not exist and reported itself as not ready at every single question.
-        if ($questionid <= 0 && $qubaid > 0 && $slot > 0) {
-            $questionid = self::question_id_from_usage($qubaid, $slot);
+        // The presented question, found by one bounded lookup of the slot shown and checked to be the sitting's
+        // before anything is answered (#183, #173 AK09): the sitting of this run, its lease held by this worker and
+        // execution, bound to the engine attempt behind the usage shown, in progress, the slot its newest. The page
+        // identifies a question by usage and slot (question-{qubaid}-{slot}); a question id the caller supplies is
+        // checked against the slot, never used instead of it.
+        $presented = oracle_binding::presented($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution);
+        if (!$presented['ok']) {
+            return self::not_ready(get_string('oracle:refused', 'local_catquizlab', $presented['reason']));
         }
 
-        $resolved = self::resolve($runid, $questionid, $attemptid);
+        $resolved = self::resolve($presented['run'], $presented['person'], $presented['questionid']);
         if ($resolved === null) {
             return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
         }
 
-        $correct = self::compute($runid, $questionid, $resolved);
+        $correct = self::compute($presented['run'], $presented['questionid'], $resolved);
 
         return [
             'ready'    => true,
@@ -138,68 +155,19 @@ class oracle_answer extends external_api {
     }
 
     /**
-     * The question id behind a usage and slot.
+     * The run's test configuration and the item behind the question.
      *
-     * @param int $qubaid The question usage id.
-     * @param int $slot The slot within it.
-     * @return int The question id, or 0 when it cannot be resolved.
-     */
-    protected static function question_id_from_usage(int $qubaid, int $slot): int {
-        global $CFG;
-        require_once($CFG->dirroot . '/question/engine/lib.php');
-
-        try {
-            $usage = \question_engine::load_questions_usage_by_activity($qubaid);
-            $question = $usage->get_question($slot);
-        } catch (\Throwable $e) {
-            // Not fatal — the answer falls back — but no longer silent (#90).
-            \local_catquizlab\local\debug_trace::exception(
-                \local_catquizlab\local\debug_trace::SERVICE,
-                'oracle_question_lookup',
-                $e
-            );
-            return 0;
-        }
-
-        return (int) ($question->id ?? 0);
-    }
-
-    /**
-     * Resolve the run's test config, the person and the presented item.
-     *
-     * @param int $runid The lab run id.
-     * @param int $questionid The presented question id.
-     * @param int $attemptid The lab attempt naming the person, or 0 to use the logged-in user.
+     * @param \stdClass $run The run (id, testcmid, masterseed, replication, manifestjson).
+     * @param \stdClass $person The sitting's person.
+     * @param int $questionid The question version played in the slot.
      * @return array|null ['item' => ..., 'person' => ...], or null when not answerable.
      */
-    protected static function resolve(int $runid, int $questionid, int $attemptid = 0): ?array {
-        global $DB, $USER;
-
-        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        if (!$run || empty($run->testcmid)) {
+    protected static function resolve(\stdClass $run, \stdClass $person, int $questionid): ?array {
+        if (empty($run->testcmid)) {
             return null;
         }
         $config = test_binder::read_test_config((int) $run->testcmid);
-
-        // The person comes from the attempt when the caller names one. The
-        // worker drives the browser as the simulated user but calls this web
-        // service with its own token, so $USER is the worker account and never
-        // matches a person — the oracle then reported itself as not ready and
-        // every attempt died at its first question. $USER stays as the fallback
-        // for a call that genuinely comes from the test-taker.
-        $person = null;
-        if ($attemptid > 0) {
-            $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid, 'runid' => $runid]);
-            if ($attempt) {
-                $person = $DB->get_record('local_catquizlab_person', ['id' => $attempt->personid]);
-            }
-        }
-        if (!$person) {
-            $person = $DB->get_record('local_catquizlab_person', [
-                'runid' => $runid, 'moodleuserid' => $USER->id,
-            ]);
-        }
-        if ($config === null || !$person) {
+        if ($config === null) {
             return null;
         }
         $item = item_repository::for_question((int) $config['contextid'], $questionid);
@@ -213,21 +181,13 @@ class oracle_answer extends external_api {
     /**
      * Compute the seed-deterministic response for a resolved item (twin_response, #155).
      *
-     * @param int $runid The run id.
+     * @param \stdClass $run The run (id, masterseed, replication, manifestjson), read once per call (#183).
      * @param int $questionid The question id.
      * @param array $resolved The resolved item and person.
      * @return array{fraction: float, choice: int} The score fraction and chosen category.
      */
-    protected static function compute(int $runid, int $questionid, array $resolved): array {
-        global $DB;
-
-        $run = $DB->get_record(
-            'local_catquizlab_run',
-            ['id' => $runid],
-            'id, masterseed, replication, manifestjson',
-            MUST_EXIST
-        );
-        $truth = materialiser::ground_truth_for_question($questionid, $runid);
+    protected static function compute(\stdClass $run, int $questionid, array $resolved): array {
+        $truth = materialiser::ground_truth_for_question($questionid, (int) $run->id);
         $answer = twin_response::answer(
             $run,
             $resolved['person'],

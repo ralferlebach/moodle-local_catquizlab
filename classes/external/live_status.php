@@ -193,7 +193,9 @@ class live_status extends external_api {
                 // The progress card's percentage: 99 until it really is 100 (#141 AK6).
                 'percent' => $total > 0 ? ($done < $total ? min(99, (int) floor(100 * $done / $total)) : 100) : 0,
                 'open'    => (int) $f['open'],
-                'failed'  => (int) $f['failed'],
+                // Failed for good; on hold apart, by the persisted disposition (#180 AK05).
+                'failed'  => max(0, (int) $f['failed'] - (int) $f['heldsittings']),
+                'heldsittings' => (int) $f['heldsittings'],
                 'cancelled' => (int) $f['cancelled'],
             ];
         }
@@ -472,7 +474,13 @@ class live_status extends external_api {
                     'total'   => new external_value(PARAM_INT, 'Attempts planned.'),
                     'percent' => new external_value(PARAM_INT, 'How far along.'),
                     'open'    => new external_value(PARAM_INT, 'Attempts not yet collected.'),
-                    'failed'  => new external_value(PARAM_INT, 'Attempts that failed.'),
+                    'failed'  => new external_value(PARAM_INT, 'Attempts failed for good (those on hold apart, #180).'),
+                    'heldsittings' => new external_value(
+                        PARAM_INT,
+                        'Attempts on hold, resumable after a decision (#180).',
+                        VALUE_DEFAULT,
+                        0
+                    ),
                     'cancelled' => new external_value(PARAM_INT, 'Attempts closed by an operator (#166).'),
                 ]),
                 'The runs of the experiment in view.'
@@ -535,7 +543,13 @@ class live_status extends external_api {
                         'total'    => new external_value(PARAM_INT, 'Planned.'),
                         'percent'  => new external_value(PARAM_INT, 'How far along.'),
                         'inflight' => new external_value(PARAM_INT, 'Being played now.'),
-                        'failed'   => new external_value(PARAM_INT, 'Failed for good.'),
+                        'failed'   => new external_value(PARAM_INT, 'Failed for good (those on hold apart, #180).'),
+                        'heldsittings' => new external_value(
+                            PARAM_INT,
+                            'On hold, resumable after a decision (#180).',
+                            VALUE_DEFAULT,
+                            0
+                        ),
                         'cancelled' => new external_value(PARAM_INT, 'Closed by an operator (#166).', VALUE_DEFAULT, 0),
                         'complete' => new external_value(PARAM_BOOL, 'Whether it is done.'),
                         'sittingstext' => new external_value(PARAM_TEXT, 'Done of planned sittings, in words.', VALUE_OPTIONAL),

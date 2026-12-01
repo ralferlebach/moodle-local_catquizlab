@@ -129,11 +129,14 @@ final class run103_legacy_test extends \advanced_testcase {
             $sittings[] = $sitting;
             // Generation A: closed by the time limit a day after it began, 1362 … 2459 answered.
             $answereda = 1362 + intdiv(($i * (2459 - 1362)), max(1, $n - 1));
-            $a = ['instance' => self::INSTANCE, 'userid' => $user->id, 'uniqueid' => 27326 + $i, 'attemptstate' => 'complete',
+            // Each with its question usage, as the engine creates it (an attempt without one is not found, #173 AK09).
+            $usage = static fn(): int => (int) $DB->insert_record('question_usages', (object) ['contextid' => 1,
+                'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
+            $a = ['instance' => self::INSTANCE, 'userid' => $user->id, 'uniqueid' => $usage(), 'attemptstate' => 'complete',
                 'attemptstopcriteria' => $timeout, 'questionsattempted' => $answereda, 'timecreated' => self::GEN_A + $i,
                 'timemodified' => self::GEN_A + DAYSECS + 300 + $i];
             // Generation B: open, 1000 answered (one 1264).
-            $b = ['instance' => self::INSTANCE, 'userid' => $user->id, 'uniqueid' => 27526 + $i, 'attemptstate' => 'inprogress',
+            $b = ['instance' => self::INSTANCE, 'userid' => $user->id, 'uniqueid' => $usage(), 'attemptstate' => 'inprogress',
                 'attemptstopcriteria' => '', 'questionsattempted' => $i === 43 ? 1264 : 1000, 'timecreated' => self::GEN_B + $i,
                 'timemodified' => self::GEN_B + 5400 + $i];
             if (isset($columns['stopcode'])) {
@@ -302,7 +305,8 @@ final class run103_legacy_test extends \advanced_testcase {
             'personid',
             ['id' => $second]
         )]);
-        $usage = 99000;
+        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
+            'preferredbehaviour' => 'deferredfeedback']);
         $c = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => self::INSTANCE, 'userid' => $userid,
             'uniqueid' => $usage, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 0,
             'timecreated' => time(), 'timemodified' => time()]);

@@ -363,6 +363,19 @@ function serverEnd(server, source = '') {
 }
 
 /**
+ * The tag a failure about the sitting's engine attempt carries (#173 AK09).
+ *
+ * A server that could not look the attempt up ("lookup-failed") has decided nothing about it: that is a transient
+ * state, retried like one, not an identity problem held for a person.
+ *
+ * @param {string} reason The server's reason.
+ * @returns {string} "[state:unavailable]" or "[identity:<reason>]".
+ */
+function identityTag(reason) {
+    return reason === 'lookup-failed' ? '[state:unavailable]' : `[identity:${reason}]`;
+}
+
+/**
  * Back into the sitting's engine attempt after an uncertain submission, without ever starting a new one (#173).
  *
  * The server is asked first: a sitting whose attempt is complete now is finished, one the server does not know is the
@@ -383,7 +396,7 @@ async function reenter(page, job, watch, recorder, deps = {}) {
     const params = {attemptid: job.attemptid, qubaid: watch.qubaid};
     const first = await ask('local_catquizlab_sitting_state', params);
     if (!first.found) {
-        throw new Error(`[identity:${first.reason || 'unknown'}] Before going back in, the server does not know this `
+        throw new Error(`${identityTag(first.reason || 'unknown')} Before going back in, the server does not know this `
             + `sitting's attempt (${first.reason || 'no answer'}): nothing started, nothing answered.`);
     }
     if (first.state === 'complete') {
@@ -503,7 +516,7 @@ async function playAttempt(browser, job) {
                 + `(${before.questionsattempted} answered): collected, not started again`);
             state = nav.STATE.FINISH;
         } else if (!before.found && before.reason !== 'no-engine-attempt') {
-            throw new Error(`[identity:${before.reason}] Before the start, the server does not know this sitting's `
+            throw new Error(`${identityTag(before.reason)} Before the start, the server does not know this sitting's `
                 + `engine attempt (${before.reason}): nothing answered.`);
         } else {
             // A new attempt only where the sitting has none; one in progress is continued, never replaced (#173).
@@ -539,7 +552,7 @@ async function playAttempt(browser, job) {
             }
             const start = watchModule.baselineFrom(bound);
             if (!start.ok || start.state !== 'inprogress') {
-                throw new Error(`[identity:${start.ok ? 'state-' + start.state : start.reason}] The question usage `
+                throw new Error(`${identityTag(start.ok ? 'state-' + start.state : start.reason)} The question usage `
                     + `${ref.qubaid} slot ${ref.slot} is not this sitting's attempt in progress: `
                     + `${bound.reason || bound.state}; nothing answered.`);
             }
@@ -611,6 +624,9 @@ async function playAttempt(browser, job) {
                 // The worker calls with its own token, so the server cannot
                 // infer the simulated person from the logged-in user.
                 attemptid: job.attemptid,
+                // Only the lease holder is answered (#183): this worker, this execution.
+                workerid: WORKER_ID,
+                executionid: Number(job.executionid) || 0,
             });
             if (!decision.ready) {
                 throw new Error(`Oracle not ready for usage ${qubaid} slot ${slot}: ${decision.message}`);
@@ -2231,6 +2247,7 @@ module.exports = {
     buildWsRequest,
     traceHeaders,
     reportFailureMessage,
+    identityTag,
     fitDiagnostics,
     fitMessage,
     DIAGNOSTICS_LIMIT,

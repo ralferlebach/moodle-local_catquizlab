@@ -65,6 +65,11 @@ final class engine_identity_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => self::INSTANCE, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // Its root scale's context: the stand-in activity is no CAT test whose context the population guard could read
+        // (#174 AK04).
+        $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id, 'catscaleid' => 1,
+            'parentcatscaleid' => 0, 'contextid' => 1000000 + (int) $run->id, 'level' => 0, 'nodekey' => 'root',
+            'generation' => 1, 'name' => 'root', 'timecreated' => time(), 'timemodified' => time()]);
         $person = $generator->create_person(['runid' => $run->id, 'moodleuserid' => $user->id]);
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
             'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
@@ -183,9 +188,17 @@ final class engine_identity_test extends \advanced_testcase {
 
         $this->assertSame(engine_identity::NOT_LEASE_HOLDER, engine_identity::bind($attemptid, $usage, 'w2', 1)['reason']);
         $this->assertSame(engine_identity::NOT_LEASE_HOLDER, engine_identity::bind($attemptid, $usage, '', 1)['reason']);
-        $this->assertSame(engine_identity::FOREIGN_USAGE, engine_identity::bind($attemptid, $strangerusage, 'w1', 1)['reason']);
-        $this->assertSame(engine_identity::FOREIGN_USAGE, engine_identity::bind($attemptid, $otheractivity, 'w1', 1)['reason']);
-        $this->assertSame(engine_identity::FOREIGN_USAGE, engine_identity::bind($attemptid, 999999, 'w1', 1)['reason']);
+        // Which way the usage shown is not the account's on the activity, said apart (#173 AK09; until 0.7.88 all three
+        // were "foreign-usage").
+        $this->assertSame(engine_identity::FOREIGN_USER, engine_identity::bind($attemptid, $strangerusage, 'w1', 1)['reason']);
+        $this->assertSame(
+            engine_identity::FOREIGN_INSTANCE,
+            engine_identity::bind($attemptid, $otheractivity, 'w1', 1)['reason']
+        );
+        $this->assertSame(
+            engine_identity::ENGINE_ATTEMPT_MISSING,
+            engine_identity::bind($attemptid, 999999, 'w1', 1)['reason']
+        );
 
         // A second attempt of the account on the activity beside the one shown: not bound.
         $this->engine($userid, 2, 3);
@@ -198,7 +211,8 @@ final class engine_identity_test extends \advanced_testcase {
     }
 
     /**
-     * A bound attempt that is gone or of another account is an identity mismatch, not a fresh start.
+     * A bound attempt that is gone, of another account or activity, or without its usage is said as such — never a
+     * fresh start, never found (#173 AK09).
      *
      * @return void
      */
@@ -209,9 +223,19 @@ final class engine_identity_test extends \advanced_testcase {
         $stranger = (int) $this->getDataGenerator()->create_user()->id;
         [$foreign] = $this->engine($stranger, 5, 6);
         $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $foreign, ['id' => $attemptid]);
-        $this->assertSame(engine_identity::IDENTITY_MISMATCH, sitting_state::state($attemptid)['reason']);
+        $this->assertSame(engine_identity::FOREIGN_USER, sitting_state::state($attemptid)['reason']);
+        $DB->set_field('adaptivequiz_attempt', 'userid', $userid, ['id' => $foreign]);
+        $DB->set_field('adaptivequiz_attempt', 'instance', self::INSTANCE + 1, ['id' => $foreign]);
+        $this->assertSame(engine_identity::FOREIGN_INSTANCE, sitting_state::state($attemptid)['reason']);
         $DB->set_field('local_catquizlab_attempt', 'engineattemptid', 99999, ['id' => $attemptid]);
-        $this->assertSame(engine_identity::IDENTITY_MISMATCH, sitting_state::state($attemptid)['reason']);
+        $this->assertSame(engine_identity::ENGINE_ATTEMPT_MISSING, sitting_state::state($attemptid)['reason']);
+        // An attempt without its question usage is not found either (#173 AK09): nothing to count or continue.
+        [$nousage, $usage] = $this->engine($userid, 2, 2);
+        $DB->delete_records('question_usages', ['id' => $usage]);
+        $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $nousage, ['id' => $attemptid]);
+        $state = sitting_state::state($attemptid);
+        $this->assertFalse((bool) $state['found']);
+        $this->assertSame(engine_identity::QUBA_MISSING, $state['reason']);
         // A count that is not a non-negative whole number is not one.
         [$engine] = $this->engine($userid, 0, 1);
         $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $engine, ['id' => $attemptid]);
@@ -757,6 +781,34 @@ final class engine_identity_test extends \advanced_testcase {
             [(int) $first['executionid'], (int) $second['executionid']],
             array_map(static fn($r) => (int) $r->id, $started),
             'the identity is the STARTED row'
+        );
+    }
+
+    /**
+     * A server that cannot be asked has decided nothing (#173 AK09): "lookup-failed", not found — transient, never
+     * an identity problem; the worker retries it as "[state:unavailable]".
+     *
+     * @return void
+     */
+    public function test_a_database_that_cannot_be_asked_is_transient(): void {
+        $unreachable = new class extends engine_identity {
+            /**
+             * The database fails.
+             *
+             * @param int $sittingid The sitting.
+             * @param int $qubaid The usage.
+             * @return array
+             */
+            protected static function resolve_unguarded(int $sittingid, int $qubaid): array {
+                throw new \dml_read_exception('connection lost');
+            }
+        };
+        $answer = $unreachable::resolve(1, 2);
+        $this->assertFalse($answer['found']);
+        $this->assertSame(engine_identity::LOOKUP_FAILED, $answer['reason']);
+        $this->assertSame(
+            'state_unavailable',
+            \local_catquizlab\local\reason_catalog::failure('[state:unavailable] Before the start, the server does not know')
         );
     }
 }

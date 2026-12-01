@@ -106,6 +106,8 @@ final class eta_test extends \advanced_testcase {
         } else {
             $id = (int) $DB->insert_record('local_catquizlab_run', (object) $record);
         }
+        // Its root scale, as a materialised run has it: the forecast applies the population guard (0.7.90).
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_root_scale($id);
 
         return ['runid' => $id, 'instance' => $instance];
     }
@@ -158,6 +160,8 @@ final class eta_test extends \advanced_testcase {
                 'questionsattempted' => $q, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
             $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run['runid'],
                 'personid' => $personid, 'engineattemptid' => $engine, 'status' => attempt_scheduler::STATUS_COLLECTED,
+                // Judged regular by the completion contract, as the collector judges it: only those are samples (0.7.90).
+                'completionjson' => json_encode(['class' => 'regular']),
                 'tries' => 1, 'runtimems' => $seconds * 1000, 'timecreated' => self::NOW - 100000,
                 'timemodified' => self::NOW]);
             // Sitting i ends (n - 1 - i) / slots durations before the last one.
@@ -201,7 +205,7 @@ final class eta_test extends \advanced_testcase {
         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run['runid'],
             'tryno' => 1, 'executionid' => $execution, 'outcome' => attempt_history::BOUND, 'engineattemptid' => $engine,
             'diagnosis' => json_encode(['server' => ['source' => 'sitting_bind', 'found' => true, 'engineattemptid' => $engine,
-                'questionsattempted' => $baseline]]), 'timecreated' => self::NOW - $since + 1]);
+                'questionsattempted' => $baseline]]), 'timecreated' => self::NOW - $since]);
 
         return $attemptid;
     }
@@ -442,6 +446,12 @@ final class eta_test extends \advanced_testcase {
             '100 sittings of another experiment ahead'
         );
         $this->assertGreaterThan(0, $this->times($shared, $runid)['ahead']);
+        // Worker time and calendar time apart, each with its unit (#181 AK09): the work ahead over the slots that do it.
+        $t = $this->times($shared, $runid);
+        $this->assertEquals(2.0, $t['aheadslots']);
+        $this->assertSame((int) round($t['ahead'] / 2), $t['aheadcalendar']);
+        $this->assertSame(get_string('eta:ahead', 'local_catquizlab', (object) ['work' => eta::span($t['ahead']),
+            'calendar' => eta::span($t['aheadcalendar']), 'slots' => format_float(2.0, 1)]), $t['text']['ahead']);
     }
 
     /**
@@ -967,6 +977,9 @@ final class eta_test extends \advanced_testcase {
         $held = $this->flying($run, 600, 12);
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $held, 'status' => attempt_scheduler::STATUS_FAILED,
             'leaseowner' => null, 'leaseexpires' => 0]);
+        // Held for a decision, as job_complete records it: the persisted disposition (0.7.90).
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $held, 'runid' => $run['runid'],
+            'tryno' => 1, 'outcome' => attempt_history::HELD, 'timecreated' => self::NOW]);
         $snapshot = $this->snapshot($experimentid);
         $t = $this->times($snapshot, $run['runid']);
         $this->assertSame(eta::RECOVERABLE, $t['reliability']);
@@ -979,9 +992,15 @@ final class eta_test extends \advanced_testcase {
         $queue = attempt_scheduler::queue_breakdown($experimentid);
         $this->assertSame([1, 0], [$queue['heldsittings'], $queue['failed']]);
 
-        // Its engine attempt closed: failed for good — finished, with one sitting without a result.
+        // The disposition is what counts, not the engine attempt (0.7.90, order of 30.11.2026): closed by the engine, the
+        // sitting is still held for a decision.
         $engine = (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $held]);
         $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $engine]);
+        $this->assertSame([1, 0], [$this->snapshot($experimentid)['now']['heldsittings'],
+            $this->snapshot($experimentid)['now']['failed']]);
+        // A person decides it is not resumed: failed for good — finished, with one sitting without a result.
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $held, 'runid' => $run['runid'],
+            'tryno' => 1, 'outcome' => attempt_history::DECIDED, 'timecreated' => self::NOW]);
         $snapshot = $this->snapshot($experimentid);
         $t = $this->times($snapshot, $run['runid']);
         $this->assertSame([0, 1], [$snapshot['now']['heldsittings'], $snapshot['now']['failed']]);

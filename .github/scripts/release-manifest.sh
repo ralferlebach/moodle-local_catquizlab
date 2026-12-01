@@ -42,6 +42,8 @@ cat <<JSON
 {
   "job": $(json "${JOB_NAME:-${GITHUB_JOB:-local}}"),
   "workflow": $(json "${GITHUB_WORKFLOW:-}"),
+  "githubjob": $(json "${GITHUB_JOB:-}"),
+  "runid": $(json "${GITHUB_RUN_ID:-}"),
   "run": $(json "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"),
   "time": $(json "$(date -u +%Y-%m-%dT%H:%M:%SZ)"),
   "catquizlab": {

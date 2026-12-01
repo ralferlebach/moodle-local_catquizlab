@@ -128,6 +128,9 @@ class question_progress {
         // The completion contract's verdict as stored (attempt_collector: json_encode, the class a plain word).
         $technical = "(a.completionjson LIKE '%\"class\":\"" . completion_contract::TECHNICAL . "\"%'"
             . " OR a.completionjson LIKE '%\"class\":\"" . completion_contract::INCOMPLETE . "\"%')";
+        // Held by the persisted disposition (0.7.90, #180 AK03): until 0.7.89 any failed or cancelled sitting whose engine
+        // attempt was still open; now what the history says, as the sittings table and the queue say it.
+        $held = attempt_scheduler::held_sql('a');
         [$in1, $p1] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qa');
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');
@@ -145,7 +148,7 @@ class question_progress {
                                    WHEN a.status = {$r} THEN CASE WHEN aa.id IS NULL THEN 'unboundopen' ELSE 'running' END
                                    WHEN a.status = {$q} THEN CASE WHEN aa.id IS NULL THEN 'unboundopen' ELSE 'queued' END
                                    WHEN aa.id IS NULL THEN 'endedunbound'
-                                   WHEN aa.attemptstate = 'inprogress' THEN 'held'
+                                   WHEN {$held} THEN 'held'
                                    ELSE 'terminal'
                                END AS bucket,
                                COALESCE(aa.questionsattempted, 0) AS answers,

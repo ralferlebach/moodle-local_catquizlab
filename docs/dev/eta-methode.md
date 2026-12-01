@@ -67,8 +67,13 @@ des Experiments fertig ist; dazu die eigene Restarbeit des ganzen Experiments.
    - Innerhalb eines Rangs ordnet die früheste Anlagezeit, dann die kleinste ID. Eine Gruppe, deren Fälligkeit noch
      nicht erreicht ist, wird übersprungen, bis sie es ist: Ein Retry behält seinen Platz, wird aber nicht vor Ende
      seines Backoffs vergeben. Sind die Testbearbeitungen zweier Läufe verschränkt angelegt, ist das eine Näherung.
-   - Das nächste Experiment beginnt erst, wenn das vorige nichts mehr auf den Slots hat: Beim Rangwechsel kommt
-     (1 − 1/Kapazität) einer Testbearbeitung hinzu.
+   - **Populations-Wächter (seit 0.7.90, #181 AK11):** Ein Lauf bekommt nur, solange in seinem Wächter-Bereich
+     (Läufe mit gemeinsamem Engine-Kontext) weniger als die Schwelle der Engine (50 in beiden Linien) gespielt werden.
+     Ist der Bereich voll, nimmt der nächste Lauf der Reihe die freien Slots, wie `job_claim::hands_out_work()`.
+     Kann der Wächter Schwelle oder Kontext nicht feststellen, gibt der Lauf nichts aus: keine Prognose
+     (`unreliable`, `eta:whyguard`), ebenso nicht für Läufe hinter ihm in der Reihe. Nicht vorhergesehen: zulässige
+     Fähigkeitswerte, die auf ihr Einsammeln warten; sie senken die Grenze, solange sie warten.
+   - Das nächste Experiment beginnt erst, wenn das vorige nichts mehr wartend und nichts mehr auf den Slots hat.
    - Eine Testbearbeitung mit abgelaufenem Lease gilt als nach dem Backoff (`RETRY_BACKOFF`) wieder eingereiht,
      also am Ende ihres Experiments.
    - Bis 0.7.64 galt `nextruntime`, dann `timecreated`, dann `id` über alle Experimente: Das war die Reihenfolge des
@@ -85,23 +90,34 @@ des Experiments fertig ist; dazu die eigene Restarbeit des ganzen Experiments.
      Testbearbeitungen zählen bis jetzt. Bis 0.7.59 zählte die ganze Dauer einer langen Testbearbeitung, die im
      Fenster endete. Das ergab mehr Slots, als Worker existierten.
    - **Ohne Messung:** Ist nichts gemessen, aber Testbearbeitungen laufen, sind diese die Kapazität.
-3. **Durchspielen:** Erst die laufende Arbeit, sie belegt die Slots schon. Dann jede Gruppe in Claim-Reihenfolge:
-   - Uhr = Uhr + Einheiten × Dauer / Kapazität; ist im Rang nichts fällig, springt die Uhr zur nächsten Fälligkeit.
-   - Ein Lauf ist fertig, wenn seine letzte Gruppe abgearbeitet ist, plus (1 − 1/Kapazität) einer Testbearbeitung:
-     Die letzte wird übernommen, wenn die Schlange sie erreicht, und dauert dann eine ganze Testbearbeitung. Drei lange
-     Testbearbeitungen auf vier Workern brauchen eine Testbearbeitung lang, nicht drei Viertel davon.
-   - Ein Lauf nur mit laufenden Testbearbeitungen ist fertig, wenn die zuletzt begonnene es ist: mindestens ihr
-     Anteil am Durchschnitt, mindestens mittlere Dauer − Zeit seit ihrem Beginn. Bis zur ersten Messreihe (siehe
-     Kalibrierung) galt der Durchschnitt der laufenden; vier im Minutenabstand begonnene Testbearbeitungen sind aber
-     nicht fertig, wenn ihr Durchschnitt es wäre. Die Prognose lag am Ende eines Laufs um die Hälfte zu früh.
-   - Arbeit anderer Läufe liegt vor ihm dann nicht: Seine Prognose ruht nur auf seiner eigenen Dauer und ist
-     `estimate`, sobald diese gemessen ist.
-   - **Der letzte Lauf der Installation:** Gehört ihm die letzte Arbeit, leert sich die Installation mit seinem
-     Ende. Ist sie durch die Prozessoren begrenzt, werden seine letzten Testbearbeitungen dann schneller, weil weniger
-     sich die Prozessoren teilen; ist sie durch die Slots begrenzt, nicht. Die Prognose nimmt die Mitte zwischen
-     „prozessorgebunden“ (die offene Arbeit über die Slots verteilt, ohne Schlussstück) und „slotgebunden“ (wie oben);
-     die Spanne enthält beide. Gemessen auf diesem Rechner (2 CPUs, Moodle und vier Browser auf einer Maschine) lag
-     das Ende des letzten Laufs vorher bis zur Hälfte zu spät.
+3. **Durchspielen (seit 0.7.90, `queue_simulation`):** Testbearbeitung für Testbearbeitung, wie die Worker sie
+   bekommen. Kapazität gerundet auf ganze Slots.
+   - Die laufenden Testbearbeitungen halten ihre Slots: die zuletzt begonnene mit dem, was sie noch hat (mindestens
+     mittlere Dauer − Zeit seit ihrem Beginn), die anderen teilen sich den Rest ihres Laufs.
+   - Jeder frei werdende Slot nimmt sofort die nächste Testbearbeitung, die `job_claim` jetzt ausgäbe: Rang, dann
+     Claim-Reihenfolge, nur fällige, nur aus einem Lauf, dessen Wächter-Bereich nicht voll ist. Eine wartende
+     Testbearbeitung dauert die mittlere Dauer ihres Laufs, abzüglich behaltener Antworten (Gutschrift).
+   - Testbearbeitungen eines Laufs, die zusammen beginnen, enden zusammen: Die Simulation geht von Ende zu Ende mit
+     Anzahlen, nicht Bearbeitung für Bearbeitung. `queue_simulation_test` vergleicht sie mit einer Referenz, die jedem
+     freien Slot einzeln die nächste Testbearbeitung gibt (300 Fälle mit Rängen, Bereichen, Fälligkeiten, Gutschrift).
+   - Ein Lauf ist fertig, wenn seine letzte Testbearbeitung endet („slotgebunden“).
+   - **Bis 0.7.89:** Erst wurde alle laufende Arbeit über alle Slots verteilt, dann jede Gruppe nacheinander auf allen
+     Slots. Den Wächter kannte das Modell nicht. In Experiment 27 (100 Worker, Schwelle 50) bekam der CLASSIC-Lauf alle
+     100 Slots, und die kurzen Läufe warteten hinter seiner ganzen Arbeit, statt auf den anderen 50 Slots zu laufen:
+     fastest 143 759 s statt 2 280 s, highestsub 148 500 s statt 11 880 s (`eta_schedule_test`, Negativkontrolle).
+     Seriell mit 30 Workern lag der CLASSIC-Lauf bei 494 500 s statt 480 000 s, weil die laufende Arbeit über alle
+     Slots verteilt wurde.
+   - **Der letzte Lauf der Installation:** Wird nach seiner letzten Testbearbeitung keine mehr ausgegeben, leert sich die
+     Installation mit seinem Ende. Ist sie durch die Prozessoren begrenzt, werden seine letzten Testbearbeitungen dann
+     schneller, weil weniger sich die Prozessoren teilen; ist sie durch die Slots begrenzt, nicht. Die Prognose nimmt
+     die Mitte zwischen „prozessorgebunden“ (alle Arbeit bis zu seiner letzten Testbearbeitung über die Slots verteilt,
+     in der Reihenfolge der Ausgabe und keine Testbearbeitung vor ihrer Fälligkeit) und „slotgebunden“; die Spanne
+     enthält beide. Eine Wiederholung, die erst in einer Stunde fällig ist, endet auch prozessorgebunden nicht vorher
+     (der erste Entwurf von 0.7.90 verteilte die Arbeit ab jetzt; `eta_test` hat es gefunden). Gemessen auf diesem Rechner (2 CPUs, Moodle und vier Browser auf einer
+     Maschine) lag das Ende des letzten Laufs vorher bis zur Hälfte zu spät. Beide Enden stehen in der Prognose
+     (`completion.slotbound`, `completion.processorbound`).
+   - Arbeit anderer Läufe vor ihm: was vor seiner letzten Testbearbeitung ausgegeben wurde oder jetzt läuft, als
+     Worker-Zeit; über die Slots als Kalenderzeit (#181 AK09).
 4. **Spanne** = ± 1,96 Standardfehler der Arbeit bis zu diesem Lauf, mindestens ± 10 %, höchstens ± 100 %.
    - **Kleine Stichprobe:** Aus drei oder fünf Testbearbeitungen ist die Streuung selbst unsicher. Statt 1,96 gilt das
      95-%-Quantil der t-Verteilung mit n − 1 Freiheitsgraden (4,303 bei 3, 2,776 bei 5, 2,228 bei 11 beendeten); es
@@ -153,9 +169,10 @@ kleiner zu erwarten; gemessen ist das nicht.
 |---|---|---|
 | `none` | nichts geplant | „Nichts zu schätzen“, alle Werte „—“ |
 | `calculating` | noch kein Start; keine Dauer (< 3 beendet, kein Tempo); Lauf nicht gestartet; Worker da, aber noch kein Durchsatz | „Wird berechnet …“ mit Grund |
-| `provisional` | eigene Dauer fehlt (Experimentmittel oder Tempo) bei diesem Lauf oder bei Arbeit vor ihm | Schätzung, als vorläufig markiert |
+| `provisional` | eigene Dauer fehlt (Experimentmittel oder Tempo) bei diesem Lauf oder bei Arbeit vor ihm; oder die Prognose weicht unerklärt von der beobachteten Fragenrate ab (0.7.90) | Schätzung, als vorläufig markiert, mit Grund |
 | `estimate` | eigene oder Strategie-Dauer bei ihm und allem davor | „≈ …“ mit Spanne |
-| `unreliable` | angehalten (Circuit Breaker/Fehler), pausiert, oder keine Kapazität (kein Worker, nichts läuft) | keine Prognose, Grund; zählt nicht von selbst herunter |
+| `unreliable` | angehalten (Circuit Breaker/Fehler), pausiert, keine Kapazität (kein Worker, nichts läuft), oder der Populations-Wächter gibt für ihn oder einen Lauf vor ihm nichts aus (0.7.90) | keine Prognose, Grund; zählt nicht von selbst herunter |
+| `recoverable` | nichts mehr zu spielen, aber Bearbeitungen angehalten (Disposition `held`) | „… angehalten: fortsetzbar, sobald die Ursache behoben ist“, keine Prognose |
 | `final` | nichts mehr offen | tatsächliches Ende, Rest 0 |
 
 ## Aufwand
@@ -170,6 +187,8 @@ Je Poll eine feste Zahl von Abfragen, unabhängig von der Zahl der Läufe (#160 
 - laufende Testbearbeitungen mit ihren Starts (Summe und spätester);
 - Gruppen der Warteschlange;
 - Fragen über `question_progress` (zwei Abfragen plus Vorladen der Grenzen).
+- Wächter-Bereiche der übernehmbaren Läufe: eine Abfrage der Scale-Maps (seit 0.7.90). Nur ein Lauf ohne Scale-Map
+  (nicht materialisiert) wird einzeln über seinen Test gelesen, wie `population_guard::state()` es tut.
 
 `eta_test::test_the_query_count_does_not_grow_with_runs` prüft 1, 10 und 40 Läufe.
 
@@ -233,8 +252,50 @@ Was jetzt gilt:
   - Es gibt keine Restzeit, kein Band und keine Grundlage.
   - Endgültig fehlgeschlagene Bearbeitungen werden genannt („… ohne Ergebnis“).
 - **Angehaltene Bearbeitungen** (`RECOVERABLE`, neu): Es ist nichts mehr zu spielen, aber Bearbeitungen sind
-  angehalten und ihr Engine-Versuch ist offen. Dann zeigt die Seite „wartet auf eine Entscheidung“ statt „Nichts mehr
+  angehalten (seit 0.7.90 nach persistierter Disposition, nicht nach offenem Engine-Versuch). Dann zeigt die Seite „wartet auf eine Entscheidung“ statt „Nichts mehr
   übrig“. Es gibt keine Prognose und kein Ende, für den Run wie für das Experiment.
 - **Balken des Runs:** Er zeigt die Fragen, wo ihre Gesamtzahl bekannt oder geschätzt ist (`barpercent`, `barkind`).
   Wert-Text und Beschriftung nennen Fragen und die Art der Gesamtzahl. Die Bearbeitungen stehen daneben
   („3 / 50 Bearbeitungen“). Seite und Poll verwenden dieselben Felder.
+
+## Einheiten, Bindung und Plausibilität (#181, 0.7.90)
+
+Nacharbeitsauftrag vom 30.11.2026.
+
+- **Stichprobe:** Nur Bearbeitungen, die der Abschlussvertrag ausdrücklich als regulär eingestuft hat
+  (`completionjson` mit `class: regular`). Ein unbekanntes Urteil oder keines ist keine Stichprobe. Bearbeitungen,
+  die vor dem Abschlussvertrag (0.7.85) eingesammelt wurden, werden als `legacy` getrennt gezählt.
+- **Tempo ab Bindung:** Die Zeit zählt ab der `bound`-Zeile der laufenden Ausführung (`flyingbound`), nicht ab dem
+  Claim. Startseite, Login und Versuchsstart liegen vor der ersten Antwort.
+- **Unbekannt ist kein Wert:** Fehlt einer laufenden Bearbeitung der Serverstand bei der Bindung oder die Bindezeit,
+  gibt es kein Tempo. Bis 0.7.89 wurde ein unbekannter Stand als 0 gelesen (`?? 0` vor dem Vergleich mit `null`), und
+  die früheren Antworten einer fortgesetzten Bearbeitung zählten als jetzt gegebene.
+- **Getrennte Einheiten:** Die Arbeit anderer Läufe vor diesem Lauf (`ahead`) ist Worker-Zeit, die Summe ihrer
+  Bearbeitungszeiten. Die Kalenderzeit ist diese Arbeit geteilt durch die Slots, die sie abarbeiten
+  (`aheadcalendar`, `aheadslots`). Die Seite nennt beides mit Einheit: „≈ 3 Tage Kalenderzeit (158 Tage Worker-Zeit auf
+  50 Slots)“, nie 158 Worker-Tage als Wartezeit.
+- **Plausibilität** (`plausibility`, je Lauf):
+  - Referenz ist das lineare Modell der beobachteten Fragenrate: offene Fragen (exakt oder geschätzt, keine
+    Obergrenze) mal Tempo seit Bindung, geteilt durch die Bearbeitungen im Flug.
+  - Verglichen wird der eigene Teil der Prognose, also die Restzeit ohne die Kalenderzeit hinter anderen Läufen.
+  - Erklärbar ist das Ende der letzten Bearbeitung auf einem Slot (bis eine Bearbeitung zum beobachteten Tempo, mindestens
+    die halbe Referenz) und die Zeit bis zur spätesten noch nicht fälligen Wiederholung.
+  - `consistent` (innerhalb des Endes einer Bearbeitung), `explained` (durch fällige Wiederholungen), `deviates`
+    (darüber hinaus: Die Prognose wird `provisional` mit Grund `eta:whydeviates`), `unknown` (kein Tempo oder keine
+    bekannte Fragenzahl: keine Referenz, nichts abgeleitet).
+- **Grundwahrheit im Test** (`question_progress_test::test_the_clara_case_of_181_has_no_samples_from_broken_off_executions`):
+  - Aufbau: CLASSIC mit 2500 Items, 50 Bearbeitungen, davon 48 laufend und 2 wartend, 20 vorher abgebrochene
+    Ausführungen, 6 s je Frage seit der Bindung.
+  - Stichprobe: keine; die 20 Ausführungen zählen als `partial`.
+  - Restarbeit: 119 200 Fragen.
+  - Tempo: 6,0 s. Version 0.7.89 hätte ab Claim gerechnet und 7,2 s ergeben (Negativkontrolle).
+  - Prognose: 22 088 s, die Mitte zwischen prozessorgebundenem Ende (14 900 s) und slotgebundenem Ende (29 274,89 s).
+    Das Band enthält beide wahren Enden, 14 900 s und 29 100 s.
+  - Slotgebunden seit 0.7.90: Die laufenden Bearbeitungen kennt die Prognose nur in Summe (45,68 Sitzungen). Die
+    zuletzt geclaimte hat mindestens 1 − 720/15 000 = 0,952 Sitzung offen (14 280 s), die übrigen 47 je 14 274,89 s;
+    danach die zwei wartenden mit je 15 000 s. Bis 0.7.89: 29 587,5 s, Mitte 22 244 s.
+  - Bekannte Grenze: Die Mindestrestzeit der zuletzt geclaimten Bearbeitung zählt ab dem Claim, nicht ab der Bindung.
+    Kommt die Dauer aus dem Antworttempo (ab Bindung), ist sie damit um die Zeit zwischen Claim und Bindung zu kurz,
+    hier 120 s (wahr: 14 400 s). Nicht geändert, weil die Dauer aus vollständigen Bearbeitungen ab Claim gemessen
+    wird; offen für #181.
+

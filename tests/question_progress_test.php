@@ -90,6 +90,8 @@ final class question_progress_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => $instance, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // Its root scale, as a materialised run has it: the forecast applies the population guard (0.7.90).
+        $generator->create_root_scale((int) $run->id);
         $items = [];
         for ($i = 0; $i < $pool; $i++) {
             $items[] = (object) ['runid' => $run->id, 'poolid' => 0, 'questionid' => 0, 'itemname' => 'i' . $i,
@@ -136,9 +138,21 @@ final class question_progress_test extends \advanced_testcase {
             'leaseexpires' => $status === attempt_scheduler::STATUS_RUNNING ? self::T0 + 100000 : 0,
             'timecreated' => time(), 'timemodified' => time()]);
         if ($status !== attempt_scheduler::STATUS_QUEUED) {
-            $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
+            $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                 'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::STARTED,
                 'timecreated' => self::T0 + $started]);
+            if ($status === attempt_scheduler::STATUS_RUNNING) {
+                // Bound at its first question, as the worker binds it, with the server's count then (0): the pace
+                // counts from here (#181 AK02). Until 0.7.89 this fixture had no binding, and the forecast took the
+                // unknown baseline for 0 (eta.php:797).
+                $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
+                $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
+                    'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::BOUND,
+                    'executionid' => $execution, 'engineattemptid' => $engine,
+                    'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]]),
+                    'timecreated' => self::T0 + $started]);
+            }
         }
         if ($status === attempt_scheduler::STATUS_COLLECTED) {
             $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
@@ -288,8 +302,12 @@ final class question_progress_test extends \advanced_testcase {
         $this->assertSame([300, 950, 0, 0, 0, 24, []], $figures($q), 'waiting for its retry: the same');
         $this->assertSame(300, $q['queuedanswered']);
         $this->assertSame([1, 300], $q['buckets']['queued']);
-        // Held (failed, its engine attempt open): kept, but not ahead without a decision.
+        // Held (failed, held for a decision — the persisted disposition, as job_complete records it; 0.7.90): kept, but
+        // not ahead without a decision.
         $this->move($sitting, attempt_scheduler::STATUS_FAILED);
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting['attemptid'],
+            'runid' => $run['runid'], 'tryno' => 1, 'outcome' => \local_catquizlab\local\attempt_history::HELD,
+            'timecreated' => time()]);
         $q = $this->project($run);
         $this->assertSame([300, 625, 325, 0, 0, 24, []], $figures($q), 'held: kept, its rest not ahead');
         $this->assertSame(300, $q['held']);
@@ -542,5 +560,327 @@ final class question_progress_test extends \advanced_testcase {
         $twelve = $cost(12);
         $this->assertSame($two, $twelve, "2 runs cost {$two} queries, 12 cost {$twelve}");
         $this->assertLessThanOrEqual(6, $twelve);
+    }
+
+    /**
+     * The CLARA case of #181 (DoD01): a CLASSIC run of 50 sittings of 2500 items, none collected, 48 being played,
+     * 2 queued, and 20 executions broken off before (failed partial executions of sittings now played again in the
+     * same engine attempt). On a controlled pace — every execution bound 600 s ago, 100 questions since, the claim
+     * two minutes before the bind — the figures are checked against the ground truth:
+     * - no sample from the broken-off executions (until 0.7.84 they were 20 "finished sittings"), they are partial;
+     * - the remaining work is the whole form of the 50 sittings less what the engine has stored (the resumed
+     *   sittings' earlier 50 each included, counted once);
+     * - the pace is that of the answers since each bind: 6 s a question, not the 7.2 s the claim times give (0.7.89)
+     *   and not the 5 s the earlier answers would give if their baseline were taken as 0;
+     * - the forecast is that work at that pace on 48 slots: no sitting finished, provisional, never final.
+     *
+     * @return void
+     */
+    public function test_the_clara_case_of_181_has_no_samples_from_broken_off_executions(): void {
+        global $DB;
+
+        $run = $this->make_run('classic', 2500);
+        // 48 workers up (setUp has one).
+        for ($w = 2; $w <= 48; $w++) {
+            $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w-' . $w, 'slot' => $w,
+                'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => time(), 'timecreated' => time(),
+                'timemodified' => time()]);
+        }
+        $now = 600;
+        for ($i = 0; $i < 48; $i++) {
+            $resumed = $i < 20;
+            $user = $this->getDataGenerator()->create_user();
+            /** @var \local_catquizlab_generator $generator */
+            $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+            $person = $generator->create_person(['runid' => $run['runid'], 'moodleuserid' => $user->id]);
+            $engine = $this->engine_attempt($run, (int) $user->id, $resumed ? 150 : 100, 'inprogress');
+            $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run['runid'],
+                'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => $resumed ? 2 : 1,
+                'engineattemptid' => $engine, 'leaseowner' => 'w-' . ($i + 1), 'leaseexpires' => self::T0 + 100000,
+                'timecreated' => time(), 'timemodified' => time()]);
+            $log = fn(array $row): int => (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ($row + [
+                'attemptid' => $attemptid, 'runid' => $run['runid']]));
+            if ($resumed) {
+                // The first execution: 50 answers, then broken off by a connection timeout after 900 s; requeued.
+                $first = $log(['tryno' => 1, 'outcome' => attempt_history::STARTED, 'timecreated' => self::T0 - 3000]);
+                $log(['tryno' => 1, 'outcome' => attempt_history::BOUND, 'executionid' => $first,
+                    'engineattemptid' => $engine, 'timecreated' => self::T0 - 2900,
+                    'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]])]);
+                $log(['tryno' => 1, 'outcome' => attempt_history::FAILED, 'runtimems' => 900000,
+                    'engineattemptid' => $engine, 'timecreated' => self::T0 - 2100]);
+                $log(['tryno' => 1, 'outcome' => attempt_history::REQUEUED, 'timecreated' => self::T0 - 2100]);
+            }
+            // The execution now: claimed two minutes before it bound the engine attempt, bound at T0 with the
+            // server's count then (50 for a resumed sitting, 0 for a new one).
+            $tryno = $resumed ? 2 : 1;
+            $execution = $log(['tryno' => $tryno, 'outcome' => attempt_history::STARTED, 'timecreated' => self::T0 - 120]);
+            $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
+            $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
+            $log(['tryno' => $tryno, 'outcome' => attempt_history::BOUND, 'executionid' => $execution,
+                'engineattemptid' => $engine, 'timecreated' => self::T0,
+                'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => $resumed ? 50 : 0]])]);
+        }
+        $this->sitting($run, attempt_scheduler::STATUS_QUEUED);
+        $this->sitting($run, attempt_scheduler::STATUS_QUEUED);
+
+        // No sample from what broke off; 20 partial executions, said as such.
+        $figures = \local_catquizlab\local\run_figures::read([$run['runid']], self::T0 + $now)['runs'][$run['runid']];
+        $this->assertSame(['n' => 0, 's' => 0.0, 'ss' => 0.0], $figures['sample']);
+        $this->assertSame([20, 0], [$figures['partial'], $figures['collected']]);
+        $this->assertSame([48, 2, 1000], [$figures['flying'], $figures['queued'], $figures['flyingbaseline']]);
+
+        // The work: 50 × 2500 planned, 28 × 100 + 20 × 150 stored, nothing discarded, nothing unknown.
+        $q = $this->project($run);
+        $this->assertSame([125000, 5800, 119200, 0, 0, 0], [$q['expected'], $q['done'], $q['remaining'], $q['notahead'],
+            $q['discarded'], $q['unknown']]);
+
+        $snapshot = $this->snapshot($now);
+        $this->assertSame(0, $snapshot['done'], 'no sitting is finished');
+        $time = $snapshot['time'];
+        $this->assertSame(eta::PROVISIONAL, $time['reliability']);
+        $this->assertEqualsWithDelta(6.0, $time['pace']['seconds'], 0.001, 'the pace since the bind');
+        $this->assertSame(4800, $time['pace']['questions'], 'the answers of these executions');
+        $this->assertEquals(48.0, $time['capacity']['slots']);
+        // Ground truth at 6 s a question. In flight: 48 × 2500 − 5800 = 114200 questions, 685200 s of work; queued: two
+        // sittings of 15000 s. Bound by the processors (the work shared out over 48 slots) the site is done after
+        // (685200 + 30000) / 48 = 14900 s. Bound by the slots (each sitting at its own pace, as here), the resumed
+        // sittings free their slots first, after 2350 × 6 = 14100 s, the queued two start then and end 15000 s
+        // later: 29100 s. The forecast is the middle of its processor-bound and slot-bound end, and its range must hold
+        // both true ends. Slot-bound since 0.7.90 (#181 AK11: work in flight holds its slots): the forecast knows the
+        // sittings in flight only in sum (114200 questions = 45.68 sittings of 15000 s); the last one claimed has at
+        // least 1 − 720/15000 = 0.952 of a sitting left (its claim 720 s ago: 14280 s), the other 47 share the rest,
+        // 0.95166 each (14274.89 s). Then the two queued, 15000 s each: 29274.89 s. Middle: (14900 + 29274.89) / 2 =
+        // 22087.45 s, 22088 s up. (Until 0.7.89, all work shared out over the slots first: 14900 + 15000 × 47/48 =
+        // 29587.5 s, middle 22244 s.)
+        $this->assertSame(22088, $time['remaining'], '(14900 + 29274.89) / 2');
+        $this->assertLessThanOrEqual(14900, $time['range']['low']);
+        $this->assertGreaterThanOrEqual(29100, $time['range']['high']);
+        $this->assertSame(self::T0 + $now + $time['remaining'], $time['finish']);
+        // Nothing collected before the completion contract either (0.7.90: such sittings are counted apart).
+        $this->assertSame(0, $figures['legacy']);
+        // Against the linear reference of the observed rate (#181 AK10): 119200 questions at 6 s on 48 = 14900 s;
+        // the forecast's 22088 s lie within one sitting's end of it.
+        $plausibility = array_column($time['runs'], null, 'runid')[$run['runid']]['plausibility'];
+        $this->assertSame(['consistent', 14900, 22088, 15000], [$plausibility['verdict'], $plausibility['reference'],
+            $plausibility['own'], $plausibility['allowance']]);
+    }
+
+    /**
+     * A forecast that the run's observed rate does not bear out is provisional, said why (#181 AK10). Three sittings
+     * of the run took 60 s a question (another load, another time); its two sittings in flight answer one every 6 s
+     * now. The duration sample says 2 × 1.92 sittings of 150000 s on two slots; the rate says 4800 questions at 6 s on
+     * two: 14400 s. Until 0.7.89 the forecast stood as an estimate on its own sample.
+     *
+     * @return void
+     */
+    public function test_a_forecast_the_observed_rate_does_not_bear_out_is_provisional(): void {
+        global $DB;
+        $run = $this->make_run('classic', 2500);
+        $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w-2', 'slot' => 2,
+            'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => time(), 'timecreated' => time(),
+            'timemodified' => time()]);
+        for ($i = 0; $i < 3; $i++) {
+            $done = $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 2500, 150000, -500000 + $i * 150000);
+            $regular = json_encode(['class' => 'regular']);
+            $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['id' => $done['attemptid']]);
+        }
+        $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 100);
+        $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 100);
+
+        $time = $this->snapshot(600)['time'];
+        $own = array_column($time['runs'], null, 'runid')[$run['runid']];
+        $this->assertSame('run', $own['basis']);
+        $this->assertSame(['deviates', 14400], [$own['plausibility']['verdict'], $own['plausibility']['reference']]);
+        $this->assertSame(eta::PROVISIONAL, $own['reliability']);
+        $this->assertSame(get_string('eta:whydeviates', 'local_catquizlab'), $own['text']['reason']);
+        $this->assertSame(eta::PROVISIONAL, $time['reliability']);
+    }
+
+    /**
+     * Held is the persisted disposition, not an engine attempt that happens to be open (#175 AK05, #180 AK03; order of
+     * 30.11.2026): a sitting whose retries are used up stays failed for good while its engine attempt is open, and a
+     * sitting held for a decision stays held after the host closed its attempt. The progress, the queue and the
+     * sittings table say the same. Until 0.7.89 the open engine attempt decided, both ways round.
+     *
+     * @return void
+     */
+    public function test_held_is_the_disposition_not_the_open_host(): void {
+        global $DB;
+        $run = $this->make_run('classic', 625);
+        // Exhausted: the history's last word is "failed"; its engine attempt is still open on the host.
+        $exhausted = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 200);
+        $this->move($exhausted, attempt_scheduler::STATUS_FAILED);
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $exhausted['attemptid'],
+            'runid' => $run['runid'], 'tryno' => 3, 'outcome' => attempt_history::FAILED, 'timecreated' => time()]);
+        // Held for a decision: its engine attempt closed by the host meanwhile.
+        $held = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 300);
+        $this->move($held, attempt_scheduler::STATUS_FAILED);
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $held['attemptid'],
+            'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::HELD, 'timecreated' => time()]);
+        $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $held['engine']]);
+
+        $q = $this->project($run);
+        $this->assertSame([1, 300], $q['buckets']['held'], 'held: the one with the decision pending');
+        $this->assertSame([1, 200], $q['buckets']['terminal'], 'failed for good, its host open or not');
+        $this->assertSame([500, 0, 750], [$q['done'], $q['remaining'], $q['notahead']]);
+
+        $queue = attempt_scheduler::queue_breakdown($this->experimentid);
+        $this->assertSame([1, 1], [$queue['heldsittings'], $queue['failed']]);
+
+        $words = static function (int $attemptid) use ($DB): string {
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
+            $history = array_map(
+                static fn($row): array => (array) $row,
+                array_values($DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid], 'id ASC'))
+            );
+
+            return attempt_scheduler::state_in_words($sitting, $history)['code'];
+        };
+        $this->assertSame(['exhausted', 'held'], [$words($exhausted['attemptid']), $words($held['attemptid'])]);
+
+        // The page, the poll and the forecast say the same (#180 AK05): one on hold, one failed for good.
+        $this->setAdminUser();
+        \local_catquizlab\local\experiment_status::reset();
+        $page = \local_catquizlab\local\experiment_status::snapshot($this->experimentid, true)['progress']['now'];
+        $poll = \local_catquizlab\external\live_status::execute($this->experimentid);
+        $this->assertSame([1, 1], [$page['heldsittings'], $page['failed']], 'page');
+        $this->assertSame([1, 1], [$poll['heldsittings'], $poll['failed']], 'poll');
+        $this->assertSame([1, 1], [$this->snapshot(0)['now']['heldsittings'], $this->snapshot(0)['now']['failed']], 'snapshot');
+        // The run's own row in the table and in the poll, and its export, say the same too (0.7.90): until 0.7.89 the
+        // row's "failed" held both.
+        $snapshot = live_progress::snapshot($this->experimentid);
+        $row = array_column($snapshot['runs'], null, 'runid')[$run['runid']];
+        $this->assertSame([1, 1], [$row['heldsittings'], $row['failed']], 'table');
+        // Said beside the run's sittings, in the poll too: on hold and failed for good apart, and the executions apart
+        // from the sittings — the exhausted sitting's failed execution ended without a whole sitting.
+        $this->assertSame(get_string('progress:runheld', 'local_catquizlab', 1) . ' · '
+            . get_string('progress:runfailed', 'local_catquizlab', 1) . ' · '
+            . get_string('progress:runpartial', 'local_catquizlab', 1), $row['sittingsapart']);
+        $this->assertStringEndsWith(' · ' . $row['sittingsapart'], $row['sittingsshort']);
+        $pollrow = array_column($poll['runs'], null, 'runid')[$run['runid']];
+        $this->assertSame([1, 1], [$pollrow['heldsittings'], $pollrow['failed']], 'poll row');
+        $pollprogress = array_column($poll['progress']['runs'], null, 'runid')[$run['runid']];
+        $this->assertSame([1, 1], [$pollprogress['heldsittings'], $pollprogress['failed']], 'poll progress row');
+        $export = [];
+        foreach (\local_catquizlab\local\progress_export::table($run['runid'], $snapshot)['rows'] as $figure) {
+            $export[$figure['unit'] . ':' . $figure['measure']] = $figure['value'];
+        }
+        $this->assertSame([1, 1], [$export['sittings:held'], $export['sittings:failedforgood']], 'export');
+        $this->assertSame($row['total'], $export['sittings:planned']);
+        $this->assertSame($row['questions']['held'], $export['questions:held'], 'the kept answers of the one on hold');
+        $this->assertSame(1, $export['executions:partial']);
+
+        // A decision ends the hold: decided, it counts with the ended until it is put back in the queue as decided.
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $held['attemptid'],
+            'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::DECIDED, 'timecreated' => time()]);
+        $q = $this->project($run);
+        $this->assertSame([0, 0], $q['buckets']['held']);
+        $this->assertSame([2, 500], $q['buckets']['terminal']);
+        $this->assertSame('decided', $words($held['attemptid']));
+    }
+
+    /**
+     * The disposition costs no query per sitting (#180 DoD04, #181 AK08): two held and two exhausted sittings cost as
+     * many queries as forty of each, in the projection and in the queue.
+     *
+     * @return void
+     */
+    public function test_the_disposition_costs_no_query_per_sitting(): void {
+        global $DB;
+
+        $cost = function (int $n) use ($DB): array {
+            $run = $this->make_run('classic', 625);
+            for ($i = 0; $i < $n; $i++) {
+                foreach ([attempt_history::HELD, attempt_history::FAILED] as $word) {
+                    $sitting = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 10);
+                    $this->move($sitting, attempt_scheduler::STATUS_FAILED);
+                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting['attemptid'],
+                        'runid' => $run['runid'], 'tryno' => 1, 'outcome' => $word, 'timecreated' => time()]);
+                }
+            }
+            question_progress::reset_caches();
+            $before = $DB->perf_get_queries();
+            $q = question_progress::for_runs([$run['runid'] => []])[$run['runid']];
+            $projection = $DB->perf_get_queries() - $before;
+            // Warmed once: the first call reads what is cached for the request after it, whatever the sittings.
+            attempt_scheduler::queue_breakdown($this->experimentid);
+            $before = $DB->perf_get_queries();
+            attempt_scheduler::queue_breakdown($this->experimentid);
+            $this->assertSame($n, $q['buckets']['held'][0]);
+
+            return [$projection, $DB->perf_get_queries() - $before];
+        };
+
+        $two = $cost(2);
+        $forty = $cost(40);
+        $this->assertSame($two, $forty, '2 against 40 held and exhausted sittings: projection, queue');
+    }
+
+    /**
+     * A baseline belongs to the execution and the engine attempt it bound (order of 30.11.2026 §7): a sitting bound to
+     * another engine attempt since has none, and the run has no pace — not the old count against the new attempt.
+     *
+     * @return void
+     */
+    public function test_a_baseline_of_another_engine_attempt_is_unknown(): void {
+        $run = $this->make_run('classic', 625);
+        $one = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 100);
+        $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 100);
+        $read = fn(): array => \local_catquizlab\local\run_figures::read([$run['runid']], self::T0 + 600)['runs'][$run['runid']];
+        $this->assertSame([0, 2 * self::T0], [$read()['flyingbaseline'], $read()['flyingbound']]);
+        $this->assertEqualsWithDelta(6.0, $this->snapshot(600)['time']['pace']['seconds'], 0.001);
+
+        // A new generation, not bound by this execution: no baseline, no pace.
+        $new = $this->engine_attempt($run, $one['userid'], 10, 'inprogress');
+        $this->move($one, attempt_scheduler::STATUS_RUNNING, $new);
+        $this->assertSame([null, null], [$read()['flyingbaseline'], $read()['flyingbound']]);
+        $this->assertNull($this->snapshot(600)['time']['pace']);
+    }
+
+    /**
+     * The snapshot and the forecast cost the same number of queries for 6 × 10 sittings as for 6 × 1000 (order of
+     * 30.11.2026 §7: query budget at 6000 sittings; #181 AK08): six strategies, a CLASSIC of 2500 items among them,
+     * sittings queued, running, collected, held and failed for good in each run.
+     *
+     * @return void
+     */
+    public function test_the_snapshot_costs_the_same_at_6000_sittings(): void {
+        global $DB;
+
+        $cost = function (int $per) use ($DB): int {
+            $this->experimentid = (int) $this->getDataGenerator()->get_plugin_generator('local_catquizlab')
+                ->create_experiment()->id;
+            $strategies = ['classic' => 2500, 'fastest' => 20, 'balanced' => 20, 'allsubs' => 20, 'lowestsub' => 20,
+                'highestsub' => 20];
+            foreach ($strategies as $strategy => $pool) {
+                $run = $this->make_run($strategy, $pool, $strategy === 'classic' ? null : 20);
+                // A few with history and an engine attempt; the rest queued, written in one go.
+                $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 5);
+                $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, $pool, 60);
+                foreach ([attempt_history::HELD, attempt_history::FAILED] as $word) {
+                    $failed = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 3);
+                    $this->move($failed, attempt_scheduler::STATUS_FAILED);
+                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $failed['attemptid'],
+                        'runid' => $run['runid'], 'tryno' => 1, 'outcome' => $word, 'timecreated' => time()]);
+                }
+                $rows = [];
+                for ($i = 0; $i < $per - 4; $i++) {
+                    $rows[] = (object) ['runid' => $run['runid'], 'personid' => 0,
+                        'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'nextruntime' => 0,
+                        'timecreated' => time(), 'timemodified' => time()];
+                }
+                $DB->insert_records('local_catquizlab_attempt', $rows);
+            }
+            $this->snapshot(600);
+            $before = $DB->perf_get_queries();
+            $snapshot = $this->snapshot(600);
+            $this->assertSame(6 * $per, $snapshot['total']);
+
+            return $DB->perf_get_queries() - $before;
+        };
+
+        $small = $cost(10);
+        $large = $cost(1000);
+        $this->assertSame($small, $large, "6 × 10 sittings cost {$small} queries, 6 × 1000 cost {$large}");
     }
 }

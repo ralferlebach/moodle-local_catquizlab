@@ -78,6 +78,18 @@ class run_exporter {
     }
 
     /**
+     * Export a run's progress to stored files, beside its answer matrix (#180 AK05): the figures the page shows, from
+     * the same snapshot (progress_export).
+     *
+     * @param int $runid The run.
+     * @param string[] $formats Any of csv, json, xml, xlsx, ods.
+     * @return string[] The stored file names.
+     */
+    public static function export_progress(int $runid, array $formats = ['csv']): array {
+        return self::store_table($runid, 'progress', progress_export::table($runid), $formats);
+    }
+
+    /**
      * Export a level/scope dataset to stored files.
      *
      * @param string $level raw, groundtruth or metrics.
@@ -157,7 +169,8 @@ class run_exporter {
             case 'json':
                 return exporter::to_json($table['rows']);
             case 'xml':
-                return exporter::to_xml($table['rows'], 'answermatrix', 'person');
+                [$root, $element] = $table['xml'] ?? ['answermatrix', 'person'];
+                return exporter::to_xml($table['rows'], $root, $element);
             case 'xlsx':
             case 'ods':
                 return self::render_spreadsheet($format, $table);

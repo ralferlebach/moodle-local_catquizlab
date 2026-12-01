@@ -49,6 +49,10 @@ QUERYLOG_AT="${QUERYLOG_AT:-}"
 # after three answers and are retried; the retry continues the engine attempt, and an answer of the retry has its
 # response lost — reconciled against the engine's count, which includes the first execution's answers.
 RESUME_AT="${RESUME_AT:-}"
+# 0.7.89 (order of 30.11.2026, §9.1 T3): REPEAT=N plays every step N times (at least three for a central comparison),
+# each repetition with its own name (…-r2); every step also writes the engine traces' spans per request as NDJSON
+# ($name-spans.ndjson: every span by name, question position, request queries; trace_report.php --spans-ndjson).
+REPEAT="${REPEAT:-1}"
 GATE="${GATE:-1}"
 STALL="${STALL:-300}"
 failed=0
@@ -59,6 +63,11 @@ printf '%-16s %-7s %-6s %-9s %-6s %-6s %-8s %-8s %-8s %-8s %-10s %-6s %s\n' step
     webRSS dbconn startgap secs detail
 steps=""
 for w in $WORKERS; do for mode in $MODES; do steps="$steps $mode:$w:"; done; done
+if [ "$REPEAT" -gt 1 ]; then
+    repeated=""
+    for step in $steps; do for r in $(seq 1 "$REPEAT"); do repeated="$repeated ${step}r$r"; done; done
+    steps="$repeated"
+fi
 # The query-log step before the faults step: the faults' timeouts are capacity causes, and the load guard they set
 # off would hold the step after them (local run 22.11.2026: 44 throttled samples in a query-log step after faults).
 if [ -n "$QUERYLOG_AT" ]; then steps="$steps $(echo "$MODES" | awk '{print $1}'):$QUERYLOG_AT:querylog"; fi
@@ -68,7 +77,9 @@ if [ -n "$RESUME_AT" ]; then steps="$steps $(echo "$MODES" | awk '{print $1}'):$
 trap '"$PHP" "$CLI/trace_report.php" --querylog=off > /dev/null 2>&1' EXIT
 for step in $steps; do
         mode=${step%%:*}; rest=${step#*:}; w=${rest%%:*}; kind=${rest#*:}
-        name="$mode-w$w${kind:+-$kind}"
+        rep=""
+        if [[ $kind =~ ^(.*)r([0-9]+)$ ]]; then kind=${BASH_REMATCH[1]}; rep=${BASH_REMATCH[2]}; fi
+        name="$mode-w$w${kind:+-$kind}${rep:+-r$rep}"
         persons=$(( w * PER ))
         case $mode in
             # Short sittings, valid by design: four questions end with an SE near 1.0, so the largest SE that still
@@ -150,7 +161,8 @@ for step in $steps; do
             > "$OUT/$name-requests.json" 2>/dev/null
         "$PHP" "$CLI/capacity_report.php" --hours=1 --json > "$OUT/$name-capacity.json" 2>/dev/null
         # The engine's traces of the step while its sittings still exist: request times by kind, the selector.
-        "$PHP" "$CLI/trace_report.php" --from="$from" --until="$until" --json > "$OUT/$name-traces.json" 2>/dev/null
+        "$PHP" "$CLI/trace_report.php" --from="$from" --until="$until" --json --spans-ndjson="$OUT/$name-spans.ndjson" \
+            > "$OUT/$name-traces.json" 2>/dev/null
         experiment=$(python3 -c 'import json,sys
 try: print(int(json.load(open(sys.argv[1])).get("experimentid") or 0))
 except Exception: print(0)' "$OUT/$name-smoke.json")

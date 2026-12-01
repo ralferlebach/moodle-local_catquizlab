@@ -175,6 +175,29 @@ class attempt_scheduler {
     }
 
     /**
+     * SQL: whether a failed sitting is held, from its persisted disposition — the same rule as state_in_words() (#175
+     * AK05, #180 AK03; order of 30.11.2026: the recovery disposition, not an engine attempt that happens to be open).
+     *
+     * Held is a failed sitting whose last word among held, requeued, resumed, failed and decided is "held", or whose
+     * last error is an identity problem and whose last word is not a decision. Every other failed sitting failed for
+     * good (exhausted) or was decided.
+     *
+     * @param string $alias The alias of local_catquizlab_attempt in the statement.
+     * @return string A condition, its values inlined (it may stand more than once in a statement).
+     */
+    public static function held_sql(string $alias): string {
+        $outcomes = "'" . implode("', '", [attempt_history::HELD, attempt_history::REQUEUED, attempt_history::RESUMED,
+            attempt_history::FAILED, attempt_history::DECIDED]) . "'";
+        $last = "(SELECT d.outcome FROM {local_catquizlab_attemptlog} d
+                   WHERE d.id = (SELECT MAX(d2.id) FROM {local_catquizlab_attemptlog} d2
+                                  WHERE d2.attemptid = {$alias}.id AND d2.outcome IN ({$outcomes})))";
+
+        return "({$alias}.status = " . self::STATUS_FAILED . " AND (COALESCE({$last}, '') = '" . attempt_history::HELD
+            . "' OR ({$alias}.lasterror LIKE '[identity:%' AND COALESCE({$last}, '') <> '" . attempt_history::DECIDED
+            . "')))";
+    }
+
+    /**
      * How the queue breaks down for an operator, not for the database.
      *
      * `QUEUED` is a storage state and was being read as "waiting for a worker",
@@ -221,16 +244,16 @@ class attempt_scheduler {
             return (int) ($bystatus[$status]->n ?? 0);
         };
 
-        // Of the failed, those on hold (#175 AK05, #181 AK06): their engine attempt still open, resumable after a
-        // decision — the projection's "held" (question_progress). The rest failed for good.
+        // Of the failed, those on hold (#175 AK05, #181 AK06), by their persisted disposition (0.7.90; until 0.7.89:
+        // an engine attempt still open) — the same rule as the sittings table and the projection's "held". The rest
+        // failed for good or was decided.
         $heldsittings = (int) $DB->count_records_sql(
             "SELECT COUNT(1)
                FROM {local_catquizlab_attempt} a
-               JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid
-              WHERE a.status = :failedheld AND aa.attemptstate = 'inprogress'"
+              WHERE " . self::held_sql('a')
                 . ($experimentid > 0 ? ' AND a.runid IN (SELECT id FROM {local_catquizlab_run} WHERE experimentid = :heldexp)'
                     : ''),
-            ['failedheld' => self::STATUS_FAILED] + ($experimentid > 0 ? ['heldexp' => $experimentid] : [])
+            $experimentid > 0 ? ['heldexp' => $experimentid] : []
         );
 
         $now = time();
@@ -487,7 +510,7 @@ class attempt_scheduler {
         // first what became of it. An attempt the engine has completed is
         // collected, not played again.
         $state = \local_catquizlab\external\sitting_state::state((int) $attempt->id);
-        if ($state['found'] && $state['state'] === 'complete') {
+        if (($state['found'] || engine_identity::ended_without_usage($state)) && $state['state'] === 'complete') {
             // The engine attempt is written with the status the collector sets, in one update: collected only
             // with a trace (#138), otherwise waiting for it.
             $collected = self::collect_or_hold(

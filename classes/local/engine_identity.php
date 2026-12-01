@@ -52,13 +52,31 @@ class engine_identity {
     /** @var string Not bound, and more than one activity attempt of the account: which is the sitting's is not known. */
     public const AMBIGUOUS = 'ambiguous-engine-attempt';
 
-    /** @var string The bound activity attempt is gone, or belongs to another account or activity. */
+    /** @var string The bound activity attempt is another one than the attempt asked about (bind: shown ≠ bound). */
     public const IDENTITY_MISMATCH = 'identity-mismatch';
+
+    /** @var string The bound activity attempt, or the one behind the usage shown, does not exist (#173 AK09). */
+    public const ENGINE_ATTEMPT_MISSING = 'engine-attempt-missing';
+
+    /** @var string The activity attempt belongs to another account than the sitting's person (#173 AK09). */
+    public const FOREIGN_USER = 'foreign-user';
+
+    /** @var string The activity attempt belongs to another activity than the run's test (#173 AK09). */
+    public const FOREIGN_INSTANCE = 'foreign-instance';
+
+    /** @var string The activity attempt exists, but its question usage does not (#173 AK09): no trace, no answer. */
+    public const QUBA_MISSING = 'quba-missing';
+
+    /** @var string The server could not be asked (a database error): unknown, transient — nothing decided (#173 AK09). */
+    public const LOOKUP_FAILED = 'lookup-failed';
 
     /** @var string The question usage asked about is not the bound attempt's. */
     public const QUBA_MISMATCH = 'quba-mismatch';
 
-    /** @var string The question usage shown belongs to no activity attempt of this account on this activity. */
+    /**
+     * @var string Until 0.7.88: the usage shown belongs to no attempt of this account on this activity. Since 0.7.89 said
+     *     apart as ENGINE_ATTEMPT_MISSING, FOREIGN_USER and FOREIGN_INSTANCE (#173 AK09); kept for histories that carry it.
+     */
     public const FOREIGN_USAGE = 'foreign-usage';
 
     /** @var string The caller does not hold the sitting's lease: it may not bind. */
@@ -103,6 +121,22 @@ class engine_identity {
      * @return array found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
      */
     public static function resolve(int $sittingid, int $qubaid = 0): array {
+        // A database that cannot be asked is not an answer about the attempt (#173 AK09): transient, unknown.
+        try {
+            return static::resolve_unguarded($sittingid, $qubaid);
+        } catch (\dml_exception $e) {
+            return self::none(self::LOOKUP_FAILED);
+        }
+    }
+
+    /**
+     * resolve(), letting a database error through.
+     *
+     * @param int $sittingid The sitting.
+     * @param int $qubaid The question usage the caller sees, or 0.
+     * @return array As resolve().
+     */
+    protected static function resolve_unguarded(int $sittingid, int $qubaid): array {
         global $DB;
 
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $sittingid], 'id, runid, personid, engineattemptid');
@@ -124,8 +158,9 @@ class engine_identity {
                 ['id' => $bound],
                 'id, userid, instance, uniqueid, attemptstate, questionsattempted, timemodified'
             );
-            if (!$attempt || (int) $attempt->userid !== $userid || (int) $attempt->instance !== $instance) {
-                return self::none(self::IDENTITY_MISMATCH, $bound);
+            $why = self::foreign($attempt, $userid, $instance);
+            if ($why !== '') {
+                return self::none($why, $bound);
             }
             $answer = self::describe($attempt, true);
         } else {
@@ -194,8 +229,10 @@ class engine_identity {
             ['uniqueid' => $qubaid],
             'id, userid, instance, uniqueid, attemptstate, questionsattempted, timemodified'
         ) : false;
-        if (!$shown || (int) $shown->userid !== $userid || (int) $shown->instance !== $instance) {
-            return self::none(self::FOREIGN_USAGE) + ['newly' => false, 'fence' => ''];
+        // Not one of the account's attempts on the activity: which way it is not, said apart (#173 AK09).
+        $why = self::foreign($shown, $userid, $instance);
+        if ($why !== '') {
+            return self::none($why) + ['newly' => false, 'fence' => ''];
         }
         if (in_array((int) $shown->id, self::retired($sittingid), true)) {
             return self::none(self::RETIRED, (int) $shown->id) + ['newly' => false, 'fence' => ''];
@@ -240,7 +277,9 @@ class engine_identity {
      */
     public static function for_collection(int $sittingid, int $reported): array {
         $state = self::resolve($sittingid);
-        if (!$state['found']) {
+        // An attempt of the sitting that the engine completed, whose question usage is gone, is collected: the trace
+        // is missing, and that is the collector's to say (#138), not an identity problem (#173 AK09).
+        if (!$state['found'] && !self::ended_without_usage($state)) {
             return ['id' => 0, 'reason' => (string) $state['reason']];
         }
         if ($reported > 0 && $reported !== (int) $state['engineattemptid']) {
@@ -336,7 +375,15 @@ class engine_identity {
             return self::none(self::INVALID_COUNT, (int) $attempt->id);
         }
         $qubaid = (int) $attempt->uniqueid;
-        $slots = $qubaid > 0 ? $DB->count_records('question_attempts', ['questionusageid' => $qubaid]) : 0;
+        // An attempt is found only with its question usage (#173 AK09): an attempt row alone has no answers to count,
+        // continue or collect.
+        if ($qubaid <= 0 || !$DB->record_exists('question_usages', ['id' => $qubaid])) {
+            // Not found, but said with what is known of the attempt: a complete one is still collected, and the
+            // collector finds no trace (#138 waits for it or gives it up) — the engine has ended it.
+            return ['state' => (string) $attempt->attemptstate, 'bound' => $bound, 'timemodified' => (int) $attempt->timemodified]
+                + self::none(self::QUBA_MISSING, (int) $attempt->id);
+        }
+        $slots = $DB->count_records('question_attempts', ['questionusageid' => $qubaid]);
 
         return [
             'found' => true,
@@ -349,6 +396,39 @@ class engine_identity {
             'slots' => $slots,
             'timemodified' => (int) $attempt->timemodified,
         ];
+    }
+
+    /**
+     * An attempt of the sitting that the engine completed and whose question usage is gone (#173 AK09, #138): not
+     * found — nothing to continue or answer — but ended; collected, and the collector says the trace is missing.
+     *
+     * @param array $state As resolve().
+     * @return bool
+     */
+    public static function ended_without_usage(array $state): bool {
+        return ($state['reason'] ?? '') === self::QUBA_MISSING && ($state['state'] ?? '') === 'complete';
+    }
+
+    /**
+     * Why an activity attempt is not one of the sitting's account on the run's activity, '' when it is (#173 AK09).
+     *
+     * @param \stdClass|false $attempt The adaptivequiz_attempt row, false when there is none.
+     * @param int $userid The sitting's account.
+     * @param int $instance The run's activity instance.
+     * @return string ENGINE_ATTEMPT_MISSING, FOREIGN_USER, FOREIGN_INSTANCE or ''.
+     */
+    protected static function foreign($attempt, int $userid, int $instance): string {
+        if (!$attempt) {
+            return self::ENGINE_ATTEMPT_MISSING;
+        }
+        if ((int) $attempt->userid !== $userid) {
+            return self::FOREIGN_USER;
+        }
+        if ((int) $attempt->instance !== $instance) {
+            return self::FOREIGN_INSTANCE;
+        }
+
+        return '';
     }
 
     /**

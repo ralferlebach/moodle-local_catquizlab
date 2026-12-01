@@ -133,6 +133,31 @@ final class request_trace_test extends \advanced_testcase {
     }
 
     /**
+     * A web service call is traced with its function's name, and nothing else of its form (#183 AK04, 0.7.89).
+     *
+     * @return void
+     */
+    public function test_a_web_service_call_carries_its_function(): void {
+        $this->assertSame('local_catquizlab_oracle_answer', request_trace::wsfunction(
+            ['wsfunction' => 'local_catquizlab_oracle_answer', 'wstoken' => 'secret', 'attemptid' => 4]
+        ));
+        $this->assertSame('', request_trace::wsfunction([]));
+        $this->assertSame('', request_trace::wsfunction(['wsfunction' => 'x; DROP']));
+        $this->assertSame('', request_trace::wsfunction(['wsfunction' => ['array']]));
+        $line = request_trace::record(
+            ['wsfunction' => 'local_catquizlab_job_claim'] + self::REQUEST,
+            200,
+            time(),
+            0,
+            0,
+            null,
+            null
+        );
+        $this->assertSame('local_catquizlab_job_claim', $line['wsfunction']);
+        $this->assertStringNotContainsString('secret', json_encode($line));
+    }
+
+    /**
      * Lines are written per day, read back by time, and removed after the retention.
      *
      * @return void

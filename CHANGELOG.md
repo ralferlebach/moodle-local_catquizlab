@@ -6,6 +6,182 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.90] — 2026-12-01 — Version 2026120100. Order of 30.11.2026 (rev 2), part B: held by its disposition, the pace from the bind, worker and calendar time apart, the forecast against the observed rate
+
+No database change. The engine's numerical core is not touched.
+
+### #175 AK05, #180 AK03 — held is a disposition, not an open host
+- Until 0.7.89 a failed sitting counted as held (resumable on a decision) while its engine attempt was open on the
+  host, and as failed for good once the host closed it — both ways wrong: a sitting whose retries were used up looked
+  resumable, a sitting held for a decision looked lost when the host closed its attempt.
+- Now the history decides (`attempt_scheduler::held_sql()`, the rule of `state_in_words()`): held is a failed sitting
+  whose last word among held, requeued, resumed, failed and decided is "held", or whose last error is an identity
+  problem not yet decided. The progress (`question_progress`), the queue (`queue_breakdown`), the sittings table and
+  the forecast read the same rule; a decision ends the hold. No query per sitting (index `attemptid, id`).
+- The forecast's note for held sittings says they are resumable once the cause is dealt with (EN/DE).
+- **#180 AK05 — one definition everywhere:** until 0.7.89 the header and the queue said on hold and failed for good
+  apart, but each run's row — in the table, in the poll (`runs`, `progress.runs`) — counted both as failed. Now
+  `run_figures` counts a run's sittings on hold in the same query, by the same rule (`heldsittings`); the row, the
+  poll and the forecast's own work read it. Beside a run's sittings the row says what is neither done nor ahead: on
+  hold, failed for good, and executions that ended without a whole sitting — sittings, executions and questions
+  apart (EN/DE). Whether an experiment with sittings on hold is finished is unchanged (they count as ended there, as
+  before).
+- **Export:** a run's export (the button on the run's page) now stores its progress beside its answer matrix
+  (`run-<id>-progress.csv|json`, `progress_export`): one row per figure with its unit — sittings planned, collected,
+  in flight, queued, trace pending, on hold, failed for good, cancelled; executions ended without a whole sitting;
+  questions expected, done, remaining (with their kind), kept on hold, discarded, unknown; the remaining time and end
+  with their reliability — from the snapshot the page shows.
+
+### #181 — samples, pace, units, plausibility
+- **Samples (AK01):** only sittings the completion contract judged regular — positively; an unknown verdict or none is
+  no sample. Sittings collected before the contract (0.7.85) are counted apart (`legacy`).
+- **Pace (AK02):** from the bind, not the claim (`flyingbound`): the start page, the login and the attempt's start come
+  before the first answer. An unknown baseline or bind time is no pace — until 0.7.89 `($run['flyingbaseline'] ?? 0)
+  === null` was never true and an unknown baseline counted as 0 (order §7, eta.php:797). A baseline is that of the
+  execution and the engine attempt it bound; a sitting bound to another attempt since has none.
+- **Units (AK09):** the work of other runs ahead is worker time; its calendar time is that over the slots doing it.
+  Both are said, with the slots (`aheadcalendar`, `aheadslots`, `eta:ahead`).
+- **Plausibility (AK10):** each run's forecast is checked against the linear reference of its observed question rate
+  (open questions at the pace since the bind over the sittings in flight). What one sitting's end at that rate or
+  retries not yet due explain is `consistent` or `explained`; beyond, `deviates`: provisional, with the reason
+  (`eta:whydeviates`, EN/DE). Without a pace or a known number of questions: `unknown`, nothing inferred.
+
+### #181 AK11, DoD06 — the queue played through as job_claim hands it out
+- Until 0.7.89 the forecast shared all work in flight out over every slot first, then took each run's queued
+  sittings one run after the other, each on every slot. It knew neither the population guard (#174) nor that work in
+  flight holds its slots. Experiment 27 (100 workers, guard threshold 50): the CLASSIC run plays 50 sittings at a time
+  and the short runs take the other 50 slots meanwhile. The old forecast gave the CLASSIC run all 100 slots and made
+  the short runs wait behind all of it (fastest: 143759 s instead of 2280 s, highestsub 148500 s instead of 11880 s;
+  serial with 30 workers, CLASSIC 494500 s instead of 480000 s: its work in flight shared out over every slot).
+- Now `queue_simulation` plays the queue through with job_claim's conditions: the line's holder first, within it in
+  claim order (timecreated, id), a sitting not before it is due (what is due behind it goes first meanwhile), a run
+  not while its guard scope is full. Work in flight holds its slots until it ends. Sittings that start together end
+  together, so it steps from end to end with counts: no loop per sitting, at most `MAX_STEPS`.
+- Guard scopes (`population_guard::scopes()`): runs that share an engine context share one count, capped at the
+  engine's threshold; one query for all runs. A run whose threshold or context is unknown hands out nothing, as the
+  guard holds it: its forecast, and that of every run behind it in the line, is unreliable (`eta:whyguard`, EN/DE),
+  no end is guessed. A run without engine context (no scale map, no test) has no scope.
+- The site's last run: slot-bound (its own slots, as the guard lets it) and processor-bound (all work over all slots)
+  can differ when the others finish first. The forecast is the middle of the two, its range holds both
+  (`slotbound`, `processorbound`). Processor-bound, too, no sitting is played before it is due: a retry due in an hour
+  ends after that hour, however idle the site is meanwhile (found by `eta_test`'s claim order case against the first
+  draft, which shared the work out from now).
+- Not foreseen (documented, `docs/dev/eta-methode.md`): admissible abilities waiting for their collection, which
+  lower a scope's room while they wait; runs on partly overlapping contexts are taken as one scope (stricter than
+  the guard).
+
+### Tests
+- `queue_simulation_test` (new): the simulation against a reference that hands out one sitting at a time to the slot
+  free first, as job_claim does for each worker — 300 seeded queues (slots, ranks, guard scopes and caps, sittings in
+  flight, retries, credit): every run's end, last claim, processor-bound end and sittings never handed out the same;
+  complete exactly when nothing is held. Serial runs, a full scope, a scope that hands out nothing, a late retry.
+- `eta_schedule_test` (new, #181 DoD06, experiment 27 as configured and as it ran): six strategies × 1000 sittings,
+  CLASSIC of 2500 items; ground truth derived slot by slot in each test's doc:
+  - overlapping, 100 workers, guard 50: fastest 2280 s, balanced 4680 s, allsubs 7080 s, lowestsub 9480 s,
+    highestsub 11880 s; CLASSIC between its slot-bound 285000 s and processor-bound 148440 s, the range holds both;
+    work ahead in worker and calendar time;
+  - serial, 30 workers: 480000 s, 484080 s, 488040 s, 492000 s, 496080 s, 500020 s;
+  - 50 retries of fastest due at 5000 s keep their place in the claim order: fastest 5160 s, balanced 4560 s;
+  - a run whose guard context cannot be read: unreliable, said why, no end.
+  Negative control against the forecast without AK11: all four red.
+- `question_progress_test`:
+  - the CLARA case of #181 (DoD01): CLASSIC 2500 items, 0 collected, 20 broken-off executions, 48 running, 2 queued;
+    no sample, 119200 questions ahead, 6 s a question since the bind, forecast against the ground truth (both true
+    ends in the range; since AK11 22088 s, the middle of 14900 s and the slot-bound 29274.89 s, was 22244 s);
+  - held by disposition against the open host, both ways; a decision ends the hold; page, poll and snapshot give the
+    same held and failed counts;
+  - no query per sitting for the disposition (2 against 40); the snapshot and forecast cost the same at 6 × 1000
+    sittings as at 6 × 10 (six strategies, CLASSIC of 2500 items);
+  - a baseline of another engine attempt is unknown;
+  - a forecast its observed rate does not bear out is provisional.
+- `eta_units_test` (new): an unknown baseline is no pace; the pace runs from the bind.
+- `eta_test`: worker and calendar time apart; a held sitting stays held after the host closed its attempt, a decision
+  ends it.
+- Fixtures: running sittings bind as the worker binds (a BOUND row with the server's count); collected sittings carry
+  the completion verdict. Runs with a stand-in test get a root scale in an engine context of their own
+  (`create_root_scale()`), as the materialiser provisions it: without one the guard cannot read their context and
+  holds them, and the forecast with them (`eta_test`, `question_progress_test`).
+- `question_progress_test::test_held_is_the_disposition_not_the_open_host`: the run's row in the table, both rows of
+  the poll and the export say one on hold and one failed for good, as the header does; the row says the executions
+  apart. Negative control against 0.7.89's `live_progress` and `live_status`: red.
+- `run_exporter_test` (new case): the export task stores the progress beside the answer matrix, with its figures.
+- `progress_overview_test` found the guard scopes reading each run without a scale map on its own (2 queries a run):
+  now one read for all of them.
+- Negative control: the new tests against 0.7.89's `eta`, `run_figures`, `attempt_scheduler` and
+  `question_progress` — red (pace 7.2 s from the claim instead of 6.0 s; held by the open host).
+
+## [0.7.89] — 2026-11-30 — Version 2026113000. Order of 30.11.2026 (rev 2), part A: the oracle without the whole usage, identities said apart, the guard closed on the unknown, every span measured
+
+No database change. The engine's numerical core is not touched; the lab still plays the real engine with every
+estimation it makes. Engine work of the order (pool single-flight, local_catquiz #180; host QUBA growth) is the
+engine's and the host's — not in this repository.
+
+### #183 — the oracle finds its question by one bounded lookup, and only for the sitting's own
+- Until 0.7.88 every answer loaded the whole question usage (`question_engine::load_questions_usage_by_activity`) to
+  read one slot's question id: the oracle's memory grew with the answers given — measured with the 0.7.88 code, PHP
+  peak of one call 1.05 MB at 1 slot, 7.6 MB at 2500 (`negativkontrolle/183-oracle-kosten-0.7.88.txt`).
+- Now `oracle_binding::presented()`: one lookup of the slot's question attempt by its unique key (usage, slot) — the
+  question version played, not the newest in the bank. 12 queries and no memory growth at 1, 100, 625 and 2500 slots
+  (`oracle_binding_test`); more queries than before (7), because of the checks below.
+- Before any answer: the sitting of this run, running, its lease held by the calling worker and execution (the worker
+  now sends both), bound to the engine attempt behind the usage shown, of its account on the run's activity, with its
+  usage, in progress, the slot shown its newest; a supplied question id is checked against the slot, never used
+  instead. Refused with the reason, nothing written. The run is read once per call.
+
+### #173 AK09 — the engine attempt's problems said apart
+- `engine_identity`: a bound attempt that is gone (`engine-attempt-missing`), of another account (`foreign-user`), of
+  another activity (`foreign-instance`), without its question usage (`quba-missing`, never "found" any more), and a
+  database that cannot be asked (`lookup-failed`) are each their own reason; until 0.7.88 the first three were
+  `identity-mismatch` or `foreign-usage`, and an attempt without usage was "found". `lookup-failed` is transient: the
+  worker reports it as `[state:unavailable]`, not as an identity problem held for a person.
+
+### #174 AK04 — the population guard closed on what it cannot establish
+- An engine threshold that cannot be read, or a run whose contexts cannot be established (no scale map, and its test
+  names no CAT context and scale), let the run's sittings through until 0.7.88. Now the run is held, with `unknown`
+  (`threshold`, `context`) in its state and in the run log. A run without a scale map is taken at its test's CAT context
+  and scale.
+- A run with neither a scale map nor a test has no engine context: no engine attempt can start for it. The guard does
+  not apply there and says so (`context: none`).
+- The test generator is unchanged; fixtures with a stand-in activity get a root scale (see Fixtures).
+
+### #177 — every span, by position and in time; every web service function apart
+- `cli/trace_report.php`: all spans of the lab sittings' traces, summed per request and name (`allspans`): count,
+  quantiles and maximum of time and queries per name, medians by question-position bucket (1–100 … 2001–2500), the
+  least-squares line of the request's queries against the position (descriptive), the pool reloads per minute (a
+  stampede is a wave). `--spans-ndjson=FILE`: one line per trace, lab ids only. Missing values stay unknown.
+- Request traces carry the web service function's name; `request_report.php` counts every function apart
+  (`server.php#local_catquizlab_oracle_answer`) and writes it to the raw CSV.
+- `load_matrix.sh`: `REPEAT=N` plays every step N times (`…-r2`); every step writes its spans as NDJSON.
+
+### Engine pins
+- Moved, openly, to the heads of 30.11.2026: local_catquiz 9a40a8a0 (2026112802, 1.2.2) and 7edac40a (2026112803,
+  1.3.2) — expiry policy re-read under a lock (#178), the previous pool revision kept for readers (#179), #157; no
+  schema change, the lab's calls unchanged. mod_adaptivequiz, adapters, wunderbyte_table unchanged. The order asks that
+  pins for comparable benchmarks not be exchanged silently: they are named here, in `engine-pins.env` and in every job's
+  manifest; the previous set (0.7.86–0.7.88) is `engine-pins-previous.env`.
+
+### With the new engine heads
+- `host_time_limit::keep_open()`: since local_catquiz 2026112802 the engine refuses to set its expiry policy on an
+  activity without test settings (a coding exception instead of writing nothing). The lab says so
+  (`error: no-test-settings`, nothing written) instead of stopping a resume or a provisioning over it — found by the
+  suite on the new pins (experiment_resume, operator_cancel, run103_legacy); test added.
+
+### Fixtures
+- Engine attempts of tests that had no question usage (`uniqueid` 0 or made up) get an empty real one where the test is
+  not about a missing usage; runs with a stand-in activity (no CAT test) get a root scale with a context, as a
+  materialised run has (`engine_world::world_activity`, `engine_identity_test`, `orphaned_engine_attempt_test`). What
+  the tests check is unchanged; `trace_integrity_test` (a complete attempt whose usage is gone: collected, trace
+  missing) passes unchanged.
+
+### CI — a missing mandatory manifest is no pass
+- The acceptance workflow's manifest job reads the job list of every gate run on the commit (its own and the three
+  others) with each job's result, and fails when a job that writes a manifest ran without leaving one, or a gate
+  workflow has no finished run (until 0.7.88 these were listed and passed). The release manifest carries the job
+  list, the accounting per job and this workflow's needed jobs with their results. Job manifests carry their job key
+  and run.
+
+---
+
 ## [0.7.88] — 2026-11-29 — Version 2026112900. Acceptance CI of 0.7.87: the retry of #173 starts where the engine stands — 1099, as the fault makes it
 
 No database change, no change to the plugin's code or to the worker.

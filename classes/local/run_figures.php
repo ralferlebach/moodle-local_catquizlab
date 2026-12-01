@@ -46,7 +46,8 @@ class run_figures {
      * @param int $now The clock.
      * @return array{now: int, runs: array<int, array>, claimable: int[], groups: array[], workers: array}
      *      runs: per run its record fields (experimentid, status, cellkey, strategy, paused, held), sitting counts
-     *      (total, collected, failed, cancelled, queued, inflight, stale, tracepending, open), the duration sample of its
+     *      (total, collected, failed, cancelled, queued, inflight, stale, tracepending, open; heldsittings: of the failed,
+     *      those on hold by their persisted disposition, attempt_scheduler::held_sql()), the duration sample of its
      *      finished executions (n, s, ss in seconds, lastend) and of its last RECENT ones (recent), its first start,
      *      the sittings it has in flight with their summed and latest start times (flying, flyingstarts, flyinglast),
      *      and the busy seconds that fell into the capacity window (busy, from busyfrom,
@@ -54,6 +55,8 @@ class run_figures {
      *      groups: the queued sittings of the claimable runs, grouped by run and due time, in claim order: by the
      *      rank of their experiment in the line (0 for the holder), then by when they were queued.
      *      line: experiment id => rank in the execution line (0 the holder; experiments not in it after all of it).
+     *      guard: the population guard's scopes of the claimable runs (population_guard::scopes()); absent when there
+     *      are no runs at all.
      */
     public static function read(array $runids, int $now): array {
         global $DB;
@@ -101,14 +104,18 @@ class run_figures {
                 'held' => circuit_breaker::is_held($run),
                 'total' => 0, 'collected' => 0, 'failed' => 0, 'cancelled' => 0, 'queued' => 0, 'inflight' => 0, 'stale' => 0,
                 'tracepending' => 0, 'open' => 0,
+                // Of the failed: those on hold, resumable after a decision (persisted disposition; #180 AK05, 0.7.90).
+                'heldsittings' => 0,
                 'sample' => ['n' => 0, 's' => 0.0, 'ss' => 0.0], 'lastend' => null, 'firststart' => null,
                 // Ended executions that are no sitting's whole duration (#181): failed, given up, a part of a sitting
                 // that was retried, a technical end. Counted, said, never a sample.
                 'partial' => 0,
+                // Collected sittings without a completion verdict (before 0.7.85): not samples (0.7.90).
+                'legacy' => 0,
                 // When the run was recorded as finished (run_log run_finished), or null: never "now" (#181 AK05).
                 'finishedat' => null,
                 'requested' => null,
-                'flying' => 0, 'flyingstarts' => 0, 'flyinglast' => null,
+                'flying' => 0, 'flyingstarts' => 0, 'flyinglast' => null, 'flyingbound' => 0,
                 // What the sittings in flight had answered when their execution bound its engine attempt (the
                 // server's own count at bind, #173/#176): the pace is of the answers since, not of the whole count.
                 // Null where a sitting in flight has no such count yet (#181 AK02).
@@ -127,14 +134,19 @@ class run_figures {
         }
         [$insql, $params] = $DB->get_in_or_equal($all, SQL_PARAMS_NAMED, 'fr');
 
-        // Sittings per run and status, in one GROUP BY; in flight is a running sitting whose lease holds.
+        // Sittings per run and status, in one GROUP BY; in flight is a running sitting whose lease holds; on hold a failed
+        // sitting whose persisted disposition holds it (the rule the progress, the queue and the sittings table read).
+        $held = attempt_scheduler::held_sql('a');
         $rows = $DB->get_recordset_sql(
-            "SELECT x.runid, x.status, x.live, COUNT(1) AS n
-               FROM (SELECT runid, status, CASE WHEN status = :running AND leaseexpires > :now THEN 1 ELSE 0 END AS live
-                       FROM {local_catquizlab_attempt}
-                      WHERE runid {$insql}) x
-           GROUP BY x.runid, x.status, x.live",
-            $params + ['running' => attempt_scheduler::STATUS_RUNNING, 'now' => $now]
+            "SELECT x.runid, x.status, x.live, x.held, COUNT(1) AS n
+               FROM (SELECT a.runid, a.status,
+                            CASE WHEN a.status = :running AND a.leaseexpires > :now THEN 1 ELSE 0 END AS live,
+                            CASE WHEN a.status = :failed AND {$held} THEN 1 ELSE 0 END AS held
+                       FROM {local_catquizlab_attempt} a
+                      WHERE a.runid {$insql}) x
+           GROUP BY x.runid, x.status, x.live, x.held",
+            $params + ['running' => attempt_scheduler::STATUS_RUNNING, 'now' => $now,
+                'failed' => attempt_scheduler::STATUS_FAILED]
         );
         foreach ($rows as $row) {
             $r = &$out['runs'][(int) $row->runid];
@@ -164,6 +176,7 @@ class run_figures {
                     break;
                 default:
                     $r['failed'] += $n;
+                    $r['heldsittings'] += (int) $row->held === 1 ? $n : 0;
             }
             unset($r);
         }
@@ -176,16 +189,21 @@ class run_figures {
         // failed execution was a "finished sitting": twenty executions broken off by a connection timeout made a
         // sample of twenty sittings that never were (CLARA run 121).
         // Inlined, not bound: the condition stands three times in one statement, and a named parameter may be used once.
-        $whole = "l.outcome = '" . attempt_history::COLLECTED . "' AND COALESCE(l.runtimems, 0) > 0
-                  AND NOT (COALESCE(a.completionjson, '') LIKE '%\"class\":\"" . completion_contract::TECHNICAL . "\"%'
-                       OR COALESCE(a.completionjson, '') LIKE '%\"class\":\"" . completion_contract::INCOMPLETE . "\"%')
-                  AND (SELECT COUNT(1) FROM {local_catquizlab_attemptlog} p
-                        WHERE p.attemptid = l.attemptid AND p.outcome = '" . attempt_history::STARTED . "') <= 1";
+        // Since 0.7.90 (order of 30.11.2026 §7): only a sitting the completion contract judged regular is a sample —
+        // positively, not "neither technical nor incomplete": an unknown verdict, or none (a sitting collected before
+        // the contract, 0.7.85), is no full sample. Those are counted apart (legacy, unknown) and said as such.
+        $one = "(SELECT COUNT(1) FROM {local_catquizlab_attemptlog} p
+                  WHERE p.attemptid = l.attemptid AND p.outcome = '" . attempt_history::STARTED . "') <= 1";
+        $collected = "l.outcome = '" . attempt_history::COLLECTED . "' AND COALESCE(l.runtimems, 0) > 0";
+        $whole = "{$collected} AND COALESCE(a.completionjson, '') LIKE '%\"class\":\""
+            . completion_contract::REGULAR . "\"%' AND {$one}";
+        $legacy = "{$collected} AND COALESCE(a.completionjson, '') = '' AND {$one}";
         $finished = $DB->get_recordset_sql(
             "SELECT l.runid,
                     SUM(CASE WHEN {$whole} THEN 1 ELSE 0 END) AS n,
                     SUM(CASE WHEN {$whole} THEN l.runtimems ELSE 0 END) AS s,
                     SUM(CASE WHEN {$whole} THEN l.runtimems * l.runtimems ELSE 0 END) AS ss,
+                    SUM(CASE WHEN {$legacy} THEN 1 ELSE 0 END) AS legacy,
                     COUNT(1) AS ended, MAX(l.timecreated) AS lastend
                FROM {local_catquizlab_attemptlog} l
           LEFT JOIN {local_catquizlab_attempt} a ON a.id = l.attemptid
@@ -197,6 +215,8 @@ class run_figures {
             $out['runs'][(int) $row->runid]['sample'] = ['n' => (int) $row->n, 's' => (float) $row->s / 1000,
                 'ss' => (float) $row->ss / 1e6];
             $out['runs'][(int) $row->runid]['partial'] = (int) $row->ended - (int) $row->n;
+            // Collected before the completion contract (0.7.85): whole perhaps, but not judged — no sample, said apart.
+            $out['runs'][(int) $row->runid]['legacy'] = (int) $row->legacy;
             $out['runs'][(int) $row->runid]['lastend'] = (int) $row->lastend;
         }
         $finished->close();
@@ -314,7 +334,8 @@ class run_figures {
         // Their baselines: the server's count when the current execution bound its engine attempt. One row per
         // sitting in flight (as many as there are workers), read with the bind's own snapshot.
         $bound = $DB->get_recordset_sql(
-            "SELECT l.id, a.runid, l.diagnosis
+            "SELECT l.id, a.runid, l.diagnosis, l.timecreated, l.engineattemptid AS boundengine,
+                    a.engineattemptid AS currentengine
                FROM {local_catquizlab_attempt} a
                JOIN {local_catquizlab_attemptlog} l ON l.attemptid = a.id AND l.outcome = :bound
                                                    AND l.executionid = a.executionid
@@ -322,9 +343,15 @@ class run_figures {
             $params + ['bound' => attempt_history::BOUND, 'running' => attempt_scheduler::STATUS_RUNNING, 'now' => $now]
         );
         $baselines = [];
+        $boundat = [];
         foreach ($bound as $row) {
+            // When the execution bound its engine attempt: its active time starts there, not at the claim (#181 AK02).
+            $boundat[(int) $row->runid][] = (int) $row->timecreated;
             $server = (json_decode((string) $row->diagnosis, true) ?: [])['server'] ?? [];
-            $count = isset($server['questionsattempted']) && ($server['found'] ?? false)
+            // The count belongs to the engine attempt the execution bound; a sitting bound to another one since (a new
+            // generation) has no baseline from it (order of 30.11.2026 §7: per execution and host attempt).
+            $same = (int) ($row->boundengine ?? 0) > 0 && (int) $row->boundengine === (int) ($row->currentengine ?? 0);
+            $count = $same && isset($server['questionsattempted']) && ($server['found'] ?? false)
                 ? (int) $server['questionsattempted'] : null;
             $baselines[(int) $row->runid][] = $count;
         }
@@ -333,8 +360,12 @@ class run_figures {
             $out['runs'][$runid]['window'] = $window;
             $known = $baselines[$runid] ?? [];
             // Every sitting in flight needs its own: one without makes the run's pace unknown, not a guess.
-            $out['runs'][$runid]['flyingbaseline'] = count($known) === $run['flying'] && !in_array(null, $known, true)
-                ? array_sum($known) : ($run['flying'] === 0 ? 0 : null);
+            $whole = count($known) === $run['flying'] && !in_array(null, $known, true);
+            $out['runs'][$runid]['flyingbaseline'] = $whole ? array_sum($known) : ($run['flying'] === 0 ? 0 : null);
+            // The bind times of the same rows, summed: the pace counts the answers since the bind over the time since
+            // it (0.7.90); unknown whenever a baseline is.
+            $out['runs'][$runid]['flyingbound'] = $whole ? array_sum($boundat[$runid] ?? [])
+                : ($run['flying'] === 0 ? 0 : null);
         }
 
         // The queue as job_claim reads it (#163): the experiment's place in the line, then timecreated, then id; the
@@ -370,6 +401,9 @@ class run_figures {
                 [$a['rank'], $a['firstcreated'], $a['firstid'], $a['due']]
                 <=> [$b['rank'], $b['firstcreated'], $b['firstid'], $b['due']]);
         }
+        // The population guard as job_claim applies it (#181 AK11, 0.7.90): which claimable runs share a count of sittings
+        // in play, and how many it may reach.
+        $out['guard'] = population_guard::scopes($out['claimable']);
 
         return $out;
     }

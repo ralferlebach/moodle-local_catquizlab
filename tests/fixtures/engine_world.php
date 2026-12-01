@@ -47,6 +47,13 @@ trait engine_world {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => $instance, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+        // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context
+        // the population guard could read, and a context it cannot establish is held (#174 AK04, 0.7.89).
+        if (!$DB->record_exists('local_catquizlab_scalemap', ['runid' => $runid, 'level' => 0])) {
+            $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $runid, 'catscaleid' => 1,
+                'parentcatscaleid' => 0, 'contextid' => 1000000 + $runid, 'level' => 0, 'nodekey' => 'root',
+                'generation' => 1, 'name' => 'root', 'timecreated' => time(), 'timemodified' => time()]);
+        }
 
         return $instance;
     }

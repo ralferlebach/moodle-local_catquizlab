@@ -353,3 +353,11 @@ test('parseFaults: endexecution is a fault of its own', () => {
     assert.deepStrictEqual(parseFaults('lostresponse@3,endexecution@4,bogus@2'),
         [{kind: 'lostresponse', at: 3}, {kind: 'endexecution', at: 4}]);
 });
+
+test('identityTag: a server that could not look up the attempt is transient, the rest an identity problem (#173 AK09)', () => {
+    const {identityTag} = require('../run_attempt');
+    assert.strictEqual(identityTag('lookup-failed'), '[state:unavailable]');
+    assert.strictEqual(identityTag('foreign-user'), '[identity:foreign-user]');
+    assert.strictEqual(identityTag('quba-missing'), '[identity:quba-missing]');
+    assert.strictEqual(identityTag('engine-attempt-missing'), '[identity:engine-attempt-missing]');
+});

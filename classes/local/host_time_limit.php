@@ -69,7 +69,8 @@ class host_time_limit {
      * policy (older pins), nothing is written and the task's rules apply as before — said in the manifest (record()).
      *
      * @param int $runid The run.
-     * @return array{supported: bool, rows: int} Whether the engine offers the policy, and the settings rows written.
+     * @return array{supported: bool, rows: int, error?: string} Whether the engine offers the policy, the settings rows
+     *     written, and "no-test-settings" when the activity has none (engine 2026112802 on).
      */
     public static function keep_open(int $runid): array {
         global $DB;
@@ -82,8 +83,14 @@ class host_time_limit {
             return ['supported' => true, 'rows' => 0];
         }
         $class = self::ENGINE_POLICY;
-
-        return ['supported' => true, 'rows' => (int) $class::set_for_activity($instance, $class::NONE)];
+        try {
+            return ['supported' => true, 'rows' => (int) $class::set_for_activity($instance, $class::NONE)];
+        } catch (\coding_exception $e) {
+            // Since local_catquiz 2026112802 the engine refuses an activity without test settings instead of writing
+            // nothing (#178 upstream): there is no test whose attempts it could close, so nothing to keep open. Said,
+            // not thrown — a resume or a provisioning does not stop over it.
+            return ['supported' => true, 'rows' => 0, 'error' => 'no-test-settings'];
+        }
     }
 
     /**

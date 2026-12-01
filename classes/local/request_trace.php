@@ -77,16 +77,17 @@ class request_trace {
      * @return void
      */
     public static function after_config(\core\hook\after_config $hook): void {
-        self::begin($_SERVER);
+        self::begin($_SERVER, $_POST);
     }
 
     /**
      * Begin tracing a request described by these server variables.
      *
      * @param array $server The request's server variables.
+     * @param array $post The request's form fields: only a web service call's function name is read from them.
      * @return bool Whether it is traced.
      */
-    public static function begin(array $server): bool {
+    public static function begin(array $server, array $post = []): bool {
         if (self::$active || (defined('CLI_SCRIPT') && CLI_SCRIPT && !(defined('PHPUNIT_TEST') && PHPUNIT_TEST))) {
             return false;
         }
@@ -106,6 +107,8 @@ class request_trace {
             'executionid' => $executionid,
             'method' => (string) ($server['REQUEST_METHOD'] ?? ''),
             'path' => self::redact_uri((string) ($server['REQUEST_URI'] ?? '')),
+            // A web service call by its function, so that each is measured apart (#183 AK04, #177): its name only.
+            'wsfunction' => self::wsfunction($post),
             'started' => (float) ($server['REQUEST_TIME_FLOAT'] ?? microtime(true)),
         ];
         // Every entry this request leaves carries the worker's id (#107, #110).
@@ -219,6 +222,7 @@ class request_trace {
             'executionid' => (int) ($request['executionid'] ?? 0),
             'method' => (string) $request['method'],
             'path' => (string) $request['path'],
+            'wsfunction' => (string) ($request['wsfunction'] ?? ''),
             'status' => $status,
             'durationms' => (int) round(1000 * max(0.0, $now - (float) $request['started'])),
             'connection' => $states === [] ? 'normal' : implode('+', $states),
@@ -540,7 +544,19 @@ class request_trace {
     }
 
     /**
-     * A request URI without the secrets it may carry.
+     * The web service function a request calls, '' for none (a name of lower-case letters, digits and underscores).
+     *
+     * @param array $post The request's form fields.
+     * @return string
+     */
+    public static function wsfunction(array $post): string {
+        $name = $post['wsfunction'] ?? '';
+
+        return is_string($name) && preg_match('/^[a-z][a-z0-9_]{0,99}$/', $name) ? $name : '';
+    }
+
+    /**
+     * A URI without the secrets it may carry.
      *
      * @param string $uri The URI.
      * @return string

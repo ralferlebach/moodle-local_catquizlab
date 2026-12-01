@@ -25,8 +25,8 @@ Labor ist, nicht seine ID oder sein Alter.
 | technical | gebunden; eingesammelt, aber laut Abschlussvertrag technisch beendet oder unvollständig (#179) | ja |
 | running | gebunden; Bearbeitung läuft | ja |
 | queued | gebunden; Bearbeitung wartet auf eine Wiederholung, die Antworten bleiben erhalten | ja |
-| held | gebunden; fehlgeschlagen oder abgebrochen, Engine-Versuch offen (fortsetzbar nach Entscheidung) | ja |
-| terminal | gebunden; fehlgeschlagen oder abgebrochen, Engine-Versuch geschlossen | ja |
+| held | gebunden; fehlgeschlagen, laut persistierter Disposition angehalten (fortsetzbar nach Entscheidung; seit 0.7.90, vorher: Engine-Versuch offen) | ja |
+| terminal | gebunden; endgültig fehlgeschlagen, entschieden oder abgebrochen, ob der Engine-Versuch offen ist oder nicht | ja |
 | discarded | an keine Bearbeitung gebunden; durch eine Recovery-Entscheidung ausgemustert (`local_catquizlab_retired`) | nein |
 | unknown | an keine Bearbeitung gebunden, nicht ausgemustert (Altbestand ohne Bindung, Start noch nicht gebunden, zweiter Versuch ohne Entscheidung) | nein |
 | foreign | gebunden, aber nicht an einen Versuch der Person im Test des Runs | nein, Diagnose |
@@ -38,6 +38,26 @@ Labor ist, nicht seine ID oder sein Alter.
 - **Mehrdeutigkeit wird gezählt:** Personen mit mehreren Versuchen, von denen keiner gebunden ist (`ambiguous`).
 - **Validität ist getrennt:** Aus dem Fortschritt folgt keine fachliche Gültigkeit; die regelt der Abschlussvertrag
   (#179).
+
+### Angehalten ist eine Disposition, kein offener Host (0.7.90)
+
+Bis 0.7.89 galt eine fehlgeschlagene Bearbeitung als angehalten, solange ihr Engine-Versuch auf dem Host offen war.
+Das war in beide Richtungen falsch: Eine Bearbeitung mit aufgebrauchten Wiederholungen galt als fortsetzbar, nur weil
+der Host den Versuch nicht geschlossen hatte; eine angehaltene Bearbeitung galt als endgültig gescheitert, sobald der
+Host den Versuch schloss.
+
+Jetzt entscheidet die Historie (`attempt_scheduler::held_sql()`, dieselbe Regel wie `state_in_words()`): Angehalten
+ist eine fehlgeschlagene Bearbeitung, deren letztes Wort unter `held`, `requeued`, `resumed`, `failed` und `decided`
+`held` ist, oder deren letzter Fehler ein Identitätsproblem ist (`[identity:…]`) und deren letztes Wort keine
+Entscheidung ist. Fortschritt, Warteschlange (`queue_breakdown`), Sitzungstabelle und Prognose verwenden dieselbe
+Regel. Eine Entscheidung (`decided`) beendet das Anhalten. Die Regel kostet keine Abfrage je Bearbeitung
+(Index `attemptid, id`; Test `test_the_disposition_costs_no_query_per_sitting`).
+
+Seit 0.7.90 (#180 AK05) liest auch die Zeile eines Laufs diese Regel: `run_figures` zählt die angehaltenen je Lauf in
+derselben Abfrage (`heldsittings`). Tabelle, Poll (`runs`, `progress.runs`), Kopf und Export (`run-<id>-progress`)
+nennen angehalten und endgültig fehlgeschlagen getrennt; bis 0.7.89 zählte die Laufzeile beide als „failed“. Neben den
+Bearbeitungen steht, wie viele Ausführungen ohne ganze Bearbeitung beendet wurden: Bearbeitungen, Ausführungen und
+Fragen sind verschiedene Einheiten.
 
 ## Nenner, Restarbeit, nicht anstehend
 

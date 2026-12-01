@@ -27,10 +27,12 @@ namespace local_catquizlab\local;
  *   Divided by the workers the run itself has right now, it is the run's own processing time.
  * - **When a run will be done** depends on what is ahead of it. Workers claim sittings site-wide in the order
  *   job_claim uses (#163): the execution line's holder first, then each experiment behind it; within one, the order
- *   the sittings were queued in, a retry at its place once its backoff is over — not by run id. The forecast plays that
- *   queue through: the work in flight first, then each group of queued sittings in claim order, over the capacity the site
- *   actually has (busy time inside the window, at most the workers there are). A run is done when its last sitting
- *   is; the experiment when its last run is (#160 AK04, AK07, AK09).
+ *   the sittings were queued in, a retry at its place once its backoff is over — not by run id —, and a run not while
+ *   the population guard's scope it plays in is full (#174). The forecast plays that queue through sitting by sitting
+ *   (queue_simulation, 0.7.90): the sittings in flight hold their slots, each slot set free takes the next sitting
+ *   job_claim would hand out, over the capacity the site actually has (busy time inside the window, at most the
+ *   workers there are). A run is done when its last sitting is; the experiment when its last run is (#160 AK04,
+ *   AK07, AK09; #181 AK11).
  *
  * The range is ± 1.96 standard errors of the work up to that point (Student's t where the sample is small, widened
  * by any drift of the latest durations), at least 10 %. There is no running forecast
@@ -281,106 +283,97 @@ class eta {
             return $forecast;
         }
 
-        // The work in flight first: it is on the slots already. Then the queued groups in claim order.
+        // Each claimable run: the work its sittings in flight hold, and those sittings as the slots hold them.
         $work = [];
-        $inflightwork = 0.0;
         $inflightvar = 0.0;
+        $simruns = [];
+        $line = $figures['line'] ?? [];
+        $lastrank = $line === [] ? 0 : max($line) + 1;
+        $guard = $figures['guard'] ?? ['threshold' => null, 'runs' => [], 'caps' => []];
         foreach ($figures['claimable'] as $runid) {
             [$mean, $se, , $sd] = $durations[$runid];
-            $left = self::inflight_left($figures['runs'][$runid], $questions[$runid] ?? null, $mean, $now);
+            $run = $figures['runs'][$runid];
+            $left = self::inflight_left($run, $questions[$runid] ?? null, $mean, $now);
             $work[$runid] = ['inflight' => $left * $mean, 'left' => $left, 'mean' => $mean, 'se' => $se, 'sd' => $sd,
-                'last' => null];
-            $inflightwork += $left * $mean;
+                'queued' => 0.0];
             $inflightvar += ($left * $se) ** 2;
+            $simruns[$runid] = ['mean' => $mean, 'rank' => $line[$run['experimentid']] ?? $lastrank,
+                'scope' => $guard['runs'][$runid]['scope'] ?? null,
+                'inflight' => self::inflight_cohorts($run, $left, $mean, $now)];
         }
         // A queued sitting that keeps its engine attempt goes on where it was (#180): its kept answers are not ahead.
+        // The credit goes to the run's groups in claim order.
         $credit = [];
         foreach ($questions as $runid => $q) {
             $credit[$runid] = self::queued_credit($q);
         }
-        $clock = (float) $now + $inflightwork / $slots;
-        $done = $inflightwork;
-        $variance = $inflightvar;
-        // In the line's order (#163): the holder's groups first, each taken once its due time has come — a retry keeps
-        // its place but is not taken before its backoff is over, and what is due behind it goes first meanwhile —;
-        // then the next experiment, once the one before has nothing left on the slots (execution_queue moves on when
-        // its holder has no sitting queued or in play).
-        $pending = $figures['groups'];
-        $rank = null;
-        $tail = 0.0;
-        $lastrun = null;
-        while ($pending !== []) {
-            $first = reset($pending);
-            if ($rank !== null && $first['rank'] !== $rank) {
-                // The next experiment starts when the last sitting of the one before is done, not when it is handed out.
-                $clock += $tail;
-                $tail = 0.0;
-            }
-            $rank = $first['rank'];
-            $pick = null;
-            $earliest = PHP_FLOAT_MAX;
-            foreach ($pending as $key => $group) {
-                if ($group['rank'] !== $rank) {
-                    break;
-                }
-                if ((float) $group['due'] <= $clock) {
-                    $pick = $key;
-                    break;
-                }
-                $earliest = min($earliest, (float) $group['due']);
-            }
-            if ($pick === null) {
-                // Nothing of this experiment due yet: the workers wait for its next retry.
-                $clock = $earliest;
-                continue;
-            }
-            $group = $pending[$pick];
-            unset($pending[$pick]);
+        $groups = [];
+        foreach ($figures['groups'] as $group) {
             $runid = $group['runid'];
             if (!isset($work[$runid])) {
                 continue;
             }
             $units = (float) self::queued_units($group['n']);
             $take = min($units, $credit[$runid] ?? 0.0);
-            $units -= $take;
             $credit[$runid] = ($credit[$runid] ?? 0.0) - $take;
-            $clock += $units * $work[$runid]['mean'] / $slots;
-            $done += $units * $work[$runid]['mean'];
-            $variance += ($units * $work[$runid]['se']) ** 2;
-            $work[$runid]['last'] = ['clock' => $clock, 'done' => $done, 'variance' => $variance];
-            $tail = $work[$runid]['mean'] * max(0.0, 1 - 1 / $slots);
-            $lastrun = $runid;
+            $groups[] = ['runid' => $runid, 'due' => (int) $group['due'], 'n' => (int) $group['n'], 'units' => $units - $take];
+            $work[$runid]['queued'] += ($units - $take) * $work[$runid]['mean'];
+        }
+        // The queue played through with job_claim's conditions (#163, #174, #181 AK11): the line's holder first, claim
+        // order within it, a retry once it is due, a run not while its guard scope is full; each slot takes the next
+        // sitting the moment it is free. Work in flight holds its slots, it is not shared out ahead of the queue.
+        $k = max(1, (int) floor($slots + 0.5));
+        $caps = [];
+        foreach ($simruns as $simrun) {
+            if ($simrun['scope'] !== null) {
+                $caps[$simrun['scope']] = (int) ($guard['caps'][$simrun['scope']] ?? 0);
+            }
+        }
+        $sim = queue_simulation::run((float) $now, $k, $simruns, $caps, $groups, (float) $slots);
+        $forecast['simulation'] = ['slots' => $k, 'steps' => $sim['steps'], 'complete' => $sim['complete'],
+            'guard' => $guard];
+        $forecast['blocked'] = [];
+        $latest = null;
+        foreach ($sim['runs'] as $r) {
+            if ($r['lastclaim'] !== null) {
+                $latest = max($latest ?? $r['lastclaim'], $r['lastclaim']);
+            }
         }
 
-        // The run whose last sitting is the last work of the site: when it runs out, the site empties. Whether its
-        // last sittings then speed up depends on whether the site is bound by its processors (they do: fewer
-        // sittings share them) or by the slots (they do not). The forecast takes the middle and the range covers
-        // both (#160 DoD05: on a two-processor site the last run's end came out up to half too late).
+        // A run is done when its last sitting is. Whether the last sittings of the site speed up once fewer share the
+        // site depends on whether it is bound by its processors (they do) or by its slots (they do not): for a run
+        // no sitting is handed out after — the site's last — the forecast takes the middle of the two ends and the
+        // range covers both (#160 DoD05: on a two-processor site the last run's end came out up to half too late).
         foreach ($work as $runid => $w) {
-            $run = $figures['runs'][$runid];
-            // Its sittings in flight are each on a slot of their own: they are done when the one begun last is.
-            $ownflight = self::slowest_left($run, $w['left'], $w['mean'], $now) * $w['mean'];
-            $alone = false;
-            if ($w['last'] === null) {
+            $r = $sim['runs'][$runid];
+            if ($r['blocked'] > 0 || !$sim['complete'] && $r['end'] === null) {
+                // Sittings it never gets: its guard scope hands out nothing, or one ahead of it in the line holds it.
+                $forecast['blocked'][$runid] = $r['blocked'];
+                continue;
+            }
+            if ($r['end'] === null) {
+                continue;
+            }
+            $alone = $r['lastclaim'] === $latest;
+            $slotend = (float) $r['end'];
+            // Bound by the processors, all the work up to its last sitting is shared out over the slots — none of it
+            // before it is due (a retry due in an hour is not done sooner because the site is idle).
+            $fluid = (float) $r['fluid'];
+            $finish = $alone ? ($slotend + min($fluid, $slotend)) / 2 : $slotend;
+            $tailgap = $alone ? max(0.0, $slotend - $fluid) / 2 : 0.0;
+            if ($r['lastclaim'] === null) {
                 // Only sittings in flight: nothing of other runs is ahead of them.
-                $alone = $lastrun === null;
-                // Bound by the processors, everything in flight is shared out over the slots instead.
-                $fluid = $inflightwork / $slots;
-                $slotbound = $ownflight;
-                $finish = $now + ($alone ? ($slotbound + min($fluid, $slotbound)) / 2 : $slotbound);
-                $tailgap = $alone ? max(0.0, $slotbound - $fluid) / 2 : 0.0;
-                $upto = $w['inflight'];
                 $var = ($w['left'] * $w['se']) ** 2;
+                $ahead = 0.0;
             } else {
-                // The last sitting is claimed when the fluid queue reaches it and then takes a whole sitting:
-                // a run of three long sittings on four workers takes one sitting's time, not three quarters of it.
-                $alone = $lastrun === $runid;
-                $tail = $w['mean'] * max(0.0, 1 - 1 / $slots);
-                $finish = $w['last']['clock'] + ($alone ? $tail / 2 : $tail);
-                $tailgap = $alone ? $tail / 2 : 0.0;
-                $finish = max($finish, $now + ($alone ? $ownflight / 2 : $ownflight));
-                $upto = $w['last']['done'];
-                $var = $w['last']['variance'];
+                $var = $inflightvar;
+                foreach ($r['counts'] as $i => $count) {
+                    $g = $groups[$i];
+                    $var += ($count * $g['units'] / max(1, $g['n']) * $work[$g['runid']]['se']) ** 2;
+                }
+                // Work of other runs handed out before this run's last sitting, and in flight now: what it waits behind
+                // — worker time; its calendar time is that over the slots (#181 AK09: 158 worker days are not 158 days).
+                $ahead = max(0.0, $r['worked'] - $w['inflight'] - $w['queued']);
             }
             // The range: the work up to this run's end over the slots, plus the run's last sitting itself, which
             // takes as long as it takes on one slot (the spread of single sittings), plus, for the last run of the
@@ -391,10 +384,12 @@ class eta {
                 'finish' => (int) ceil($finish),
                 'remaining' => (int) max(0, ceil($finish - $now)),
                 'margin' => min(1.0, max(self::MIN_MARGIN, self::Z975 * $spread / $remaining)),
-                // Work of other runs claimed before this run's last sitting: what it waits behind.
-                'ahead' => max(0.0, $upto - ($w['inflight'] + max(0.0, self::queued_units($run['queued'] + $run['stale'])
-                    - self::queued_credit($questions[$runid] ?? null)) * $w['mean'])),
+                'ahead' => $ahead,
+                'slots' => $slots,
                 'alone' => $alone,
+                // The two ends the forecast lies between (equal where the run is not the site's last).
+                'slotbound' => (int) ceil($slotend - $now),
+                'processorbound' => (int) ceil(min($fluid, $slotend) - $now),
             ];
         }
 
@@ -416,8 +411,10 @@ class eta {
         $f = $forecast['figures']['runs'][$runid] ?? null;
         [$mean, $se, $basis] = $forecast['durations'][$runid] ?? [0.0, 0.0, 'none'];
         $q = $forecast['questions'][$runid] ?? ($row['questions'] ?? null);
-        // Closed by an operator (#166) is no work left, as failed for good is not.
-        $left = max(0, (int) $row['total'] - (int) $row['done'] - (int) $row['failed'] - (int) ($row['cancelled'] ?? 0));
+        // Closed by an operator (#166) is no work left, as failed for good is not; nor is a sitting on hold, which waits
+        // for a decision (the row says failed for good and on hold apart since 0.7.90, #180 AK05).
+        $left = max(0, (int) $row['total'] - (int) $row['done'] - (int) $row['failed'] - (int) ($row['heldsittings'] ?? 0)
+            - (int) ($row['cancelled'] ?? 0));
         $inflight = min($left, (int) ($row['inflight'] ?? 0));
         $pace = $f !== null ? self::pace_of($f, $q, $now) : null;
         $work = null;
@@ -464,8 +461,11 @@ class eta {
         $started = $f['firststart'] ?? null;
         $out = ['runid' => $runid, 'sample' => (int) ($f['sample']['n'] ?? 0), 'started' => $started, 'elapsed' => null,
             'remaining' => null, 'finish' => null,
-            'margin' => null, 'ahead' => null, 'reliability' => self::CALCULATING, 'reason' => '',
-            'meanseconds' => $own['mean'] > 0 ? round($own['mean'], 1) : null, 'basis' => $own['basis'], 'own' => $own];
+            'margin' => null, 'ahead' => null, 'aheadcalendar' => null, 'aheadslots' => null,
+            'reliability' => self::CALCULATING, 'reason' => '',
+            'meanseconds' => $own['mean'] > 0 ? round($own['mean'], 1) : null, 'basis' => $own['basis'], 'own' => $own,
+            'plausibility' => ['verdict' => 'unknown', 'reference' => null, 'own' => null, 'allowance' => null,
+                'causes' => []]];
         if ($own['sittings'] === 0 && $own['cancelled'] > 0) {
             // Stopped (#166): no end to record or forecast.
             $out['reliability'] = self::STOPPED;
@@ -507,6 +507,9 @@ class eta {
             [$out['reliability'], $out['reason']] = [self::CALCULATING, 'eta:whyrunnotready'];
         } else if ($own['mean'] <= 0) {
             [$out['reliability'], $out['reason']] = [self::CALCULATING, 'eta:whysample'];
+        } else if (isset($forecast['blocked'][$runid])) {
+            // The population guard holds it, or a run ahead of it in the line (#174 AK04, #181 AK11): no end to forecast.
+            [$out['reliability'], $out['reason']] = [self::UNRELIABLE, 'eta:whyguard'];
         } else if (!isset($forecast['completion'][$runid])) {
             [$out['reliability'], $out['reason']] = $forecast['capacity']['physical'] > 0
                 ? [self::CALCULATING, 'eta:whynothroughput'] : [self::UNRELIABLE, 'eta:whynocapacity'];
@@ -516,11 +519,75 @@ class eta {
             $out['finish'] = $c['finish'];
             $out['margin'] = $c['margin'];
             $out['ahead'] = (int) round($c['ahead']);
+            $out['aheadcalendar'] = $c['slots'] > 0 ? (int) round($c['ahead'] / $c['slots']) : null;
+            $out['aheadslots'] = $c['slots'];
             $out['reliability'] = in_array($own['basis'], ['run', 'strategy'], true) && !self::borrows($forecast, $runid)
                 ? self::ESTIMATE : self::PROVISIONAL;
+            // Against the run's observed question rate (#181 AK10): a forecast far from it that nothing explains is
+            // provisional, said why.
+            $out['plausibility'] = self::plausibility($runid, $own, $forecast, $f, $out, $now);
+            if ($out['plausibility']['verdict'] === 'deviates') {
+                $out['reliability'] = self::PROVISIONAL;
+                $out['reason'] = 'eta:whydeviates';
+            }
         }
 
         return $out;
+    }
+
+    /**
+     * The forecast against the linear reference of the run's observed question rate (#181 AK10, 0.7.90).
+     *
+     * The reference: the run's questions still ahead (exact or estimated, never an upper bound or unknown) at the rate
+     * its executions in flight answer now — their answers since their bind over the time since (pace_of()), so a
+     * resumed sitting's earlier answers and an unknown baseline are no data. The forecast's own part is its remaining
+     * time less the calendar time it waits behind other runs' work. What may lie between the two, and why:
+     * - the end of the run's last sitting on one slot (the slot-bound tail): up to one sitting at the observed rate, or
+     *   half the reference;
+     * - retries not due yet: the time until the latest of them is due.
+     * Within that the verdict is "consistent" or, where retries account for it, "explained"; beyond it "deviates" (a
+     * duration sample of other times than now, a capacity that changed): provisional, never an estimate. Without a
+     * pace or a known number of questions there is no reference: "unknown", said, nothing inferred.
+     *
+     * @param int $runid The run.
+     * @param array $own From own_work().
+     * @param array $forecast From forecast().
+     * @param array|null $f Its figures.
+     * @param array $times Its times so far (remaining, aheadcalendar).
+     * @param int $now The clock.
+     * @return array{verdict: string, reference: ?int, own: ?int, allowance: ?int, causes: string[]}
+     */
+    protected static function plausibility(
+        int $runid,
+        array $own,
+        array $forecast,
+        ?array $f,
+        array $times,
+        int $now
+    ): array {
+        $pace = $own['pace'] ?? null;
+        $flying = (int) ($f['flying'] ?? 0);
+        $questions = $own['questions'] ?? null;
+        $known = in_array($own['questionkind'] ?? '', [question_progress::EXACT, question_progress::ESTIMATE], true);
+        if ($pace === null || $flying === 0 || $questions === null || !$known || $times['remaining'] === null) {
+            return ['verdict' => 'unknown', 'reference' => null, 'own' => null, 'allowance' => null, 'causes' => []];
+        }
+        $reference = (float) $questions * (float) $pace['seconds'] / $flying;
+        $ownpart = (float) $times['remaining'] - (float) ($times['aheadcalendar'] ?? 0);
+        $retry = 0.0;
+        foreach ($forecast['figures']['groups'] as $group) {
+            if ((int) $group['runid'] === $runid && (int) $group['due'] > $now) {
+                $retry = max($retry, (float) ((int) $group['due'] - $now));
+            }
+        }
+        // One sitting at the observed rate, not at the duration sample under test.
+        $persitting = (float) ($forecast['questions'][$runid]['persitting'] ?? 0);
+        $tail = max(0.5 * $reference, $persitting * (float) $pace['seconds']);
+        $gap = abs($ownpart - $reference);
+        $verdict = $gap <= $tail ? 'consistent' : ($gap <= $tail + $retry ? 'explained' : 'deviates');
+
+        return ['verdict' => $verdict, 'reference' => (int) round($reference), 'own' => (int) round($ownpart),
+            'allowance' => (int) round($tail + $retry), 'causes' => $verdict === 'explained' ? ['retry'] : []];
     }
 
     /**
@@ -736,6 +803,29 @@ class eta {
     }
 
     /**
+     * A run's sittings in flight as the slots hold them, for queue_simulation: the one begun last with what it has left
+     * (slowest_left()), the others sharing the rest.
+     *
+     * @param array $run Its figures.
+     * @param float $left What all of them have left, in sittings (inflight_left()).
+     * @param float $mean Its mean duration.
+     * @param int $now The clock.
+     * @return array<int, array{0: float, 1: int}> [seconds left, sittings].
+     */
+    protected static function inflight_cohorts(array $run, float $left, float $mean, int $now): array {
+        $n = (int) $run['inflight'];
+        if ($n === 0) {
+            return [];
+        }
+        $last = self::slowest_left($run, $left, $mean, $now);
+        if ($n === 1) {
+            return [[$last * $mean, 1]];
+        }
+
+        return [[max(0.0, $left - $last) / ($n - 1) * $mean, $n - 1], [$last * $mean, 1]];
+    }
+
+    /**
      * What the sitting begun last of a run's sittings in flight has left, in sittings: at least their average, and at
      * least its mean duration less the time since it began. Four sittings begun a minute apart are not done when the
      * average of them is (#160 DoD05: the forecast came out too early by half near the end of a run).
@@ -794,15 +884,22 @@ class eta {
     protected static function pace_of(array $run, ?array $q, int $now): ?array {
         // The answers of these executions, not the whole count of their engine attempts: a resumed sitting that went
         // on at 1000 had answered 1000 before its execution's clock began (#181 AK02). Without every baseline, no pace.
-        if (($run['flyingbaseline'] ?? 0) === null) {
+        // Until 0.7.89 this read "($run['flyingbaseline'] ?? 0) === null", which is never true: null ?? 0 is 0, and an
+        // unknown baseline counted as none (order of 30.11.2026, eta.php:797). Unknown — missing or null — is no pace.
+        if (
+            !array_key_exists('flyingbaseline', $run) || $run['flyingbaseline'] === null
+            || !array_key_exists('flyingbound', $run) || $run['flyingbound'] === null
+        ) {
             return null;
         }
-        $answered = (int) ($q['inflight'] ?? 0) - (int) ($run['flyingbaseline'] ?? 0);
+        $answered = (int) ($q['inflight'] ?? 0) - (int) $run['flyingbaseline'];
         $n = (int) $run['flying'];
         if ($answered < self::MIN_QUESTIONS || $n === 0) {
             return null;
         }
-        $elapsed = $n * $now - (int) $run['flyingstarts'];
+        // The time since each execution bound its engine attempt — its answers are counted from there — not since the
+        // claim: the start page, the login and the attempt's start come before the first answer (#181 AK02, 0.7.90).
+        $elapsed = $n * $now - (int) $run['flyingbound'];
         if ($elapsed <= 0) {
             return null;
         }
@@ -1021,8 +1118,11 @@ class eta {
                 'finish' => $run['finish'] === null ? $na : ($run['reliability'] === self::FINAL
                     ? get_string('eta:finishedat', $component, self::when((int) $run['finish']))
                     : self::when((int) $run['finish'])),
-                'ahead' => $run['ahead'] !== null && $run['ahead'] > 0
-                    ? get_string('eta:ahead', $component, self::span((int) $run['ahead'])) : '',
+                // Worker time and calendar time apart, each with its unit (#181 AK09).
+                'ahead' => $run['ahead'] !== null && $run['ahead'] > 0 && $run['aheadcalendar'] !== null
+                    ? get_string('eta:ahead', $component, (object) ['work' => self::span((int) $run['ahead']),
+                        'calendar' => self::span((int) $run['aheadcalendar']),
+                        'slots' => format_float((float) $run['aheadslots'], 1)]) : '',
                 'reason' => $run['reason'] !== '' ? get_string($run['reason'], $component) : '',
             ];
         }

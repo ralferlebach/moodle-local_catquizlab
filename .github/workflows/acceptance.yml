@@ -1163,6 +1163,8 @@ jobs:
         run: |
           set -uo pipefail
           : > manifests-missing.txt
+          # The runs whose jobs are checked against their manifests (0.7.89): this one, and the others found below.
+          echo "acceptance.yml $GITHUB_RUN_ID" > runs.txt
           for wf in moodle-release.yml worker-e2e.yml ui-e2e.yml; do
             id=""
             for i in $(seq 1 90); do
@@ -1174,6 +1176,7 @@ jobs:
               sleep 60
             done
             if [ -n "${id:-}" ] && [ "${status:-}" = completed ]; then
+              echo "$wf $id" >> runs.txt
               gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "other-$wf" \
                   || echo "$wf run $id: no manifest artefact" >> manifests-missing.txt
               find "other-$wf" -name '*.json' -exec cp {} manifests/ \; 2>/dev/null || true
@@ -1182,8 +1185,20 @@ jobs:
             fi
           done
           cat manifests-missing.txt
+          # Every job of those runs, with its result (success, failure, cancelled, skipped, timed out …): the list the
+          # manifests are checked against (order of 30.11.2026, §9.2).
+          : > jobs.ndjson
+          while read -r wf id; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                --jq ".jobs[] | {workflow: \"$wf\", run: $id, name, status, conclusion}" >> jobs.ndjson \
+              || echo "$wf run $id: its job list could not be read" >> manifests-missing.txt
+          done < runs.txt
+          wc -l jobs.ndjson
       - name: One manifest, checked
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 - <<'PY'
           import glob, json, os
           jobs = [json.load(open(p)) for p in sorted(glob.glob('manifests/manifest-*.json'))]
@@ -1215,6 +1230,36 @@ jobs:
               sets.setdefault(j['engine']['set'] or '?', set()).add((j['moodle']['branch'], j['engine']['local_catquiz'],
                                                                      j['engine']['mod_adaptivequiz'],
                                                                      j['engine']['adaptivequizcatmodel_catquiz']))
+          # A missing mandatory manifest is no pass (order of 30.11.2026, the 0.7.87 finding). For every run read: each
+          # job that writes a manifest and was not skipped must have left
+          # one (a job writes one when a step of it runs .github/scripts/release-manifest.sh). A job's instances are its
+          # run's jobs whose display name begins with the job's name up to its first expression; the manifests carry
+          # the job key (githubjob) and the run.
+          import yaml
+          runjobs = [json.loads(l) for l in open('jobs.ndjson') if l.strip()]
+          accounting = []
+          for wf in sorted({r['workflow'] for r in runjobs}):
+              spec = yaml.safe_load(open(f'plugin/.github/workflows/{wf}'))['jobs']
+              run = next(r['run'] for r in runjobs if r['workflow'] == wf)
+              for key, job in spec.items():
+                  if not any('.github/scripts/release-manifest.sh' in str(step.get('run', ''))
+                             for step in job.get('steps', [])):
+                      continue
+                  prefix = str(job.get('name') or key).split('$' + '{' + '{')[0].strip()
+                  instances = [r for r in runjobs if r['workflow'] == wf and r['name'].startswith(prefix)]
+                  ran = [r for r in instances if r['conclusion'] != 'skipped']
+                  have = [j for j in jobs if str(j.get('githubjob')) == key and str(j.get('runid')) == str(run)]
+                  accounting.append({'workflow': wf, 'run': run, 'job': key, 'instances': len(instances),
+                                     'ran': len(ran), 'manifests': len(have),
+                                     'conclusions': sorted(str(r['conclusion']) for r in instances)})
+                  if len(instances) == 0:
+                      problems.append(f'{wf} {key}: no job of this name in run {run}')
+                  elif len(have) < len(ran):
+                      problems.append(f'{wf} {key}: {len(have)} manifest(s) for {len(ran)} job(s) that ran '
+                                      f'(run {run}, results {sorted(str(r["conclusion"]) for r in ran)})')
+          # A gate workflow without a finished run on this commit, or whose job list cannot be read, is missing too.
+          problems += [f'missing: {m}' for m in missing]
+          needs = json.loads(os.environ.get('NEEDS') or '{}')
           out = {'commit': sha, 'run': os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
                  + '/actions/runs/' + os.environ['GITHUB_RUN_ID'], 'jobs': jobs,
                  # Rows may hold None (a job without the engine) beside commits: sorted as text (CI 20.11.2026).
@@ -1222,7 +1267,11 @@ jobs:
                                  for k, v in sets.items()},
                  'problems': problems,
                  'workflows': sorted({j.get('workflow') or '?' for j in jobs}), 'missing': missing,
-                 'skips': {os.path.basename(k): v for k, v in skips.items()}}
+                 'skips': {os.path.basename(k): v for k, v in skips.items()},
+                 # Every job of every run read, with its result; every manifest job accounted for; this workflow's
+                 # needed jobs and their results.
+                 'joblist': runjobs, 'accounting': accounting,
+                 'needs': {k: v.get('result') for k, v in needs.items()}}
           json.dump(out, open('release-manifest.json', 'w'), indent=2)
           print(f'{len(jobs)} jobs of {len(out["workflows"])} workflows, plugin commit {sha}')
           for m in missing:

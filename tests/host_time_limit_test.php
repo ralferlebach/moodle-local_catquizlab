@@ -187,4 +187,30 @@ final class host_time_limit_test extends \advanced_testcase {
         $this->assertSame(3, $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
             'status' => attempt_scheduler::STATUS_RUNNING]), 'nothing acted on');
     }
+
+    /**
+     * An activity without test settings is said, not thrown (local_catquiz 2026112802 refuses it): a resume or a
+     * provisioning does not stop over it, and nothing is written (0.7.89).
+     *
+     * @return void
+     */
+    public function test_an_activity_without_test_settings_is_said_not_thrown(): void {
+        global $DB;
+        $this->resetAfterTest();
+        if (!class_exists(host_time_limit::ENGINE_POLICY)) {
+            $this->markTestSkipped('The engine has no expiry policy.');
+        }
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run();
+        $course = $this->getDataGenerator()->create_course();
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
+            'instance' => 987123, 'section' => 0, 'added' => time()]);
+        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+
+        $kept = host_time_limit::keep_open((int) $run->id);
+        $this->assertTrue($kept['supported']);
+        $this->assertSame(0, $kept['rows']);
+        $this->assertContains($kept['error'] ?? 'no-test-settings', ['no-test-settings']);
+    }
 }

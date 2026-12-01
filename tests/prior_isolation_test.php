@@ -193,4 +193,54 @@ final class prior_isolation_test extends \advanced_testcase {
         $this->assertTrue(population_guard::state($runid)['blocked']);
         $this->assertFalse(\local_catquizlab\external\job_claim::execute('w-pop')['hasjob']);
     }
+
+    /**
+     * What the guard cannot establish is held, with the reason — never let through (#174 AK04, 0.7.89).
+     *
+     * A threshold the engine does not say, and a run whose test's context cannot be read: blocked, "unknown". Until
+     * 0.7.88 an unreadable threshold let everything through. A run with neither scale map nor test has no engine
+     * context: the guard does not apply, and says so.
+     *
+     * @return void
+     */
+    public function test_what_the_guard_cannot_establish_is_held(): void {
+        $this->resetAfterTest();
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        if (!class_exists('\\local_catquiz\\catquiz')) {
+            $this->markTestSkipped('Needs local_catquiz.');
+        }
+        global $DB;
+        $known = $generator->create_run();
+        $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $known->id, 'catscaleid' => 1,
+            'parentcatscaleid' => 0, 'contextid' => 987654, 'level' => 0, 'nodekey' => 'root', 'generation' => 1,
+            'name' => 'root', 'timecreated' => time(), 'timemodified' => time()]);
+        $state = population_guard::state((int) $known->id);
+        $this->assertSame(['', 'scalemap', false], [$state['unknown'], $state['context'], $state['blocked']]);
+
+        // A test whose CAT context cannot be read: unknown, held.
+        $unreadable = $generator->create_run(['testcmid' => 999999]);
+        $state = population_guard::state((int) $unreadable->id);
+        $this->assertSame(['context', 'unknown', true], [$state['unknown'], $state['context'], $state['blocked']]);
+
+        // Neither scale map nor test: no engine context, no engine attempt can start — the guard does not apply.
+        $none = $generator->create_run();
+        $state = population_guard::state((int) $none->id);
+        $this->assertSame(['', 'none', false], [$state['unknown'], $state['context'], $state['blocked']]);
+
+        $nothreshold = new class extends population_guard {
+            /**
+             * An engine that does not say its threshold.
+             *
+             * @return int|null
+             */
+            public static function threshold(): ?int {
+                return null;
+            }
+        };
+        $state = $nothreshold::state((int) $known->id);
+        $this->assertSame('threshold', $state['unknown']);
+        $this->assertTrue($state['blocked']);
+        $this->assertNull($state['threshold']);
+    }
 }
