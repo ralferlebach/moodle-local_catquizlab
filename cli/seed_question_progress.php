@@ -116,7 +116,10 @@ $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $
 $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
 // Bound at its first question, as the worker binds it (#173): the progress counts the sitting's own engine attempt
 // (#180), and the pace the answers since the bind (#181). Then the engine has confirmed $answered answers.
-$bound = \local_catquizlab\local\engine_identity::bind($attemptid, (int) $quba->get_id(), $worker, $execution);
+// Through the web service the worker calls, not engine_identity::bind() alone: the service writes the BOUND row with
+// the server's count at the bind, and since 0.7.90 the pace counts from that row (#181 AK02). Without it the
+// sitting's pace is unknown and the forecast says "calculating".
+$bound = \local_catquizlab\external\sitting_bind::execute($attemptid, (int) $quba->get_id(), $worker, $execution);
 if (empty($bound['found'])) {
     cli_error('The sitting could not be bound to its engine attempt: ' . json_encode($bound));
 }

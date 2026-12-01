@@ -38,12 +38,18 @@ require_once($CFG->libdir . '/clilib.php');
 
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\completion_contract;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
 \core\session\manager::set_user(get_admin());
+
+// A collected sitting carries the completion contract's verdict, as every sitting the collector has taken in since
+// 0.7.85. Since 0.7.90 only a sitting judged regular is a duration sample (#181 AK01); one without a verdict is counted
+// apart as collected before the contract. The seeded ones are regular, and say that they were seeded.
+$regular = json_encode(['class' => completion_contract::REGULAR, 'source' => 'seed']);
 
 [$options] = cli_get_params(['state' => 'running']);
 $state = (string) $options['state'];
@@ -79,6 +85,7 @@ if ($state === 'stopped') {
             $rows[] = (object) ['runid' => $runid, 'personid' => 0,
                 'status' => $done ? attempt_scheduler::STATUS_COLLECTED : attempt_scheduler::STATUS_QUEUED,
                 'tries' => $done ? 1 : 0, 'runtimems' => $done ? 20000 : null, 'leaseexpires' => 0,
+                'completionjson' => $done ? $regular : null,
                 'nextruntime' => 0, 'timecreated' => $now - HOURSECS, 'timemodified' => $now];
         }
         $DB->insert_records('local_catquizlab_attempt', $rows);
@@ -134,6 +141,7 @@ if ($state === 'overview') {
                 $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid,
                     'personid' => 0, 'status' => $done ? attempt_scheduler::STATUS_COLLECTED : attempt_scheduler::STATUS_QUEUED,
                     'tries' => $done ? 1 : 0, 'runtimems' => $done ? 20000 : null, 'leaseexpires' => 0,
+                    'completionjson' => $done ? $regular : null,
                     'nextruntime' => $done ? 0 : $now + 30 * DAYSECS, 'timecreated' => $now, 'timemodified' => $now]);
                 if ($done) {
                     $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
@@ -213,6 +221,7 @@ foreach ($runs as $index => $run) {
             'leaseexpires' => $status === attempt_scheduler::STATUS_RUNNING ? $now + DAYSECS : 0,
             'nextruntime' => $status === attempt_scheduler::STATUS_QUEUED ? $now + 30 * DAYSECS : 0,
             'runtimems' => $status === attempt_scheduler::STATUS_COLLECTED ? $seconds * 1000 : 0,
+            'completionjson' => $status === attempt_scheduler::STATUS_COLLECTED ? $regular : null,
             // The nearly finished run's last sittings were created first: first in the claim order (#160).
             'timecreated' => $state === 'parallel' && $index === 0 ? $now - HOURSECS : $now, 'timemodified' => $now,
         ]);

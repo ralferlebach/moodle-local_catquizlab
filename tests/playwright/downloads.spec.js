@@ -367,11 +367,16 @@ test('the logs and a run\'s debug artefacts download', async({page}) => {
     expect(adhoc, 'admin/cli/adhoc_task.php found').toBeTruthy();
     execFileSync('php', [adhoc, '--execute', '--classname=\\local_catquizlab\\task\\export_run'], {encoding: 'utf8'});
     await page.goto('/local/catquizlab/runs.php?runid=' + RUN, {waitUntil: 'networkidle'});
+    // The answer matrix and, since 0.7.90, the run's progress beside it (#180 AK05), each as CSV and JSON.
     const stored = page.locator('[data-region="catquizlab-runexport-files"] a');
-    await expect(stored).toHaveCount(2);
-    for (let i = 0; i < 2; i++) {
-        check(await download(page, stored.nth(i)), {minrows: 0});
+    await expect(stored).toHaveCount(4);
+    const names = [];
+    for (let i = 0; i < 4; i++) {
+        const file = await download(page, stored.nth(i));
+        check(file, {minrows: 0});
+        names.push(file.name);
     }
+    expect(names.filter((name) => /progress\.(csv|json)$/.test(name)), 'the progress, as CSV and JSON').toHaveLength(2);
 });
 
 test('downloads refuse cleanly: no session key, an unknown experiment, a user without rights', async({page, browser}) => {

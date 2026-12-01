@@ -6,6 +6,49 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.91] — 2026-12-01 — Version 2026120101. CI of 0.7.90 (8858189): the interface end-to-end fixtures follow #180 AK05 and #181 AK01/AK02; engine pins moved to the heads of 30.11.2026 evening
+
+No database change. No change to the plugin's classes: what was wrong was three test fixtures, which 0.7.90 left
+behind its own rules. The engine's numerical core is not touched.
+
+### CI run 46577338471 (ui-e2e, push of 8858189 = 0.7.90)
+- The four screen reader jobs (NVDA on legacy, moodle5, moodle53; VoiceOver on all three) green.
+- Interface end-to-end red on all three stacks, the same four tests each (79 passed):
+  - `downloads.spec.js:327` — a run's stored export lists 4 files, the test expected 2. 0.7.90 (#180 AK05) stores the
+    run's progress beside its answer matrix, as CSV and JSON. The test now expects the four and checks that two of
+    them are the progress.
+  - `progress_time.spec.js:71` and `:185` — the forecast said "calculating" ("no finished sitting yet"), the run's own
+    work no worker time. `cli/seed_progress.php` wrote collected sittings without a completion verdict; since 0.7.90
+    (#181 AK01) only a sitting the completion contract judged regular is a duration sample, one without a verdict is
+    counted apart as collected before the contract. The seeded collected sittings now carry a regular verdict
+    (`{"class":"regular","source":"seed"}`), as every sitting the collector has taken in since 0.7.85.
+  - `trace_progress.spec.js:81` — "calculating" where the pace of the sitting being played gives a provisional
+    forecast. `cli/seed_question_progress.php` bound the sitting with `engine_identity::bind()` alone, which writes no
+    BOUND row; since 0.7.90 (#181 AK02) the pace counts from that row, and without it the pace is unknown. The seed
+    now binds through the web service the worker calls (`sitting_bind::execute()`), which writes the row with the
+    server's count at the bind.
+- Negative control: the seeds of 0.7.90 on the development site give "calculating" (`eta:whysample`) for running,
+  parallel and the 625-question sitting; with the fixtures of 0.7.91 the 625-question sitting is "provisional".
+- Why the local gate of 0.7.90 did not see it: it runs the Worker E2E, not the interface end-to-end job; the
+  interface job ran here last on 16.11.2026. It is now run before a delivery (legacy).
+
+### Interface job: the evidence listing failed the job
+- Locally (01.12.2026) every test of the interface job was green and the job red: "Package the evidence" listed the
+  first forty files with `find … | head -40`; head closed the pipe while find was still writing, and under the step's
+  `-o pipefail` find's SIGPIPE (exit 141) failed the step. In CI it depends on how much find has written by then (green
+  on 0.7.90). Now `sed -n '1,40p'`, which reads to the end (`.github/workflows/ui-e2e.yml`).
+
+### Engine pins
+- `local_catquiz` moved to the heads of 30.11.2026 evening, openly: 1.2.2 `a6874046` (2026113000) and 1.3.2 `a4daff75`
+  (2026113001). The engine's #180 (one loader per runtime pool), #179 (the kept revision under the scope's lock),
+  #178 AK04/AK05 (the expiry policy under the test's settings lock), #157; the cache definition `runtimepoolrevision`
+  without static acceleration; no schema change. The lab's calls are unchanged; the span `pool:query` stays and has
+  two children now. The previous set is in `engine-pins-previous.env`. mod_adaptivequiz, the adapters and
+  wunderbyte_table unchanged.
+
+### Order of 30.11.2026
+- What the order planned as 0.7.91 (#182, #176, #178, #179, #173 DoD05, #181 AK06 as decided) comes as 0.7.92.
+
 ## [0.7.90] — 2026-12-01 — Version 2026120100. Order of 30.11.2026 (rev 2), part B: held by its disposition, the pace from the bind, worker and calendar time apart, the forecast against the observed rate
 
 No database change. The engine's numerical core is not touched.

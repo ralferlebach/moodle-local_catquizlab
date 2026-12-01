@@ -353,7 +353,10 @@ jobs:
           # failed or finished with what was left (one JSON line per event, kept after the experiment is gone).
           mkdir -p evidence/deletions
           cp "$HOME"/moodledata*/local_catquizlab/deletions/*.jsonl evidence/deletions/ 2>/dev/null || true
-          find evidence -name '*.webm' -o -name '*.zip' -o -name '*.png' | head -40
+          # The first forty, read with sed: "| head -40" closed the pipe while find was still writing, and under the
+          # step's "-o pipefail" find's SIGPIPE (exit 141) failed the step and the job, every test green (local run
+          # of 01.12.2026; in CI it depends on how much find has written by then).
+          find evidence \( -name '*.webm' -o -name '*.zip' -o -name '*.png' \) | sed -n '1,40p'
 
       - name: Upload the results
         if: always()
