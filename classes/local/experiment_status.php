@@ -45,7 +45,7 @@ namespace local_catquizlab\local;
 class experiment_status {
     /** @var string[] The phases, in the order of an experiment's life. */
     public const PHASES = ['planned', 'created', 'preparing', 'ready', 'queued', 'starting', 'collecting', 'waiting', 'paused',
-        'blocked', 'stopped', 'aggregating', 'complete', 'completefailures'];
+        'blocked', 'stopped', 'aggregating', 'incomplete', 'complete', 'completefailures'];
 
     /** @var array<int, array> This request's snapshots. */
     protected static array $memo = [];
@@ -195,14 +195,17 @@ class experiment_status {
         ) : [];
         $sittings = [];
         $rows = $DB->get_recordset_sql(
-            "SELECT r.experimentid, a.status, COUNT(1) AS n
+            "SELECT r.experimentid, a.status, COUNT(1) AS n,
+                    SUM(CASE WHEN r.status <> :runcancelled AND cm.id IS NOT NULL THEN 1 ELSE 0 END) AS restartable
                FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid
+          LEFT JOIN {course_modules} cm ON cm.id = r.testcmid
               WHERE r.experimentid {$insql} GROUP BY r.experimentid, a.status",
-            $params
+            $params + ['runcancelled' => registry::STATUS_CANCELLED]
         );
         foreach ($rows as $row) {
             $e = (int) $row->experimentid;
-            $sittings[$e] = $sittings[$e] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0];
+            $sittings[$e] = $sittings[$e] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
+                'restartable' => 0];
             $n = (int) $row->n;
             $sittings[$e]['total'] += $n;
             $status = (int) $row->status;
@@ -210,6 +213,8 @@ class experiment_status {
                 $sittings[$e]['done'] += $n;
             } else if ($status === attempt_scheduler::STATUS_FAILED) {
                 $sittings[$e]['failed'] += $n;
+                // In a run whose activity is there and that was not cancelled: can be continued or started again.
+                $sittings[$e]['restartable'] += (int) $row->restartable;
             } else if ($status === attempt_scheduler::STATUS_CANCELLED) {
                 // Closed by an operator (#166): ended, not failed.
                 $sittings[$e]['cancelled'] += $n;
@@ -221,7 +226,8 @@ class experiment_status {
 
         foreach ($experimentids as $id) {
             $run = $runs[$id] ?? null;
-            $count = $sittings[$id] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0];
+            $count = $sittings[$id] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
+                'restartable' => 0];
             $line = $inline[$id] ?? null;
             if ($run === null || (int) $run->n === 0) {
                 $phase = $line === execution_queue::WAITING ? 'queued' : ($line === execution_queue::RUNNING ? 'preparing'
@@ -232,7 +238,9 @@ class experiment_status {
                 // Stopped (0.7.49): not "complete with failures" — the sittings it closed did not fail.
                 $phase = 'stopped';
             } else if ($count['total'] > 0 && $count['done'] + $count['failed'] + $count['cancelled'] >= $count['total']) {
-                $phase = $count['failed'] > 0 ? 'completefailures' : 'complete';
+                // On hold or failed for good (#181 AK06, decision of 30.11.2026): "Incomplete" while they can be
+                // continued or started again, "Finished, incomplete" where none can — as live_progress::derive().
+                $phase = $count['failed'] === 0 ? 'complete' : ($count['restartable'] > 0 ? 'incomplete' : 'completefailures');
             } else if ($line === execution_queue::WAITING) {
                 // Behind the holder of the line (#163): what it has in play may still finish, nothing new is handed
                 // out to it — "collecting" would say the opposite.
@@ -297,8 +305,16 @@ class experiment_status {
         if ($state === live_progress::AGGREGATING) {
             return 'aggregating';
         }
+        // On hold or failed for good (#181 AK06): said by live_progress, which counts them apart since 0.7.90 — read
+        // from "failed" alone, an experiment whose open sittings were all on hold read "Complete" (0.7.90).
+        if ($state === live_progress::INCOMPLETE) {
+            return 'incomplete';
+        }
+        if ($state === live_progress::FINISHED_INCOMPLETE) {
+            return 'completefailures';
+        }
         if ($state === live_progress::FINISHED) {
-            return (int) $progress['now']['failed'] > 0 ? 'completefailures' : 'complete';
+            return 'complete';
         }
         $untouched = (int) $progress['done'] === 0 && (int) $progress['now']['inflight'] === 0
             && ($progress['time']['started'] ?? null) === null;
@@ -365,8 +381,8 @@ class experiment_status {
             return $make('plan', new \moodle_url('/local/catquizlab/index.php', ['tab' => 'experiments',
                 'experimentid' => $experimentid]), 'plan');
         }
-        if ($phase === 'blocked') {
-            return $make('problems', new \moodle_url(
+        if ($phase === 'blocked' || $phase === 'incomplete') {
+            return $make($phase === 'blocked' ? 'problems' : 'recover', new \moodle_url(
                 '/local/catquizlab/runs.php',
                 ['experimentid' => $experimentid],
                 'catquizlab-recovery'
@@ -398,7 +414,7 @@ class experiment_status {
         if ($phase === 'blocked') {
             return 'problem';
         }
-        if (in_array($phase, ['completefailures', 'paused', 'waiting', 'stopped'], true)) {
+        if (in_array($phase, ['incomplete', 'completefailures', 'paused', 'waiting', 'stopped'], true)) {
             return 'warn';
         }
 

@@ -243,4 +243,27 @@ final class prior_isolation_test extends \advanced_testcase {
         $this->assertTrue($state['blocked']);
         $this->assertNull($state['threshold']);
     }
+
+    /**
+     * The engine's minimum as a setting (local_catquiz #181, since 2026120100/2026120101): below the engine's default
+     * it is the guard's threshold; above it, switched off or not readable, the default still bounds it — held earlier
+     * than needed, never later.
+     *
+     * @return void
+     */
+    public function test_the_engine_setting_lowers_the_threshold_never_raises_it(): void {
+        $this->resetAfterTest();
+        if (!class_exists('\\local_catquiz\\local\\population_policy')) {
+            $this->markTestSkipped('Needs local_catquiz with population_policy (#181).');
+        }
+        $cases = [[null, 50], ['25', 25], ['1', 1], ['50', 50], ['400', 50], ['0', 50], ['-3', 50], ['x', 50]];
+        foreach ($cases as [$setting, $threshold]) {
+            if ($setting === null) {
+                unset_config('population_minimum', 'local_catquiz');
+            } else {
+                set_config('population_minimum', $setting, 'local_catquiz');
+            }
+            $this->assertSame($threshold, population_guard::threshold(), var_export($setting, true));
+        }
+    }
 }

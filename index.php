@@ -153,7 +153,7 @@ foreach ($listed as $row) {
     } else if (
         in_array(
             $state['phase'],
-            ['collecting', 'starting', 'blocked', 'preparing', 'created', 'stopped', 'queued'],
+            ['collecting', 'starting', 'blocked', 'incomplete', 'preparing', 'created', 'stopped', 'queued'],
             true
         )
     ) {

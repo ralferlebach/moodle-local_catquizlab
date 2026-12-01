@@ -51,6 +51,9 @@ class population_guard {
     /** @var string The engine's threshold for the start from the population. */
     protected const START = '\local_catquiz\teststrategy\preselect_task\firstquestionselector::MINIMUM_PARAMS_FOR_ESTIMATE';
 
+    /** @var string The engine's policy of the minimum population, where it has one (local_catquiz #181). */
+    protected const POLICY = '\local_catquiz\local\population_policy';
+
     /**
      * The fewest admissible abilities from which the engine uses a population, or null when it cannot be read.
      *
@@ -62,6 +65,17 @@ class population_guard {
             [$class] = explode('::', $constant);
             if (class_exists($class) && defined($constant)) {
                 $values[] = (int) constant($constant);
+            }
+        }
+        // Since local_catquiz 2026120100/2026120101 (its #181) the minimum is a setting, and the constants above are
+        // only its default. A minimum below them is the engine's threshold, and the guard's. Above them, or switched
+        // off, the constants still bound it: held earlier than needed, never later (the policy's full reading —
+        // switched off, provenance, display — comes with the order's §2).
+        $policy = self::POLICY;
+        if ($values !== [] && class_exists($policy)) {
+            $effective = $policy::effective();
+            if (!empty($effective['enabled']) && (int) ($effective['threshold'] ?? 0) > 0) {
+                $values[] = (int) $effective['threshold'];
             }
         }
 

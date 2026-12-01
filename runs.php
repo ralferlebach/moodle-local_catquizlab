@@ -451,6 +451,52 @@ if ($action === 'requeueattempt' && optional_param('attemptid', 0, PARAM_INT) > 
     );
 }
 
+// One sitting on hold or failed for good, discarded and started again (#181 AK06, decision of 30.11.2026): its engine
+// attempts are retired, not deleted, and the next execution starts a new one. What goes is shown first and confirmed.
+if ($action === 'restartattempt' && optional_param('attemptid', 0, PARAM_INT) > 0) {
+    require_sesskey();
+    require_capability('local/catquizlab:execute', $context);
+
+    $attemptid = required_param('attemptid', PARAM_INT);
+    $inspect = \local_catquizlab\local\sitting_recovery::inspect($attemptid);
+    $back = new moodle_url('/local/catquizlab/runs.php', ['runid' => (int) ($inspect['sitting']['runid'] ?? 0)]);
+    if (!optional_param('confirm', 0, PARAM_BOOL) || !data_submitted()) {
+        $open = array_filter($inspect['candidates'] ?? [], static fn(array $c): bool => !$c['retired']);
+        echo $OUTPUT->header();
+        echo $OUTPUT->heading(get_string('restartsitting:heading', $component, $attemptid), 3);
+        $list = array_map(static fn(array $c): string => get_string('restartsitting:candidate', $component, (object) [
+            'engine' => $c['engineattemptid'], 'state' => $c['state'], 'answered' => $c['answered'],
+        ]), $open);
+        echo html_writer::tag('p', get_string('restartsitting:inventory', $component, count($open)));
+        if ($list !== []) {
+            echo html_writer::alist($list, ['data-region' => 'catquizlab-restart-inventory']);
+        }
+        echo $OUTPUT->confirm(
+            get_string('restartsitting:confirm', $component, $attemptid),
+            new moodle_url('/local/catquizlab/runs.php', [
+                'action' => 'restartattempt', 'attemptid' => $attemptid, 'sesskey' => sesskey(), 'confirm' => 1,
+            ]),
+            $back
+        );
+        echo $OUTPUT->footer();
+        exit;
+    }
+
+    $done = \local_catquizlab\local\sitting_recovery::discard_and_restart(
+        $attemptid,
+        get_string('restartsitting:note', $component, fullname($USER)),
+        (int) $USER->id
+    );
+    \local_catquizlab\local\debug_trace::record('ui', 'restartattempt', ['attemptid' => $attemptid] + $done);
+    redirect(
+        $back,
+        $done['changed'] ? get_string('restartsitting:done', $component, $attemptid)
+            : get_string('restartsitting:not', $component, (object) ['id' => $attemptid, 'reason' => $done['reason']]),
+        null,
+        $done['changed'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
+    );
+}
+
 // Every incomplete sitting of the run (#98): failed, stuck on an expired lease,
 // or waiting out a delay. Collected sittings are never touched, and a sitting
 // that keeps failing the same way is left for a deliberate single retry.
@@ -1168,6 +1214,9 @@ if ($runid > 0) {
     if ($troubled === []) {
         echo html_writer::tag('p', get_string('attemptfilter:none', $component), ['class' => 'text-muted small']);
     } else {
+        // Whether its failed sittings can be started again (#181 AK06): its activity is there, it was not cancelled.
+        $restartable = has_capability('local/catquizlab:execute', $context)
+            && \local_catquizlab\local\sitting_recovery::restartable($runid);
         $attempttable = new html_table();
         $attempttable->attributes['class'] = 'generaltable table-sm';
         $attempttable->head = [
@@ -1291,6 +1340,20 @@ if ($runid > 0) {
                     ]),
                     ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/runs.php'))->out(false)]
                 );
+                // The other way (#181 AK06): discard what it played and start it again, after a confirmation.
+                if ($restartable) {
+                    $action .= html_writer::tag(
+                        'form',
+                        html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
+                        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'restartattempt'])
+                        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'attemptid', 'value' => $row->id])
+                        . html_writer::tag('button', get_string('attempt:restartone', $component), [
+                            'type' => 'submit', 'class' => 'btn btn-sm btn-outline-danger',
+                            'data-action' => 'catquizlab-restart',
+                        ]),
+                        ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/runs.php'))->out(false)]
+                    );
+                }
             }
 
             // Straight into the log, filtered to this sitting (#98): one click

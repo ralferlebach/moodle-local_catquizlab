@@ -325,41 +325,26 @@ class attempt_collector {
     }
 
     /**
-     * Collect one attempt's trace from the engine and store it.
+     * Read a sitting's engine attempt and judge its end, writing nothing: the trace as it would be stored, what it
+     * lacks by the contract, and the completion verdict (shared by collect() and preview(), so that a dry run judges
+     * exactly as the collection will).
      *
-     * Called only with the sitting's lock held (sitting_lock): the caller has read the sitting's status under it.
-     * The status "collected", the trace, the engine attempt id and the caller's own fields ($set, such as the
-     * runtime) are written in one update, so no reader sees a sitting collected without its trace or a trace
-     * without its engine attempt (#138).
-     *
-     * @param int $attemptid The lab attempt id (local_catquizlab_attempt).
-     * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
-     * @param array $set Further fields of the sitting to write with the trace.
-     * @return array|null The stored trace, or null when the engine data is unavailable or does not satisfy the
-     *     contract (see last_defects()).
+     * @param \stdClass $attempt The sitting's row, with the engine attempt to read in engineattemptid.
+     * @param string $source The path that asks, kept with the verdict.
+     * @return array{trace: ?array, engine: ?array, defects: string[], completion: ?array}
      */
-    public static function collect(int $attemptid, int $engineattemptid = 0, array $set = []): ?array {
-        global $DB;
-
-        self::$lastdefects = [];
-        self::$lastcompletion = null;
-        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], '*', MUST_EXIST);
-        if ($engineattemptid > 0) {
-            $attempt->engineattemptid = $engineattemptid;
-        }
+    protected static function assemble(\stdClass $attempt, string $source): array {
         if (
             empty($attempt->engineattemptid)
             || !environment::engine_available()
             || !environment::adaptivequiz_available()
         ) {
-            self::$lastdefects = ['noengine'];
-            return null;
+            return ['trace' => null, 'engine' => null, 'defects' => ['noengine'], 'completion' => null];
         }
 
         $engine = self::read_engine_attempt((int) $attempt->engineattemptid);
         if ($engine === null) {
-            self::$lastdefects = ['noattempt'];
-            return null;
+            return ['trace' => null, 'engine' => null, 'defects' => ['noattempt'], 'completion' => null];
         }
 
         $trace = self::build_trace(
@@ -464,11 +449,11 @@ class attempt_collector {
             'answered' => count(array_filter((array) $trace['responses'], static fn($f): bool => $f !== null)),
             'presented' => count((array) $trace['responses']),
         ];
-        self::$lastdefects = self::defects($trace, $engine);
+        $defects = self::defects($trace, $engine);
         // How it ended, told apart before anything is stored or removed (P0 "[ENGINE-LIFECYCLE]", re-audit
         // 27.11.2026): until 0.7.84 the end code was read after the trace was stored and the person parameters gone.
         $design = self::design_of((int) $attempt->runid);
-        self::$lastcompletion = completion_contract::judge([
+        $completion = completion_contract::judge([
             'state' => (string) $engine['attemptstate'],
             'stopcode' => $engine['hoststopcode'] ?? null,
             'enginestatus' => $engine['enginestatus'] ?? null,
@@ -479,7 +464,70 @@ class attempt_collector {
             'qubaid' => (int) $engine['uniqueid'],
             'timecreated' => $engine['timecreated'],
             'timefinished' => $engine['timefinished'],
-        ], $trace, self::$lastdefects, $design, self::$completionsource);
+        ], $trace, $defects, $design, $source);
+
+        return ['trace' => $trace, 'engine' => $engine, 'defects' => $defects, 'completion' => $completion];
+    }
+
+    /**
+     * How a sitting's engine attempt would be collected now, writing nothing (#179, order of 01.12.2026 §3): what the
+     * trace lacks by the contract, the completion verdict, and what the host holds. For the dry run of a
+     * reconciliation, which has to judge exactly as the collection will.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $engineattemptid The engine attempt to read; 0 for the bound one.
+     * @param string $source The path that asks.
+     * @return array{defects: string[], completion: ?array, answered: ?int, state: ?string, collectable: bool}
+     */
+    public static function preview(int $attemptid, int $engineattemptid = 0, string $source = 'preview'): array {
+        global $DB;
+
+        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], '*', MUST_EXIST);
+        if ($engineattemptid > 0) {
+            $attempt->engineattemptid = $engineattemptid;
+        }
+        $read = self::assemble($attempt, $source);
+
+        return [
+            'defects' => $read['defects'],
+            'completion' => $read['completion'],
+            'answered' => $read['engine'] !== null ? (int) $read['engine']['questionsattempted'] : null,
+            'state' => $read['engine'] !== null ? (string) $read['engine']['attemptstate'] : null,
+            'collectable' => $read['completion'] !== null && $read['defects'] === [],
+        ];
+    }
+
+    /**
+     * Collect one attempt's trace from the engine and store it.
+     *
+     * Called only with the sitting's lock held (sitting_lock): the caller has read the sitting's status under it.
+     * The status "collected", the trace, the engine attempt id and the caller's own fields ($set, such as the
+     * runtime) are written in one update, so no reader sees a sitting collected without its trace or a trace
+     * without its engine attempt (#138).
+     *
+     * @param int $attemptid The lab attempt id (local_catquizlab_attempt).
+     * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
+     * @param array $set Further fields of the sitting to write with the trace.
+     * @return array|null The stored trace, or null when the engine data is unavailable or does not satisfy the
+     *     contract (see last_defects()).
+     */
+    public static function collect(int $attemptid, int $engineattemptid = 0, array $set = []): ?array {
+        global $DB;
+
+        self::$lastdefects = [];
+        self::$lastcompletion = null;
+        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], '*', MUST_EXIST);
+        if ($engineattemptid > 0) {
+            $attempt->engineattemptid = $engineattemptid;
+        }
+        $read = self::assemble($attempt, self::$completionsource);
+        self::$lastdefects = $read['defects'];
+        self::$lastcompletion = $read['completion'];
+        if ($read['completion'] === null) {
+            return null;
+        }
+        $trace = $read['trace'];
+        $engine = $read['engine'];
         self::record_host_end($attemptid, self::$lastcompletion);
         if (self::$lastdefects !== []) {
             return null;

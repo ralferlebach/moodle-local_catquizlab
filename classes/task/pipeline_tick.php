@@ -130,6 +130,15 @@ class pipeline_tick extends \core\task\scheduled_task {
                 . "{$traces['givenup']} given up, {$traces['waiting']} still waiting.");
         }
 
+        // Sittings failed or queued again while the host had completed their bound engine attempt (order of
+        // 01.12.2026 §3): collected by the server, not played again. Only those changed since the sweep was first
+        // armed; historical ones are left to cli/reconcile_hosts.php.
+        $reconciled = \local_catquizlab\local\host_reconciliation::sweep();
+        if ($reconciled['collected'] > 0) {
+            mtrace("local_catquizlab: {$reconciled['collected']} sitting(s) with a complete engine attempt collected by the "
+                . "server instead of being played again.");
+        }
+
         // Open engine attempts the host's time limit will close soon (P0 "[ENGINE-LIFECYCLE]"): said, not acted on.
         foreach (\local_catquizlab\local\host_time_limit::warn_near() as $runid => $said) {
             mtrace("local_catquizlab: run {$runid}: {$said['near']} open engine attempt(s) near the host's time limit, "

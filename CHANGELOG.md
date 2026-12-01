@@ -6,6 +6,70 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.92] — 2026-12-01 — Version 2026120102. Order of 01.12.2026 §3: a complete engine attempt is collected by the server, not played again; #181 AK06: on hold or failed for good is "Incomplete", and a sitting can be discarded and started again
+
+No database change. The engine's numerical core is not touched; nothing outside the lab is changed.
+
+### §3 — server-side reconciliation of complete hosts (#173, #174, #175, #179)
+- CLARA run 128 (30.11.2026): ten sittings failed with three tries and no trace while their bound engine attempts were
+  complete on the host — nine closed by its time limit, one at "no more questions". Nothing looked at them again: the
+  lease recovery collects only after a lapsed lease, `recover_traces` lists only traces given up, and a failure report
+  was retried or failed whatever the host held. Their engine person parameters stayed and counted for the population
+  guard for good.
+- `host_reconciliation`: a failed or queued sitting is collected by the server — the way the collector does after a
+  finished report — when it is bound to an engine attempt of its account on the run's activity, not retired by a
+  decision, complete on the host, with the activity's question usage (component and module context), and no lease
+  held. How it ended the completion contract says: a regular end is a result, a time limit a technical end kept as a
+  diagnosis, never a result. The person parameters go only after the trace is stored. Nothing is played again,
+  requeued or deleted.
+- Three ways: before a retry, an abandon or a hold (`attempt_scheduler::apply_retry()`, `::hold()`, with the sitting's
+  lock held — `release_lease()` now takes it too); the pipeline tick's sweep, only for sittings changed since it was
+  first armed (`reconcile_since`), never historical ones; and `cli/reconcile_hosts.php`, a dry run by default, applied
+  only to the sittings named with the engine attempt approved for each (`--apply --sittings=S:E,… --note`).
+- What is not collected, and why, is said per sitting: not bound, host open, another account or activity, the usage
+  not the activity's, retired, trace given up (`recover_traces.php`), running, leased.
+- `attempt_collector::preview()`: the collection's own reading and verdict, writing nothing — the dry run judges as the
+  collection will. `collect()` reads through the same code (`assemble()`).
+- History: `hostreconciled` with the path, the note, who and the server's snapshot (EN/DE).
+
+### #181 AK06 — "Incomplete", and "Discard and start again" (decision of 30.11.2026)
+- Nothing left to play, but sittings on hold or failed for good: "Incomplete" while one of them can be continued or
+  discarded and started again (its run's activity is there, the run not cancelled), "Finished, incomplete" where none
+  can — never "Complete". Progress, status bar, list of experiments, "All experiments" and the poll say the same
+  (`live_progress::INCOMPLETE`, `FINISHED_INCOMPLETE`; phases `incomplete`, `completefailures`). The next step is
+  "Continue or start again"; the recovery card names the sittings and opens their run.
+- Until 0.7.91 such an experiment read "Finished" on its progress card; with only sittings on hold left it read
+  "Complete" in the status bar too (0.7.90 counts them apart from "failed").
+- "Discard and start again" on a failed sitting's row (`sitting_recovery::discard_and_restart()`): after a page that
+  lists the engine attempts to be retired and a confirmation, they are retired (not deleted), the person's estimates
+  go (#174), and the sitting is queued with its tries cleared and no binding — its next execution starts a new engine
+  attempt. Idempotent; refused for a running sitting and where the activity is gone (EN/DE).
+
+### Engine pins, and the guard with the engine's new setting
+- Pins moved openly to the heads of 01.12.2026 morning: local_catquiz 2026120100 (1.2.2, `c2497750`) and 2026120101
+  (1.3.2, `daa5ed66`); 0.7.91 just missed them. The previous set is `engine-pins-previous.env`. mod_adaptivequiz, the
+  adapters and wunderbyte_table unchanged; the lab's calls unchanged.
+- The engine's minimum population is a setting now (its #181: `population_minimum`, `population_policy::effective()`;
+  unset 50, 0 off). `population_guard::threshold()` takes a setting below the engine's default (50) as its threshold —
+  with 25 set, the engine uses the population from 25 on, and the guard held only at 50 until now. Above 50, switched
+  off or unreadable, 50 still bounds it: held earlier than needed, never later. The full reading (off, provenance,
+  display, ETA) is the order's §2, planned for 0.7.95.
+
+### Tests
+- `host_reconciliation_test`: run 128 in small (dry run writes nothing; ten approved pairs: one regular, nine
+  technical, none played again, person parameters gone after the trace, twice changes nothing), what is not collected
+  and why (nine cases, nothing written), an unapproved engine attempt, the retry decision, the sweep, discard and start
+  again, fifty failed hosts (the dry run lists fifty, the sweep takes them in two ticks, each once), a collection broken
+  off before the trace was stored (failed, estimate kept; collected once by the next call).
+- The fifty-host test found that the sweep's limit had no effect during development (it read with
+  `get_fieldset_sql()`, which takes no limit, and took all fifty in one tick); it reads with `get_records_sql()` now.
+- The interface job found before delivery that adding "Discard and start again" had renamed two strings of the
+  #165 way as well (`restart:heading`, `restart:done` → `restartsitting:…`): resetting the stopped runs said a
+  sitting was discarded instead of how many runs were reset. Back to `restart:heading` and `restart:done`.
+- `prior_isolation_test::test_the_engine_setting_lowers_the_threshold_never_raises_it` (unset, 25, 1, 50, 400, 0, -3,
+  x).
+- `experiment_status_test::test_on_hold_or_failed_for_good_is_incomplete_while_it_can_start_again`.
+
 ## [0.7.91] — 2026-12-01 — Version 2026120101. CI of 0.7.90 (8858189): the interface end-to-end fixtures follow #180 AK05 and #181 AK01/AK02; engine pins moved to the heads of 30.11.2026 evening
 
 No database change. No change to the plugin's classes: what was wrong was three test fixtures, which 0.7.90 left

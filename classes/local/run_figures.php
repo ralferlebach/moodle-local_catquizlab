@@ -90,7 +90,17 @@ class run_figures {
         }
 
         // The runs themselves: status, design cell, strategy, pause and hold, from the records (no query per run).
-        $records = $DB->get_records_list('local_catquizlab_run', 'id', $all, '', 'id, experimentid, status, cellkey, manifestjson');
+        // With whether its test activity is still there: a sitting on hold or failed for good can be continued, or
+        // discarded and started again, only where it is (#181 AK06, decision of 30.11.2026).
+        [$rsql, $rparams] = $DB->get_in_or_equal($all, SQL_PARAMS_NAMED, 'rr');
+        $records = $DB->get_records_sql(
+            "SELECT r.id, r.experimentid, r.status, r.cellkey, r.manifestjson,
+                    CASE WHEN cm.id IS NULL THEN 0 ELSE 1 END AS hastest
+               FROM {local_catquizlab_run} r
+          LEFT JOIN {course_modules} cm ON cm.id = r.testcmid
+              WHERE r.id {$rsql}",
+            $rparams
+        );
         foreach ($records as $run) {
             $manifest = json_decode((string) $run->manifestjson, true) ?: [];
             $paused = !empty($manifest['lifecycle']['paused']);
@@ -102,6 +112,9 @@ class run_figures {
                 'strategy' => (string) ($manifest['config']['strategy']['key'] ?? ''),
                 'paused' => $paused,
                 'held' => circuit_breaker::is_held($run),
+                // Whether its sittings on hold or failed for good can be continued or started again: its activity is
+                // there and the run was not cancelled (#181 AK06).
+                'restartable' => (int) $run->hastest === 1 && (int) $run->status !== registry::STATUS_CANCELLED,
                 'total' => 0, 'collected' => 0, 'failed' => 0, 'cancelled' => 0, 'queued' => 0, 'inflight' => 0, 'stale' => 0,
                 'tracepending' => 0, 'open' => 0,
                 // Of the failed: those on hold, resumable after a decision (persisted disposition; #180 AK05, 0.7.90).

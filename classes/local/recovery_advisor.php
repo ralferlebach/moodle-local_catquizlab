@@ -126,6 +126,35 @@ class recovery_advisor {
             );
         }
 
+        // Sittings on hold or failed for good (#181 AK06, decision of 30.11.2026): not "nothing left" — each can be
+        // continued, or discarded and started again, on its run's page.
+        if ($experimentid > 0) {
+            $failed = $DB->get_records_sql(
+                "SELECT a.runid, COUNT(1) AS n
+                   FROM {local_catquizlab_attempt} a
+                   JOIN {local_catquizlab_run} r ON r.id = a.runid
+                   JOIN {course_modules} cm ON cm.id = r.testcmid
+                  WHERE r.experimentid = :experimentid AND a.status = :failed AND r.status <> :cancelled
+               GROUP BY a.runid
+               ORDER BY a.runid",
+                ['experimentid' => $experimentid, 'failed' => attempt_scheduler::STATUS_FAILED,
+                    'cancelled' => registry::STATUS_CANCELLED]
+            );
+            if ($failed !== []) {
+                $first = reset($failed);
+
+                return self::problem(
+                    get_string('recovery:problemincomplete', $component, (object) [
+                        'sittings' => array_sum(array_map(static fn($r): int => (int) $r->n, $failed)),
+                        'runs' => count($failed),
+                    ]),
+                    get_string('recovery:actionincomplete', $component),
+                    null,
+                    (new \moodle_url('/local/catquizlab/runs.php', ['runid' => (int) $first->runid]))->out(false)
+                );
+            }
+        }
+
         // Workers that died holding nothing: tidy, not urgent, and only worth
         // mentioning because their rows make the worker list confusing.
         if ((int) $workers['crashed'] > 0 && (int) $workers['live'] === 0) {

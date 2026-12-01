@@ -151,6 +151,86 @@ class sitting_recovery {
     }
 
     /**
+     * Discard a sitting on hold or failed for good and start it again (#181 AK06, decision of 30.11.2026 "Verwerfen und
+     * neu starten"): its engine attempts are retired (NEW_GENERATION, recorded with their state and count), the
+     * person's estimates in the run's contexts go (#174), and the sitting is queued with its tries cleared — its next
+     * execution starts a new engine attempt. The predecessors stay in the engine and in the record; nothing is deleted.
+     * Only a failed sitting, in a run whose activity is there and that was not cancelled. Under the sitting's lock;
+     * done twice, the second call finds it queued and changes nothing.
+     *
+     * @param int $sittingid The sitting.
+     * @param string $note Why, in a few words (required).
+     * @param int $userid Who decides.
+     * @return array{ok: bool, changed: bool, reason: string, retired: int[], personparamsremoved?: int}
+     */
+    public static function discard_and_restart(int $sittingid, string $note, int $userid = 0): array {
+        global $DB;
+
+        if (trim($note) === '') {
+            return ['ok' => false, 'changed' => false, 'reason' => 'no-note', 'retired' => []];
+        }
+        [$had, $answer] = sitting_lock::run(
+            $sittingid,
+            sitting_lock::REPORT_WAIT,
+            static function () use ($DB, $sittingid, $note, $userid): array {
+                $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $sittingid], 'id, runid, status, lasterror');
+                if (!$sitting) {
+                    return ['ok' => false, 'changed' => false, 'reason' => 'sitting-not-found', 'retired' => []];
+                }
+                if ((int) $sitting->status !== attempt_scheduler::STATUS_FAILED) {
+                    return ['ok' => (int) $sitting->status === attempt_scheduler::STATUS_QUEUED, 'changed' => false,
+                        'reason' => 'status:' . (int) $sitting->status, 'retired' => []];
+                }
+                if (!self::restartable((int) $sitting->runid)) {
+                    return ['ok' => false, 'changed' => false, 'reason' => 'not-restartable', 'retired' => []];
+                }
+                $decided = self::apply($sittingid, self::NEW_GENERATION, \core_text::substr(trim($note), 0, 255), 0, $userid);
+                if (!$decided['ok']) {
+                    return $decided;
+                }
+                attempt_history::record($sittingid, attempt_history::REQUEUED, [
+                    'executionid' => 0,
+                    'reasoncode' => 'recovery_restart',
+                    'detail' => get_string('history:restarted', 'local_catquizlab', (object) [
+                        'note' => trim($note),
+                        'retired' => $decided['retired'] === [] ? '-' : implode(', ', $decided['retired']),
+                        'error' => (string) $sitting->lasterror,
+                    ]),
+                ]);
+                $DB->update_record('local_catquizlab_attempt', (object) [
+                    'id' => $sittingid,
+                    'status' => attempt_scheduler::STATUS_QUEUED,
+                    'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
+                    'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
+                ]);
+                run_lifecycle::reopen_for_work((int) $sitting->runid);
+
+                return ['changed' => true] + $decided;
+            }
+        );
+        if (!$had) {
+            return ['ok' => false, 'changed' => false, 'reason' => 'busy', 'retired' => []];
+        }
+
+        return $answer;
+    }
+
+    /**
+     * Whether a run's failed sittings can be continued or started again: its activity is there, it was not cancelled.
+     *
+     * @param int $runid The run.
+     * @return bool
+     */
+    public static function restartable(int $runid): bool {
+        global $DB;
+
+        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, status, testcmid');
+
+        return $run && (int) $run->status !== registry::STATUS_CANCELLED && (int) $run->testcmid > 0
+            && $DB->record_exists('course_modules', ['id' => (int) $run->testcmid]);
+    }
+
+    /**
      * Apply a decision, with the sitting's lock held.
      *
      * @param int $sittingid The sitting.

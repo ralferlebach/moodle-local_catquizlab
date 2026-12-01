@@ -23,6 +23,7 @@ use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\experiment_status;
+use local_catquizlab\local\live_progress;
 use local_catquizlab\local\progress_view;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
@@ -187,6 +188,65 @@ final class experiment_status_test extends \advanced_testcase {
         $status = $this->current_status();
         $this->assertSame(['completefailures', 'results'], [$status['phase'], $status['next']['kind']]);
         $this->assertSame(1, $status['problems']);
+    }
+
+    /**
+     * Nothing left to play, one sitting on hold and one failed for good (#181 AK06, decision of 30.11.2026): "Incomplete"
+     * while they can be continued or discarded and started again — the run's activity is there —, "Finished,
+     * incomplete" where they cannot; never "Complete". The page, the list of experiments and the poll say the same.
+     * Until 0.7.91 the experiment read "Finished" with the next step "View results"; with only sittings on hold left
+     * it read "Complete" (0.7.90 counts them apart from "failed").
+     *
+     * @return void
+     */
+    public function test_on_hold_or_failed_for_good_is_incomplete_while_it_can_start_again(): void {
+        global $DB;
+        $this->runs(registry::STATUS_FINISHED);
+        foreach ($this->runs as $runid) {
+            $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $runid]);
+        }
+        [$held, $failed] = array_map('intval', array_keys($DB->get_records(
+            'local_catquizlab_attempt',
+            ['runid' => $this->runs[0]],
+            'id ASC',
+            'id',
+            0,
+            2
+        )));
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $held]);
+        attempt_history::record($held, attempt_history::HELD, ['tryno' => 1, 'reasoncode' => 'oracle_unknown_question']);
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $failed]);
+        attempt_history::record($failed, attempt_history::ABANDONED, ['tryno' => 3]);
+        $course = $this->getDataGenerator()->create_course();
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
+            'instance' => 4711, 'section' => 0, 'added' => time()]);
+        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $this->runs[0]]);
+
+        $status = $this->current_status();
+        $this->assertSame(['incomplete', 'recover', 'warn'], [$status['phase'], $status['next']['kind'], $status['tone']]);
+        $this->assertStringContainsString('#catquizlab-recovery', $status['next']['url']);
+        $progress = live_progress::snapshot($this->experimentid);
+        $this->assertSame(live_progress::INCOMPLETE, $progress['state']);
+        $this->assertSame('Incomplete', $progress['label']);
+        $this->assertStringContainsString('1 sitting(s) on hold and 1 failed for good', $progress['reason']);
+        $this->assertSame([1, 1], [$progress['now']['heldsittings'], $progress['now']['failed']]);
+        $this->assertSame('incomplete', experiment_status::library([$this->experimentid])[$this->experimentid]['phase']);
+
+        // Only the one on hold left: incomplete still, not "Complete".
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['id' => $failed]);
+        $this->assertSame('incomplete', $this->current_status()['phase']);
+        $this->assertSame('incomplete', experiment_status::library([$this->experimentid])[$this->experimentid]['phase']);
+
+        // The activity gone: nothing can be started again — finished, incomplete.
+        $DB->delete_records('course_modules', ['id' => $cmid]);
+        $status = $this->current_status();
+        $this->assertSame(['completefailures', 'results'], [$status['phase'], $status['next']['kind']]);
+        $this->assertSame(
+            'Finished, incomplete: sittings on hold or failed for good that cannot be started again',
+            $status['label']
+        );
+        $this->assertSame(live_progress::FINISHED_INCOMPLETE, live_progress::snapshot($this->experimentid)['state']);
+        $this->assertSame('completefailures', experiment_status::library([$this->experimentid])[$this->experimentid]['phase']);
     }
 
     /**

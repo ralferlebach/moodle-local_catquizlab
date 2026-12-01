@@ -65,6 +65,18 @@ class live_progress {
      */
     public const STOPPED = 'stopped';
 
+    /**
+     * @var string Nothing left to play, but sittings on hold or failed for good that can still be continued, or discarded
+     *     and started again (#181 AK06, decision of 30.11.2026): not finished. Until 0.7.91 "Finished".
+     */
+    public const INCOMPLETE = 'incomplete';
+
+    /**
+     * @var string Nothing left to play, sittings on hold or failed for good, and none of them can be continued or
+     *     started again (its activity is gone, its run was cancelled): finished, but not complete (#181 AK06).
+     */
+    public const FINISHED_INCOMPLETE = 'finishedincomplete';
+
     /** @var int More runs than this and the per-run table starts folded (#125). */
     public const FOLD_RUNS = 8;
 
@@ -160,6 +172,8 @@ class live_progress {
                 'sittingstext' => get_string('progress:sittingsvalue', $component, (object) ['done' => $done, 'total' => $total]),
                 'held'     => (bool) $f['held'],
                 'paused'   => (bool) $f['paused'],
+                // Its sittings on hold or failed for good can be continued, or discarded and started again (#181 AK06).
+                'restartable' => (bool) ($f['restartable'] ?? false),
             ];
         }
 
@@ -277,10 +291,8 @@ class live_progress {
             ];
         }
 
-        // Nothing left to play: collected, failed for good or closed by an operator. A run that ended
+        // Nothing left to play: collected, failed for good, on hold or closed by an operator. A run that ended
         // with a failed sitting used to stay "Waiting" for ever (#128).
-        // Those on hold count as ended here, as until 0.7.89 (failed included them): whether an experiment with sittings
-        // on hold is finished is not decided by the split of the counts (0.7.90).
         $ended = $totals['done'] + $totals['failed'] + $totals['held'] + $totals['cancelled'];
         if ($totals['total'] > 0 && $ended >= $totals['total']) {
             if (in_array(registry::STATUS_AGGREGATING, $statuses, true)) {
@@ -293,6 +305,25 @@ class live_progress {
                     $component,
                     $totals['cancelled']
                 )];
+            }
+
+            // On hold or failed for good (#181 AK06, decision of 30.11.2026): not "Finished" — "Incomplete" while they
+            // can be continued, or discarded and started again; "Finished, incomplete" where none of them can.
+            $open = $totals['failed'] + $totals['held'];
+            if ($open > 0) {
+                $restartable = 0;
+                foreach ($rows as $row) {
+                    $restartable += !empty($row['restartable']) ? (int) $row['failed'] + (int) $row['heldsittings'] : 0;
+                }
+                $a = (object) ['held' => $totals['held'], 'failed' => $totals['failed'], 'restartable' => $restartable];
+
+                return $restartable > 0
+                    ? ['state' => self::INCOMPLETE, 'reason' => get_string('progress:reasonincomplete', $component, $a)]
+                    : ['state' => self::FINISHED_INCOMPLETE, 'reason' => get_string(
+                        'progress:reasonfinishedincomplete',
+                        $component,
+                        $a
+                    )];
             }
 
             return ['state' => self::FINISHED, 'reason' => ''];
