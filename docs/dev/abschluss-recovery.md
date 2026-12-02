@@ -202,3 +202,29 @@ Recovery zählt (`attempt_scheduler::state_in_words()`, EN/DE). Der Status allei
    - Zuerst nur lesen: `cli/resume_integrity.php --runid=103 --json` und sichern.
    - Markieren, binden oder neu generieren nur nach fachlicher Entscheidung.
    - Kein Reset und kein Löschen.
+
+## Seit 0.7.93: Crash-Fenster geschlossen (Abschlussauftrag vom 01.12.2026, §3.1)
+
+- **Sweep fair:** höchstens 25 je Tick ab einem Cursor (`reconcile_cursor`), am Ende wieder von vorn. Nicht Sammelbares
+  wird mit Grund übersprungen (`skipped`) und verdrängt nichts mehr.
+- **Historischer Schutz:** Der Sweep nimmt nur Bearbeitungen mit einer Id über `reconcile_since_id`, der höchsten Id beim
+  Scharfschalten. Ältere Bearbeitungen werden nur über `cli/reconcile_hosts.php` angefasst, und nur benannte.
+- **Crash nach der Trace:** `paramcleanup` = 1 wird mit der Trace geschrieben und erst nach dem Entfernen der
+  Personenparameter auf 0 gesetzt. Der Sweep setzt ein liegengebliebenes Entfernen nach einer Minute fort, unter dem
+  Lock der Bearbeitung. Er wartet, solange eine andere Bearbeitung desselben Kontos läuft. Altbestand vor 0.7.93 listet
+  `cli/param_cleanup.php` nur lesend; entfernt wird nur für benannte Bearbeitungen und mit Notiz.
+- **Schreiben nur nach erneuter Prüfung:** Status, Bindung, Ausmusterung und Identität werden unter dem Lock unmittelbar
+  vor dem Schreiben noch einmal bestätigt. `hostreconciled` wird nach der Sammlung geschrieben, mit ihrem Ergebnis.
+- **Host nicht lesbar vor einer Wiederholung:** Die Bearbeitung wird angehalten (`reconcile_unknown`), nicht erneut
+  gespielt.
+- **„Verwerfen und neu starten“:**
+  - Die gezeigten Engine-Versuche werden unter dem Lock erneut bestätigt (`changed-since-shown`).
+  - Ein offener Host-Versuch wird über `mod_adaptivequiz` `resume_actions::restart()` beendet (Host-Lock, Stopcode
+    `restarted`), bevor er ausgemustert wird.
+  - Bricht der Vorgang zwischen beidem ab, sammelt die Reconciliation den Versuch nicht ein (`host-restarted`); ein
+    erneutes Verwerfen schließt die Entscheidung ab.
+- **Prüfbar mit:**
+  - `host_reconciliation_test`: Starvation mit 25 + 50 Bearbeitungen, Arming-Race, Crash nach der Trace (Fault-Hook
+    `attempt_collector::simulate('aftertrace')`), Host nicht lesbar (`host_reconciliation::simulate('assess')`),
+    reiner Trockenlauf, Ergebnis-Pipeline mit 1 regulären und 9 technischen Enden.
+  - Verwerfen mit offenem Host-Versuch.

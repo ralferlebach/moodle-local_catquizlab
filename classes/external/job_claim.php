@@ -49,8 +49,15 @@ class job_claim extends external_api {
      *     is given no sitting. It would play without binding its engine attempt and count from an unverified start.
      *     Contract 2 (re-audit 27.11.2026): bind, heartbeat and report carry the claim's execution, and are applied
      *     only for the execution holding the lease (lease_fence); a worker of contract 1 sends none of it.
+     *     Contract 3 (order of 01.12.2026 §2.2/§2.3, 0.7.93): the server holds each worker's planned start and refuses a
+     *     claim before it ("admission"); every answer without a sitting says why in a code ("refusal"). A worker of
+     *     contract 2 does not know the admission: it is given nothing new and drains — what it plays it finishes, its
+     *     calls fenced by their execution as before — and the launcher starts workers of the plugin's own contract.
      */
-    public const WORKER_CONTRACT = 2;
+    public const WORKER_CONTRACT = 3;
+
+    /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
+    public const REFUSALS = ['contract', 'draining', 'notyet', 'busy', 'empty'];
 
     /** @var int Seconds a worker is asked to wait while the holder's last sittings are in play (#163). */
     public const IN_PLAY_WAIT = 20;
@@ -108,13 +115,22 @@ class job_claim extends external_api {
         // A worker of an older contract gets nothing (#173): it would answer from a starting count it never checked
         // and into whichever engine attempt it found. Said, not guessed around.
         if ((int) $params['contract'] < self::WORKER_CONTRACT) {
-            return ['message' => get_string('job:outdatedworker', 'local_catquizlab', self::WORKER_CONTRACT)] + $none;
+            return ['message' => get_string('job:outdatedworker', 'local_catquizlab', self::WORKER_CONTRACT),
+                'refusal' => 'contract'] + $none;
         }
 
         // A worker asked to stop, or in a slot above the limit in force, gets
         // nothing new (#124): it finishes what it plays and goes.
         if (!\local_catquizlab\local\worker_capacity::may_claim((string) $params['workerid'])) {
-            return ['message' => get_string('job:draining', 'local_catquizlab')] + $none;
+            return ['message' => get_string('job:draining', 'local_catquizlab'), 'refusal' => 'draining'] + $none;
+        }
+        // Not before its planned start (order of 01.12.2026 §2.2, #184): the server decides, not the worker's own
+        // delay. Told how long, in steps of at most a minute with a little scatter, so that waiting workers do not ask
+        // in step; it does not count as an empty queue, and no try is spent.
+        $wait = \local_catquizlab\local\worker_capacity::admission_wait((string) $params['workerid'], time());
+        if ($wait > 0) {
+            return ['message' => get_string('job:notyet', 'local_catquizlab', $wait), 'admission' => $wait, 'refusal' => 'notyet',
+                'nextdue' => min($wait, 60 + random_int(0, 5))] + $none;
         }
 
         // One claim at a time, site-wide (#135 re-audit, 17.10.2026). The claim
@@ -131,7 +147,7 @@ class job_claim extends external_api {
         $lock = $factory->get_lock('claim', self::LOCK_TIMEOUT);
         if (!$lock) {
             // Not an empty queue: the worker asks again instead of stopping.
-            return ['message' => get_string('job:busy', 'local_catquizlab'), 'retry' => true] + $none;
+            return ['message' => get_string('job:busy', 'local_catquizlab'), 'retry' => true, 'refusal' => 'busy'] + $none;
         }
         try {
             return self::claim_next($params, $none);
@@ -176,7 +192,7 @@ class job_claim extends external_api {
         if (!$attempt) {
             $transaction->allow_commit();
 
-            return ['nextdue' => self::next_due($holder)] + $none;
+            return ['nextdue' => self::next_due($holder), 'refusal' => 'empty'] + $none;
         }
 
         $DB->update_record('local_catquizlab_attempt', (object) [
@@ -337,6 +353,11 @@ class job_claim extends external_api {
         if (\local_catquizlab\local\run_lifecycle::is_paused($runid)) {
             return false;
         }
+        // The engine's minimum population and time penalty the run is played under (order of 01.12.2026 §2.1): recorded
+        // at the first claim; changed since, nothing more is handed out until the operator decides (engine_policy).
+        if (!\local_catquizlab\local\engine_policy::check($runid)['ok']) {
+            return false;
+        }
         // No twin's estimate may be another's prior (#174 AK04): while the engine could take the admissible abilities
         // in the run's contexts as a population — at its threshold, counting the sittings being played, each of which
         // may end before it is collected — nothing more is handed out. Said in the run's log, not more than every ten
@@ -479,6 +500,19 @@ class job_claim extends external_api {
                 0
             ),
             'contract' => new external_value(PARAM_INT, 'The worker contract of this server (#173).', VALUE_OPTIONAL, 0),
+            'refusal' => new external_value(
+                PARAM_ALPHA,
+                'Without a job, why (contract 3): contract, draining, notyet, busy or empty; empty with a job.',
+                VALUE_OPTIONAL,
+                ''
+            ),
+            'admission' => new external_value(
+                PARAM_INT,
+                'Without a job: seconds until this worker\'s planned start, which the server holds (#184); 0 when it may '
+                    . 'claim. Not an empty queue: wait (nextdue at a time) and ask again.',
+                VALUE_OPTIONAL,
+                0
+            ),
             'message'   => new external_value(PARAM_TEXT, 'Human-readable status.'),
         ]);
     }

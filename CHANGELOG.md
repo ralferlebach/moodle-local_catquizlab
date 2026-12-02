@@ -6,6 +6,102 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.93] — 2026-12-02 — Version 2026120103. Final order of 01.12.2026, round R1: engine settings in the lab, recovery without crash windows, results apart from diagnoses, worker admission and contract 3, the oracle fenced, database readiness
+
+Database change: `local_catquizlab_attempt.paramcleanup` (with an index), added by the upgrade; existing rows 0. The
+engine's numerical core is not touched; nothing outside the lab is changed — the component parts of the order go back to
+their own repositories' issues (the operator's decision of 01.12.2026). Engine pins moved to the heads of 01.12.2026
+evening (`engine-pins.env`).
+
+### CI
+- The acceptance workflow's release manifest failed on every run since 0.7.90 (CI run 46647660471 on 0.7.91): the
+  check counted every job whose step text named `.github/scripts/release-manifest.sh` as one that writes a manifest —
+  its own job too, whose check code names the script; still running ("None"), it had none. Now a job writes one when a
+  line of a step calls the script with bash, and the checking job is left out. Replayed offline against the real job
+  list of 0.7.91 (`werkzeug/manifest_replay.py`): the old check fails as the CI did, the new one passes, and a manifest
+  left out still fails it.
+
+### §2.1 — the engine's minimum population and time penalty (#174, #181, #184; local_catquiz #181/#182)
+- `population_guard::policy()` reads `population_policy::effective()` as the engine reads it: a positive minimum is
+  the threshold exactly (until 0.7.92 bounded by the old default: 400 stayed 50), 0 switches the guard off and no
+  population is read; an engine without the policy is read from its constants (50, "legacy"); an answer that is no
+  policy is unknown and held.
+- The forecast's scopes count the admissible abilities as the claim does: a scope's cap is the minimum less the most
+  admissible abilities of its contexts (run 128: 50 with 10 admissible is 40 in play, not 50) — read for all scopes in
+  one query (`admissible_counts()`).
+- `engine_policy` (new): the minimum population and the time penalty a run is played under are recorded at its first
+  claim (run log `engine_policy_recorded`); a change holds the run (`engine_policy_changed`, with the sittings in play
+  then) until the operator accepts the new settings (`cli/accept_engine_policy.php --apply --note`, `engine_policy_accepted`)
+  or changes them back. Nothing is changed automatically.
+
+### §3.1 — recovery without crash windows (#173–#176, #178–#180)
+- Sweep: fair and bounded — a cursor goes on above the last sitting looked at, and starts again at the end; what is
+  not collected says why (`skipped`). Each tick that did or skipped something leaves one structured event in the installation's log
+  (`reconcile_sweep`: looked, collected, skipped with reason codes, cleanups resumed, cursor — ids and codes only). Until 0.7.92 every tick took the lowest 25 ids, and 25 that could not be collected
+  kept every other out for good.
+- Historical protection by id: the sweep takes only sittings created after it was armed (`reconcile_since_id`); until
+  0.7.92 an old sitting changed for any other reason fell into it. A second, concurrent arming keeps the first cutoff.
+- A crash after the trace is stored and before the person's engine parameters go no longer leaves them for good: the
+  flag `paramcleanup` is set with the trace and cleared with the parameters; the sweep resumes a cleanup left a minute,
+  under the sitting's lock, deferred while another sitting of the account is in play. `cli/param_cleanup.php` lists,
+  read-only, collected sittings of before with parameters left; removed only for sittings named, with a note.
+- The reconciliation confirms status, binding, retirement and identity again right before it writes, and records
+  "reconciled" after the collection, with its outcome — not before it.
+- A host that cannot be read before a retry is held (`reconcile_unknown`), not played again on a guess.
+- "Discard and start again" confirms the engine attempts the person was shown (`changed-since-shown`), and ends one
+  still open on the host by the host's own way for a new start (`resume_actions::restart()`, stop code `restarted`)
+  before it is retired — the next execution starts a new attempt instead of continuing it. An attempt ended for a
+  restart is not collected by the reconciliation (`host-restarted`). The #165 reset is unchanged.
+
+### §4 — results apart from diagnoses, restartable, forecast (#179, #180, #181)
+- A collected sitting is a result only with a regular end: the figures count regular, technical, incomplete and
+  unclassified ends apart; the progress says "Finished, incomplete" when not every sitting ended regularly (run 128
+  after its reconciliation, 1 regular and 9 technical, is no longer "10 of 10 finished"), the experiment list says the
+  same, the card says how many of the processed sittings are results.
+- A sitting can be started again only in an adaptive quiz that is there and not being deleted (`activity_join()`, one
+  rule for the run page, the figures and the experiment list); until 0.7.92 any course module row counted.
+- The forecast calls failed sittings that can be discarded and started again recoverable, as the experiment says
+  "Incomplete" (until 0.7.92 final with nothing left).
+- §4.3: a requeued sitting's kept answers shorten its own group — its retry, at its due time — instead of the run's
+  first fresh sittings (`run_figures` groups carry `kept`); the pace counts the answers of exactly the live sittings
+  whose baselines it has (`flyinganswered`), no longer every running sitting's against the live ones' baselines. The
+  queue simulation is checked against a ground truth written sitting by sitting (`queue_ground_truth_test`, experiment
+  27: six strategies × 1000, CLASSIC 2500, 100 slots, guard at 50 and off, sittings in flight, late retries with
+  credit) to the second.
+
+### §2.2/§2.3 — worker admission, contract 3, oracle (#173, #183, #184)
+- The server holds a worker's planned start: a claim before it gets no sitting (`refusal` "notyet", `admission`
+  seconds, asked again within a minute with a little scatter); no try is spent. The worker waits for it reporting in; its
+  own start delay is no longer cut at an hour. New starts go into the free windows between the starts still planned
+  (`plan_starts_around()`), not behind the last one.
+- The launcher starts workers only for work the population guard lets out (per scope: its cap less what is in
+  play, `worker_launcher::assignable()`), not for every queued sitting: no workers waiting for runs held at 50. The
+  setting "sittings per worker start" is named as what it is, an optional rotation (0: no rotation).
+- A lease is released only for the execution that was read, and only an execution started before the dead process's
+  last heartbeat; the reaper marks a worker row only as it was read. A worker id used again by a new process keeps its
+  claim.
+- Worker contract 3: every answer without a sitting carries a code (contract, draining, notyet, busy, empty); workers
+  of contract 2 get nothing new and drain.
+- The oracle answers with the sitting's lock held, checks the usage's component and context, finds the newest slot by
+  its key (no count of all slots), and refuses with a code and its kind (transient, lease, state, identity). The worker
+  asks again only for a transient refusal and ends otherwise with the matching tag.
+- The worker summary says playing, ready, waiting (and when the next may claim), draining and stale apart; the
+  progress card shows it.
+
+### §5.2 — database readiness (#182)
+- `db_readiness` (new): read-only — MariaDB/MySQL variables and status counters, PostgreSQL settings and connections,
+  this site's table sizes by group — kept five minutes, read again on request. Findings OK/warning/unknown/not
+  applicable with the value, what would do, how it was derived and what an operator can do; buffer pool coverage (not a
+  cache hit rate), pool limits, durability, redo log waits, connections (planned slots and a reserve, or the limit
+  already reached), non-InnoDB tables; the planned work's growth from this site's own bytes per answer, or unknown.
+- In Moodle's performance checks, on the resume page (with "Read again") and with a start; a hint, never a block.
+
+### Interface
+- The progress card names the results beside the processed sittings and the workers' states; "Finished, incomplete"
+  reads "not every sitting is a result, and none can be started again". A seeded state `technical`
+  (`cli/seed_progress.php`) and an interface test for it (`progress_time.spec.js`); the resume test checks the
+  readiness box.
+
 ## [0.7.92] — 2026-12-01 — Version 2026120102. Order of 01.12.2026 §3: a complete engine attempt is collected by the server, not played again; #181 AK06: on hold or failed for good is "Incomplete", and a sitting can be discarded and started again
 
 No database change. The engine's numerical core is not touched; nothing outside the lab is changed.

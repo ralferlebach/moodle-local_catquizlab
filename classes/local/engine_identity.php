@@ -118,15 +118,51 @@ class engine_identity {
      *
      * @param int $sittingid The sitting.
      * @param int $qubaid The question usage the caller sees, or 0 when it has none to compare.
+     * @param bool $countslots Whether to count the usage's slots ("slots"); the oracle does not (order of 01.12.2026
+     *     §2.3: a count over all slots is no constant work per answer) and gets -1.
      * @return array found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
      */
-    public static function resolve(int $sittingid, int $qubaid = 0): array {
+    public static function resolve(int $sittingid, int $qubaid = 0, bool $countslots = true): array {
         // A database that cannot be asked is not an answer about the attempt (#173 AK09): transient, unknown.
+        self::$countslots = $countslots;
         try {
             return static::resolve_unguarded($sittingid, $qubaid);
         } catch (\dml_exception $e) {
             return self::none(self::LOOKUP_FAILED);
+        } finally {
+            self::$countslots = true;
         }
+    }
+
+    /** @var bool Whether describe() counts the slots (resolve()'s $countslots for this call). */
+    protected static bool $countslots = true;
+
+    /**
+     * Whether a question usage is the run's activity's: component mod_adaptivequiz and the activity's context (order of
+     * 01.12.2026 §2.3/§3.1). One read of the usage by its key; the context from the cache.
+     *
+     * @param int $qubaid The usage.
+     * @param int $runid The run.
+     * @return string '' when it is, else why not: quba-missing, quba-foreign-component, quba-context-unknown,
+     *     quba-foreign-context.
+     */
+    public static function usage_belongs(int $qubaid, int $runid): string {
+        global $DB;
+
+        $usage = $qubaid > 0 ? $DB->get_record('question_usages', ['id' => $qubaid], 'id, contextid, component') : false;
+        if (!$usage) {
+            return 'quba-missing';
+        }
+        if ((string) $usage->component !== 'mod_adaptivequiz') {
+            return 'quba-foreign-component';
+        }
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
+        $context = $cmid > 0 ? \context_module::instance($cmid, IGNORE_MISSING) : false;
+        if (!$context) {
+            return 'quba-context-unknown';
+        }
+
+        return (int) $usage->contextid === (int) $context->id ? '' : 'quba-foreign-context';
     }
 
     /**
@@ -383,7 +419,7 @@ class engine_identity {
             return ['state' => (string) $attempt->attemptstate, 'bound' => $bound, 'timemodified' => (int) $attempt->timemodified]
                 + self::none(self::QUBA_MISSING, (int) $attempt->id);
         }
-        $slots = $DB->count_records('question_attempts', ['questionusageid' => $qubaid]);
+        $slots = self::$countslots ? $DB->count_records('question_attempts', ['questionusageid' => $qubaid]) : -1;
 
         return [
             'found' => true,

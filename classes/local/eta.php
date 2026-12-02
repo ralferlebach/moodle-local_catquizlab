@@ -169,10 +169,13 @@ class eta {
         }
         // Nothing to play, but sittings on hold a decision can resume (#181 AK06): not finished, nothing forecast.
         $held = array_sum(array_map(static fn(array $run): int => (int) ($run['held'] ?? 0), $out['runs']));
-        if ($pending === 0 && $held > 0) {
+        // And failed for good where they can be discarded and started again (order of 01.12.2026 §4.2).
+        $restartable = array_sum(array_map(static fn(array $run): int => (int) ($run['restartable'] ?? 0), $out['runs']));
+        if ($pending === 0 && $held + $restartable > 0) {
             $out['reliability'] = self::RECOVERABLE;
             $out['reason'] = 'eta:whyrecoverable';
             $out['held'] = $held;
+            $out['restartable'] = $restartable;
 
             return self::labelled($out);
         }
@@ -303,6 +306,10 @@ class eta {
         }
         // A queued sitting that keeps its engine attempt goes on where it was (#180): its kept answers are not ahead.
         // The credit goes to the run's groups in claim order.
+        // The credit of each group is what its own sittings keep (order of 01.12.2026 §4.3, run_figures 'kept'): a
+        // retry's kept answers shorten the retry, at its due time — not the run's first fresh sittings, as until 0.7.92
+        // when the run's whole credit went to the groups in claim order. Figures without 'kept' (an older reader) keep
+        // the old rule.
         $credit = [];
         foreach ($questions as $runid => $q) {
             $credit[$runid] = self::queued_credit($q);
@@ -314,8 +321,13 @@ class eta {
                 continue;
             }
             $units = (float) self::queued_units($group['n']);
-            $take = min($units, $credit[$runid] ?? 0.0);
-            $credit[$runid] = ($credit[$runid] ?? 0.0) - $take;
+            if (array_key_exists('kept', $group)) {
+                $persitting = (float) ($questions[$runid]['persitting'] ?? 0);
+                $take = $persitting > 0 ? min($units, (float) $group['kept'] / $persitting) : 0.0;
+            } else {
+                $take = min($units, $credit[$runid] ?? 0.0);
+                $credit[$runid] = ($credit[$runid] ?? 0.0) - $take;
+            }
             $groups[] = ['runid' => $runid, 'due' => (int) $group['due'], 'n' => (int) $group['n'], 'units' => $units - $take];
             $work[$runid]['queued'] += ($units - $take) * $work[$runid]['mean'];
         }
@@ -331,7 +343,7 @@ class eta {
         }
         $sim = queue_simulation::run((float) $now, $k, $simruns, $caps, $groups, (float) $slots);
         $forecast['simulation'] = ['slots' => $k, 'steps' => $sim['steps'], 'complete' => $sim['complete'],
-            'guard' => $guard];
+            'guard' => $guard, 'groups' => $groups];
         $forecast['blocked'] = [];
         $latest = null;
         foreach ($sim['runs'] as $r) {
@@ -448,6 +460,21 @@ class eta {
     }
 
     /**
+     * What a recoverable run or experiment has left, in words: on hold, and failed for good that can be discarded and
+     * started again (order of 01.12.2026 §4.2).
+     *
+     * @param array $times A run's or the experiment's times (held, restartable).
+     * @return string
+     */
+    protected static function recoverable_text(array $times): string {
+        $held = (int) ($times['held'] ?? 0);
+        $restartable = (int) ($times['restartable'] ?? 0);
+
+        return $restartable === 0 ? get_string('eta:heldleft', 'local_catquizlab', $held)
+            : get_string('eta:recoverableleft', 'local_catquizlab', (object) ['held' => $held, 'restartable' => $restartable]);
+    }
+
+    /**
      * One run's times: its own work, and when it will be done.
      *
      * @param int $runid The run.
@@ -476,12 +503,17 @@ class eta {
         }
         if ($own['sittings'] === 0) {
             $held = (int) ($own['held'] ?? 0);
-            if ($held > 0) {
+            // Failed for good, in a run whose activity is there and that was not cancelled: discarded and started
+            // again by a decision (#181 AK06) — as recoverable as one on hold (order of 01.12.2026 §4.2, 0.7.93; until
+            // 0.7.92 the forecast called it final with nothing left, while the experiment said "Incomplete").
+            $restartable = !empty($f['restartable']) ? (int) ($own['failed'] ?? 0) : 0;
+            if ($held > 0 || $restartable > 0) {
                 // Nothing to play, but sittings on hold that a decision can resume (#181 AK06): not "nothing left", and
                 // no end yet. No forecast either: what is left waits for a person.
                 $out['reliability'] = self::RECOVERABLE;
                 $out['reason'] = 'eta:whyrecoverable';
                 $out['held'] = $held;
+                $out['restartable'] = $restartable;
                 $out['elapsed'] = $started !== null && ($f['lastend'] ?? null) !== null
                     ? max(0, (int) $f['lastend'] - $started) : null;
 
@@ -892,7 +924,12 @@ class eta {
         ) {
             return null;
         }
-        $answered = (int) ($q['inflight'] ?? 0) - (int) $run['flyingbaseline'];
+        // The count now of the same live sittings whose baselines are summed (order of 01.12.2026 §4.3); figures
+        // without it (an older reader) take the question figures' count of every running sitting.
+        if (array_key_exists('flyinganswered', $run) && $run['flyinganswered'] === null) {
+            return null;
+        }
+        $answered = (int) ($run['flyinganswered'] ?? ($q['inflight'] ?? 0)) - (int) $run['flyingbaseline'];
         $n = (int) $run['flying'];
         if ($answered < self::MIN_QUESTIONS || $n === 0) {
             return null;
@@ -1065,7 +1102,7 @@ class eta {
             $out['text']['remaining'] = get_string('eta:stoppedleft', $component, (int) ($out['cancelled'] ?? 0));
         }
         if ($out['reliability'] === self::RECOVERABLE) {
-            $out['text']['remaining'] = get_string('eta:heldleft', $component, (int) ($out['held'] ?? 0));
+            $out['text']['remaining'] = self::recoverable_text($out);
             $out['text']['method'] = '';
         }
         if ($out['reliability'] === self::FINAL) {
@@ -1091,7 +1128,7 @@ class eta {
                 'owntime' => $run['reliability'] === self::STOPPED
                     ? get_string('eta:stoppedleft', $component, (int) ($own['cancelled'] ?? 0))
                     : ($run['reliability'] === self::RECOVERABLE
-                        ? get_string('eta:heldleft', $component, (int) ($run['held'] ?? 0))
+                        ? self::recoverable_text($run)
                     : ($run['reliability'] === self::FINAL ? self::final_text((int) ($run['missing'] ?? 0))
                     : ($own['seconds'] !== null
                         ? get_string('eta:ownat', $component, (object) ['time' => self::span($own['seconds']),
@@ -1099,7 +1136,7 @@ class eta {
                         : get_string('eta:ownnoworker', $component)))),
                 'remaining' => $run['reliability'] === self::STOPPED ? get_string('eta:stopped', $component)
                     : ($run['reliability'] === self::RECOVERABLE
-                        ? get_string('eta:heldleft', $component, (int) ($run['held'] ?? 0))
+                        ? self::recoverable_text($run)
                     : ($run['remaining'] !== null
                     ? ($run['reliability'] === self::FINAL ? self::final_text((int) ($run['missing'] ?? 0))
                         : get_string('eta:range', $component, (object) [

@@ -597,6 +597,10 @@ class worker_launcher {
         // And no more workers than there is work for: four workers for two
         // attempts means two processes that start, find nothing and exit.
         $concurrency = min($concurrency, $breakdown['claimable']);
+        // Work that can be handed out, not only work that is queued (order of 01.12.2026 §2.2, #184): the population
+        // guard lets a run have so many in play; workers beyond that would wait for nothing (CLARA 30.11.2026: 400
+        // workers for runs held at 50). The workers playing now count as well.
+        $concurrency = min($concurrency, worker_registry::summary()['playing'] + self::assignable());
 
         // Workers above a lowered limit are asked to finish and stop (#124).
         worker_capacity::note_change();
@@ -628,7 +632,9 @@ class worker_launcher {
         // them at once took the load from nothing to thousands of requests a
         // minute, and the server reached its thermal limit within minutes.
         $stagger = self::start_stagger();
-        $starts = self::plan_starts(count($free), $stagger, time(), worker_registry::last_planned_start());
+        // In the free windows between the starts still planned (order of 01.12.2026 §2.2, #184): a worker that died
+        // before its start leaves its window to the next one, instead of every new start going behind the last.
+        $starts = self::plan_starts_around(count($free), $stagger, time(), worker_registry::planned_starts());
         $plan = [];
         foreach ($free as $slot) {
             $workerid = $prefix . '-' . $slot;
@@ -727,6 +733,102 @@ class worker_launcher {
         }
 
         return $starts;
+    }
+
+    /**
+     * Start times for workers, the interval apart from each other and from every start still planned, in the earliest
+     * free windows from now (order of 01.12.2026 §2.2, #184). Until 0.7.92 new starts went behind the last one planned
+     * (plan_starts()), even where earlier windows had been freed by workers that never began: the plan only grew
+     * (CLARA 30.11.2026: the last start 9490 s ahead). The horizon is bounded by the starts planned and asked for.
+     *
+     * @param int $count How many.
+     * @param int $stagger Seconds between starts; 0: all now.
+     * @param int $now The clock.
+     * @param int[] $taken Starts still planned (of live workers that have not begun).
+     * @return int[]
+     */
+    public static function plan_starts_around(int $count, int $stagger, int $now, array $taken): array {
+        if ($stagger <= 0) {
+            return array_fill(0, max(0, $count), $now);
+        }
+        $taken = array_values(array_filter(array_map('intval', $taken), static fn(int $t): bool => $t > $now - $stagger));
+        sort($taken);
+        $starts = [];
+        for ($t = $now; count($starts) < $count; $t += 1) {
+            $clear = true;
+            foreach (array_merge($taken, $starts) as $other) {
+                if (abs($other - $t) < $stagger) {
+                    $clear = false;
+                    // Jump to the first second this one no longer blocks.
+                    $t = max($t, $other + $stagger) - 1;
+                    break;
+                }
+            }
+            if ($clear) {
+                $starts[] = $t;
+            }
+        }
+
+        return $starts;
+    }
+
+    /**
+     * Sittings the line's holder can hand out now: per guard scope its queued and due sittings, at most its cap less
+     * what is in play in it; without a scope (no engine context, the minimum switched off) all of them (order of
+     * 01.12.2026 §2.2). Three grouped reads and the guard's scopes, whatever the number of sittings.
+     *
+     * @param int|null $now The clock.
+     * @return int
+     */
+    public static function assignable(?int $now = null): int {
+        global $DB;
+
+        $now = $now ?? time();
+        $holder = execution_queue::holder();
+        if ($holder <= 0) {
+            return 0;
+        }
+        $runids = array_values(array_filter(
+            array_map('intval', $DB->get_fieldset_select(
+                'local_catquizlab_run',
+                'id',
+                'experimentid = :experimentid AND status IN (:ready, :running)',
+                ['experimentid' => $holder, 'ready' => registry::STATUS_READY, 'running' => registry::STATUS_RUNNING]
+            )),
+            static fn(int $runid): bool => !run_lifecycle::is_paused($runid)
+        ));
+        if ($runids === []) {
+            return 0;
+        }
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'as');
+        $queued = $DB->get_records_sql_menu(
+            "SELECT runid, COUNT(1) FROM {local_catquizlab_attempt}
+              WHERE runid {$insql} AND status = :queued AND nextruntime <= :now GROUP BY runid",
+            $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => $now]
+        );
+        $playing = $DB->get_records_sql_menu(
+            "SELECT runid, COUNT(1) FROM {local_catquizlab_attempt}
+              WHERE runid {$insql} AND status = :running GROUP BY runid",
+            $params + ['running' => attempt_scheduler::STATUS_RUNNING]
+        );
+        $scopes = population_guard::scopes($runids);
+        $byscope = [];
+        $free = 0;
+        foreach ($runids as $runid) {
+            $n = (int) ($queued[$runid] ?? 0);
+            $scope = $scopes['runs'][$runid]['scope'] ?? null;
+            if ($scope === null) {
+                $free += $n;
+                continue;
+            }
+            $byscope[$scope]['queued'] = ($byscope[$scope]['queued'] ?? 0) + $n;
+            $byscope[$scope]['playing'] = ($byscope[$scope]['playing'] ?? 0) + (int) ($playing[$runid] ?? 0);
+        }
+        foreach ($byscope as $scope => $b) {
+            $free += min($b['queued'], max(0, (int) ($scopes['caps'][$scope] ?? 0) - $b['playing']));
+        }
+
+        return $free;
     }
 
     /**

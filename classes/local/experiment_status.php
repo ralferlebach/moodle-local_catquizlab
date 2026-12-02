@@ -194,23 +194,28 @@ class experiment_status {
             $params + ['qwaiting' => execution_queue::WAITING, 'qrunning' => execution_queue::RUNNING]
         ) : [];
         $sittings = [];
+        // A collected sitting is a result only with a regular end (order of 01.12.2026 §4.1): technical and incomplete
+        // ends, and collected sittings without a verdict, are counted apart (live_progress::derive() alike).
+        $regular = "COALESCE(a.completionjson, '') LIKE '%\"class\":\"" . completion_contract::REGULAR . "\"%'";
         $rows = $DB->get_recordset_sql(
             "SELECT r.experimentid, a.status, COUNT(1) AS n,
-                    SUM(CASE WHEN r.status <> :runcancelled AND cm.id IS NOT NULL THEN 1 ELSE 0 END) AS restartable
+                    SUM(CASE WHEN r.status <> :runcancelled AND cm.id IS NOT NULL THEN 1 ELSE 0 END) AS restartable,
+                    SUM(CASE WHEN {$regular} THEN 1 ELSE 0 END) AS regular
                FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid
-          LEFT JOIN {course_modules} cm ON cm.id = r.testcmid
+                    " . sitting_recovery::activity_join('r', 'cm') . "
               WHERE r.experimentid {$insql} GROUP BY r.experimentid, a.status",
             $params + ['runcancelled' => registry::STATUS_CANCELLED]
         );
         foreach ($rows as $row) {
             $e = (int) $row->experimentid;
             $sittings[$e] = $sittings[$e] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
-                'restartable' => 0];
+                'restartable' => 0, 'nonregular' => 0];
             $n = (int) $row->n;
             $sittings[$e]['total'] += $n;
             $status = (int) $row->status;
             if (in_array($status, [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED], true)) {
                 $sittings[$e]['done'] += $n;
+                $sittings[$e]['nonregular'] += $n - (int) $row->regular;
             } else if ($status === attempt_scheduler::STATUS_FAILED) {
                 $sittings[$e]['failed'] += $n;
                 // In a run whose activity is there and that was not cancelled: can be continued or started again.
@@ -227,7 +232,7 @@ class experiment_status {
         foreach ($experimentids as $id) {
             $run = $runs[$id] ?? null;
             $count = $sittings[$id] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
-                'restartable' => 0];
+                'restartable' => 0, 'nonregular' => 0];
             $line = $inline[$id] ?? null;
             if ($run === null || (int) $run->n === 0) {
                 $phase = $line === execution_queue::WAITING ? 'queued' : ($line === execution_queue::RUNNING ? 'preparing'
@@ -240,7 +245,10 @@ class experiment_status {
             } else if ($count['total'] > 0 && $count['done'] + $count['failed'] + $count['cancelled'] >= $count['total']) {
                 // On hold or failed for good (#181 AK06, decision of 30.11.2026): "Incomplete" while they can be
                 // continued or started again, "Finished, incomplete" where none can — as live_progress::derive().
-                $phase = $count['failed'] === 0 ? 'complete' : ($count['restartable'] > 0 ? 'incomplete' : 'completefailures');
+                // Collected without a regular end (technical, incomplete, no verdict): finished, incomplete — never
+                // "complete" (order of 01.12.2026 §4.1).
+                $phase = $count['failed'] > 0 ? ($count['restartable'] > 0 ? 'incomplete' : 'completefailures')
+                    : ($count['nonregular'] > 0 ? 'completefailures' : 'complete');
             } else if ($line === execution_queue::WAITING) {
                 // Behind the holder of the line (#163): what it has in play may still finish, nothing new is handed
                 // out to it — "collecting" would say the opposite.

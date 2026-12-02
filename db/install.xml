@@ -195,6 +195,7 @@
         <FIELD NAME="leaseexpires" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When the claim lapses. Recovery reads this rather than timemodified, which a long attempt keeps refreshing."/>
         <FIELD NAME="executionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The execution holding the claim: the id of its STARTED history row (#173). Unique and never reused, unlike tries, which a reset clears; every call that changes the sitting on a worker's behalf has to name it."/>
         <FIELD NAME="completionjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="How the sitting's engine attempt ended, by the completion contract: host state, technical end, trace, regular result or not, recovery, and who decided when (completion_contract)."/>
+        <FIELD NAME="paramcleanup" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="1 from the write that stores the trace until the person's engine parameters are gone (attempt_collector): a cleanup cut off by a crash is resumed by the sweep, never lost. 0 otherwise; sittings collected before 2026120103 have 0."/>
         <FIELD NAME="lasterror" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The worker's own reason for the last failure, kept so the interface can show why an attempt is being retried."/>
         <FIELD NAME="nextruntime" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Earliest time the attempt may be (re)claimed; used for staggering and retry backoff."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -211,6 +212,7 @@
         <INDEX NAME="personid-status" UNIQUE="false" FIELDS="personid, status"/>
         <INDEX NAME="status-leaseexpires" UNIQUE="false" FIELDS="status, leaseexpires"/>
         <INDEX NAME="status-runid" UNIQUE="false" FIELDS="status, runid"/>
+        <INDEX NAME="paramcleanup" UNIQUE="false" FIELDS="paramcleanup"/>
       </INDEXES>
     </TABLE>
 

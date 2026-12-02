@@ -121,6 +121,13 @@ test('#165 a stopped experiment is resumed from its progress page and finished b
     await expect(rows.first().locator('th[scope="row"]')).toBeVisible();
     await expect(table.locator('tbody tr[data-action="resume"]').first()).toBeVisible();
     await expect(page.locator('#region-main')).toContainText(/Kept as they are|Unverändert bleiben/);
+    // The database's readiness for what is left (#182): read-only findings, each with its status, a hint before the
+    // decision; "Read again" reads anew.
+    const readiness = page.locator('[data-region="catquizlab-dbreadiness"]');
+    await expect(readiness).toBeVisible();
+    await expect(readiness).toHaveAttribute('data-overall', /^(ok|warn|unknown|na)$/);
+    await expect(readiness.locator('tr[data-key="coverage"]')).toHaveCount(1);
+    await expect(readiness.locator('tr[data-key="connections"]')).toHaveCount(1);
     // Nothing done yet.
     await progress(page, RESUME);
     expect((await counts(page)).cancelled).toBe(before.cancelled);

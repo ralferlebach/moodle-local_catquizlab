@@ -998,13 +998,86 @@ final class eta_test extends \advanced_testcase {
         $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $engine]);
         $this->assertSame([1, 0], [$this->snapshot($experimentid)['now']['heldsittings'],
             $this->snapshot($experimentid)['now']['failed']]);
-        // A person decides it is not resumed: failed for good — finished, with one sitting without a result.
+        // A person decides it is not resumed: failed for good. While the run's activity is there it can still be
+        // discarded and started again: recoverable, as the experiment says "Incomplete" (order of 01.12.2026 §4.2;
+        // until 0.7.92 final with nothing left).
         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $held, 'runid' => $run['runid'],
             'tryno' => 1, 'outcome' => attempt_history::DECIDED, 'timecreated' => self::NOW]);
+        // Its activity an adaptive quiz that is there: a sitting can be started again in it.
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('adaptivequiz', ['course' => $course->id]);
+        $DB->set_field('local_catquizlab_run', 'testcmid', (int) $quiz->cmid, ['id' => $run['runid']]);
         $snapshot = $this->snapshot($experimentid);
         $t = $this->times($snapshot, $run['runid']);
         $this->assertSame([0, 1], [$snapshot['now']['heldsittings'], $snapshot['now']['failed']]);
+        $this->assertSame(eta::RECOVERABLE, $t['reliability']);
+        $this->assertSame([0, 1], [$t['held'], $t['restartable']]);
+        $this->assertSame(eta::RECOVERABLE, $snapshot['time']['reliability']);
+        // Its activity gone: nothing can start it again — finished, with one sitting without a result.
+        $DB->delete_records('course_modules', ['id' => (int) $DB->get_field(
+            'local_catquizlab_run',
+            'testcmid',
+            ['id' => $run['runid']]
+        )]);
+        $snapshot = $this->snapshot($experimentid);
+        $t = $this->times($snapshot, $run['runid']);
         $this->assertSame(eta::FINAL, $t['reliability']);
         $this->assertSame(get_string('eta:finishedmissing', 'local_catquizlab', 1), $t['text']['remaining']);
+    }
+
+    /**
+     * The credit of a requeued sitting belongs to its own group (order of 01.12.2026 §4.3): a retry due in an hour that
+     * keeps 18 of its 20 questions is 0.1 of a sitting at its due time; the five fresh sittings queued before it stay
+     * whole. Until 0.7.92 the run's credit went to the groups in claim order — the fresh ones, due now.
+     *
+     * @return void
+     */
+    public function test_a_retrys_kept_answers_shorten_the_retry_not_the_first_sittings(): void {
+        global $DB;
+        $experimentid = $this->experiment();
+        $run = $this->make_run($experimentid, 0, 'fastest');
+        $this->collected($run, 12, 60, 2, 20);
+        $this->queued($run, 5, 600);
+        // The retry: bound to its engine attempt of 18 answers, due in an hour, queued after the fresh ones.
+        $retry = $this->flying($run, 300, 18);
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $retry, 'status' => attempt_scheduler::STATUS_QUEUED,
+            'leaseowner' => null, 'leaseexpires' => 0, 'nextruntime' => self::NOW + 3600, 'timecreated' => self::NOW - 10]);
+        $this->workers(2);
+        question_progress::reset_caches();
+        $figures = run_figures::read([$run['runid']], self::NOW);
+        $forecast = eta::forecast([$run['runid']], self::NOW, $figures);
+        $units = array_column($forecast['simulation']['groups'] ?? [], 'units', 'due');
+        $this->assertEqualsWithDelta(5.0, $units[0] ?? -1, 0.001, 'the fresh sittings stay whole');
+        $this->assertEqualsWithDelta(0.1, $units[self::NOW + 3600] ?? -1, 0.001, 'the retry keeps 18 of 20');
+        $kept = array_column($figures['groups'], 'kept', 'due');
+        $this->assertSame([0 => 0, self::NOW + 3600 => 18], $kept);
+    }
+
+    /**
+     * The pace counts the answers of exactly the sittings whose leases live and whose baselines it has (order of
+     * 01.12.2026 §4.3): a sitting whose lease ran out, still "running" with 400 answers, is in neither. Until 0.7.92 its
+     * answers were in the numerator and not its baseline in the subtrahend.
+     *
+     * @return void
+     */
+    public function test_the_pace_counts_the_answers_of_the_live_sittings_only(): void {
+        global $DB;
+        $experimentid = $this->experiment();
+        $run = $this->make_run($experimentid, 0, 'fastest');
+        $this->collected($run, 12, 60, 2, 20);
+        $this->flying($run, 600, 40, 10);
+        $stale = $this->flying($run, 9000, 400, 0);
+        $DB->set_field('local_catquizlab_attempt', 'leaseexpires', self::NOW - 60, ['id' => $stale]);
+        $figures = run_figures::read([$run['runid']], self::NOW);
+        $r = $figures['runs'][$run['runid']];
+        $method = new \ReflectionMethod(eta::class, 'pace_of');
+        $method->setAccessible(true);
+        question_progress::reset_caches();
+        $q = question_progress::for_runs([$run['runid'] => ['inflight' => 2, 'queued' => 0]])[$run['runid']];
+        $this->assertSame(440, (int) $q['inflight'], 'the question figures count both running sittings');
+        $pace = $method->invoke(null, $r, $q, self::NOW);
+        $this->assertNotNull($pace);
+        $this->assertSame(30, $pace['questions'], 'the live sitting\'s 40 less its baseline of 10, not 440 less 10');
+        $this->assertSame([1, 10, 40], [$r['flying'], $r['flyingbaseline'], $r['flyinganswered']]);
     }
 }

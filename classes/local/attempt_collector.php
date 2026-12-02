@@ -42,6 +42,29 @@ namespace local_catquizlab\local;
  */
 class attempt_collector {
     /**
+     * @var array<string, callable> Faults a test injects (order of 01.12.2026 §3.1): 'aftertrace' runs right after
+     *     the trace is stored and before the person's engine parameters go (a process that dies there).
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'aftertrace'.
+     * @param callable|null $fn What happens there (it may throw); null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+    /**
      * Queue the ad-hoc task that collects a run's attempts.
      *
      * @param int $runid The run whose attempts to collect.
@@ -544,6 +567,9 @@ class attempt_collector {
             'tracebytes'      => strlen((string) $json),
             'engineattemptid' => (int) $attempt->engineattemptid,
             'completionjson'  => json_encode(self::$lastcompletion, JSON_UNESCAPED_SLASHES),
+            // Set with the trace, cleared once the parameters are gone: a cleanup cut off between the two is resumed
+            // by the sweep (resume_cleanup(), order of 01.12.2026 §3.1, #174 AK02).
+            'paramcleanup'    => 1,
             'timemodified'    => time(),
         ] + $set));
 
@@ -552,13 +578,10 @@ class attempt_collector {
         // simulated person is estimated from their own answers alone — and so
         // the context never accumulates fifty identical abilities, whose
         // standard deviation is zero and which the engine then divides by.
-        $person = $DB->get_field('local_catquizlab_attempt', 'personid', ['id' => $attemptid]);
-        if ($person) {
-            user_provisioner::forget_engine_person_params(
-                (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $attemptid]),
-                (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $person])
-            );
+        if (isset(self::$faults['aftertrace'])) {
+            (self::$faults['aftertrace'])($attemptid);
         }
+        self::cleanup_params($attemptid);
 
         // Why it ended, as a code, now that the stop reason is known — and in
         // the run's record of ends in moodledata (#107). The ends a test was
@@ -585,6 +608,88 @@ class attempt_collector {
         artefact_store::document($attemptid, attempt_history::COLLECTED, $code);
 
         return $trace;
+    }
+
+    /**
+     * The person's engine parameters in the run's contexts go, once the trace is stored; the flag is cleared after.
+     *
+     * Only for a sitting whose trace is stored (collected or validated, with its trace). Not while the same account has
+     * another sitting in play: its parameters are that sitting's (0.7.93) — the flag stays, the sweep comes back.
+     *
+     * @param int $attemptid The sitting.
+     * @return string done, deferred:<why> or nothing:<why>.
+     */
+    public static function cleanup_params(int $attemptid): string {
+        global $DB;
+
+        $sitting = $DB->get_record_sql(
+            "SELECT a.id, a.runid, a.status, a.paramcleanup, p.moodleuserid,
+                    CASE WHEN a.tracejson IS NULL THEN 0 ELSE 1 END AS hastrace
+               FROM {local_catquizlab_attempt} a
+          LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid
+              WHERE a.id = :id",
+            ['id' => $attemptid]
+        );
+        if (!$sitting || (int) $sitting->paramcleanup !== 1) {
+            return 'nothing:not-pending';
+        }
+        $stored = in_array((int) $sitting->status, [attempt_scheduler::STATUS_COLLECTED,
+            attempt_scheduler::STATUS_VALIDATED], true) && (int) $sitting->hastrace === 1;
+        if (!$stored) {
+            // No trace stored (a reset, a retire): the parameters stay, as they would without the flag.
+            $DB->set_field('local_catquizlab_attempt', 'paramcleanup', 0, ['id' => $attemptid]);
+
+            return 'nothing:no-trace';
+        }
+        $userid = (int) ($sitting->moodleuserid ?? 0);
+        if ($userid > 0) {
+            $busy = $DB->record_exists_sql(
+                "SELECT 1
+                   FROM {local_catquizlab_attempt} o
+                   JOIN {local_catquizlab_person} op ON op.id = o.personid
+                  WHERE op.moodleuserid = :userid AND o.id <> :id AND o.status = :running",
+                ['userid' => $userid, 'id' => $attemptid, 'running' => attempt_scheduler::STATUS_RUNNING]
+            );
+            if ($busy) {
+                // To the back of the line: the next tick takes the others first (resume_cleanup() reads oldest first).
+                $DB->set_field('local_catquizlab_attempt', 'timemodified', time(), ['id' => $attemptid]);
+
+                return 'deferred:account-in-play';
+            }
+            user_provisioner::forget_engine_person_params((int) $sitting->runid, $userid);
+        }
+        $DB->set_field('local_catquizlab_attempt', 'paramcleanup', 0, ['id' => $attemptid]);
+
+        return 'done';
+    }
+
+    /**
+     * Resume cleanups cut off after the trace was stored (the sweep, order of 01.12.2026 §3.1): sittings still flagged a
+     * minute after their last change, each with its lock (one held is left for the next tick).
+     *
+     * @param int $now The clock.
+     * @param int $limit At most this many per call.
+     * @return int Cleanups completed.
+     */
+    public static function resume_cleanup(int $now, int $limit): int {
+        global $DB;
+
+        $ids = array_map('intval', array_keys($DB->get_records_select(
+            'local_catquizlab_attempt',
+            'paramcleanup = 1 AND timemodified < :before',
+            ['before' => $now - 60],
+            'timemodified, id',
+            'id',
+            0,
+            $limit
+        )));
+        $done = 0;
+        foreach ($ids as $id) {
+            [$had, $result] = sitting_lock::run($id, 0, static fn(): string => self::cleanup_params($id));
+            $done += $had && $result === 'done' ? 1 : 0;
+        }
+
+        return $done;
     }
 
     /**

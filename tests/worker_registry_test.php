@@ -29,6 +29,7 @@
 
 namespace local_catquizlab;
 
+use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
@@ -348,6 +349,57 @@ final class worker_registry_test extends \advanced_testcase {
         $this->assertSame(1, $released);
         $this->assertSame(attempt_scheduler::STATUS_QUEUED, $this->attempt_status($mine));
         $this->assertSame(attempt_scheduler::STATUS_RUNNING, $this->attempt_status($theirs));
+    }
+
+    /**
+     * A worker id used again by a new process (order of 01.12.2026 §2.2, the finding at release_lease()): the reaper
+     * of the old process neither marks the new registration crashed nor releases the new process's claim. Until 0.7.92
+     * the release asked only for the worker id and the status. The old process's own claim is released.
+     *
+     * @return void
+     */
+    public function test_a_reused_worker_id_keeps_the_new_processs_claim(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $dead = time() - 3600;
+        $old = $this->add_attempt(attempt_scheduler::STATUS_RUNNING, 'slot-7', time() + 300);
+        $oldexec = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $old, 'tryno' => 1,
+            'runid' => (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $old]),
+            'outcome' => attempt_history::STARTED, 'workerid' => 'slot-7', 'timecreated' => $dead - 60]);
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $old, 'tries' => 1, 'executionid' => $oldexec]);
+        $new = $this->add_attempt(attempt_scheduler::STATUS_RUNNING, 'slot-7', time() + 300);
+        $newexec = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $new, 'tryno' => 1,
+            'runid' => (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $new]),
+            'outcome' => attempt_history::STARTED, 'workerid' => 'slot-7', 'timecreated' => time() - 5]);
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $new, 'tries' => 1, 'executionid' => $newexec]);
+
+        // The old process's last heartbeat: its execution is released, the new one's is not.
+        $this->assertSame(1, attempt_scheduler::release_lease('slot-7', $dead));
+        $this->assertSame(attempt_scheduler::STATUS_QUEUED, $this->attempt_status($old));
+        $this->assertSame(attempt_scheduler::STATUS_RUNNING, $this->attempt_status($new));
+        $this->assertSame('slot-7', $DB->get_field('local_catquizlab_attempt', 'leaseowner', ['id' => $new]));
+
+        // The reaper read the old row; the process registered again (fresh heartbeat) before it wrote: not crashed,
+        // and its claim stays.
+        $row = (int) $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'slot-8', 'slot' => 8,
+            'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => time() - 3600, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $claim = $this->add_attempt(attempt_scheduler::STATUS_RUNNING, 'slot-8', time() + 300);
+        worker_registry::simulate('afterread', static function (\stdClass $worker) use ($DB): void {
+            $DB->set_field('local_catquizlab_worker', 'heartbeat', time(), ['id' => $worker->id]);
+        });
+        try {
+            worker_registry::reap();
+        } finally {
+            worker_registry::simulate('afterread', null);
+        }
+        $this->assertSame(worker_registry::STATUS_RUNNING, (int) $DB->get_field(
+            'local_catquizlab_worker',
+            'status',
+            ['id' => $row]
+        ));
+        $this->assertSame(attempt_scheduler::STATUS_RUNNING, $this->attempt_status($claim));
     }
 
     /**
@@ -1643,5 +1695,37 @@ final class worker_registry_test extends \advanced_testcase {
         ));
         $this->assertSame(worker_registry::status_label(worker_registry::STATUS_STOPPED), $card['state']);
         $this->assertTrue($card['good']);
+    }
+
+    /**
+     * The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for the planned start (and when
+     * the next may claim), draining, stale — a stale row is no live worker.
+     *
+     * @return void
+     */
+    public function test_the_summary_says_the_workers_states_apart(): void {
+        global $DB;
+        $this->resetAfterTest();
+        set_config('worker_concurrency', 4, 'local_catquizlab');
+        $now = time();
+        $row = static function (string $id, int $slot, array $over = []) use ($DB, $now): void {
+            $DB->insert_record('local_catquizlab_worker', (object) ($over + ['workerid' => $id, 'slot' => $slot,
+                'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => $now, 'startsat' => 0, 'currentattempt' => 0,
+                'stoprequested' => 0, 'timecreated' => $now, 'timemodified' => $now]));
+        };
+        $row('playing', 1, ['currentattempt' => 77]);
+        $row('ready', 2);
+        $row('waiting', 3, ['startsat' => $now + 120]);
+        $row('waiting2', 4, ['startsat' => $now + 400]);
+        $row('draining', 2, ['stoprequested' => 1]);
+        $row('above', 9, ['stoprequested' => 1]);
+        $row('stale', 5, ['heartbeat' => $now - worker_registry::HEARTBEAT_TIMEOUT - 10]);
+        $row('stopped', 6, ['status' => worker_registry::STATUS_STOPPED]);
+        $summary = worker_registry::summary();
+        $this->assertSame([6, 1, 1, 2, 2, 1], [$summary['live'], $summary['playing'], $summary['ready'], $summary['waiting'],
+            $summary['draining'], $summary['stale']]);
+        $this->assertGreaterThan(100, $summary['nextadmission']);
+        $this->assertLessThanOrEqual(120, $summary['nextadmission']);
+        $this->assertSame(1, $summary['stopped']);
     }
 }

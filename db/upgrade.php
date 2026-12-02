@@ -760,6 +760,22 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026112701, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026120103) {
+        // A cleanup of the person's engine parameters cut off after the trace was stored is resumed, not lost (order of
+        // 01.12.2026 §3.1, #174 AK02): the flag is set with the trace and cleared once the parameters are gone. Sittings
+        // collected before have 0: nothing historical is changed; cli/param_cleanup.php lists them, read-only.
+        $table = new xmldb_table('local_catquizlab_attempt');
+        $field = new xmldb_field('paramcleanup', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'completionjson');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $index = new xmldb_index('paramcleanup', XMLDB_INDEX_NOTUNIQUE, ['paramcleanup']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+        upgrade_plugin_savepoint(true, 2026120103, 'local', 'catquizlab');
+    }
+
     return true;
 }
 

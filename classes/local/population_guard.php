@@ -55,31 +55,61 @@ class population_guard {
     protected const POLICY = '\local_catquiz\local\population_policy';
 
     /**
-     * The fewest admissible abilities from which the engine uses a population, or null when it cannot be read.
+     * The engine's minimum population in force, as the engine itself reads it (#174 AK04, order of 01.12.2026 §2.1).
      *
-     * @return int|null
+     * - Engine with the policy (local_catquiz #181, since 2026120100/2026120101): population_policy::effective(), the
+     *   reading the engine's start and prior use. A positive minimum is the threshold exactly — no min(50, n) any more
+     *   (0.7.92 bounded it by the old default, so 400 stayed 50). 0 switches the population off: the engine reads no
+     *   population for its start or prior, so there is nothing to guard ("disabled").
+     * - Engine without the policy (older pins): its two constants, 50 in both lines ("legacy").
+     * - Neither, or an answer of the policy that is not a policy: "unknown", held (fail-safe).
+     *
+     * @return array{state: string, threshold: ?int, source: string} state enabled, disabled or unknown; threshold the
+     *     minimum (0 when disabled, null when unknown); source engine:config, engine:default, engine:default-invalid,
+     *     legacy or unknown.
      */
-    public static function threshold(): ?int {
+    public static function policy(): array {
+        $unknown = ['state' => 'unknown', 'threshold' => null, 'source' => 'unknown'];
+        $policy = static::POLICY;
+        if (class_exists($policy)) {
+            try {
+                $effective = $policy::effective();
+            } catch (\Throwable $e) {
+                return $unknown;
+            }
+            $threshold = $effective['threshold'] ?? null;
+            if (!is_array($effective) || !is_bool($effective['enabled'] ?? null) || !is_int($threshold) || $threshold < 0) {
+                return $unknown;
+            }
+            $source = 'engine:' . preg_replace('/[^a-z-]/', '', (string) ($effective['source'] ?? ''));
+            if (!$effective['enabled']) {
+                return ['state' => 'disabled', 'threshold' => 0, 'source' => $source];
+            }
+            // Enabled with a minimum of 0 is no reading the engine gives; taken as not established.
+            return $threshold > 0 ? ['state' => 'enabled', 'threshold' => $threshold, 'source' => $source] : $unknown;
+        }
         $values = [];
-        foreach ([self::PRIOR, self::START] as $constant) {
+        foreach ([static::PRIOR, static::START] as $constant) {
             [$class] = explode('::', $constant);
             if (class_exists($class) && defined($constant)) {
                 $values[] = (int) constant($constant);
             }
         }
-        // Since local_catquiz 2026120100/2026120101 (its #181) the minimum is a setting, and the constants above are
-        // only its default. A minimum below them is the engine's threshold, and the guard's. Above them, or switched
-        // off, the constants still bound it: held earlier than needed, never later (the policy's full reading —
-        // switched off, provenance, display — comes with the order's §2).
-        $policy = self::POLICY;
-        if ($values !== [] && class_exists($policy)) {
-            $effective = $policy::effective();
-            if (!empty($effective['enabled']) && (int) ($effective['threshold'] ?? 0) > 0) {
-                $values[] = (int) $effective['threshold'];
-            }
+        if ($values === [] || min($values) <= 0) {
+            return $unknown;
         }
 
-        return $values === [] ? null : min($values);
+        return ['state' => 'enabled', 'threshold' => min($values), 'source' => 'legacy'];
+    }
+
+    /**
+     * The fewest admissible abilities from which the engine uses a population: 0 when it uses none (switched off), null
+     * when it cannot be read.
+     *
+     * @return int|null
+     */
+    public static function threshold(): ?int {
+        return static::policy()['threshold'];
     }
 
     /**
@@ -92,11 +122,16 @@ class population_guard {
     public static function state(int $runid, int $exclude = 0): array {
         global $DB;
 
-        $threshold = static::threshold();
+        $policy = static::policy();
+        $threshold = $policy['threshold'];
         $admissible = 0;
-        $unknown = $threshold === null ? 'threshold' : '';
+        $unknown = $policy['state'] === 'unknown' ? 'threshold' : '';
         $context = 'none';
-        if (class_exists('\local_catquiz\catquiz') && $DB->get_manager()->table_exists('local_catquizlab_scalemap')) {
+        // Switched off in the engine: it reads no population, so none is read here either (order of 01.12.2026 §2.1).
+        if (
+            $policy['state'] !== 'disabled' && class_exists('\local_catquiz\catquiz')
+                && $DB->get_manager()->table_exists('local_catquizlab_scalemap')
+        ) {
             [$scales, $context] = static::scales($runid);
             if ($context === 'unknown' && $unknown === '') {
                 $unknown = 'context';
@@ -139,14 +174,18 @@ class population_guard {
         );
 
         return [
-            // Unknown is held, never let through (#174 AK04).
-            'blocked' => $context !== 'none' && ($unknown !== '' || $admissible + $running >= $threshold),
+            // Unknown is held, never let through (#174 AK04). Switched off: nothing to guard.
+            'blocked' => $policy['state'] !== 'disabled' && $context !== 'none'
+                && ($unknown !== '' || $admissible + $running >= $threshold),
             'admissible' => $admissible,
             'running' => $running,
             'threshold' => $threshold,
             'unknown' => $unknown,
-            // Where the contexts came from: scalemap, test, none (no engine context), unknown.
+            // Where the contexts came from: scalemap, test, none (no engine context, or not read: switched off), unknown.
             'context' => $context,
+            // The engine's policy as read (state, source): enabled, disabled or unknown.
+            'policy' => $policy['state'],
+            'source' => $policy['source'],
         ];
     }
 
@@ -157,26 +196,33 @@ class population_guard {
      * The same conditions as state(), read for many runs at once: runs that share an engine context share one count (a
      * scope); a scope hands out while fewer than the engine's threshold are in play in it. A run whose threshold or
      * contexts cannot be established is a scope of its own that hands out nothing (0), as state() holds it. A run with
-     * no engine context, or a site without the engine, has no scope (null): the guard does not apply.
+     * no engine context, or a site without the engine, has no scope (null): the guard does not apply. Neither does it
+     * when the engine's population is switched off (source "disabled", order of 01.12.2026 §2.1): no cap at all.
      *
-     * Not foreseen: admissible abilities waiting for their collection (state()'s "admissible"). They lower the count a
-     * scope may reach while they wait; in the normal course the collector removes them as it stores the trace.
+     * The admissible abilities already in a scope's contexts count as state() counts them (order of 01.12.2026 §2.1,
+     * 0.7.93): a scope's cap is the threshold less the most admissible abilities of one of its contexts — at a threshold
+     * of 50 with 10 admissible, 40 sittings in play, not 50. Until 0.7.92 the cap was the threshold.
      *
      * @param int[] $runids The runs.
-     * @return array{threshold: ?int, runs: array<int, array{scope: ?string, source: string}>, caps: array<string, int>}
+     * @return array{threshold: ?int, policy: string, runs: array<int, array{scope: ?string, source: string}>,
+     *     caps: array<string, int>, admissible: array<string, int>}
      */
     public static function scopes(array $runids): array {
         global $DB;
 
         $runids = array_values(array_unique(array_map('intval', $runids)));
-        $threshold = static::threshold();
-        $out = ['threshold' => $threshold, 'runs' => [], 'caps' => []];
+        $policy = static::policy();
+        $threshold = $policy['threshold'];
+        $out = ['threshold' => $threshold, 'policy' => $policy['state'], 'runs' => [], 'caps' => [], 'admissible' => []];
         if ($runids === []) {
             return $out;
         }
-        if (!class_exists('\local_catquiz\catquiz') || !$DB->get_manager()->table_exists('local_catquizlab_scalemap')) {
+        if (
+            $policy['state'] === 'disabled' || !class_exists('\local_catquiz\catquiz')
+                || !$DB->get_manager()->table_exists('local_catquizlab_scalemap')
+        ) {
             foreach ($runids as $runid) {
-                $out['runs'][$runid] = ['scope' => null, 'source' => 'none'];
+                $out['runs'][$runid] = ['scope' => null, 'source' => $policy['state'] === 'disabled' ? 'disabled' : 'none'];
             }
 
             return $out;
@@ -190,6 +236,17 @@ class population_guard {
         );
         foreach ($rows as $row) {
             $contexts[(int) $row->runid][] = (int) $row->contextid;
+        }
+        $rows->close();
+        // The root scales whose admissible abilities state() counts, in one read as well.
+        $roots = [];
+        $rows = $DB->get_recordset_sql(
+            "SELECT DISTINCT runid, contextid, catscaleid FROM {local_catquizlab_scalemap}
+              WHERE runid {$insql} AND contextid > 0 AND level = 0",
+            $params
+        );
+        foreach ($rows as $row) {
+            $roots[(int) $row->runid][] = [(int) $row->contextid, (int) $row->catscaleid];
         }
         $rows->close();
         // Runs sharing a context share a scope: the scope is named after the smallest context of its runs.
@@ -212,8 +269,11 @@ class population_guard {
                 continue;
             }
             // A test without a scale map: read as state() reads it (rare: a materialised run has its scale map).
-            [, $source] = static::scales($runid);
+            [$scales, $source] = static::scales($runid);
             $sources[$runid] = $source;
+            foreach ($scales as $scale) {
+                $roots[$runid][] = [(int) $scale->contextid, (int) $scale->catscaleid];
+            }
             if ($source === 'test') {
                 // Without a scale map, state() counts only the run itself.
                 $contexts[$runid] = [];
@@ -229,19 +289,86 @@ class population_guard {
                 }
             }
         }
+        // The admissible abilities of each root scale (as state() reads them), in one read for all (#181 AK08: the
+        // overview does not cost more with more runs).
+        $counts = static::admissible_counts(array_merge(...array_values($roots ?: [[]])));
         foreach ($runids as $runid) {
             $source = $sources[$runid];
             if ($source === 'none') {
                 $out['runs'][$runid] = ['scope' => null, 'source' => 'none'];
                 continue;
             }
-            $known = $threshold !== null && $source !== 'unknown';
+            $known = $policy['state'] === 'enabled' && $source !== 'unknown';
             $scope = $known ? $find('run:' . $runid) : 'held:' . $runid;
             $out['runs'][$runid] = ['scope' => $scope, 'source' => $known ? $source : 'unknown'];
-            $out['caps'][$scope] = $known ? (int) $threshold : 0;
+            $admissible = 0;
+            foreach ($roots[$runid] ?? [] as [$contextid, $catscaleid]) {
+                $admissible = max($admissible, $counts[$contextid . ':' . $catscaleid]);
+            }
+            $out['admissible'][$scope] = max($out['admissible'][$scope] ?? 0, $admissible);
+        }
+        foreach ($out['admissible'] as $scope => $admissible) {
+            $out['caps'][$scope] = str_starts_with($scope, 'held:') ? 0 : max(0, (int) $threshold - $admissible);
         }
 
         return $out;
+    }
+
+    /**
+     * The engine's admissible abilities per context and scale, as catquiz::get_person_abilities() counts them (the
+     * newest admissible row per person, personparam_repository::admissible_sql()), for many pairs in one query. An
+     * engine without that rule: one call of get_person_abilities() per pair.
+     *
+     * @param array $pairs Pairs of context and scale ([contextid, catscaleid]).
+     * @return array<string, int> By "contextid:catscaleid".
+     */
+    protected static function admissible_counts(array $pairs): array {
+        global $DB;
+
+        $counts = [];
+        foreach ($pairs as [$contextid, $catscaleid]) {
+            $counts[$contextid . ':' . $catscaleid] = 0;
+        }
+        if ($counts === []) {
+            return $counts;
+        }
+        $repository = '\\local_catquiz\\local\\result\\personparam_repository';
+        if (!class_exists($repository) || !method_exists($repository, 'admissible_sql')) {
+            foreach (array_keys($counts) as $key) {
+                [$contextid, $catscaleid] = array_map('intval', explode(':', $key));
+                $counts[$key] = count(\local_catquiz\catquiz::get_person_abilities($contextid, [$catscaleid]));
+            }
+
+            return $counts;
+        }
+        $contexts = array_values(array_unique(array_map(static fn(array $p): int => (int) $p[0], $pairs)));
+        $scales = array_values(array_unique(array_map(static fn(array $p): int => (int) $p[1], $pairs)));
+        [$ctxsql, $ctxparams] = $DB->get_in_or_equal($contexts, SQL_PARAMS_NAMED, 'acx');
+        [$scalesql, $scaleparams] = $DB->get_in_or_equal($scales, SQL_PARAMS_NAMED, 'asc');
+        $admissible = $repository::admissible_sql('pp2');
+        $rows = $DB->get_recordset_sql(
+            "SELECT pp.contextid, pp.catscaleid, COUNT(1) AS n
+               FROM {local_catquiz_personparams} pp
+              WHERE pp.contextid {$ctxsql} AND pp.catscaleid {$scalesql}
+                AND pp.id = (
+                    SELECT MAX(pp2.id)
+                      FROM {local_catquiz_personparams} pp2
+                     WHERE pp2.userid = pp.userid
+                       AND pp2.contextid = pp.contextid
+                       AND pp2.catscaleid = pp.catscaleid
+                       AND {$admissible})
+           GROUP BY pp.contextid, pp.catscaleid",
+            $ctxparams + $scaleparams
+        );
+        foreach ($rows as $row) {
+            $key = (int) $row->contextid . ':' . (int) $row->catscaleid;
+            if (isset($counts[$key])) {
+                $counts[$key] = (int) $row->n;
+            }
+        }
+        $rows->close();
+
+        return $counts;
     }
 
     /**

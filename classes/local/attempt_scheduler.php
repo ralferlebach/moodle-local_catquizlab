@@ -373,16 +373,20 @@ class attempt_scheduler {
     }
 
     /**
-     * Hand back everything a named worker was holding.
+     * Give back what a worker holds: each sitting under its lock, retried or given up by the retry decision.
      *
-     * Called when a worker is found to have died. This is the deliberate
-     * counterpart to the timeout below: here we know the holder is gone, so
-     * there is nothing to guess about.
+     * Bound to the execution that was read (order of 01.12.2026 §2.2, 0.7.93): the sittings are read with the
+     * execution holding them, and under the lock one is released only while the same execution of the same worker id
+     * still holds it. Until 0.7.92 the recheck asked only for the worker id and the status: a worker id used again by
+     * a new process (the same slot, a new generation) could have its new claim released by the old one's reaping.
+     * With $deadsince (the dead process's last heartbeat) an execution started after it is a new process's and is
+     * never released here.
      *
-     * @param string $workerid The worker whose claims lapse.
-     * @return int How many attempts went back into the queue.
+     * @param string $workerid The worker id.
+     * @param int|null $deadsince The last heartbeat of the process that is gone; null: no such bound (a purge).
+     * @return int How many sittings were released.
      */
-    public static function release_lease(string $workerid): int {
+    public static function release_lease(string $workerid, ?int $deadsince = null): int {
 
         global $DB;
 
@@ -391,29 +395,52 @@ class attempt_scheduler {
             'status = :status AND leaseowner = :owner',
             ['status' => self::STATUS_RUNNING, 'owner' => $workerid],
             '',
-            'id, tries'
+            'id, tries, executionid'
         );
 
         $now = time();
         $released = 0;
         foreach ($held as $attempt) {
-            // Under the sitting's lock, and only while this worker still holds it (order of 01.12.2026 §3: the retry
-            // decision may collect a complete engine attempt, which is done with the lock held). A sitting another
-            // process holds now is left alone: its lease runs out, and reclaim_stale() hands it back.
-            [$had, $done] = sitting_lock::run((int) $attempt->id, 0, static function () use ($DB, $attempt, $workerid, $now): bool {
-                if (
-                    !$DB->record_exists('local_catquizlab_attempt', ['id' => $attempt->id, 'status' => self::STATUS_RUNNING,
-                        'leaseowner' => $workerid])
-                ) {
-                    return false;
-                }
-                $DB->set_field('local_catquizlab_attempt', 'leaseowner', null, ['id' => $attempt->id]);
-                $DB->set_field('local_catquizlab_attempt', 'leaseexpires', 0, ['id' => $attempt->id]);
-                self::record_lost_execution((int) $attempt->id, (int) $attempt->tries, $workerid, self::WORKER_GONE);
-                self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, 'lease_released');
+            // Under the sitting's lock, and only while the same execution of this worker id still holds it (order of
+            // 01.12.2026 §3: the retry decision may collect a complete engine attempt, which is done with the lock
+            // held). A sitting another process holds now is left alone: its lease runs out, and reclaim_stale() hands it
+            // back.
+            [$had, $done] = sitting_lock::run(
+                (int) $attempt->id,
+                0,
+                static function () use ($DB, $attempt, $workerid, $now, $deadsince): bool {
+                    $current = $DB->get_record(
+                        'local_catquizlab_attempt',
+                        ['id' => $attempt->id],
+                        'id, status, leaseowner, tries, executionid'
+                    );
+                    if (
+                        !$current || (int) $current->status !== self::STATUS_RUNNING
+                        || (string) $current->leaseowner !== $workerid
+                        || (int) $current->executionid !== (int) $attempt->executionid
+                        || (int) $current->tries !== (int) $attempt->tries
+                    ) {
+                        return false;
+                    }
+                    if ($deadsince !== null && (int) $current->executionid > 0) {
+                        // The execution's start: after the dead process's last sign of life, it is a new process's.
+                        $started = (int) $DB->get_field(
+                            'local_catquizlab_attemptlog',
+                            'timecreated',
+                            ['id' => (int) $current->executionid]
+                        );
+                        if ($started > $deadsince) {
+                            return false;
+                        }
+                    }
+                    $DB->set_field('local_catquizlab_attempt', 'leaseowner', null, ['id' => $attempt->id]);
+                    $DB->set_field('local_catquizlab_attempt', 'leaseexpires', 0, ['id' => $attempt->id]);
+                    self::record_lost_execution((int) $attempt->id, (int) $attempt->tries, $workerid, self::WORKER_GONE);
+                    self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, 'lease_released');
 
-                return true;
-            });
+                    return true;
+                }
+            );
             $released += $had && $done ? 1 : 0;
         }
 
@@ -730,7 +757,8 @@ class attempt_scheduler {
 
         // A complete, bound engine attempt is collected instead of held (order of 01.12.2026 §3); an identity problem
         // is not, since the reconciliation collects only the sitting's own, verified attempt.
-        if (host_reconciliation::before_retry($attemptid, 'hold:' . $code)) {
+        // A host that could not be read: held all the same (that is what happens here anyway).
+        if (host_reconciliation::before_retry($attemptid, 'hold:' . $code) === host_reconciliation::DONE) {
             return (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attemptid]);
         }
         $tries = (int) $DB->get_field('local_catquizlab_attempt', 'tries', ['id' => $attemptid]);
@@ -842,8 +870,14 @@ class attempt_scheduler {
         // A complete, bound engine attempt is collected, not played again or given up (order of 01.12.2026 §3): the
         // host can have finished the sitting while the lab lost its report (CLARA run 128).
         $next = self::retry_status($tries) === self::STATUS_QUEUED ? 'retry' : 'abandon';
-        if (host_reconciliation::before_retry($attemptid, $next)) {
+        $reconciled = host_reconciliation::before_retry($attemptid, $next);
+        if ($reconciled === host_reconciliation::DONE) {
             return (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attemptid]);
+        }
+        if ($reconciled === host_reconciliation::UNKNOWN) {
+            // The host could not be read: not played again on a guess (order of 01.12.2026 §3.1, 0.7.93). Held with the
+            // reason; the sweep collects it once the host can be read, or a person puts it back.
+            return self::hold($attemptid, 'reconcile_unknown');
         }
         $status = self::retry_status($tries);
         $update = (object) [

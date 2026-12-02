@@ -347,4 +347,48 @@ final class worker_capacity_test extends \advanced_testcase {
         $starts = worker_launcher::plan_starts(2, $stagger, time(), worker_registry::last_planned_start());
         $this->assertSame([time() + 100 + $stagger, time() + 100 + 2 * $stagger], $starts);
     }
+
+    /**
+     * The planned start is the server's (order of 01.12.2026 §2.2, #184): a worker asking before it gets no sitting,
+     * is told how long (admission, nextdue at most about a minute), and no try is spent; at its start it gets the
+     * sitting. Until 0.7.92 the claim did not look at the start at all: a worker whose own delay was capped at an hour
+     * claimed hours before its planned start.
+     *
+     * @return void
+     */
+    public function test_no_claim_before_the_planned_start(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run();
+        $DB->set_field('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_READY, ['id' => $run->id]);
+        set_config('worker_concurrency', 2, 'local_catquizlab');
+        $this->live_workers(2);
+        $waiting = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+            'personid' => $generator->create_person(['runid' => $run->id])->id, 'status' => attempt_scheduler::STATUS_QUEUED,
+            'tries' => 0, 'timecreated' => time(), 'timemodified' => time()]);
+        worker_registry::plan_start('w-1', time() + 9490);
+
+        $early = job_claim::execute('w-1');
+        $this->assertFalse($early['hasjob']);
+        $this->assertGreaterThan(9400, $early['admission']);
+        $this->assertLessThanOrEqual(65, $early['nextdue']);
+        $this->assertGreaterThan(0, $early['nextdue']);
+        $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(
+            'local_catquizlab_attempt',
+            'status',
+            ['id' => $waiting]
+        ));
+        $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'tries', ['id' => $waiting]));
+
+        // Its start reached: it gets the sitting.
+        worker_registry::plan_start('w-1', time() - 1);
+        $claim = job_claim::execute('w-1');
+        $this->assertTrue($claim['hasjob']);
+        $this->assertSame($waiting, (int) $claim['attemptid']);
+        $this->assertSame(0, (int) ($claim['admission'] ?? 0));
+    }
 }

@@ -44,6 +44,9 @@ final class oracle_binding_test extends \advanced_testcase {
     /** @var int Growth of PHP's peak memory allowed between 1 and 2500 slots, in bytes. */
     protected const MEMORY_ALLOWANCE = 1048576;
 
+    /** @var \context The activity context of the last sitting's run: its usages are made there. */
+    protected \context $context;
+
     /**
      * A running sitting of a run with an activity, leased to w1 in execution 7.
      *
@@ -63,6 +66,8 @@ final class oracle_binding_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => self::INSTANCE, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // The usages are the activity's (0.7.93: the oracle checks component and context).
+        $this->context = \context_module::instance($cmid);
         $person = $generator->create_person(['runid' => $run->id, 'moodleuserid' => $user->id]);
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
             'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 7,
@@ -85,7 +90,7 @@ final class oracle_binding_test extends \advanced_testcase {
         $questions = $this->getDataGenerator()->get_plugin_generator('core_question');
         $category = $questions->create_question_category();
         $question = $questions->create_question('truefalse', null, ['category' => $category->id]);
-        $quba = \question_engine::make_questions_usage_by_activity('mod_adaptivequiz', \context_system::instance());
+        $quba = \question_engine::make_questions_usage_by_activity('mod_adaptivequiz', $this->context);
         $quba->set_preferred_behaviour('deferredfeedback');
         $definition = \question_bank::load_question((int) $question->id);
         for ($i = 0; $i < $slots; $i++) {
@@ -246,8 +251,57 @@ final class oracle_binding_test extends \advanced_testcase {
         // Not running.
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_QUEUED, ['id' => $attemptid]);
         $this->assertSame(lease_fence::NOT_RUNNING, $ask());
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_RUNNING, ['id' => $attemptid]);
+        $DB->set_field(
+            'local_catquizlab_attempt',
+            'engineattemptid',
+            (int) $DB->get_field('adaptivequiz_attempt', 'id', ['uniqueid' => $usage]),
+            ['id' => $attemptid]
+        );
+        $this->assertSame('', $ask());
+        // The usage: another component, another context (order of 01.12.2026 §2.3).
+        $DB->set_field('question_usages', 'component', 'mod_quiz', ['id' => $usage]);
+        $this->assertSame('quba-foreign-component', $ask());
+        $this->assertSame('identity', oracle_binding::kind('quba-foreign-component'));
+        $DB->set_field('question_usages', 'component', 'mod_adaptivequiz', ['id' => $usage]);
+        $DB->set_field('question_usages', 'contextid', \context_system::instance()->id, ['id' => $usage]);
+        $this->assertSame('quba-foreign-context', $ask());
+        $DB->set_field('question_usages', 'contextid', $this->context->id, ['id' => $usage]);
+        $this->assertSame('', $ask());
         // Nothing written into the attempt asked about.
         $this->assertSame($before, $steps());
+    }
+
+    /**
+     * The service answers with the sitting's lock held, and says a refusal as a code and its kind (order of 01.12.2026
+     * §2.3): the lock held by another call is transient (ask again); another execution is a lost lease; another
+     * account's attempt an identity in doubt. A supplied question id is never a way around the slot.
+     *
+     * @return void
+     */
+    public function test_the_service_refuses_by_code_and_kind_under_the_sittings_lock(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$attemptid, $userid, $runid] = $this->sitting();
+        [$usage] = $this->usage(3);
+        $this->engine($attemptid, $userid, $usage, 2);
+        // Through the fence (the fixture's run has no item behind the question: not refused, just no answer yet).
+        $this->assertSame('', oracle_answer::execute($runid, 0, $attemptid, $usage, 3, 'w1', 7)['refusal'] ?? '');
+
+        // The lock held by another call: what the service answers then. (The database lock factories are re-entrant
+        // within one process, so the contention itself needs a second process; here the answer it gives.)
+        $refused = new \ReflectionMethod(oracle_answer::class, 'refused');
+        $refused->setAccessible(true);
+        $answer = $refused->invoke(null, oracle_binding::BUSY);
+        $this->assertSame([false, 'busy', 'transient', true], [$answer['ready'], $answer['refusal'], $answer['kind'],
+            $answer['retryable']]);
+
+        $foreign = oracle_answer::execute($runid, 0, $attemptid, $usage, 3, 'w1', 8);
+        $this->assertSame([false, lease_fence::OTHER_EXECUTION, 'lease', false], [$foreign['ready'], $foreign['refusal'],
+            $foreign['kind'], $foreign['retryable']]);
+        $old = oracle_answer::execute($runid, 0, $attemptid, $usage, 2, 'w1', 7);
+        $this->assertSame([oracle_binding::NOT_CURRENT_SLOT, 'state'], [$old['refusal'], $old['kind']]);
+        $this->assertSame('identity', oracle_answer::execute($runid, 999999, $attemptid, $usage, 3, 'w1', 7)['kind']);
     }
 
     /**

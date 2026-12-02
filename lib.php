@@ -105,3 +105,12 @@ function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $
 function local_catquizlab_capacity_updated(): void {
     \local_catquizlab\local\worker_capacity::note_change();
 }
+
+/**
+ * Performance checks of this plugin (#182): the database readiness, read-only.
+ *
+ * @return \core\check\check[]
+ */
+function local_catquizlab_performance_checks(): array {
+    return [new \local_catquizlab\check\db_readiness()];
+}

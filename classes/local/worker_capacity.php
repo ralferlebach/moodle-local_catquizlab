@@ -398,6 +398,24 @@ class worker_capacity {
     }
 
     /**
+     * How long a worker still waits before it may claim: its planned start, as the server holds it (order of
+     * 01.12.2026 §2.2, #184). Server-side and authoritative: until 0.7.92 only the worker kept to its start, and its
+     * own delay was capped at an hour — a start planned 9490 s ahead (CLARA 30.11.2026) claimed after 3600 s. A worker
+     * the registry does not know (one started by hand) has no planned start.
+     *
+     * @param string $workerid The worker.
+     * @param int $now The clock.
+     * @return int Seconds; 0 when it may claim now.
+     */
+    public static function admission_wait(string $workerid, int $now): int {
+        global $DB;
+
+        $startsat = (int) $DB->get_field('local_catquizlab_worker', 'startsat', ['workerid' => $workerid]);
+
+        return max(0, $startsat - $now);
+    }
+
+    /**
      * Note a change of the configured limit or the cap, and drain what is now above it.
      *
      * Called where settings are saved and by every launcher tick, so a value

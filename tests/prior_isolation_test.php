@@ -232,10 +232,10 @@ final class prior_isolation_test extends \advanced_testcase {
             /**
              * An engine that does not say its threshold.
              *
-             * @return int|null
+             * @return array
              */
-            public static function threshold(): ?int {
-                return null;
+            public static function policy(): array {
+                return ['state' => 'unknown', 'threshold' => null, 'source' => 'unknown'];
             }
         };
         $state = $nothreshold::state((int) $known->id);
@@ -245,24 +245,35 @@ final class prior_isolation_test extends \advanced_testcase {
     }
 
     /**
-     * The engine's minimum as a setting (local_catquiz #181, since 2026120100/2026120101): below the engine's default
-     * it is the guard's threshold; above it, switched off or not readable, the default still bounds it — held earlier
-     * than needed, never later.
+     * The engine's minimum as a setting (local_catquiz #181, since 2026120100/2026120101), read as the engine reads it
+     * (order of 01.12.2026 §2.1, 0.7.93): a positive value is the threshold exactly, 0 switches the guard off, unset or
+     * not a number is the engine's default of 50. Until 0.7.92 the old default bounded it: 400 and 0 stayed 50.
      *
      * @return void
      */
-    public function test_the_engine_setting_lowers_the_threshold_never_raises_it(): void {
+    public function test_the_engine_setting_is_the_threshold_exactly_and_0_switches_it_off(): void {
         $this->resetAfterTest();
         if (!class_exists('\\local_catquiz\\local\\population_policy')) {
             $this->markTestSkipped('Needs local_catquiz with population_policy (#181).');
         }
-        $cases = [[null, 50], ['25', 25], ['1', 1], ['50', 50], ['400', 50], ['0', 50], ['-3', 50], ['x', 50]];
-        foreach ($cases as [$setting, $threshold]) {
+        $cases = [
+            [null, 'enabled', 50, 'engine:default'], ['25', 'enabled', 25, 'engine:config'],
+            ['1', 'enabled', 1, 'engine:config'], ['49', 'enabled', 49, 'engine:config'],
+            ['50', 'enabled', 50, 'engine:config'], ['51', 'enabled', 51, 'engine:config'],
+            ['400', 'enabled', 400, 'engine:config'], ['0', 'disabled', 0, 'engine:config'],
+            ['-3', 'enabled', 50, 'engine:default-invalid'], ['x', 'enabled', 50, 'engine:default-invalid'],
+        ];
+        foreach ($cases as [$setting, $state, $threshold, $source]) {
             if ($setting === null) {
                 unset_config('population_minimum', 'local_catquiz');
             } else {
                 set_config('population_minimum', $setting, 'local_catquiz');
             }
+            $this->assertSame(
+                ['state' => $state, 'threshold' => $threshold, 'source' => $source],
+                population_guard::policy(),
+                var_export($setting, true)
+            );
             $this->assertSame($threshold, population_guard::threshold(), var_export($setting, true));
         }
     }

@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\external\live_status;
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\completion_contract;
 use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
@@ -170,14 +171,26 @@ final class experiment_status_test extends \advanced_testcase {
         $this->assertStringContainsString('#catquizlab-recovery', $status['next']['url']);
         run_lifecycle::set_paused($this->runs[1], false);
 
-        // Complete, with one sitting failed for good.
+        // Complete: every sitting collected with a regular end. Then one collected as a technical end (order of
+        // 01.12.2026 §4.1): finished, incomplete — a diagnosis is no result. Then one failed for good.
         global $DB;
+        $regular = json_encode(['class' => completion_contract::REGULAR]);
         foreach ($this->runs as $runid) {
             $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $runid]);
+            $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['runid' => $runid]);
             run_lifecycle::set_status($runid, registry::STATUS_FINISHED, 'test');
         }
         $status = $this->current_status();
         $this->assertSame(['complete', 'results'], [$status['phase'], $status['next']['kind']]);
+        $technical = (int) $DB->get_field_sql(
+            'SELECT MAX(id) FROM {local_catquizlab_attempt} WHERE runid = ?',
+            [$this->runs[1]]
+        );
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', json_encode(['class' => completion_contract::TECHNICAL,
+            'technical' => 'host_timeout']), ['id' => $technical]);
+        $status = $this->current_status();
+        $this->assertSame(['completefailures', 'results'], [$status['phase'], $status['next']['kind']]);
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['id' => $technical]);
         $DB->set_field_select(
             'local_catquizlab_attempt',
             'status',
@@ -188,6 +201,57 @@ final class experiment_status_test extends \advanced_testcase {
         $status = $this->current_status();
         $this->assertSame(['completefailures', 'results'], [$status['phase'], $status['next']['kind']]);
         $this->assertSame(1, $status['problems']);
+    }
+
+    /**
+     * CLARA run 128 after its reconciliation (order of 01.12.2026 §4.1): one sitting collected with a regular end and
+     * nine collected as technical ends (the host's time limit). Every sitting processed is not every sitting a result:
+     * the progress says "Finished, incomplete" with 1 result and 9 technical ends, the run is not complete, the list of
+     * experiments says the same; until 0.7.92 it read "Finished", 10 of 10. A collected sitting without a verdict
+     * (before 0.7.85) is said as such, not counted as a result.
+     *
+     * @return void
+     */
+    public function test_one_regular_and_nine_technical_ends_are_not_a_finished_experiment(): void {
+        global $DB;
+        $this->runs(registry::STATUS_FINISHED);
+        $regular = json_encode(['class' => completion_contract::REGULAR]);
+        $technical = json_encode(['class' => completion_contract::TECHNICAL, 'technical' => 'host_timeout']);
+        foreach ($this->runs as $runid) {
+            $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $runid]);
+            $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['runid' => $runid]);
+        }
+        $ids = array_map('intval', array_keys($DB->get_records(
+            'local_catquizlab_attempt',
+            ['runid' => $this->runs[0]],
+            'id ASC',
+            'id'
+        )));
+        $this->assertGreaterThanOrEqual(10, count($ids));
+        foreach (array_slice($ids, 1, 9) as $id) {
+            $DB->set_field('local_catquizlab_attempt', 'completionjson', $technical, ['id' => $id]);
+        }
+        $progress = live_progress::snapshot($this->experimentid);
+        $this->assertSame(live_progress::FINISHED_INCOMPLETE, $progress['state']);
+        $this->assertSame([$progress['total'], $progress['total'] - 9, 9], [$progress['done'], $progress['regular'],
+            $progress['nonregular']]);
+        $this->assertStringContainsString('9', $progress['reason']);
+        $row = array_values(array_filter($progress['runs'], fn(array $r): bool => $r['runid'] === $this->runs[0]))[0];
+        $this->assertFalse($row['complete']);
+        $this->assertSame(9, $row['nonregular']);
+        $this->assertStringContainsString(get_string('progress:runnonregular', 'local_catquizlab', 9), $row['sittingsshort']);
+        $this->assertSame('completefailures', $this->current_status()['phase']);
+
+        // Without a verdict: not a result either, and said as such.
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['runid' => $this->runs[0]]);
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', null, ['id' => $ids[0]]);
+        $progress = live_progress::snapshot($this->experimentid);
+        $this->assertSame(live_progress::FINISHED_INCOMPLETE, $progress['state']);
+        $this->assertSame(1, $progress['nonregular']);
+        // All regular: finished.
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['id' => $ids[0]]);
+        $this->assertSame(live_progress::FINISHED, live_progress::snapshot($this->experimentid)['state']);
+        $this->assertSame('complete', $this->current_status()['phase']);
     }
 
     /**
@@ -217,9 +281,9 @@ final class experiment_status_test extends \advanced_testcase {
         attempt_history::record($held, attempt_history::HELD, ['tryno' => 1, 'reasoncode' => 'oracle_unknown_question']);
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $failed]);
         attempt_history::record($failed, attempt_history::ABANDONED, ['tryno' => 3]);
+        // Its activity: an adaptive quiz that is there (0.7.93: any course module row no longer counts).
         $course = $this->getDataGenerator()->create_course();
-        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
-            'instance' => 4711, 'section' => 0, 'added' => time()]);
+        $cmid = (int) $this->getDataGenerator()->create_module('adaptivequiz', ['course' => $course->id])->cmid;
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $this->runs[0]]);
 
         $status = $this->current_status();
@@ -242,7 +306,7 @@ final class experiment_status_test extends \advanced_testcase {
         $status = $this->current_status();
         $this->assertSame(['completefailures', 'results'], [$status['phase'], $status['next']['kind']]);
         $this->assertSame(
-            'Finished, incomplete: sittings on hold or failed for good that cannot be started again',
+            'Finished, incomplete: not every sitting is a result, and none can be started again',
             $status['label']
         );
         $this->assertSame(live_progress::FINISHED_INCOMPLETE, live_progress::snapshot($this->experimentid)['state']);

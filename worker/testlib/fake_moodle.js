@@ -36,7 +36,8 @@
  * attempt: "ambiguous-engine-attempt").
  *
  * The worker's calls are kept with their execution (state.executions): bind, heartbeat (with a sitting) and report.
- * contract: the worker contract the claim names (2; 1 to serve a worker before 0.7.85 for a negative control).
+ * contract: the worker contract the claim names (3; 1 to serve a worker before 0.7.85 for a negative control).
+ * admission: seconds the first claim is answered with "not yet" (the server's planned start, contract 3, #184).
  *
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -116,8 +117,12 @@ async function start(options = {}) {
         switch (fn) {
             case 'local_catquizlab_job_claim': {
                 state.contracts.push(params.contract);
-                if (options.strictcontract && Number(params.contract || 0) < 2) {
-                    return {hasjob: false, message: 'outdated worker', nextdue: 0};
+                if (options.strictcontract && Number(params.contract || 0) < 3) {
+                    return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
+                }
+                if (options.admission && !state.admitted) {
+                    state.admitted = true;
+                    return {hasjob: false, message: 'not yet', admission: options.admission, nextdue: 1, refusal: 'notyet'};
                 }
                 state.claims++;
                 if (state.claims > 1) {
@@ -126,7 +131,7 @@ async function start(options = {}) {
                 return {hasjob: true, runid: 1, attemptid: 77, quizcmid: 5, userid: 2, username: 'catlab_u2',
                     experimentid: 1, execution, executionid, correlationid: 'c0ffee',
                     budget: options.budget || 0, budgetkind: options.budget ? 'pool' : 'unknown',
-                    expectedlength: length, contract: options.contract || 2, message: 'claimed'};
+                    expectedlength: length, contract: options.contract || 3, message: 'claimed'};
             }
             case 'local_catquizlab_worker_heartbeat':
                 if (Number(params.attemptid || 0) > 0) {

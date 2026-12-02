@@ -711,8 +711,12 @@ final class engine_identity_test extends \advanced_testcase {
         $this->setAdminUser();
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 1);
         $this->assertFalse($answer['hasjob']);
-        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 2), $answer['message']);
-        $this->assertSame(2, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
+        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 3), $answer['message']);
+        $this->assertSame('contract', $answer['refusal']);
+        $this->assertSame(3, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
+        // A worker of contract 2 (0.7.92, without the planned start of the server) drains: nothing new.
+        $answer = \local_catquizlab\external\job_claim::execute('w-old', 2);
+        $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
     }
 
     /**

@@ -124,7 +124,8 @@ class live_progress {
             return self::empty_snapshot($experimentid);
         }
         $rows = [];
-        $totals = ['done' => 0, 'total' => 0, 'running' => 0, 'queued' => 0, 'failed' => 0, 'held' => 0, 'cancelled' => 0];
+        $totals = ['done' => 0, 'total' => 0, 'running' => 0, 'queued' => 0, 'failed' => 0, 'held' => 0, 'cancelled' => 0,
+            'regular' => 0, 'technical' => 0, 'incompleteends' => 0, 'unclassified' => 0];
 
         foreach ($runs as $run) {
             $f = $figures['runs'][(int) $run->id];
@@ -139,6 +140,11 @@ class live_progress {
 
             $totals['done'] += $done;
             $totals['total'] += $total;
+            // Of the collected: results (regular ends) and diagnoses (order of 01.12.2026 §4.1).
+            foreach (['regular', 'technical', 'incompleteends', 'unclassified'] as $kind) {
+                $totals[$kind] += (int) ($f[$kind] ?? 0);
+            }
+            $nonregular = $done - (int) ($f['regular'] ?? 0);
             $totals['failed'] += $failed;
             $totals['held'] += $held;
             $totals['cancelled'] += $cancelled;
@@ -167,7 +173,11 @@ class live_progress {
                 'partialexecutions' => (int) $f['partial'],
                 // Closed by an operator (#166): apart from failed, in every figure.
                 'cancelled' => $cancelled,
-                'complete' => $total > 0 && $done >= $total,
+                // Complete is every sitting collected with a regular end: a technical or incomplete end collected is
+                // a diagnosis, not a result (order of 01.12.2026 §4.1).
+                'complete' => $total > 0 && $done >= $total && $nonregular === 0,
+                'regular'  => (int) ($f['regular'] ?? 0),
+                'nonregular' => $nonregular,
                 // What a screen reader says for the bar: the unit, not a bare percentage (#141 AK8).
                 'sittingstext' => get_string('progress:sittingsvalue', $component, (object) ['done' => $done, 'total' => $total]),
                 'held'     => (bool) $f['held'],
@@ -195,8 +205,8 @@ class live_progress {
             // The sittings, and beside them what is neither done nor ahead: on hold, failed for good, executions that
             // ended without a whole sitting — sittings and executions said apart, as the header says them (#180 AK05).
             $apart = [];
-            $said = ['heldsittings' => 'progress:runheld', 'failed' => 'progress:runfailed',
-                'partialexecutions' => 'progress:runpartial'];
+            $said = ['nonregular' => 'progress:runnonregular', 'heldsittings' => 'progress:runheld',
+                'failed' => 'progress:runfailed', 'partialexecutions' => 'progress:runpartial'];
             foreach ($said as $key => $string) {
                 if ($row[$key] > 0) {
                     $apart[] = get_string($string, $component, $row[$key]);
@@ -228,6 +238,13 @@ class live_progress {
                 $component,
                 (object) ['done' => $totals['done'], 'total' => $totals['total']]
             ),
+            // Results apart from what was collected (order of 01.12.2026 §4.1): the bar is the sittings processed; how
+            // many of them are results is said beside it, and the state is never "Finished" with fewer.
+            'regular'      => $totals['regular'],
+            'nonregular'   => $totals['done'] - $totals['regular'],
+            'resultstext'  => get_string('progress:resultsvalue', $component, (object) ['regular' => $totals['regular'],
+                'total' => $totals['total'], 'technical' => $totals['technical'],
+                'incomplete' => $totals['incompleteends'], 'unclassified' => $totals['unclassified']]),
             'questions'    => $questiontotal,
             'runs'         => $rows,
             // What is happening this second, which is the part somebody watches
@@ -235,6 +252,12 @@ class live_progress {
             'now'          => [
                 'workers'   => (int) $workers['live'],
                 'starting'  => (int) $workers['starting'],
+                // The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for their planned start
+                // (and when the next may claim), draining, stale.
+                'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
+                    'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
+                    'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
+                    'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0)]),
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],
@@ -324,6 +347,20 @@ class live_progress {
                         $component,
                         $a
                     )];
+            }
+
+            // Collected, but not every one with a regular end (order of 01.12.2026 §4.1): a technical end (the host's
+            // time limit, an error), an incomplete one or one without a verdict is a diagnosis, not a result. Nothing
+            // of it can be continued: finished, incomplete — CLARA run 128 after its reconciliation, 1 regular and 9
+            // technical, is not "10 of 10 finished".
+            $nonregular = $totals['done'] - $totals['regular'];
+            if ($nonregular > 0) {
+                return ['state' => self::FINISHED_INCOMPLETE, 'reason' => get_string(
+                    'progress:reasonfinishednonregular',
+                    $component,
+                    (object) ['regular' => $totals['regular'], 'technical' => $totals['technical'],
+                        'incomplete' => $totals['incompleteends'], 'unclassified' => $totals['unclassified']]
+                )];
             }
 
             return ['state' => self::FINISHED, 'reason' => ''];

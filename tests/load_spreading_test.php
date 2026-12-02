@@ -275,4 +275,30 @@ final class load_spreading_test extends \advanced_testcase {
         // Nothing waiting for a retry: nothing said.
         $this->assertSame('', worker_launcher::retry_window_message());
     }
+
+    /**
+     * Starts in the free windows (order of 01.12.2026 §2.2, #184): a window left by a worker that never began is used
+     * again; every start keeps the interval to the others; the horizon is the starts planned and asked for, not the
+     * last start ever planned plus more.
+     *
+     * @return void
+     */
+    public function test_new_starts_take_the_free_windows(): void {
+        $now = 1000000;
+        // Planned: now+20, now+60 (now+40 freed by a worker that died). Two more: now and now+40, not now+80, now+100.
+        $this->assertSame([$now, $now + 40], worker_launcher::plan_starts_around(2, 20, $now, [$now + 20, $now + 60]));
+        // Nothing planned: as plan_starts().
+        $this->assertSame([$now, $now + 20, $now + 40], worker_launcher::plan_starts_around(3, 20, $now, []));
+        // Planned starts in the past do not hold a window.
+        $this->assertSame([$now], worker_launcher::plan_starts_around(1, 20, $now, [$now - 600]));
+        // Every start the interval apart from every other.
+        $starts = worker_launcher::plan_starts_around(50, 20, $now, [$now + 5, $now + 500, $now + 9490]);
+        $all = array_merge($starts, [$now + 5, $now + 500, $now + 9490]);
+        sort($all);
+        for ($i = 1; $i < count($all); $i++) {
+            $this->assertGreaterThanOrEqual(20, $all[$i] - $all[$i - 1]);
+        }
+        $this->assertLessThanOrEqual($now + 53 * 20, max($starts), 'bounded by the starts planned and asked for');
+        $this->assertSame([$now, $now], worker_launcher::plan_starts_around(2, 0, $now, [$now + 20]));
+    }
 }

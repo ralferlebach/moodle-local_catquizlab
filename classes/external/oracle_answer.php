@@ -134,24 +134,46 @@ class oracle_answer extends external_api {
         // execution, bound to the engine attempt behind the usage shown, in progress, the slot its newest. The page
         // identifies a question by usage and slot (question-{qubaid}-{slot}); a question id the caller supplies is
         // checked against the slot, never used instead of it.
-        $presented = oracle_binding::presented($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution);
-        if (!$presented['ok']) {
-            return self::not_ready(get_string('oracle:refused', 'local_catquizlab', $presented['reason']));
-        }
+        // Checked and answered with the sitting's lock held (order of 01.12.2026 §2.3, 0.7.93): a reclaim, a release or a
+        // report — each under the same lock — cannot take the lease between the check and the answer. Held by another
+        // call: a transient refusal, asked again.
+        [$had, $answer] = \local_catquizlab\local\sitting_lock::run(
+            $attemptid,
+            0,
+            static function () use ($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution): array {
+                $presented = oracle_binding::presented($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution);
+                if (!$presented['ok']) {
+                    return self::refused($presented['reason']);
+                }
+                $resolved = self::resolve($presented['run'], $presented['person'], $presented['questionid']);
+                if ($resolved === null) {
+                    return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
+                }
+                $correct = self::compute($presented['run'], $presented['questionid'], $resolved);
 
-        $resolved = self::resolve($presented['run'], $presented['person'], $presented['questionid']);
-        if ($resolved === null) {
-            return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
-        }
+                return [
+                    'ready'    => true,
+                    'fraction' => $correct['fraction'],
+                    'choice'   => $correct['choice'],
+                    'message'  => get_string('oracle:computed', 'local_catquizlab'),
+                ];
+            }
+        );
 
-        $correct = self::compute($presented['run'], $presented['questionid'], $resolved);
+        return $had ? $answer : self::refused(oracle_binding::BUSY);
+    }
 
-        return [
-            'ready'    => true,
-            'fraction' => $correct['fraction'],
-            'choice'   => $correct['choice'],
-            'message'  => get_string('oracle:computed', 'local_catquizlab'),
-        ];
+    /**
+     * A refusal with its reason and kind (order of 01.12.2026 §2.3): structured, not a text the worker has to parse.
+     *
+     * @param string $reason The reason (oracle_binding).
+     * @return array
+     */
+    protected static function refused(string $reason): array {
+        $kind = oracle_binding::kind($reason);
+
+        return ['refusal' => $reason, 'kind' => $kind, 'retryable' => $kind === 'transient']
+            + self::not_ready(get_string('oracle:refused', 'local_catquizlab', $reason));
     }
 
     /**
@@ -225,6 +247,14 @@ class oracle_answer extends external_api {
             'fraction' => new external_value(PARAM_FLOAT, 'Score fraction in [0,1] for dichotomous items (0 when not ready).'),
             'choice'   => new external_value(PARAM_INT, 'Chosen answer category for polytomous items, or -1 when not applicable.'),
             'message'  => new external_value(PARAM_TEXT, 'Human-readable status or explanation.'),
+            'refusal'  => new external_value(PARAM_ALPHANUMEXT, 'Refused: the reason code (oracle_binding).', VALUE_OPTIONAL, ''),
+            'kind'     => new external_value(
+                PARAM_ALPHA,
+                'Refused: transient (ask again), lease (stop the sitting), state or identity (hold it).',
+                VALUE_OPTIONAL,
+                ''
+            ),
+            'retryable' => new external_value(PARAM_BOOL, 'Refused for a passing reason: ask again.', VALUE_OPTIONAL, false),
         ]);
     }
 }

@@ -165,6 +165,8 @@
                      aria-valuetext="{{sittingstext}}"
                      aria-label="{{#str}}progress:overall, local_catquizlab{{/str}}"></div>
             </div>
+            {{! How many of the sittings processed are results (order of 01.12.2026 §4.1): a technical end is not one. }}
+            <p class="small mb-3" data-region="catquizlab-progress-results">{{resultstext}}</p>
 
             {{! Questions, not only sittings (#141): moves while a long sitting is played. }}
             {{#questions}}
@@ -234,7 +236,8 @@
 
             <h4 class="h6">{{#str}}progress:nowheading, local_catquizlab{{/str}}</h4>
             <ul class="list-unstyled small mb-0" data-region="catquizlab-progress-now">
-                <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}</li>
+                <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}
+                    <span class="small text-muted" data-region="catquizlab-progress-workerstates">{{now.workerstates}}</span></li>
                 <li>{{#str}}progress:nowinflight, local_catquizlab, {{now.inflight}}{{/str}}</li>
                 <li>{{#str}}progress:nowqueued, local_catquizlab, {{now.queued}}{{/str}}</li>
                 <li>{{#str}}progress:nowcollected, local_catquizlab, {{now.collected}}{{/str}}</li>

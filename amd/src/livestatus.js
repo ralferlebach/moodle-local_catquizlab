@@ -318,6 +318,8 @@ const applyProgress = (progress) => {
     setRegion('catquizlab-progress-label', progress.label);
     setRegion('catquizlab-progress-count', `${progress.done} / ${progress.total}`);
     setRegion('catquizlab-progress-reason', progress.reason || '');
+    setRegion('catquizlab-progress-results', progress.resultstext || '');
+    setRegion('catquizlab-progress-workerstates', (progress.now && progress.now.workerstates) || '');
 
     const overall = document.querySelector('[data-region="catquizlab-progress-bar"]');
     if (overall) {

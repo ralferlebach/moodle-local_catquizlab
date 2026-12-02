@@ -164,6 +164,16 @@ if ($action === 'resumeexperiment') {
         echo $OUTPUT->header();
         echo $OUTPUT->heading(get_string('resume:heading', $component), 3);
         echo \local_catquizlab\output\resume_view::preview_table($preview);
+        // The database's readiness for what is left (#182): read-only, a hint before the decision, read again on request.
+        $facts = \local_catquizlab\local\db_readiness::facts(optional_param('dbrefresh', 0, PARAM_BOOL));
+        $plan = \local_catquizlab\local\db_readiness::plan($target);
+        echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
+            $facts,
+            $plan,
+            \local_catquizlab\local\db_readiness::need($plan['answers'], $plan['sittings'], $facts)
+        ));
+        echo html_writer::link(new moodle_url('/local/catquizlab/runs.php', ['action' => 'resumeexperiment',
+            'experimentid' => $target, 'sesskey' => sesskey(), 'dbrefresh' => 1]), get_string('dbready:refresh', $component));
         echo $OUTPUT->confirm(
             get_string('resume:confirm', $component, (object) $preview['totals']),
             new moodle_url('/local/catquizlab/runs.php', [
@@ -475,6 +485,8 @@ if ($action === 'restartattempt' && optional_param('attemptid', 0, PARAM_INT) > 
             get_string('restartsitting:confirm', $component, $attemptid),
             new moodle_url('/local/catquizlab/runs.php', [
                 'action' => 'restartattempt', 'attemptid' => $attemptid, 'sesskey' => sesskey(), 'confirm' => 1,
+                // What was shown: confirmed again under the lock (order of 01.12.2026 §3.1).
+                'shown' => implode(',', array_column($open, 'engineattemptid')),
             ]),
             $back
         );
@@ -482,10 +494,12 @@ if ($action === 'restartattempt' && optional_param('attemptid', 0, PARAM_INT) > 
         exit;
     }
 
+    $shown = optional_param('shown', '', PARAM_SEQUENCE);
     $done = \local_catquizlab\local\sitting_recovery::discard_and_restart(
         $attemptid,
         get_string('restartsitting:note', $component, fullname($USER)),
-        (int) $USER->id
+        (int) $USER->id,
+        $shown === '' ? [] : array_map('intval', explode(',', $shown))
     );
     \local_catquizlab\local\debug_trace::record('ui', 'restartattempt', ['attemptid' => $attemptid] + $done);
     redirect(
@@ -791,6 +805,15 @@ if ($action !== '' && $runid > 0) {
         // orchestrate anything itself. A second copy of that decision here is a
         // second thing to keep in step with the tasks.
         $result = \local_catquizlab\local\run_lifecycle::start($runid, [], $context);
+        // The database's readiness for this run (#182): said with the start, never a reason not to start.
+        $readiness = '';
+        if ($result['started']) {
+            $facts = \local_catquizlab\local\db_readiness::facts();
+            $plan = \local_catquizlab\local\db_readiness::plan(0, $runid);
+            $findings = \local_catquizlab\local\db_readiness::evaluate($facts, $plan);
+            $warns = array_column(array_filter($findings, static fn(array $f): bool => $f['status'] === 'warn'), 'text');
+            $readiness = $warns === [] ? '' : ' ' . get_string('dbready:startwarn', $component, implode(' ', $warns));
+        }
         if (!$result['started']) {
             redirect(
                 $returnurl,
@@ -803,7 +826,7 @@ if ($action !== '' && $runid > 0) {
         redirect($returnurl, trim(get_string('run:started', $component, 1) . ' '
             . \local_catquizlab\local\execution_queue::started_outside_note(
                 (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid])
-            )));
+            )) . $readiness, null, $readiness === '' ? null : \core\output\notification::NOTIFY_WARNING);
     }
 
     if ($action === 'cancel') {

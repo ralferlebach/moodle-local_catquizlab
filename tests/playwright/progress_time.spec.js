@@ -226,3 +226,19 @@ test('#160: the terms are explained, by keyboard, and readable on a small screen
         - document.querySelector('[data-region="catquizlab-eta"]').clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
 });
+
+test('finished with technical ends: "Finished, incomplete", the results counted apart, the same after a reload',
+    async({page}) => {
+        // Nine sittings of the first run collected as technical ends (order of 01.12.2026 §4.1, CLARA run 128).
+        await open(page, 'technical');
+        const check = async() => {
+            await expect(page.locator('[data-region="catquizlab-progress-label"]')).toContainText('Finished, incomplete');
+            await expect(page.locator('[data-region="catquizlab-progress-results"]'))
+                .toContainText('31 of 40 sittings with a regular end');
+            await expect(page.locator('[data-region="catquizlab-progress-results"]')).toContainText('9 technical');
+        };
+        await check();
+        await page.reload({waitUntil: 'networkidle'});
+        await check();
+    });
+

@@ -42,6 +42,30 @@ namespace local_catquizlab\local;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class worker_registry {
+    /**
+     * @var array<string, callable> Faults a test injects (order of 01.12.2026 §2.2): 'afterread' runs in reap() after
+     *     a dead worker's row was read and before it is marked (a process that registers again in between).
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'afterread'.
+     * @param callable|null $fn What happens there; null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+
     /** @var int The worker has registered but not yet reported working. */
     public const STATUS_STARTING = 0;
 
@@ -495,23 +519,35 @@ class worker_registry {
             'status ' . $insql . ' AND heartbeat < :cutoff',
             $params,
             '',
-            'id, workerid'
+            'id, workerid, heartbeat'
         );
 
         $attempts = 0;
         foreach ($dead as $worker) {
-            $DB->update_record('local_catquizlab_worker', (object) [
-                'id'           => $worker->id,
-                'status'       => self::STATUS_CRASHED,
-                'lasterror'    => get_string('history:workerstopped', 'local_catquizlab'),
-                'currentattempt' => 0,
-                'timemodified' => $now,
-            ]);
+            if (isset(self::$faults['afterread'])) {
+                (self::$faults['afterread'])($worker);
+            }
+            // Only the row as it was read (order of 01.12.2026 §2.2, 0.7.93): a process that registered again under
+            // the same worker id since, with a fresh heartbeat, is not marked crashed, and nothing of it is released.
+            $DB->execute(
+                "UPDATE {local_catquizlab_worker}
+                    SET status = :crashed, lasterror = :error, currentattempt = 0, timemodified = :now
+                  WHERE id = :id AND heartbeat = :heartbeat AND status IN (:starting, :running)",
+                ['crashed' => self::STATUS_CRASHED, 'error' => get_string('history:workerstopped', 'local_catquizlab'),
+                    'now' => $now, 'id' => $worker->id, 'heartbeat' => (int) $worker->heartbeat,
+                    'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
+            );
+            $row = $DB->get_record('local_catquizlab_worker', ['id' => $worker->id], 'id, status, heartbeat');
+            if (!$row || (int) $row->status !== self::STATUS_CRASHED || (int) $row->heartbeat !== (int) $worker->heartbeat) {
+                continue;
+            }
 
             // Whatever it was holding goes back into the queue. A claim whose
             // holder is gone is not in progress, and leaving it as running is
-            // how a queue stops draining with nobody able to say why.
-            $attempts += attempt_scheduler::release_lease((string) $worker->workerid);
+            // how a queue stops draining with nobody able to say why. Only the
+            // executions it started: one started after its last heartbeat is a
+            // new process's under the same worker id.
+            $attempts += attempt_scheduler::release_lease((string) $worker->workerid, (int) $worker->heartbeat);
         }
 
         // A stopped or crashed worker plays nothing. Rows that stopped before 0.7.69 kept the sitting they last held
@@ -619,6 +655,23 @@ class worker_registry {
     }
 
     /**
+     * The starts still planned: of live workers that have not begun (#184).
+     *
+     * @return int[] Unix times.
+     */
+    public static function planned_starts(): array {
+        $now = time();
+        $out = [];
+        foreach (self::live() as $worker) {
+            if ((int) ($worker->startsat ?? 0) > $now && (int) ($worker->currentattempt ?? 0) === 0) {
+                $out[] = (int) $worker->startsat;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Note when a worker will begin to claim work (#120).
      *
      * @param string $workerid The instance.
@@ -672,13 +725,22 @@ class worker_registry {
     /**
      * A summary of the worker fleet, for the operations view.
      *
-     * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: string|null}
+     * The states apart (order of 01.12.2026 §2.2, #184): playing (holds a sitting), waiting (its planned start ahead,
+     * which the server holds), draining (asked to stop — above the limit too, note_change() asks it — finishing what it
+     * plays), ready (may claim now), stale (registered as up but no heartbeat for HEARTBEAT_TIMEOUT: not counted as a
+     * worker, not yet reaped) — and when the next waiting worker may claim, and the oldest heartbeat of the live ones.
+     * Until 0.7.92 a stale row was counted with the crashed ones and the playing ones were not said apart. One read of
+     * the registry, no configuration read.
+     *
+     * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: ?string,
+     *     playing: int, ready: int, draining: int, stale: int, nextadmission: int, heartbeatage: int}
      */
     public static function summary(): array {
         global $DB;
 
         $rows = $DB->get_records('local_catquizlab_worker');
-        $cutoff = time() - self::HEARTBEAT_TIMEOUT;
+        $now = time();
+        $cutoff = $now - self::HEARTBEAT_TIMEOUT;
 
         // Starting is counted separately from live so a caller can tell a
         // worker coming up from one already playing — the difference between a
@@ -692,21 +754,43 @@ class worker_registry {
             'stopped'   => 0,
             'jobsdone'  => 0,
             'lasterror' => null,
+            'playing'   => 0,
+            'ready'     => 0,
+            'draining'  => 0,
+            'stale'     => 0,
+            // Seconds until the next waiting worker may claim (0: none waiting); the oldest live heartbeat's age.
+            'nextadmission' => 0,
+            'heartbeatage' => 0,
         ];
         foreach ($rows as $row) {
             $summary['jobsdone'] += (int) $row->jobsdone;
-            $alive = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
-                && (int) $row->heartbeat >= $cutoff;
+            $up = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true);
+            $alive = $up && (int) $row->heartbeat >= $cutoff;
 
             if ($alive) {
                 $summary['live']++;
+                $summary['heartbeatage'] = max($summary['heartbeatage'], $now - (int) $row->heartbeat);
 
                 if ((int) $row->status === self::STATUS_STARTING) {
                     $summary['starting']++;
                 }
-                if (self::waits_for($row) > 0) {
+                $wait = self::waits_for($row, $now);
+                if ($wait > 0) {
                     $summary['waiting']++;
+                    $summary['nextadmission'] = $summary['nextadmission'] === 0 ? $wait : min($summary['nextadmission'], $wait);
                 }
+                if ((int) ($row->currentattempt ?? 0) > 0) {
+                    $summary['playing']++;
+                } else if ((int) ($row->stoprequested ?? 0) > 0) {
+                    // Asked to stop — by a person, or by note_change() for a slot above the limit (#124).
+                    $summary['draining']++;
+                } else if ($wait === 0) {
+                    $summary['ready']++;
+                }
+            } else if ($up) {
+                // Registered as up, no sign of life: not a worker any more, not reaped yet.
+                $summary['stale']++;
+                $summary['crashed']++;
             } else if ((int) $row->status === self::STATUS_STOPPED) {
                 $summary['stopped']++;
             } else {

@@ -168,7 +168,14 @@ test('the same question back after every answer: no progress, stopped, the answe
 
 test('the worker sends its contract with every claim (#173)', async() => {
     const {moodle} = await sit({length: 3, budget: 3, strictcontract: true});
-    assert.ok(moodle.state.contracts.every((c) => Number(c) === 2), JSON.stringify(moodle.state.contracts));
+    assert.ok(moodle.state.contracts.every((c) => Number(c) === 3), JSON.stringify(moodle.state.contracts));
+});
+
+test('before its planned start the worker waits, reporting in, and claims after it (#184, contract 3)', async() => {
+    const {report, moodle} = await sit({length: 3, budget: 3, strictcontract: true, admission: 1});
+    assert.strictEqual(report.status, 'finished', report.message);
+    assert.ok(moodle.state.calls.local_catquizlab_job_claim >= 2, 'asked again after the admission');
+    assert.ok((moodle.state.calls.local_catquizlab_worker_heartbeat || 0) >= 1, 'reported in while it waited');
 });
 
 test('the fault "notstored" (#175 acceptance): the answers never reach the server, no progress, held by its code',

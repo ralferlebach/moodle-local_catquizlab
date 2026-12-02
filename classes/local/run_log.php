@@ -128,6 +128,22 @@ class run_log {
      */
     public const POPULATION_HELD = 'population_held';
 
+    /** @var string The engine's minimum population and time penalty a run is played under, at its first claim. */
+    public const ENGINE_POLICY_RECORDED = 'engine_policy_recorded';
+
+    /** @var string The engine's policy differs from the one recorded: nothing more handed out (engine_policy). */
+    public const ENGINE_POLICY_CHANGED = 'engine_policy_changed';
+
+    /** @var string The operator accepted the policy in force for the run (cli/accept_engine_policy.php). */
+    public const ENGINE_POLICY_ACCEPTED = 'engine_policy_accepted';
+
+    /**
+     * @var string The reconciliation sweep of one tick (installation level, run 0): sittings looked at, collected,
+     *     skipped with their reasons, cleanups resumed, the cursor (order of 01.12.2026 §3.1/§3.2, #176). Only when it
+     *     did or skipped something.
+     */
+    public const RECONCILE_SWEEP = 'reconcile_sweep';
+
     /**
      * Record one event.
      *

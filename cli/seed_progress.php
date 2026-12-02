@@ -25,6 +25,8 @@
  * PROGRESS_<STATE>_EXPERIMENTID=<id>. --state=overview seeds three experiments for "All experiments" (#158),
  * --state=library 55 planned ones for the A–Z order (#153); they print OVERVIEW_* and LIBRARY_* lines.
  * --state=stopped: the CLARA case, six runs of 1000 stopped with 1018 collected (#141, #158, #166).
+ * --state=technical: finished, but nine sittings of the first run collected as technical ends — the CLARA run 128 case
+ * after its reconciliation (order of 01.12.2026 §4.1): "Finished, incomplete", results counted apart.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -54,10 +56,10 @@ $regular = json_encode(['class' => completion_contract::REGULAR, 'source' => 'se
 [$options] = cli_get_params(['state' => 'running']);
 $state = (string) $options['state'];
 if (
-    !in_array($state, ['running', 'calculating', 'blocked', 'finished', 'empty', 'parallel', 'overview', 'library',
+    !in_array($state, ['running', 'calculating', 'blocked', 'finished', 'technical', 'empty', 'parallel', 'overview', 'library',
         'stopped'], true)
 ) {
-    cli_error('--state must be running, calculating, blocked, finished, empty, parallel, overview, library or stopped');
+    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library or stopped');
 }
 
 // The CLARA case of 15.11.2026 (#141 DoD-CLARA-02, #158, #166): six runs of 1000 sittings, stopped by the operator
@@ -184,6 +186,7 @@ $plan = [
     'calculating' => [[1, 2], [0, 0]],
     'blocked'     => [[20, 0], [5, 0]],
     'finished'    => [[20, 0], [20, 0]],
+    'technical'   => [[20, 0], [20, 0]],
     // Issue #160: the first run nearly done (17 of 20, its last three created first), the second being played.
     'parallel'    => [[17, 0], [5, 2]],
 ][$state];
@@ -191,7 +194,7 @@ $durations = [12, 45];
 
 $now = time();
 // Run 1 takes 120 s in two slots, run 2's eight take 180 s: the last ones end just now.
-$start = $now - ($state === 'calculating' ? 30 : ($state === 'finished' ? 1200 : 305));
+$start = $now - ($state === 'calculating' ? 30 : (in_array($state, ['finished', 'technical'], true) ? 1200 : 305));
 $runs = array_values($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC'));
 foreach ($runs as $index => $run) {
     [$collected, $inflight] = $plan[$index];
@@ -240,9 +243,16 @@ foreach ($runs as $index => $run) {
                 'runtimems' => $seconds * 1000, 'timecreated' => $end]);
         }
     }
-    if ($state === 'finished') {
+    if (in_array($state, ['finished', 'technical'], true)) {
         run_lifecycle::set_status((int) $run->id, registry::STATUS_FINISHED, 'seeded');
     }
+}
+if ($state === 'technical') {
+    // Nine of the first run's sittings ended by the host's time limit: collected as diagnoses, not results.
+    $ids = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $runs[0]->id], 'id ASC', 'id', 1, 9));
+    [$insql, $params] = $DB->get_in_or_equal($ids);
+    $DB->set_field_select('local_catquizlab_attempt', 'completionjson', json_encode(['class' => 'technical',
+        'technical' => 'host_timeout']), "id {$insql}", $params);
 }
 if ($state === 'blocked') {
     run_lifecycle::set_paused((int) $runs[1]->id, true, 'circuit_breaker:submit_http_5xx', ['seeded' => true]);

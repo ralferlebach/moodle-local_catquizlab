@@ -299,3 +299,25 @@ Nacharbeitsauftrag vom 30.11.2026.
     hier 120 s (wahr: 14 400 s). Nicht geändert, weil die Dauer aus vollständigen Bearbeitungen ab Claim gemessen
     wird; offen für #181.
 
+
+## Seit 0.7.93 (Abschlussauftrag vom 01.12.2026, §4.3)
+
+- **Retry-Credit je Gruppe:**
+  - `run_figures` liest zu jeder Gruppe der Warteschlange (Run, Fälligkeit) die Antworten, die ihre Bearbeitungen
+    behalten (`kept`). Gezählt wird nach der Regel von question_progress „queued“: Engine-Versuch des Kontos auf der
+    Aktivität des Runs, nicht ausgemustert.
+  - Die Simulation kürzt genau diese Gruppe: die Wiederholung zu ihrer Fälligkeit. Bis 0.7.92 ging das Guthaben des
+    ganzen Runs an die ersten Gruppen in Claim-Reihenfolge, also an die frischen Bearbeitungen.
+- **Pace aus denselben Bearbeitungen:**
+  - Zähler sind die Antworten jetzt (`flyinganswered`), Subtrahend sind die Baselines (`flyingbaseline`). Beide stammen
+    aus denselben Bearbeitungen mit lebendem Lease und Bindung derselben Ausführung.
+  - Ist eine davon unbekannt, gibt es keine Pace.
+  - Bis 0.7.92 kam der Zähler aus allen laufenden Bearbeitungen, auch abgelaufenen.
+- **Ground Truth:** `queue_ground_truth_test` spielt Experiment 27 einmal mit `queue_simulation` (Kohorten) und einmal
+  mit einer im Test geschriebenen Referenz, Bearbeitung für Bearbeitung und Slot für Slot.
+  - Ausgangslage: 6 × 1000, CLASSIC mit 2500 Fragen und 7500 s, 100 Slots, Wächter bei 50 bzw. aus, 50
+    CLASSIC-Bearbeitungen in Arbeit, verschachtelte Claim-Reihenfolge, späte Wiederholungen mit Guthaben.
+  - Beide müssen auf die Sekunde übereinstimmen.
+  - Überlappend ist schneller als strikt seriell. Den Schluss bestimmt der CLASSIC-Schwanz: 3000 s + 19 Wellen ×
+    7500 s.
+- **Nicht hier:** Prognosefehler im echten Langlauf (T3/T5) folgt in R2.

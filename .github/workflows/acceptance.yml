@@ -1232,18 +1232,23 @@ jobs:
                                                                      j['engine']['adaptivequizcatmodel_catquiz']))
           # A missing mandatory manifest is no pass (order of 30.11.2026, the 0.7.87 finding). For every run read: each
           # job that writes a manifest and was not skipped must have left
-          # one (a job writes one when a step of it runs .github/scripts/release-manifest.sh). A job's instances are its
-          # run's jobs whose display name begins with the job's name up to its first expression; the manifests carry
-          # the job key (githubjob) and the run.
-          import yaml
+          # one (a job writes one when a line of one of its steps calls the manifest script with bash). A job's
+          # instances are its run's jobs whose display name begins with the job's name up to its first expression; the
+          # manifests carry the job key (githubjob) and the run. This job is not one of them: it reads the script's
+          # name in this check but writes no manifest, and it is still running (0.7.90 to 0.7.92 counted it as a job
+          # without a manifest, result None, and failed every acceptance run).
+          import re, yaml
+          writes = re.compile(r'^[ \t]*bash[ \t]+\S*\.github/scripts/release-manifest\.sh(?:[ \t]|$)', re.M)
+          self_job = ('acceptance.yml', os.environ['GITHUB_JOB'])
           runjobs = [json.loads(l) for l in open('jobs.ndjson') if l.strip()]
           accounting = []
           for wf in sorted({r['workflow'] for r in runjobs}):
               spec = yaml.safe_load(open(f'plugin/.github/workflows/{wf}'))['jobs']
               run = next(r['run'] for r in runjobs if r['workflow'] == wf)
               for key, job in spec.items():
-                  if not any('.github/scripts/release-manifest.sh' in str(step.get('run', ''))
-                             for step in job.get('steps', [])):
+                  if (wf, key) == self_job:
+                      continue
+                  if not any(writes.search(str(step.get('run', ''))) for step in job.get('steps', [])):
                       continue
                   prefix = str(job.get('name') or key).split('$' + '{' + '{')[0].strip()
                   instances = [r for r in runjobs if r['workflow'] == wf and r['name'].startswith(prefix)]

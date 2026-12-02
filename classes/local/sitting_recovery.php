@@ -158,12 +158,22 @@ class sitting_recovery {
      * Only a failed sitting, in a run whose activity is there and that was not cancelled. Under the sitting's lock;
      * done twice, the second call finds it queued and changes nothing.
      *
+     * Since 0.7.93 (order of 01.12.2026 §3.1):
+     * - The engine attempts shown on the confirmation page are passed back ($expected) and confirmed again under the
+     *   lock: an engine attempt that came or went since is refused ("changed-since-shown"), nothing is done.
+     * - An engine attempt still open on the host is ended by the host's own way to end an attempt for a new start
+     *   (mod_adaptivequiz resume_actions::restart(), under the host's lock, stop code "restarted"), before it is
+     *   retired: otherwise the next execution would continue it instead of starting a new one. A host without that
+     *   way, or an attempt the host does not end: refused ("host-attempt-open"), nothing retired.
+     *
      * @param int $sittingid The sitting.
      * @param string $note Why, in a few words (required).
      * @param int $userid Who decides.
-     * @return array{ok: bool, changed: bool, reason: string, retired: int[], personparamsremoved?: int}
+     * @param int[]|null $expected The engine attempts not yet retired that the person was shown; null: not checked
+     *     (CLI and tests that decide on what they read themselves).
+     * @return array{ok: bool, changed: bool, reason: string, retired: int[], personparamsremoved?: int, ended?: int[]}
      */
-    public static function discard_and_restart(int $sittingid, string $note, int $userid = 0): array {
+    public static function discard_and_restart(int $sittingid, string $note, int $userid = 0, ?array $expected = null): array {
         global $DB;
 
         if (trim($note) === '') {
@@ -172,7 +182,7 @@ class sitting_recovery {
         [$had, $answer] = sitting_lock::run(
             $sittingid,
             sitting_lock::REPORT_WAIT,
-            static function () use ($DB, $sittingid, $note, $userid): array {
+            static function () use ($DB, $sittingid, $note, $userid, $expected): array {
                 $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $sittingid], 'id, runid, status, lasterror');
                 if (!$sitting) {
                     return ['ok' => false, 'changed' => false, 'reason' => 'sitting-not-found', 'retired' => []];
@@ -184,10 +194,33 @@ class sitting_recovery {
                 if (!self::restartable((int) $sitting->runid)) {
                     return ['ok' => false, 'changed' => false, 'reason' => 'not-restartable', 'retired' => []];
                 }
+                $state = self::inspect($sittingid);
+                $open = array_values(array_filter($state['candidates'], static fn(array $c): bool => !$c['retired']));
+                if ($expected !== null) {
+                    $now = array_column($open, 'engineattemptid');
+                    $want = array_map('intval', $expected);
+                    sort($now);
+                    sort($want);
+                    if ($now !== $want) {
+                        return ['ok' => false, 'changed' => false, 'reason' => 'changed-since-shown', 'retired' => []];
+                    }
+                }
+                $ended = [];
+                foreach ($open as $c) {
+                    if ($c['state'] === 'complete') {
+                        continue;
+                    }
+                    $why = self::end_on_host((int) $sitting->runid, (int) $state['owner']['userid'], $c['engineattemptid']);
+                    if ($why !== '') {
+                        return ['ok' => false, 'changed' => false, 'reason' => $why, 'retired' => [], 'ended' => $ended];
+                    }
+                    $ended[] = $c['engineattemptid'];
+                }
                 $decided = self::apply($sittingid, self::NEW_GENERATION, \core_text::substr(trim($note), 0, 255), 0, $userid);
                 if (!$decided['ok']) {
-                    return $decided;
+                    return $decided + ['ended' => $ended];
                 }
+                $decided['ended'] = $ended;
                 attempt_history::record($sittingid, attempt_history::REQUEUED, [
                     'executionid' => 0,
                     'reasoncode' => 'recovery_restart',
@@ -216,6 +249,31 @@ class sitting_recovery {
     }
 
     /**
+     * End an engine attempt still open on the host, the host's way for a new start (resume_actions::restart()).
+     *
+     * @param int $runid The run (its activity).
+     * @param int $userid The attempt's account.
+     * @param int $engineattemptid The attempt.
+     * @return string '' when it is complete now, else why not (host-attempt-open).
+     */
+    protected static function end_on_host(int $runid, int $userid, int $engineattemptid): string {
+        global $DB, $CFG;
+
+        $actions = '\\mod_adaptivequiz\\local\\attempt\\resume_actions';
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
+        $cm = $cmid > 0 ? get_coursemodule_from_id('adaptivequiz', $cmid, 0, false, IGNORE_MISSING) : false;
+        if (!$cm || !class_exists($actions) || !method_exists($actions, 'restart')) {
+            return 'host-attempt-open';
+        }
+        require_once($CFG->dirroot . '/mod/adaptivequiz/locallib.php');
+        $adaptivequiz = $DB->get_record('adaptivequiz', ['id' => (int) $cm->instance], '*', MUST_EXIST);
+        $actions::restart($adaptivequiz, \context_module::instance((int) $cm->id), $userid, $engineattemptid);
+
+        return (string) $DB->get_field('adaptivequiz_attempt', 'attemptstate', ['id' => $engineattemptid]) === 'complete'
+            ? '' : 'host-attempt-open';
+    }
+
+    /**
      * Whether a run's failed sittings can be continued or started again: its activity is there, it was not cancelled.
      *
      * @param int $runid The run.
@@ -225,9 +283,36 @@ class sitting_recovery {
         global $DB;
 
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, status, testcmid');
+        if (!$run || (int) $run->status === registry::STATUS_CANCELLED || (int) $run->testcmid <= 0) {
+            return false;
+        }
 
-        return $run && (int) $run->status !== registry::STATUS_CANCELLED && (int) $run->testcmid > 0
-            && $DB->record_exists('course_modules', ['id' => (int) $run->testcmid]);
+        return $DB->record_exists_sql(
+            "SELECT 1 FROM {local_catquizlab_run} r " . self::activity_join('r', 'cm')
+                . " WHERE r.id = :id AND cm.id IS NOT NULL",
+            ['id' => $runid]
+        );
+    }
+
+    /**
+     * The run's test activity, where it is one a sitting can be played in again: an adaptive quiz whose instance is
+     * there and that is not being deleted (order of 01.12.2026 §4.2; until 0.7.92 any course module row counted).
+     * A LEFT JOIN, so readers of many runs ask it in their one query; no host: never.
+     *
+     * @param string $run The run's table alias.
+     * @param string $cm The alias the activity gets (null where there is none).
+     * @return string
+     */
+    public static function activity_join(string $run, string $cm): string {
+        global $DB;
+
+        if (!$DB->get_manager()->table_exists('adaptivequiz')) {
+            return "LEFT JOIN {course_modules} {$cm} ON 1 = 0";
+        }
+
+        return "LEFT JOIN {course_modules} {$cm} ON {$cm}.id = {$run}.testcmid AND {$cm}.deletioninprogress = 0
+                      AND {$cm}.module = (SELECT md.id FROM {modules} md WHERE md.name = 'adaptivequiz')
+                      AND EXISTS (SELECT 1 FROM {adaptivequiz} aqx WHERE aqx.id = {$cm}.instance)";
     }
 
     /**

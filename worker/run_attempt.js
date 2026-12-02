@@ -121,9 +121,10 @@ const watchModule = require('./sitting_watch.js');
  * nothing, and a worker given a sitting by a server that does not speak it plays nothing. Contract 2 (re-audit
  * 27.11.2026): every call that changes a sitting — bind, heartbeat, report — carries the execution's identity the
  * claim handed out (executionid: unique, never reused); the server applies it only for the execution that holds the
- * lease.
+ * lease. Contract 3 (order of 01.12.2026, 0.7.93): the server holds this worker's planned start and answers a claim
+ * before it with "admission" (seconds); every answer without a sitting carries its reason as a code ("refusal").
  */
-const WORKER_CONTRACT = 2;
+const WORKER_CONTRACT = 3;
 
 /** startAttempt(): the page offers no attempt to continue, and a new one may not be started (#173). */
 const NO_CONTINUE = 'nocontinue';
@@ -272,6 +273,18 @@ async function claimJob() {
         }
         if (job && job.retry && round < 6) {
             await new Promise((resolve) => setTimeout(resolve, 500 * round));
+            continue;
+        }
+        // Not yet this worker's planned start, which the server holds (#184): wait, reporting in, and ask again. Not
+        // an empty queue, and not idle time: the start is the server's plan, not a lack of work.
+        if (job && Number(job.admission || 0) > 0) {
+            const step = Math.max(1, Math.min(Number(job.nextdue || 0) || 30, 60));
+            console.log(`Worker ${WORKER_ID}: planned start in ${job.admission} s (server), asking again in ${step} s.`);
+            const go = await waitForStart(step * 1000, () => callWs('local_catquizlab_worker_heartbeat',
+                {workerid: WORKER_ID, attemptid: 0, state: 'waiting'}), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+            if (!go) {
+                return null;
+            }
             continue;
         }
         // Not due yet is not empty: wait for it, within MAX_IDLE_S in all, polling at most every 30 s.
@@ -614,7 +627,7 @@ async function playAttempt(browser, job) {
                     + `Server: ${server.state || server.reason}, ${server.questionsattempted} answered, `
                     + `${server.slots} presented; the worker has ${watch.answered}.`);
             }
-            const decision = await callWs('local_catquizlab_oracle_answer', {
+            const decision = await askOracle(() => callWs('local_catquizlab_oracle_answer', {
                 runid: job.runid,
                 // The page identifies a question by usage and slot; the browser
                 // never sees a question id, so the server resolves it.
@@ -627,9 +640,9 @@ async function playAttempt(browser, job) {
                 // Only the lease holder is answered (#183): this worker, this execution.
                 workerid: WORKER_ID,
                 executionid: Number(job.executionid) || 0,
-            });
+            }), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
             if (!decision.ready) {
-                throw new Error(`Oracle not ready for usage ${qubaid} slot ${slot}: ${decision.message}`);
+                throw new Error(oracleRefusal(decision, qubaid, slot));
             }
             const answered = await nav.withContextRetry(page, () => answerQuestion(page, decision), 'answer', recorder);
             if (!answered) {
@@ -1843,14 +1856,58 @@ function startHeartbeat(attemptId, state, execution = 0) {
 }
 
 /**
+ * Ask the oracle, again after a pause while it refuses for a passing reason (contract 3, order of 01.12.2026 §2.3):
+ * its lock held by another call, the server not reachable. At most ORACLE_TRIES times.
+ *
+ * @param {Function} ask Calls the oracle; resolves to its answer.
+ * @param {Function} sleep Waits the given milliseconds.
+ * @param {number} tries How often in all.
+ * @returns {Promise<object>} The last answer.
+ */
+async function askOracle(ask, sleep, tries = 4) {
+    let decision = await ask();
+    for (let round = 1; round < tries && decision && !decision.ready && decision.retryable; round++) {
+        await sleep(250 * round);
+        decision = await ask();
+    }
+    return decision;
+}
+
+/**
+ * The failure an oracle refusal ends the execution with, tagged by its kind so the server records its code (#173,
+ * #175): a lost lease is no fault of the sitting, an identity in doubt is held, a server that kept refusing is
+ * "state unavailable" — nothing answered on a guess.
+ *
+ * @param {object} decision The oracle's answer (refusal, kind).
+ * @param {number} qubaid The usage.
+ * @param {number} slot The slot.
+ * @returns {string}
+ */
+function oracleRefusal(decision, qubaid, slot) {
+    const what = `Oracle refused usage ${qubaid} slot ${slot}: ${decision.refusal || ''} (${decision.message || ''})`;
+    switch (decision.kind) {
+        case 'lease':
+            return `[lease:lost] ${what}`;
+        case 'transient':
+            return `[state:unavailable] ${what}`;
+        case 'identity':
+            return `[identity:${decision.refusal}] ${what}`;
+        default:
+            return `Oracle not ready for usage ${qubaid} slot ${slot}: ${decision.message}`;
+    }
+}
+
+/**
  * The staggered start's delay as given on the command line, in milliseconds.
  *
  * @param {*} value The argument's value.
- * @returns {number} Zero for none, or anything that is not a positive number; at most an hour.
+ * @returns {number} Zero for none, or anything that is not a positive number; at most a day.
  */
 function startDelayMs(value) {
     const ms = parseInt(value, 10);
-    return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 3600000) : 0;
+    // The server holds the planned start and refuses a claim before it (#184): this delay only spares the first
+    // requests. Capped at a day as a guard against a nonsense value, not at an hour any more.
+    return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 86400000) : 0;
 }
 
 /**
@@ -2243,6 +2300,8 @@ module.exports = {
     parseFaults,
     startDelayMs,
     waitForStart,
+    askOracle,
+    oracleRefusal,
     normaliseBaseUrl,
     buildWsRequest,
     traceHeaders,

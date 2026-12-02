@@ -58,6 +58,32 @@ class oracle_binding {
     /** @var string The sitting's person or the run is gone. */
     public const NO_PERSON = 'no-person';
 
+    /** @var string The sitting's lock is held by another call (a reclaim, a report): ask again (0.7.93). */
+    public const BUSY = 'busy';
+
+    /**
+     * @var array<string, string> What kind of refusal a reason is (order of 01.12.2026 §2.3): transient (ask again), lease
+     *     (this execution does not hold the sitting: stop it), identity (not the sitting's engine attempt or usage: hold
+     *     it), state (the page is not where the server is). Unknown reasons are identity: never answered on a guess.
+     */
+    public const KINDS = [
+        self::BUSY => 'transient', engine_identity::LOOKUP_FAILED => 'transient',
+        lease_fence::NO_IDENTITY => 'lease', lease_fence::NOT_RUNNING => 'lease', lease_fence::OTHER_OWNER => 'lease',
+        lease_fence::OTHER_EXECUTION => 'lease', lease_fence::EXPIRED => 'lease',
+        self::NO_SLOT => 'state', self::SLOT_NOT_FOUND => 'state', self::NOT_CURRENT_SLOT => 'state',
+        self::NOT_IN_PROGRESS => 'state',
+    ];
+
+    /**
+     * The kind of a refusal reason.
+     *
+     * @param string $reason The reason.
+     * @return string transient, lease, state or identity.
+     */
+    public static function kind(string $reason): string {
+        return self::KINDS[$reason] ?? 'identity';
+    }
+
     /**
      * Find and check the presented question.
      *
@@ -99,7 +125,7 @@ class oracle_binding {
         }
         // The engine attempt behind the usage shown, the sitting's own (#173 AK09): missing, foreign account, foreign
         // activity, missing usage and an unreachable server each say so.
-        $engine = engine_identity::resolve($attemptid, $qubaid);
+        $engine = engine_identity::resolve($attemptid, $qubaid, false);
         if (empty($engine['found'])) {
             return self::refused((string) $engine['reason']);
         }
@@ -109,12 +135,18 @@ class oracle_binding {
         if ($engine['state'] !== 'inprogress') {
             return self::refused(self::NOT_IN_PROGRESS);
         }
-        // One slot, by its unique key (question_attempts: questionusageid + slot): the question version played.
+        // The usage the activity's (component and context, order of 01.12.2026 §2.3): one read by its key.
+        $usage = engine_identity::usage_belongs($qubaid, $runid);
+        if ($usage !== '') {
+            return self::refused($usage);
+        }
+        // One slot, by its unique key (question_attempts: questionusageid + slot): the question version played. The
+        // newest, by the same key: no slot after it (0.7.93; until 0.7.92 every slot of the usage was counted).
         $questionid = $DB->get_field('question_attempts', 'questionid', ['questionusageid' => $qubaid, 'slot' => $slot]);
         if ($questionid === false) {
             return self::refused(self::SLOT_NOT_FOUND);
         }
-        if ($slot !== (int) $engine['slots']) {
+        if ($DB->record_exists('question_attempts', ['questionusageid' => $qubaid, 'slot' => $slot + 1])) {
             return self::refused(self::NOT_CURRENT_SLOT);
         }
         if ($supplied > 0 && $supplied !== (int) $questionid) {

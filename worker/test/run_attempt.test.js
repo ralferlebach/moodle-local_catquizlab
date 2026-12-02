@@ -243,7 +243,10 @@ test('a staggered worker waits for its start, reporting in, and can be stopped w
     assert.strictEqual(startDelayMs('0'), 0);
     assert.strictEqual(startDelayMs('nonsense'), 0);
     assert.strictEqual(startDelayMs(undefined), 0);
-    assert.strictEqual(startDelayMs('99999999'), 3600000, 'never longer than an hour');
+    // The server holds the planned start and refuses a claim before it (#184): the delay is no longer cut at an
+    // hour (a start 9490 s ahead claimed after 3600 s), only guarded against nonsense at a day.
+    assert.strictEqual(startDelayMs('9490000'), 9490000, 'a start hours ahead is kept');
+    assert.strictEqual(startDelayMs('999999999'), 86400000, 'never longer than a day');
 
     // 45 s in steps of 20: three reports, and exactly the delay slept.
     const slept = [];
@@ -360,4 +363,23 @@ test('identityTag: a server that could not look up the attempt is transient, the
     assert.strictEqual(identityTag('foreign-user'), '[identity:foreign-user]');
     assert.strictEqual(identityTag('quba-missing'), '[identity:quba-missing]');
     assert.strictEqual(identityTag('engine-attempt-missing'), '[identity:engine-attempt-missing]');
+});
+
+test('oracle refusals: a passing one is asked again, each kind ends with its tag (order of 01.12.2026 §2.3)', async() => {
+    const {askOracle, oracleRefusal} = require('../run_attempt.js');
+    let calls = 0;
+    const busy = {ready: false, refusal: 'busy', kind: 'transient', retryable: true, message: 'busy'};
+    const answer = await askOracle(async() => (++calls < 3 ? busy : {ready: true, fraction: 1}), async() => undefined);
+    assert.strictEqual(answer.ready, true);
+    assert.strictEqual(calls, 3);
+    calls = 0;
+    const still = await askOracle(async() => { calls++; return busy; }, async() => undefined, 4);
+    assert.strictEqual([still.ready, calls].join(), 'false,4');
+    assert.match(oracleRefusal(busy, 7, 2), /^\[state:unavailable\]/);
+    assert.match(oracleRefusal({refusal: 'other-execution', kind: 'lease'}, 7, 2), /^\[lease:lost\]/);
+    assert.match(oracleRefusal({refusal: 'quba-foreign-context', kind: 'identity'}, 7, 2), /^\[identity:quba-foreign-context\]/);
+    calls = 0;
+    await askOracle(async() => { calls++; return {ready: false, refusal: 'not-bound', kind: 'identity', retryable: false}; },
+        async() => undefined);
+    assert.strictEqual(calls, 1, 'an identity refusal is not asked again');
 });
