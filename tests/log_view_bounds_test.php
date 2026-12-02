@@ -20,6 +20,8 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 /**
  * The logs page reads request traces streamed, bounded and paged (#132).
  *

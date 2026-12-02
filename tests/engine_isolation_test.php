@@ -40,6 +40,8 @@ require_once($CFG->dirroot . '/mod/adaptivequiz/catmodel/catquiz/lib.php');
 require_once($CFG->dirroot . '/mod/adaptivequiz/catmodel/catquiz/tests/fixtures/trace_scenario.php');
 require_once($CFG->dirroot . '/local/catquiz/lib.php');
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\purger::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
 /**
  * Deep purge, reset, reset and rerun, and the same deletion again (adaptivequizcatmodel_catquiz #11).
  *
@@ -289,13 +291,13 @@ final class engine_isolation_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('paths')]
     /**
      * A lab deletion takes the run's footprint and leaves B as it was; B goes on.
      *
      * @dataProvider paths
      * @param string $path
      */
-    #[\PHPUnit\Framework\Attributes\DataProvider('paths')]
     public function test_the_lab_deletes_its_own_and_b_goes_on(string $path): void {
         global $DB;
         $this->build();

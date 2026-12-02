@@ -27,6 +27,7 @@ use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\output_agreement::class)]
 /**
  * The equality matrix valid | invalid | unknown | all (#136 AK 5, re-audit 21.11.2026): on a deterministic experiment
  * of two real strategies, every output says the same of every sitting under every filter, the filters partition the

@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\robustness_analysis;
 use local_catquizlab\local\run_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\robustness_analysis::class)]
 /**
  * Robustness-analysis tests.
  *

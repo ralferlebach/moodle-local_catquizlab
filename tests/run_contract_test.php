@@ -20,6 +20,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\run_contract;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_contract::class)]
 /**
  * Every parameter from the sweep cell to the sittings, and every limit a sitting broke (#123).
  *

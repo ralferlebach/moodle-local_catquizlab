@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\environment::class)]
 /**
  * Verifies the stub installs correctly: schema present, generator usable,
  * environment detection callable.

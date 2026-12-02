@@ -627,6 +627,14 @@ class live_status extends external_api {
                         0
                     ),
                     'cancelled' => new external_value(PARAM_INT, 'Sittings closed by an operator (#166).', VALUE_DEFAULT, 0),
+                    // The workers' states and their overlaps in words (#184 AK05): until 0.7.94 missing here, so every
+                    // poll emptied the line the page was rendered with.
+                    'workerstates' => new external_value(
+                        PARAM_TEXT,
+                        'The workers\' states and overlaps, in words.',
+                        VALUE_DEFAULT,
+                        ''
+                    ),
                 ], 'What is happening this second.'),
                 // Started, elapsed, finish, remaining (#125): computed on the
                 // server with each poll, so a reload cannot move the start.

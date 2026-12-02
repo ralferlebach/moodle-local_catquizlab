@@ -23,6 +23,10 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\sitting_recovery;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\host_reconciliation::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\attempt_collector::class, 'preview')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\attempt_scheduler::class, 'retry_or_fail')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\sitting_recovery::class, 'discard_and_restart')]
 /**
  * A sitting failed or queued while the host completed its engine attempt: collected by the server, never played
  * again (order of 01.12.2026 §3; #173, #174, #175, #179).
@@ -87,7 +91,8 @@ final class host_reconciliation_test extends \advanced_testcase {
     /**
      * A sitting failed after three tries, bound to an engine attempt the host completed.
      *
-     * @param string $end 'timelimit' (closed by the host's time limit after 3 answers) or 'form' (the whole form).
+     * @param string $end 'timelimit' (closed by the host's time limit after 3 answers), 'form' (the whole form),
+     *     'incomplete' (3 of the form, the engine's "no more questions") or 'unknown' (the whole form, an end nobody knows).
      * @param array $sitting Overrides of the sitting's row.
      * @return array{0: int, 1: int, 2: int} Sitting, engine attempt, user.
      */
@@ -102,19 +107,24 @@ final class host_reconciliation_test extends \advanced_testcase {
             'userid' => $user->id, 'uniqueid' => 0, 'attemptstate' => 'complete', 'attemptstopcriteria' => '',
             'questionsattempted' => 0, 'timecreated' => time() - 7200, 'timemodified' => time() - 60]);
         $answers = [];
-        for ($q = 1; $q <= ($end === 'form' ? self::FORM : 3); $q++) {
+        for ($q = 1; $q <= (in_array($end, ['form', 'unknown'], true) ? self::FORM : 3); $q++) {
             $answers[7000 + $q] = $q % 2 ? 1.0 : 0.0;
         }
         $this->answered($engine, $answers);
         if ($end === 'timelimit') {
             $DB->set_field('adaptivequiz_attempt', 'stopcode', 'timelimit', ['id' => $engine]);
             $DB->set_field('adaptivequiz_attempt', 'attemptstopcriteria', 'Time exceeded', ['id' => $engine]);
+        } else if ($end === 'unknown') {
+            // The whole form, but an end no code and no known text says (R2-P0-3): not judged.
+            $DB->set_field('adaptivequiz_attempt', 'attemptstopcriteria', 'Ende unbekannter Art', ['id' => $engine]);
         } else {
             $DB->set_field('adaptivequiz_attempt', 'attemptstopcriteria', 'No more questions', ['id' => $engine]);
         }
         $DB->insert_record('local_catquiz_attempts', (object) ['userid' => $user->id, 'attemptid' => $engine,
             'component' => 'mod_adaptivequiz', 'instanceid' => $this->instance, 'contextid' => $this->enginecontext,
-            'status' => 1, 'personability_after_attempt' => 0.25, 'timecreated' => time(), 'timemodified' => time()]);
+            // A status the engine does not have, for the end nobody knows (R2-P0-3).
+            'status' => $end === 'unknown' ? 99 : 1, 'personability_after_attempt' => 0.25, 'timecreated' => time(),
+            'timemodified' => time()]);
         // The person's estimate in the run's engine context: what the guard counts until it goes.
         $DB->insert_record('local_catquiz_personparams', (object) ['userid' => $user->id, 'catscaleid' => 1,
             'contextid' => $this->enginecontext, 'ability' => 0.25, 'timecreated' => time(), 'timemodified' => time()]);
@@ -224,11 +234,12 @@ final class host_reconciliation_test extends \advanced_testcase {
                 $DB->count_records('local_catquiz_personparams', ['userid' => $userid]),
                 'the estimate went, after the trace was stored'
             );
-            // The host's technical end where it was one (#176 AK06), found while collecting; then the reconciliation
-            // with its outcome and the collection — recorded after it (0.7.93), not before.
+            // The host's technical end where it was one (#176 AK06), found while collecting; the cleanup's decision
+            // (R2-P0-2); then the reconciliation with its outcome and the collection — recorded after it (0.7.93).
             $outcomes = array_column(attempt_history::of_attempt($id), 'outcome');
-            $expected = $id === $sittings[0][0] ? [attempt_history::HOST_RECONCILED, attempt_history::COLLECTED]
-                : [attempt_history::HOST_CLOSED, attempt_history::HOST_RECONCILED, attempt_history::COLLECTED];
+            $cleanup = \local_catquizlab\local\attempt_collector::CLEANUP_EVENT;
+            $expected = $id === $sittings[0][0] ? [$cleanup, attempt_history::HOST_RECONCILED, attempt_history::COLLECTED]
+                : [attempt_history::HOST_CLOSED, $cleanup, attempt_history::HOST_RECONCILED, attempt_history::COLLECTED];
             $this->assertSame($expected, array_slice($outcomes, -count($expected)));
         }
         $this->assertSame(
@@ -643,9 +654,10 @@ final class host_reconciliation_test extends \advanced_testcase {
 
     /**
      * A process that dies after the trace is stored and before the person's engine parameters go (order of 01.12.2026
-     * §3.1, #174 AK02): the sitting is collected with its trace, the parameters are still there, the cleanup is
-     * pending. The sweep resumes it a minute later: the parameters go, once; nothing else changes, no second history.
-     * Not while another sitting of the same account is in play: then they are that sitting's.
+     * §3.1, #174 AK02, R2-P0-2): the sitting is collected with its trace, the parameters are still there, everything
+     * after the trace is pending (7). The sweep resumes it a minute later: the parameters go, once; the run's record of
+     * ends and the terminal history row the dead process did not write are written, once. Not while another sitting of
+     * the same account sharing a context is open: then the parameters may be that sitting's.
      *
      * @return void
      */
@@ -667,10 +679,10 @@ final class host_reconciliation_test extends \advanced_testcase {
             \local_catquizlab\local\attempt_collector::simulate('aftertrace', null);
         }
         $row = $DB->get_record('local_catquizlab_attempt', ['id' => $id], 'status, paramcleanup, tracejson');
-        $this->assertSame([attempt_scheduler::STATUS_COLLECTED, 1], [(int) $row->status, (int) $row->paramcleanup]);
+        $this->assertSame([attempt_scheduler::STATUS_COLLECTED, 7], [(int) $row->status, (int) $row->paramcleanup]);
         $this->assertNotNull($row->tracejson);
         $this->assertSame(1, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]), 'left by the crash');
-        $history = count(attempt_history::of_attempt($id));
+        $this->assertSame(0, $this->collected_rows($id), 'the dead process wrote no terminal row');
 
         // Within the minute: not yet (a collector may still be at it).
         $this->assertSame(0, host_reconciliation::sweep()['cleaned']);
@@ -687,6 +699,10 @@ final class host_reconciliation_test extends \advanced_testcase {
         $this->assertSame(1, host_reconciliation::sweep()['cleaned']);
         $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
         $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]));
+        $this->assertSame(1, $this->collected_rows($id), 'the terminal row, written by the sweep');
+        $this->assertSame(1, $this->ends_recorded($id), 'the record of ends, once');
+        $history = count(attempt_history::of_attempt($id));
+        $DB->set_field('local_catquizlab_attempt', 'timemodified', time() - 120, ['id' => $id]);
         $this->assertSame(0, host_reconciliation::sweep()['cleaned'], 'once');
         $this->assertSame($history, count(attempt_history::of_attempt($id)), 'no second history');
         $this->assertSame(attempt_scheduler::STATUS_COLLECTED, (int) $DB->get_field(
@@ -694,6 +710,235 @@ final class host_reconciliation_test extends \advanced_testcase {
             'status',
             ['id' => $id]
         ));
+    }
+
+    /**
+     * The terminal "collected" rows of a sitting.
+     *
+     * @param int $id The sitting.
+     * @return int
+     */
+    protected function collected_rows(int $id): int {
+        global $DB;
+
+        return $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $id, 'outcome' => attempt_history::COLLECTED]);
+    }
+
+    /**
+     * The sitting's lines in its run's record of ends (moodledata).
+     *
+     * @param int $id The sitting.
+     * @return int
+     */
+    protected function ends_recorded(int $id): int {
+        global $DB;
+
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $this->runid]);
+        $file = \local_catquizlab\local\artefact_store::run_dir($experimentid, $this->runid) . '/reasons.jsonl';
+        if (!is_readable($file)) {
+            return 0;
+        }
+        $n = 0;
+        foreach (file($file) as $line) {
+            $row = json_decode($line, true);
+            $n += (int) ($row['attemptid'] ?? 0) === $id && ($row['outcome'] ?? '') === attempt_history::COLLECTED ? 1 : 0;
+        }
+
+        return $n;
+    }
+
+    /**
+     * R2-P0-2: a process dying at any point after the trace is stored — before the parameters go, after they went,
+     * after the record of ends, before its caller wrote the terminal row — leaves what it did not finish pending, and
+     * the sweep finishes exactly that: the parameters gone, one record of ends, one terminal row, the flag 0. A second
+     * sweep changes nothing. Uninterrupted, the collection leaves nothing to the sweep.
+     *
+     * @return void
+     */
+    public function test_every_crash_point_after_the_trace_is_finished_once(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $this->arm();
+        $collector = \local_catquizlab\local\attempt_collector::class;
+        foreach (['aftertrace' => 7, 'afterparams' => 6, 'afterartefact' => 4, '' => 0] as $fault => $pending) {
+            [$id, $engine, $userid] = $this->failed_sitting('form');
+            if ($fault !== '') {
+                $collector::simulate($fault, static function (): void {
+                    throw new \moodle_exception('process died');
+                });
+            }
+            try {
+                host_reconciliation::apply($id, $engine, 'crash at ' . $fault, 2);
+                $this->assertSame('', $fault, 'no crash simulated');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('process died', $e->errorcode);
+            } finally {
+                if ($fault !== '') {
+                    $collector::simulate($fault, null);
+                }
+            }
+            $this->assertSame($pending, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]), $fault);
+            $this->assertSame($pending & 1 ? 1 : 0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
+            $this->assertSame($pending & 2 ? 0 : 1, $this->ends_recorded($id), $fault . ': record of ends');
+            $this->assertSame($pending & 4 ? 0 : 1, $this->collected_rows($id), $fault . ': terminal row');
+
+            $DB->set_field('local_catquizlab_attempt', 'timemodified', time() - 120, ['id' => $id]);
+            host_reconciliation::sweep();
+            $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]), $fault);
+            $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]), $fault);
+            $this->assertSame(1, $this->ends_recorded($id), $fault . ': one record of ends');
+            $this->assertSame(1, $this->collected_rows($id), $fault . ': one terminal row');
+            $this->assertSame(attempt_scheduler::STATUS_COLLECTED, (int) $DB->get_field(
+                'local_catquizlab_attempt',
+                'status',
+                ['id' => $id]
+            ));
+            $before = [count(attempt_history::of_attempt($id)), $this->ends_recorded($id)];
+            $DB->set_field('local_catquizlab_attempt', 'timemodified', time() - 120, ['id' => $id]);
+            host_reconciliation::sweep();
+            $this->assertSame(
+                $before,
+                [count(attempt_history::of_attempt($id)), $this->ends_recorded($id)],
+                $fault . ': idempotent'
+            );
+        }
+    }
+
+    /**
+     * R2-P0-2 (#174 AK02, #178 AK04): the parameters stay while another sitting of the same account whose run shares
+     * a context is anything but collected, validated or cancelled — queued, held, waiting for its trace, running — or
+     * when that run's scope is unknown; a sitting of the account in a run with other contexts is no reason to wait.
+     * Fail-closed: no account, no scope, or the claim lock not free: held, never cleared as done. Each decision is kept
+     * once in the history, with what it expected and found.
+     *
+     * @return void
+     */
+    public function test_the_cleanup_waits_for_what_may_still_need_the_parameters(): void {
+        global $CFG, $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $collector = \local_catquizlab\local\attempt_collector::class;
+        [$id, , $userid] = $this->failed_sitting('form');
+        $personid = (int) $DB->get_field('local_catquizlab_attempt', 'personid', ['id' => $id]);
+        // Collected, its trace stored, the parameters still to go.
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'status' => attempt_scheduler::STATUS_COLLECTED,
+            'tracejson' => '{"items":[]}', 'paramcleanup' => 1]);
+        $other = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $this->runid, 'personid' => $personid,
+            'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'timecreated' => time(), 'timemodified' => time()]);
+        foreach (
+            [attempt_scheduler::STATUS_QUEUED, attempt_scheduler::STATUS_FAILED, attempt_scheduler::STATUS_TRACEPENDING,
+                attempt_scheduler::STATUS_RUNNING] as $status
+        ) {
+            $DB->set_field('local_catquizlab_attempt', 'status', $status, ['id' => $other]);
+            $this->assertSame('deferred:account-sitting-open', $collector::cleanup_params($id), "other sitting {$status}");
+            $this->assertSame(1, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
+            $this->assertSame(1, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]));
+        }
+        // A run of other contexts: no reason to wait. A run whose scope is unknown: a reason.
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $elsewhere = (int) $generator->create_run()->id;
+        $DB->set_field('local_catquizlab_attempt', 'runid', $elsewhere, ['id' => $other]);
+        $this->assertSame('deferred:account-sitting-open', $collector::cleanup_params($id), 'unknown scope');
+        $generator->create_root_scale($elsewhere);
+        // Fail-closed: the claim lock held elsewhere (two holders in one process need the file lock factory).
+        $CFG->lock_factory = '\core\lock\file_lock_factory';
+        $claim = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 0);
+        try {
+            $this->assertSame('deferred:claim-lock-busy', $collector::cleanup_params($id));
+        } finally {
+            $claim->release();
+        }
+        $this->assertSame('done', $collector::cleanup_params($id), 'other contexts');
+        $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
+        $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]));
+        $decisions = $DB->get_fieldset_select(
+            'local_catquizlab_attemptlog',
+            'reasoncode',
+            'attemptid = :id AND outcome = :o',
+            ['id' => $id, 'o' => $collector::CLEANUP_EVENT]
+        );
+        $this->assertSame(
+            ['deferred:account-sitting-open', 'deferred:claim-lock-busy', 'done'],
+            $decisions,
+            'each decision once, in order'
+        );
+        $last = $DB->get_record_select(
+            'local_catquizlab_attemptlog',
+            'attemptid = :id AND outcome = :o AND reasoncode = :d',
+            ['id' => $id, 'o' => $collector::CLEANUP_EVENT, 'd' => 'done']
+        );
+        $facts = json_decode((string) $last->diagnosis, true)['cleanup'];
+        $this->assertSame($userid, $facts['expected']['userid']);
+        $this->assertSame([1, 0], [$facts['found']['before'], $facts['found']['after']]);
+
+        // No account, no scope: held, not done.
+        [$id2, , $userid2] = $this->failed_sitting('form');
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id2, 'status' => attempt_scheduler::STATUS_COLLECTED,
+            'tracejson' => '{"items":[]}', 'paramcleanup' => 1]);
+        $DB->set_field('local_catquizlab_person', 'moodleuserid', null, ['id' => $DB->get_field(
+            'local_catquizlab_attempt',
+            'personid',
+            ['id' => $id2]
+        )]);
+        $this->assertSame('blocked:no-account', $collector::cleanup_params($id2));
+        $this->assertSame(1, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id2]));
+        $DB->set_field('local_catquizlab_person', 'moodleuserid', $userid2, ['id' => $DB->get_field(
+            'local_catquizlab_attempt',
+            'personid',
+            ['id' => $id2]
+        )]);
+        $DB->set_field('local_catquizlab_scalemap', 'contextid', 0, ['runid' => $this->runid]);
+        $this->assertSame('blocked:no-scope', $collector::cleanup_params($id2));
+        $this->assertSame(1, $DB->count_records('local_catquiz_personparams', ['userid' => $userid2]));
+        $this->assertSame(1, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id2]));
+    }
+
+    /**
+     * R2-P0-2: sittings the cleanup must wait for keep no other out — the sweep takes the oldest first and sends a
+     * deferred one to the back of the line. 30 deferred ahead of 5 ready, ten per tick: the 5 are done in the fourth
+     * tick — as soon as the 30 ahead of them were each looked at once — and the 30 stay pending.
+     *
+     * @return void
+     */
+    public function test_deferred_cleanups_do_not_keep_the_others_waiting(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $collector = \local_catquizlab\local\attempt_collector::class;
+        $deferred = [];
+        for ($i = 0; $i < 30; $i++) {
+            [$id] = $this->failed_sitting('form');
+            $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'status' => attempt_scheduler::STATUS_COLLECTED,
+                'tracejson' => '{"items":[]}', 'paramcleanup' => 1, 'timemodified' => time() - 1000 + $i]);
+            $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $this->runid,
+                'personid' => $DB->get_field('local_catquizlab_attempt', 'personid', ['id' => $id]),
+                'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'timecreated' => time(), 'timemodified' => time()]);
+            $deferred[] = $id;
+        }
+        $ready = [];
+        for ($i = 0; $i < 5; $i++) {
+            [$id] = $this->failed_sitting('form');
+            $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'status' => attempt_scheduler::STATUS_COLLECTED,
+                'tracejson' => '{"items":[]}', 'paramcleanup' => 1, 'timemodified' => time() - 500 + $i]);
+            $ready[] = $id;
+        }
+        $clock = time();
+        [$insql, $params] = $DB->get_in_or_equal($ready);
+        for ($tick = 1; $tick <= 3; $tick++) {
+            $clock += 120;
+            $collector::resume_cleanup($clock, 10);
+            $this->assertSame(5, $DB->count_records_select(
+                'local_catquizlab_attempt',
+                "id {$insql} AND paramcleanup <> 0",
+                $params
+            ), "tick {$tick}: the 30 older ones first");
+        }
+        $collector::resume_cleanup($clock + 120, 10);
+        $this->assertSame(0, $DB->count_records_select('local_catquizlab_attempt', "id {$insql} AND paramcleanup <> 0", $params));
+        [$insql, $params] = $DB->get_in_or_equal($deferred);
+        $this->assertSame(30, $DB->count_records_select('local_catquizlab_attempt', "id {$insql} AND paramcleanup = 1", $params));
     }
 
     /**
@@ -831,5 +1076,79 @@ final class host_reconciliation_test extends \advanced_testcase {
         $this->assertFalse(host_reconciliation::apply($id, $engine, 'again', 2)['changed']);
         $outcomes = array_count_values(array_column(attempt_history::of_attempt($id), 'outcome'));
         $this->assertSame(1, $outcomes[attempt_history::COLLECTED]);
+    }
+
+    /**
+     * R2-P0-3 (#179 AK03/DoD04, #180 AK03): one run with a regular end, nine technical ends, a form broken off and an end
+     * nobody can classify. Every path that reads results says the same: one result; the others kept for diagnosis,
+     * apart, never as results — the results page's selection, the export at sitting and run level as CSV and JSON
+     * with its manifest (metadata), the stored run figures (aggregation) and the run's counts on the progress card.
+     * The denominators agree: 12 evaluated, 1 valid, 10 invalid (9 technical, 1 incomplete), 1 unknown.
+     *
+     * @return void
+     */
+    public function test_every_results_path_says_one_result(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $this->make_run();
+        $pairs = [$this->failed_sitting('form'), $this->failed_sitting('incomplete'), $this->failed_sitting('unknown')];
+        for ($i = 0; $i < 9; $i++) {
+            $pairs[] = $this->failed_sitting('timelimit');
+        }
+        foreach ($pairs as [$id, $engine]) {
+            $this->assertTrue(host_reconciliation::apply($id, $engine, 'results paths', 2)['changed']);
+        }
+        $q = \local_catquizlab\local\results_query::class;
+        $v = \local_catquizlab\local\result_validity::class;
+        $x = \local_catquizlab\local\results_export::class;
+        $q::reset_caches();
+        $x::reset_caches();
+        $rows = fn(string $validity): array => iterator_to_array(
+            (new $q(['runid' => $this->runid, 'validity' => $validity]))->each_observation(),
+            false
+        );
+        // The results page's selection.
+        $this->assertCount(12, $rows($v::ALL));
+        $this->assertCount(1, $rows($v::VALID));
+        $this->assertCount(10, $rows($v::INVALID));
+        $this->assertCount(1, $rows($v::UNKNOWN));
+        // The export, at sitting level, CSV and JSON, and its manifest: the default selection is the valid one.
+        $valid = new $q(['runid' => $this->runid, 'validity' => $v::VALID]);
+        $all = new $q(['runid' => $this->runid, 'validity' => $v::ALL]);
+        $csv = $x::to_csv($x::dataset($valid, $x::LEVEL_ATTEMPT));
+        $this->assertCount(2, array_filter(explode("\n", trim($csv))), 'header and one row');
+        $json = json_decode($x::to_json($valid, $x::LEVEL_ATTEMPT), true);
+        $this->assertCount(1, $json['rows'] ?? $json['data'] ?? []);
+        $this->assertSame(1, (int) $json['metadata']['rows']);
+        $population = $json['metadata']['population']['attempts'];
+        $this->assertSame(
+            [12, 12, 1, 10, 1],
+            [(int) $population['collected'], (int) $population['evaluated'],
+            (int) $population['valid'], (int) $population['invalid'], (int) $population['unknown']],
+            'the manifest\'s denominators'
+        );
+        $this->assertSame($v::VALID, $json['metadata']['population']['validityshown']);
+        // All of them, marked: the twelve, each with its validity, the eleven others never as valid.
+        $alljson = json_decode($x::to_json($all, $x::LEVEL_ATTEMPT), true);
+        $exported = $alljson['rows'] ?? $alljson['data'] ?? [];
+        $this->assertCount(12, $exported);
+        $this->assertSame(1, count(array_filter($exported, static fn(array $r): bool => !empty($r['valid']))));
+        $allpopulation = $alljson['metadata']['population']['attempts'];
+        $this->assertSame(
+            [12, 12, 1, 10, 1],
+            [(int) $allpopulation['collected'], (int) $allpopulation['evaluated'],
+            (int) $allpopulation['valid'], (int) $allpopulation['invalid'], (int) $allpopulation['unknown']],
+            'the same denominators, whatever the selection'
+        );
+        $this->assertSame($v::ALL, $alljson['metadata']['population']['validityshown']);
+        // The stored run figures are of the one valid sitting.
+        \local_catquizlab\local\result_aggregator::aggregate($this->runid);
+        $n = $DB->get_field('local_catquizlab_result', 'value', ['runid' => $this->runid, 'scope' => 'run', 'metric' => 'n']);
+        $this->assertEquals(1, (float) $n, 'aggregated over the valid sitting only');
+        // The run's counts (progress card, run page).
+        $figures = \local_catquizlab\local\run_figures::read([$this->runid], time())['runs'][$this->runid];
+        $this->assertSame([1, 9, 1, 1], [(int) $figures['regular'], (int) $figures['technical'],
+            (int) $figures['incompleteends'], (int) $figures['unclassified']]);
     }
 }

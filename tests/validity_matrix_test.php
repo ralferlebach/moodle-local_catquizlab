@@ -29,6 +29,9 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\trace_digest;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_validity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\analysis_population::class)]
 /**
  * One fixed matrix of sittings, and every view counts them the same way (#112, #115).
  *

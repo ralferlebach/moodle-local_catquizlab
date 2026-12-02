@@ -22,6 +22,10 @@ use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\stream_summary::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
 /**
  * Plot, table and export count the same sittings and the same people (#127): n = 1, n > 1, paired, replicated.
  *
@@ -101,6 +105,7 @@ final class unit_consistency_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('scenarios')]
     /**
      * Plot, figures and export agree on the sittings, the people and the mean.
      *

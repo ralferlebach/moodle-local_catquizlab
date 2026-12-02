@@ -24,6 +24,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Schema tests.
  *

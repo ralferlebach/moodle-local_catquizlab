@@ -21,6 +21,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\trace_reader;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\trace_reader::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * Long sittings do not exhaust a request's memory (#147).
  *

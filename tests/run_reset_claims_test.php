@@ -23,6 +23,9 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_cleanup;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_cleanup::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
 /**
  * A reset or a cleanup takes the twins' claims and the sittings' history with the persons and sittings (found by the
  * acceptance inventory on 18.11.2026: 220 claims and 8 history rows without their run or sitting).

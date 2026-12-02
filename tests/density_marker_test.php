@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\output\axis_scale;
 use local_catquizlab\output\scatter_chart;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\axis_scale::class)]
 /**
  * Points where they are, identical ones as one density marker, a local axis around 625 (#143).
  *
@@ -83,6 +85,7 @@ final class density_marker_test extends \advanced_testcase {
         return ['1' => [1], '2' => [2], '10' => [10], '100' => [100], '625' => [625]];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('counts')]
     /**
      * N sittings of exactly 625 questions and the same SE: one marker at exactly 625, its count, its area.
      *

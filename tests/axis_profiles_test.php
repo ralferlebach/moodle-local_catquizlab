@@ -20,6 +20,8 @@ use local_catquizlab\local\axis_profiles;
 use local_catquizlab\output\axis_scale;
 use local_catquizlab\output\scatter_chart;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\axis_profiles::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
 /**
  * SVG export and axis control (#108).
  *

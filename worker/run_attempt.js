@@ -385,7 +385,7 @@ function serverEnd(server, source = '') {
  * @returns {string} "[state:unavailable]" or "[identity:<reason>]".
  */
 function identityTag(reason) {
-    return reason === 'lookup-failed' ? '[state:unavailable]' : `[identity:${reason}]`;
+    return ['lookup-failed', 'bind-write-unknown'].includes(reason) ? '[state:unavailable]' : `[identity:${reason}]`;
 }
 
 /**

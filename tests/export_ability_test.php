@@ -20,6 +20,7 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * The export says how the true abilities were drawn and in which range (#102).
  *

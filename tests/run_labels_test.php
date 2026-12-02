@@ -21,6 +21,8 @@ use local_catquizlab\local\progress_view;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_labels;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_labels::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\progress_view::class)]
 /**
  * Experiment, run and strategy on every run row (#150).
  *

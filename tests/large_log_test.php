@@ -20,6 +20,8 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
 /**
  * A request log of more than 100 MB beside more than 5000 lifecycle events (#176 DoD02, re-audit 27.11.2026).
  *

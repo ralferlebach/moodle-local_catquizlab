@@ -27,6 +27,13 @@ use local_catquizlab\local\resume_integrity;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\sitting_budget;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\circuit_breaker::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resume_integrity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\sitting_budget::class)]
 /**
  * A failed execution keeps what its retry needs, a broken invariant is held instead of retried, and past runs can
  * be audited for the sittings that were not (#174, #175, #172).

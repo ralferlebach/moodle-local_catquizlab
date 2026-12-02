@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 /**
  * Logs: no secrets in what is shown, copied or downloaded; the technical part folded; the same selection everywhere (#131).
  *

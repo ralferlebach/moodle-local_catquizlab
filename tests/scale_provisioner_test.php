@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\scale_provisioner::class)]
 /**
  * Scale provisioner tests.
  *

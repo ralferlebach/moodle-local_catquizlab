@@ -28,6 +28,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\reproducibility;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reproducibility::class)]
 /**
  * Reproducibility tests.
  *

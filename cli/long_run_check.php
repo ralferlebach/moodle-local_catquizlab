@@ -106,7 +106,19 @@ foreach ($runids as $runid) {
             $say("$attempts engine attempts of the account on the activity, 1 expected");
         }
         $history = attempt_history::of_attempt((int) $s->id);
+        // Executions ended by the operator's stop (a segment boundary, R2-P0-3): the late report of their worker is
+        // fenced and recorded "stale" — expected, counted apart; any other stale or held execution is a problem.
+        $stopped = [];
         foreach ($history as $row) {
+            if ($row['outcome'] === attempt_history::CANCELLED && (int) ($row['executionid'] ?? 0) > 0) {
+                $stopped[(int) $row['executionid']] = true;
+            }
+        }
+        foreach ($history as $row) {
+            if ($row['outcome'] === attempt_history::STALE && isset($stopped[(int) ($row['executionid'] ?? 0)])) {
+                $report['fencedafterstop'] = ($report['fencedafterstop'] ?? 0) + 1;
+                continue;
+            }
             if ($row['outcome'] === attempt_history::FAILED && in_array($row['reasoncode'], $allowed, true)) {
                 $report['allowedfailures'][$row['reasoncode']] = ($report['allowedfailures'][$row['reasoncode']] ?? 0) + 1;
             }
@@ -162,6 +174,10 @@ if ($options['json']) {
         $report['retried'],
         $report['baselines'] === [] ? '-' : implode(',', $report['baselines'])
     ));
+    if (!empty($report['fencedafterstop'])) {
+        cli_writeln($report['fencedafterstop'] . ' late report(s) of executions ended by the operator\'s stop, fenced as stale'
+            . ' (expected at a segment boundary).');
+    }
     foreach ($report['problems'] as $problem) {
         cli_writeln('PROBLEM ' . $problem);
     }

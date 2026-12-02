@@ -443,6 +443,15 @@ while (time() < $deadline) {
     attempt_scheduler::retry_pending_traces();
 }
 local_catquizlab_scheduler_stop_workers();
+// The line closes a finished holder at the next claim or the next tick. The loop above ends the moment the last sitting
+// is collected and stops the workers, so whether one of them claimed again before is a matter of timing; the tick a
+// site runs every minute closes it here, as it would there (0.7.94, CI run 126640809536).
+ob_start();
+try {
+    $tick->execute();
+} finally {
+    ob_end_clean();
+}
 $final = $read('final');
 
 // No sitting started while it was in play: per sitting, the history alternates "started" and an end.

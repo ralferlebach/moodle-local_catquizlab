@@ -20,6 +20,8 @@ use local_catquizlab\local\debug_trace;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 /**
  * A line per worker request: what the access log knows, and what Moodle saw (#110).
  *

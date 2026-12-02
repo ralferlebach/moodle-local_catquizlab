@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\debug_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\debug_trace::class)]
 /**
  * Debug trace tests.
  *

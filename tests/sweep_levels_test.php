@@ -20,6 +20,7 @@ use local_catquizlab\form\experiment_form;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
 /**
  * Levels of the varied factors: read, or refused with their line; saved and shown back without loss (#126).
  *

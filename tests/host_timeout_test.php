@@ -36,6 +36,10 @@ use local_catquizlab\local\result_validity;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\setup_wizard;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\completion_contract::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_collector::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_resume::class)]
 /**
  * The engine's time limit on a real engine attempt (P0 "[ENGINE-LIFECYCLE]" DoD03, re-audit 27.11.2026).
  *

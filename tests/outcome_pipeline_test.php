@@ -27,6 +27,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\result_aggregator;
 use local_catquizlab\local\subscale_evaluator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_aggregator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\subscale_evaluator::class)]
 /**
  * Outcome-pipeline tests.
  *

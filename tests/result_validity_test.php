@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\result_validity;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_validity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
 /**
  * The one place that decides whether a result may go into the figures (#112).
  *

@@ -22,6 +22,9 @@ use local_catquizlab\local\experiment_status;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\setup_wizard;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\prepare_experiment::class)]
 /**
  * One start, everything after it by itself (#151).
  *

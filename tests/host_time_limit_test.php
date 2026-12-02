@@ -22,6 +22,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\host_time_limit::class)]
 /**
  * The host's time limit as it applies to a run (P0 "[ENGINE-LIFECYCLE]" AK05, DoD01; re-audit 27.11.2026).
  *

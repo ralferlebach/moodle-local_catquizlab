@@ -17,21 +17,28 @@
 namespace local_catquizlab\local;
 
 /**
- * Database readiness for an experiment (#182, order of 01.12.2026 §5.2): read-only, the values in force, compared with
- * what the planned work needs.
+ * Database readiness for an experiment (#182, order of 01.12.2026 §5.2, R2-P1-1): read-only, the values in force,
+ * compared with what the planned work needs — and never an all-clear on data it does not have.
  *
- * What it reads, with Moodle's DML and nothing else: the server's runtime settings and status counters it is allowed to
- * read without extra privileges (MariaDB/MySQL information_schema.GLOBAL_VARIABLES / GLOBAL_STATUS, PostgreSQL
- * pg_settings, pg_stat_activity), and the size of this Moodle's own tables (information_schema.TABLES of the current
- * schema / pg_total_relation_size of the current schema's relations, by the site's table prefix). No SET, no DDL, no
- * server change, no other schema; a value it cannot read is "unknown", never assumed. A finding is a hint, never a
- * block: nothing is started, stopped or tuned because of it (#177 stays apart: no lock graph, no benchmark).
+ * What it reads, with Moodle's DML and nothing else, as the site's own database user (no PROCESS, no SUPER, no extra
+ * grant):
+ * - MariaDB and MySQL: SHOW GLOBAL VARIABLES and SHOW GLOBAL STATUS for a fixed list of names (both servers, any
+ *   version; information_schema.GLOBAL_VARIABLES is MariaDB's and not MySQL 8's), information_schema.TABLES of the
+ *   current schema for sizes (data and indexes apart, the server's estimates).
+ * - PostgreSQL: pg_settings, pg_stat_activity of the current database, pg_database_size(), and per relation of the
+ *   current schema pg_relation_size() / pg_indexes_size().
+ * No SET, no DDL, no server change, no other schema. Each read on its own: a read refused (rights) or failing leaves its
+ * values unknown — said as denied or failed — and the others stand; a variable the server does not have in this version
+ * is "absent", never 0.
  *
- * Findings: status ok, warn, unknown or na (not applicable to this backend), with the value in force, the value
- * needed or recommended, the unit, how it was derived and what an operator can do. The CLARA profile of 29.11.2026
- * (8 GiB pool, 16 GiB maximum, 4 GiB auto minimum) is a reference only, not a minimum that fits every site.
+ * Findings: ok, warn, unknown or na (not applicable to this backend or version), with the value in force, the value
+ * wanted or recommended, the unit, how it was derived and what an operator can do. Unknown wins over ok whenever a value
+ * a statement needs is missing. Nothing is blocked because of a finding, nothing tuned.
  *
- * Kept for TTL seconds in the plugin's config (facts only, no secrets, no paths); refresh() reads again.
+ * Kept for TTL seconds in the plugin's config (facts only — numbers and names, no secrets, no paths): the one write this
+ * class makes, and only facts() makes it; read(), evaluate(), plan() and need() write nothing. The snapshot before is
+ * kept beside it, so that counters can be compared as deltas over the time between two snapshots — a single snapshot
+ * gives counts since the server started, never a rate.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -44,30 +51,72 @@ class db_readiness {
     /** @var string Config key of the kept facts. */
     protected const KEPT = 'dbreadiness_facts';
 
+    /** @var int A snapshot this many seconds old or older is kept as the one before (counter deltas). */
+    protected const DELTA_MIN = 10;
+
+    /** @var int A snapshot before older than this gives no delta (the server may have restarted since). */
+    protected const DELTA_MAX = 86400;
+
     /** @var string[] MariaDB/MySQL variables read (#182 AK01). */
     public const MARIADB_VARIABLES = ['innodb_buffer_pool_size', 'innodb_buffer_pool_size_max',
         'innodb_buffer_pool_size_auto_min', 'innodb_log_file_size', 'max_connections', 'innodb_lock_wait_timeout',
         'innodb_flush_log_at_trx_commit', 'performance_schema', 'thread_handling', 'version'];
 
-    /** @var string[] MariaDB/MySQL status counters read (#182 AK05): one snapshot, no rate claimed from it. */
+    /** @var string[] MariaDB/MySQL status counters read (#182 AK05). */
     public const MARIADB_STATUS = ['threads_connected', 'max_used_connections', 'innodb_buffer_pool_reads',
-        'innodb_buffer_pool_read_requests', 'innodb_log_waits', 'innodb_row_lock_waits', 'aborted_connects'];
+        'innodb_buffer_pool_read_requests', 'innodb_log_waits', 'innodb_row_lock_waits', 'aborted_connects', 'uptime'];
+
+    /** @var string[] Counters compared as deltas between two snapshots. */
+    public const DELTAS = ['innodb_log_waits', 'innodb_row_lock_waits', 'innodb_buffer_pool_reads',
+        'innodb_buffer_pool_read_requests', 'aborted_connects'];
 
     /** @var string[] PostgreSQL settings read. */
     public const POSTGRES_SETTINGS = ['shared_buffers', 'max_connections', 'effective_cache_size', 'server_version'];
+
+    /**
+     * @var array<string, string> MariaDB versions from which innodb_buffer_pool_size_max and _auto_min exist, by
+     *     release line (#182 AK02); older lines of these series and other servers do not have them.
+     */
+    public const POOL_LIMIT_VERSIONS = ['10.11' => '10.11.12', '11.4' => '11.4.6', '11.8' => '11.8.2'];
 
     /** @var array<string, string> Table groups by name after the prefix (#182 AK03). */
     public const GROUPS = ['local_catquizlab_' => 'lab', 'local_catquiz_' => 'engine', 'question_attempt' => 'quba',
         'question_usages' => 'quba', 'adaptivequiz' => 'host'];
 
-    /** @var float Buffer pool or shared buffers below this share of the site's data and indexes: a warning. */
+    /** @var float Default share of the site's data and indexes below which the pool warns (configurable). */
     public const COVERAGE_WARN = 0.25;
 
-    /** @var int Connections kept free beyond the workers: cron, the interface, other clients. */
+    /** @var int Default connections kept free beyond the worker slots: cron, the interface, other clients. */
     public const RESERVE = 20;
 
+    /** @var float Share added for indexes, free space and growth beyond the estimated rows. */
+    public const DISK_RESERVE = 0.2;
+
     /**
-     * The facts, kept for TTL seconds.
+     * The share of the site's data the buffer pool should cover before it is said to be enough (setting
+     * dbreadiness_coverage, percent; default 25). A reference of this site's operator, not a universal minimum.
+     *
+     * @return float
+     */
+    public static function coverage_threshold(): float {
+        $set = get_config('local_catquizlab', 'dbreadiness_coverage');
+
+        return is_numeric($set) && (float) $set > 0 ? min(1.0, (float) $set / 100) : self::COVERAGE_WARN;
+    }
+
+    /**
+     * Connections kept free beyond the worker slots (setting dbreadiness_reserve; default 20): a conservative model.
+     *
+     * @return int
+     */
+    public static function reserve(): int {
+        $set = get_config('local_catquizlab', 'dbreadiness_reserve');
+
+        return is_numeric($set) && (int) $set >= 0 ? (int) $set : self::RESERVE;
+    }
+
+    /**
+     * The facts, kept for TTL seconds (the one write of this class: the plugin's config).
      *
      * @param bool $refresh Read again now.
      * @return array
@@ -78,51 +127,71 @@ class db_readiness {
             return $kept;
         }
         $facts = static::read();
+        // The snapshot before, for deltas: the kept one, or the one it kept, whichever is at least DELTA_MIN old.
+        if (is_array($kept)) {
+            $previous = (int) ($kept['time'] ?? 0) <= $facts['time'] - self::DELTA_MIN ? $kept : ($kept['previous'] ?? null);
+            if (is_array($previous) && (int) ($previous['time'] ?? 0) >= $facts['time'] - self::DELTA_MAX) {
+                $facts['previous'] = ['time' => (int) $previous['time'], 'status' => (array) ($previous['status'] ?? [])];
+            }
+        }
         set_config(self::KEPT, json_encode($facts), 'local_catquizlab');
 
         return $facts;
     }
 
     /**
-     * Read the facts now: backend, version, settings, counters, sizes. Each read on its own: one that fails (no right,
-     * a remote server that says nothing) leaves its values unknown and the others stand.
+     * Read the facts now. Writes nothing.
      *
-     * @return array{time: int, family: string, version: string, variables: array, status: array, sizes: array,
-     *     errors: string[]}
+     * @return array{time: int, family: string, vendor: string, version: string, variables: array, absent: string[],
+     *     status: array, sizes: array, traces: array, errors: array<string, string>}
      */
     public static function read(): array {
         global $DB;
 
         $family = $DB->get_dbfamily();
-        $facts = ['time' => time(), 'family' => $family, 'version' => '', 'variables' => [], 'status' => [],
-            'sizes' => ['total' => null, 'groups' => [], 'rows' => []], 'errors' => []];
-        $info = $DB->get_server_info();
-        $facts['version'] = (string) ($info['version'] ?? '');
+        $facts = ['time' => time(), 'family' => $family, 'vendor' => '', 'version' => '', 'variables' => [], 'absent' => [],
+            'status' => [], 'sizes' => static::nosizes(), 'traces' => ['bytes' => null, 'sittings' => 0], 'errors' => []];
+        try {
+            $facts['vendor'] = (string) $DB->get_dbvendor();
+            $info = $DB->get_server_info();
+            $facts['version'] = (string) ($info['version'] ?? '');
+        } catch (\Throwable $e) {
+            $facts['errors']['version'] = 'failed';
+        }
         $prefix = $DB->get_prefix();
         if ($family === 'mysql') {
-            $facts['variables'] = static::pairs(
-                'SELECT LOWER(VARIABLE_NAME) AS name, VARIABLE_VALUE AS value FROM information_schema.GLOBAL_VARIABLES '
-                    . 'WHERE LOWER(VARIABLE_NAME) ',
-                self::MARIADB_VARIABLES,
-                $facts['errors'],
-                'variables'
-            );
-            $facts['status'] = static::pairs(
-                'SELECT LOWER(VARIABLE_NAME) AS name, VARIABLE_VALUE AS value FROM information_schema.GLOBAL_STATUS '
-                    . 'WHERE LOWER(VARIABLE_NAME) ',
-                self::MARIADB_STATUS,
-                $facts['errors'],
-                'status'
-            );
+            // Which server: the driver's vendor, or the version string (MariaDB says so in it).
+            if (
+                $facts['vendor'] !== 'mariadb' && stripos(
+                    $facts['version'] . ' ' . ($facts['variables']['version'] ?? ''),
+                    'mariadb'
+                ) !== false
+            ) {
+                $facts['vendor'] = 'mariadb';
+            }
+            $facts['variables'] = static::show('SHOW GLOBAL VARIABLES', self::MARIADB_VARIABLES, $facts['errors'], 'variables');
+            if (stripos((string) ($facts['variables']['version'] ?? ''), 'mariadb') !== false) {
+                $facts['vendor'] = 'mariadb';
+            } else if ($facts['vendor'] !== 'mariadb') {
+                $facts['vendor'] = 'mysql';
+            }
+            if (($facts['variables']['version'] ?? '') !== '') {
+                $facts['version'] = (string) $facts['variables']['version'];
+            }
+            $facts['status'] = static::show('SHOW GLOBAL STATUS', self::MARIADB_STATUS, $facts['errors'], 'status');
+            if (!isset($facts['errors']['variables'])) {
+                $facts['absent'] = array_values(array_diff(self::MARIADB_VARIABLES, array_keys($facts['variables'])));
+            }
             $facts['sizes'] = static::sizes(
-                "SELECT TABLE_NAME AS name, COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) AS bytes,
+                "SELECT TABLE_NAME AS name, COALESCE(DATA_LENGTH, 0) AS databytes, COALESCE(INDEX_LENGTH, 0) AS indexbytes,
                         COALESCE(TABLE_ROWS, 0) AS nrows, ENGINE AS engine
                    FROM information_schema.TABLES
-                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' AND LEFT(TABLE_NAME, :len) = :prefix",
+                  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
                 $prefix,
                 $facts['errors']
             );
         } else if ($family === 'postgres') {
+            $facts['vendor'] = 'postgres';
             $facts['variables'] = static::pairs(
                 "SELECT name, CASE WHEN unit = '8kB' THEN (setting::bigint * 8192)::text
                                    WHEN unit = 'kB' THEN (setting::bigint * 1024)::text ELSE setting END AS value
@@ -131,24 +200,82 @@ class db_readiness {
                 $facts['errors'],
                 'variables'
             );
+            if (!isset($facts['errors']['variables'])) {
+                $facts['absent'] = array_values(array_diff(self::POSTGRES_SETTINGS, array_keys($facts['variables'])));
+            }
             try {
                 $facts['status']['connections'] = (int) $DB->get_field_sql(
                     'SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database()'
                 );
+                $facts['status']['databasebytes'] = (int) $DB->get_field_sql('SELECT pg_database_size(current_database())');
             } catch (\dml_exception $e) {
-                $facts['errors'][] = 'status';
+                $facts['errors']['status'] = static::why($e);
             }
             $facts['sizes'] = static::sizes(
-                "SELECT c.relname AS name, pg_total_relation_size(c.oid) AS bytes, GREATEST(c.reltuples, 0)::bigint AS nrows,
-                        'heap' AS engine
+                "SELECT c.relname AS name, pg_table_size(c.oid) AS databytes, pg_indexes_size(c.oid) AS indexbytes,
+                        GREATEST(c.reltuples, 0)::bigint AS nrows, 'heap' AS engine
                    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                  WHERE n.nspname = current_schema() AND c.relkind = 'r' AND LEFT(c.relname, :len) = :prefix",
+                  WHERE n.nspname = current_schema() AND c.relkind = 'r'",
                 $prefix,
                 $facts['errors']
             );
         }
+        // The lab's own traces: bytes per collected sitting (one aggregate, kept with the facts — not per page view).
+        try {
+            $trace = $DB->get_record_sql(
+                "SELECT SUM(COALESCE(tracebytes, 0)) AS bytes, COUNT(1) AS n FROM {local_catquizlab_attempt}
+                  WHERE status IN (:collected, :validated) AND tracebytes > 0",
+                ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED]
+            );
+            $facts['traces'] = ['bytes' => (int) ($trace->n ?? 0) > 0 ? (int) $trace->bytes : null,
+                'sittings' => (int) ($trace->n ?? 0)];
+        } catch (\dml_exception $e) {
+            $facts['errors']['traces'] = static::why($e);
+        }
 
         return $facts;
+    }
+
+    /**
+     * Why a read failed: refused for want of rights, or failed otherwise.
+     *
+     * @param \Throwable $e The error.
+     * @return string denied or failed.
+     */
+    protected static function why(\Throwable $e): string {
+        $text = $e->getMessage() . ' ' . ($e instanceof \moodle_exception ? (string) $e->debuginfo : '');
+
+        return preg_match('/denied|permission|privilege|not allowed/i', $text) ? 'denied' : 'failed';
+    }
+
+    /**
+     * SHOW GLOBAL VARIABLES/STATUS for a fixed list of names (MariaDB and MySQL alike, no extra rights).
+     *
+     * @param string $show SHOW GLOBAL VARIABLES or SHOW GLOBAL STATUS.
+     * @param string[] $names The names.
+     * @param array $errors Where a failure is said.
+     * @param string $what Which read.
+     * @return array<string, string>
+     */
+    protected static function show(string $show, array $names, array &$errors, string $what): array {
+        global $DB;
+
+        try {
+            [$insql, $params] = $DB->get_in_or_equal($names, SQL_PARAMS_QM);
+            $rows = $DB->get_recordset_sql($show . ' WHERE Variable_name ' . $insql, $params);
+            $out = [];
+            foreach ($rows as $row) {
+                $row = array_values((array) $row);
+                $out[strtolower((string) $row[0])] = (string) ($row[1] ?? '');
+            }
+            $rows->close();
+
+            return $out;
+        } catch (\dml_exception $e) {
+            $errors[$what] = static::why($e);
+
+            return [];
+        }
     }
 
     /**
@@ -156,7 +283,7 @@ class db_readiness {
      *
      * @param string $sql The query, up to "name " (the IN list follows).
      * @param string[] $names The names.
-     * @param string[] $errors Where a failure is said.
+     * @param array $errors Where a failure is said.
      * @param string $what Which read, for $errors.
      * @return array<string, string>
      */
@@ -172,38 +299,60 @@ class db_readiness {
 
             return $out;
         } catch (\dml_exception $e) {
-            $errors[] = $what;
+            $errors[$what] = static::why($e);
 
             return [];
         }
     }
 
     /**
-     * The site's tables by group: bytes (data and indexes) and the server's row estimate. One query, bounded by the
-     * number of tables; no table is scanned.
+     * Sizes not read.
      *
-     * @param string $sql The query (:len, :prefix).
+     * @return array
+     */
+    protected static function nosizes(): array {
+        return ['total' => null, 'data' => null, 'index' => null, 'schema' => null, 'schemainnodb' => null, 'groups' => [],
+            'rows' => [], 'noninnodb' => null, 'tables' => 0];
+    }
+
+    /**
+     * The tables of the current schema: this site's (by its prefix) with data and index bytes apart and by group, and
+     * the whole schema beside it; the server's row estimates. One query, bounded by the number of tables; no table is
+     * scanned.
+     *
+     * @param string $sql The query (name, databytes, indexbytes, nrows, engine).
      * @param string $prefix The site's table prefix.
-     * @param string[] $errors Where a failure is said.
-     * @return array{total: ?int, groups: array<string, int>, rows: array<string, array{bytes: int, rows: int}>,
-     *     noninnodb: int}
+     * @param array $errors Where a failure is said.
+     * @return array
      */
     protected static function sizes(string $sql, string $prefix, array &$errors): array {
         global $DB;
 
-        $out = ['total' => null, 'groups' => [], 'rows' => [], 'noninnodb' => 0];
+        $out = static::nosizes();
         try {
-            $rows = $DB->get_records_sql($sql, ['len' => \core_text::strlen($prefix), 'prefix' => $prefix]);
+            $rows = $DB->get_records_sql($sql);
         } catch (\dml_exception $e) {
-            $errors[] = 'sizes';
+            $errors['sizes'] = static::why($e);
 
             return $out;
         }
-        $total = 0;
+        $out = ['total' => 0, 'data' => 0, 'index' => 0, 'schema' => 0, 'schemainnodb' => 0, 'groups' => [], 'rows' => [],
+            'noninnodb' => 0, 'tables' => 0];
+        $length = \core_text::strlen($prefix);
         foreach ($rows as $row) {
-            $name = \core_text::substr((string) $row->name, \core_text::strlen($prefix));
-            $bytes = (int) $row->bytes;
-            $total += $bytes;
+            $bytes = (int) $row->databytes + (int) $row->indexbytes;
+            $engine = $row->engine === null ? null : strtolower((string) $row->engine);
+            $out['schema'] += $bytes;
+            $out['schemainnodb'] += in_array($engine, ['innodb', 'heap'], true) ? $bytes : 0;
+            // This site's tables: those that start with its prefix (an empty prefix takes the whole schema).
+            if ($prefix !== '' && \core_text::substr((string) $row->name, 0, $length) !== $prefix) {
+                continue;
+            }
+            $name = \core_text::substr((string) $row->name, $length);
+            $out['tables']++;
+            $out['total'] += $bytes;
+            $out['data'] += (int) $row->databytes;
+            $out['index'] += (int) $row->indexbytes;
             foreach (self::GROUPS as $start => $group) {
                 if (str_starts_with($name, $start)) {
                     $out['groups'][$group] = ($out['groups'][$group] ?? 0) + $bytes;
@@ -213,29 +362,39 @@ class db_readiness {
             if (in_array($name, ['question_attempts', 'question_attempt_steps', 'question_attempt_step_data'], true)) {
                 $out['rows'][$name] = ['bytes' => $bytes, 'rows' => (int) $row->nrows];
             }
-            if ($row->engine !== null && !in_array(strtolower((string) $row->engine), ['innodb', 'heap'], true)) {
+            if ($engine === null) {
+                // A table whose engine the server does not say (a view, a broken table): not counted as InnoDB.
+                $out['noninnodb']++;
+            } else if (!in_array($engine, ['innodb', 'heap'], true)) {
                 $out['noninnodb']++;
             }
         }
-        $out['total'] = $total;
 
         return $out;
     }
 
     /**
-     * What the planned work needs from the database: answers and bytes, from the runs' design and the bytes per answer
-     * this site has stored so far. Bounded: one aggregate over the lab's sittings, no question engine table scanned.
+     * What the planned work adds to the database (#182 AK04): answers and bytes, from the plan and what this site has
+     * stored so far. Writes nothing; reads nothing beyond the facts.
      *
-     * @param int $answers Answers the planned sittings will give at most (their pools or maxima), not yet given.
-     * @param int $sittings The planned sittings not yet collected.
+     * The question engine's bytes per answer: its three tables' size (data and indexes) over their row estimates —
+     * one question attempt, about two steps and their data per answer. The lab's trace bytes per sitting from what it
+     * collected. A range from the plan's least and most remaining answers; a reserve for free space and growth said
+     * apart. Without stored answers there is nothing to measure from: unknown; without traces: partial.
+     *
+     * @param int|array $plan As plan(), or (older callers) the answers at most.
+     * @param int $sittings With an int $plan: the sittings.
      * @param array $facts As facts().
-     * @return array{answers: int, sittings: int, perquba: ?float, pertrace: ?float, bytes: ?int, basis: string}
+     * @return array{answers: int, answersmin: int, sittings: int, perquba: ?float, pertrace: ?float, quba: ?int,
+     *     qubamin: ?int, traces: ?int, reserve: ?int, bytes: ?int, basis: string}
      */
-    public static function need(int $answers, int $sittings, array $facts): array {
-        global $DB;
-
-        // The question engine's bytes per answer: its three tables' size over their row estimates (one question
-        // attempt and about two steps with their data per answer). An estimate, said as one.
+    public static function need($plan, int $sittings, array $facts): array {
+        if (!is_array($plan)) {
+            $plan = ['answers' => (int) $plan, 'answersmin' => (int) $plan, 'sittings' => $sittings];
+        }
+        $answers = (int) ($plan['answers'] ?? 0);
+        $answersmin = (int) ($plan['answersmin'] ?? $answers);
+        $sittings = (int) ($plan['sittings'] ?? $sittings);
         $rows = $facts['sizes']['rows'] ?? [];
         $perquba = null;
         if (!empty($rows['question_attempts']['rows'])) {
@@ -247,107 +406,211 @@ class db_readiness {
                 }
             }
         }
-        // The lab's own trace bytes per answer, from what it collected.
-        $trace = $DB->get_record_sql(
-            "SELECT SUM(COALESCE(tracebytes, 0)) AS bytes, COUNT(1) AS n FROM {local_catquizlab_attempt}
-              WHERE status IN (:collected, :validated) AND tracebytes > 0",
-            ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED]
-        );
-        $pertrace = null;
-        if ((int) ($trace->n ?? 0) > 0) {
-            // Per sitting: the lab stores one trace per sitting.
-            $pertrace = (float) $trace->bytes / (int) $trace->n;
-        }
-        $bytes = $perquba === null ? null : (int) round($answers * $perquba + $sittings * ($pertrace ?? 0.0));
+        $traced = (int) ($facts['traces']['sittings'] ?? 0);
+        $pertrace = $traced > 0 && ($facts['traces']['bytes'] ?? null) !== null ? (float) $facts['traces']['bytes'] / $traced
+            : null;
+        $quba = $perquba === null ? null : (int) round($answers * $perquba);
+        $qubamin = $perquba === null ? null : (int) round($answersmin * $perquba);
+        $traces = $pertrace === null ? null : (int) round($sittings * $pertrace);
+        $bytes = $quba === null ? null : $quba + (int) $traces;
+        $reserve = $bytes === null ? null : (int) round($bytes * self::DISK_RESERVE);
 
-        return ['answers' => $answers, 'sittings' => $sittings, 'perquba' => $perquba, 'pertrace' => $pertrace,
-            'bytes' => $bytes, 'basis' => $perquba === null ? 'none' : ($pertrace === null ? 'quba-only' : 'estimate')];
+        return ['answers' => $answers, 'answersmin' => $answersmin, 'sittings' => $sittings, 'perquba' => $perquba,
+            'pertrace' => $pertrace, 'quba' => $quba, 'qubamin' => $qubamin, 'traces' => $traces, 'reserve' => $reserve,
+            'bytes' => $bytes, 'basis' => $perquba === null ? 'none' : ($pertrace === null ? 'partial' : 'estimate')];
     }
 
     /**
-     * The plan of an experiment or a run: the configured worker slots, the sittings not yet collected and the answers
-     * they give at most (each run's maximum, else its pool). One grouped read of the sittings; per run its design.
+     * The plan of an experiment or a run (#182 AK04): its worker slots, the sittings not ended, the answers each may
+     * still give — the run's whole budget for each, less what its engine attempt has stored already (a resumed sitting
+     * goes on from there) — at most (maximum items, else the pool) and at least (minimum items). Bounded: one grouped
+     * read of the sittings with their stored answers, one of the pools; per run its design.
      *
      * @param int $experimentid The experiment (0: use $runid).
      * @param int $runid The run (with $experimentid 0).
-     * @return array{workers: int, sittings: int, answers: int}
+     * @return array{workers: int, sittings: int, budget: int, stored: int, answers: int, answersmin: int, runs: array}
      */
     public static function plan(int $experimentid, int $runid = 0): array {
         global $DB;
 
         [$where, $params] = $experimentid > 0 ? ['r.experimentid = :id', ['id' => $experimentid]]
             : ['r.id = :id', ['id' => $runid]];
+        $open = $params + ['collected' => attempt_scheduler::STATUS_COLLECTED,
+            'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED];
+        $hasthost = $DB->get_manager()->table_exists('adaptivequiz_attempt');
         $rows = $DB->get_records_sql(
-            "SELECT r.id, COUNT(a.id) AS n
+            "SELECT r.id, COUNT(a.id) AS n, " . ($hasthost ? 'SUM(COALESCE(aa.questionsattempted, 0))' : '0') . " AS stored
                FROM {local_catquizlab_run} r
                JOIN {local_catquizlab_attempt} a ON a.runid = r.id
+               " . ($hasthost ? 'LEFT JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid' : '') . "
               WHERE {$where} AND a.status NOT IN (:collected, :validated, :cancelled)
            GROUP BY r.id",
-            $params + ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED,
-                'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+            $open
         );
-        $sittings = 0;
-        $answers = 0;
+        $pools = $rows === [] ? [] : $DB->get_records_sql_menu(
+            "SELECT i.runid, COUNT(1) FROM {local_catquizlab_item} i JOIN {local_catquizlab_run} r ON r.id = i.runid
+              WHERE {$where} GROUP BY i.runid",
+            $params
+        );
+        // Workers live now (a fresh heartbeat), for the connections' comparison: one count.
+        $live = $DB->count_records_select('local_catquizlab_worker', 'status IN (:starting, :running) AND heartbeat > :since', [
+            'starting' => worker_registry::STATUS_STARTING, 'running' => worker_registry::STATUS_RUNNING,
+            'since' => time() - worker_registry::HEARTBEAT_TIMEOUT]);
+        $out = ['workers' => worker_capacity::configured(), 'live' => $live, 'sittings' => 0, 'budget' => 0, 'stored' => 0,
+            'answers' => 0, 'answersmin' => 0, 'runs' => []];
         foreach ($rows as $row) {
+            $id = (int) $row->id;
             $n = (int) $row->n;
-            $max = results_query::run_maxitems((int) $row->id);
-            if ($max <= 0) {
-                $max = $DB->count_records('local_catquizlab_item', ['runid' => (int) $row->id]);
-            }
-            $sittings += $n;
-            $answers += $n * max(0, $max);
+            $pool = (int) ($pools[$id] ?? 0);
+            $max = results_query::run_maxitems($id);
+            $max = $max > 0 ? $max : $pool;
+            $min = static::run_minitems($id);
+            $min = $min > 0 ? min($min, $max) : $max;
+            $stored = (int) $row->stored;
+            $out['sittings'] += $n;
+            $out['budget'] += $n * max(0, $max);
+            $out['stored'] += $stored;
+            $out['answers'] += max(0, $n * max(0, $max) - $stored);
+            $out['answersmin'] += max(0, $n * max(0, $min) - $stored);
+            $out['runs'][$id] = ['sittings' => $n, 'max' => $max, 'min' => $min, 'pool' => $pool, 'stored' => $stored];
         }
 
-        return ['workers' => worker_capacity::configured(), 'sittings' => $sittings, 'answers' => $answers];
+        return $out;
+    }
+
+    /**
+     * A run's least number of items per sitting from its design (0 when the design does not say).
+     *
+     * @param int $runid The run.
+     * @return int
+     */
+    protected static function run_minitems(int $runid): int {
+        global $DB;
+
+        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+        $definition = $run ? run_registry::definition_for($run) : [];
+        if ($definition === []) {
+            return 0;
+        }
+        $options = test_provisioner::options_from_definition($definition);
+
+        return (int) ($options['minquestions'] ?? 0);
+    }
+
+    /**
+     * Whether a MariaDB version has innodb_buffer_pool_size_max and _auto_min (#182 AK02).
+     *
+     * @param string $version The server's version string.
+     * @return bool|null True, false, or null when the version cannot be told.
+     */
+    public static function has_pool_limits(string $version): ?bool {
+        if (!preg_match('/^(\d+)\.(\d+)\.(\d+)/', $version, $m)) {
+            return null;
+        }
+        $line = $m[1] . '.' . $m[2];
+        $full = $m[1] . '.' . $m[2] . '.' . $m[3];
+        if (isset(self::POOL_LIMIT_VERSIONS[$line])) {
+            return version_compare($full, self::POOL_LIMIT_VERSIONS[$line], '>=');
+        }
+        // A line after the last one listed has them; one before 10.11, or between the listed ones, does not.
+        return version_compare($line, '11.8', '>');
     }
 
     /**
      * The findings for the facts and the plan.
      *
      * @param array $facts As facts().
-     * @param array $plan The planned worker slots (workers), answers and sittings.
+     * @param array $plan The planned worker slots (workers), answers and sittings (plan()).
      * @param array $need As need(), or [] when not asked.
-     * @return array<int, array{key: string, status: string, value: ?string, wanted: ?string, unit: string,
-     *     derivation: string, advice: string}>
+     * @return array<int, array{key: string, status: string, value: ?string, wanted: ?string, unit: string, a: array,
+     *     text: string}>
      */
     public static function evaluate(array $facts, array $plan, array $need = []): array {
         $out = [];
         $v = $facts['variables'] ?? [];
         $s = $facts['status'] ?? [];
+        $absent = (array) ($facts['absent'] ?? []);
+        $errors = (array) ($facts['errors'] ?? []);
         $add = static function (string $key, string $status, $value, $wanted, string $unit, array $a = []) use (&$out): void {
             $out[] = ['key' => $key, 'status' => $status, 'value' => $value === null ? null : (string) $value,
                 'wanted' => $wanted === null ? null : (string) $wanted, 'unit' => $unit, 'a' => $a];
         };
-        $data = $facts['sizes']['total'] ?? null;
+        $sizes = $facts['sizes'] ?? static::nosizes();
+        $data = $sizes['total'] ?? null;
         $workers = max(0, (int) ($plan['workers'] ?? 0));
-        if (($facts['family'] ?? '') === 'mysql') {
+        $reserve = static::reserve();
+        $threshold = static::coverage_threshold();
+        $vendor = (string) ($facts['vendor'] ?? '');
+        $family = (string) ($facts['family'] ?? '');
+        // A counter compared with the snapshot before, when there is one; else since the server started.
+        $delta = static function (string $name) use ($facts, $s): ?array {
+            if (!isset($s[$name]) || !is_numeric($s[$name])) {
+                return null;
+            }
+            $before = $facts['previous']['status'][$name] ?? null;
+            if ($before !== null && is_numeric($before) && (int) $s[$name] >= (int) $before) {
+                return ['n' => (int) $s[$name] - (int) $before,
+                    'seconds' => (int) $facts['time'] - (int) $facts['previous']['time'],
+                    'since' => 'snapshot'];
+            }
+
+            return ['n' => (int) $s[$name], 'seconds' => isset($s['uptime']) ? (int) $s['uptime'] : null, 'since' => 'start'];
+        };
+        $read = static function (string $name) use ($v, $absent, $errors): array {
+            if (array_key_exists($name, $v)) {
+                return ['value', $v[$name]];
+            }
+            if (isset($errors['variables'])) {
+                return [$errors['variables'], null];
+            }
+
+            return [in_array($name, $absent, true) ? 'absent' : 'missing', null];
+        };
+
+        if ($family === 'mysql') {
             $pool = isset($v['innodb_buffer_pool_size']) ? (int) $v['innodb_buffer_pool_size'] : null;
             if ($pool === null || $data === null || $data <= 0) {
-                $add('coverage', 'unknown', $pool, null, 'bytes');
+                $add('coverage', 'unknown', $pool, null, 'bytes', ['why' => $pool === null ? $read('innodb_buffer_pool_size')[0]
+                    : ($errors['sizes'] ?? 'missing')]);
             } else {
                 $share = $pool / $data;
                 $add(
                     'coverage',
-                    $share < self::COVERAGE_WARN ? 'warn' : 'ok',
+                    $share < $threshold ? 'warn' : 'ok',
                     $pool,
-                    (int) ceil($data * self::COVERAGE_WARN),
+                    (int) ceil($data * $threshold),
                     'bytes',
-                    ['share' => round(100 * $share, 1), 'data' => $data]
+                    ['share' => round(100 * $share, 1), 'data' => static::human((string) $data, 'bytes'),
+                    'threshold' => round(100 * $threshold),
+                    'schema' => static::human(
+                        (string) $sizes['schemainnodb'],
+                        'bytes'
+                    )]
                 );
             }
+            // The pool's limits: MariaDB from 10.11.12/11.4.6/11.8.2; MySQL has no such variables.
             $max = isset($v['innodb_buffer_pool_size_max']) ? (int) $v['innodb_buffer_pool_size_max'] : null;
             $min = isset($v['innodb_buffer_pool_size_auto_min']) ? (int) $v['innodb_buffer_pool_size_auto_min'] : null;
+            $haslimits = $vendor === 'mariadb' ? static::has_pool_limits((string) ($facts['version'] ?? '')) : false;
             if ($max === null && $min === null) {
-                // Not this server's variables (MySQL, an older MariaDB): nothing to check, nothing asked of it.
-                $add('poolrelation', 'na', null, null, 'bytes');
-            } else if ($pool !== null && $max !== null && $max > 0 && $pool > $max) {
+                if ($vendor === 'mysql') {
+                    $add('poolrelation', 'na', null, null, 'bytes', ['rule' => 'mysql']);
+                } else if ($haslimits === false) {
+                    $add('poolrelation', 'na', null, null, 'bytes', ['rule' => 'olderversion']);
+                } else {
+                    // A version that should have them, or one that cannot be told: not read is not "fine".
+                    $add('poolrelation', 'unknown', null, null, 'bytes');
+                }
+            } else if ($pool === null || $max === null || $min === null) {
+                $add('poolrelation', 'unknown', $pool, null, 'bytes');
+            } else if ($max > 0 && $pool > $max) {
                 $add('poolrelation', 'warn', $pool, $max, 'bytes', ['rule' => 'currentabovemax']);
-            } else if ($min !== null && $min === 0) {
-                // What 0 means depends on the server version: not judged here.
+            } else if ($min === 0) {
+                // What 0 does under memory pressure depends on the version (#182 AK02); see docs/dev/db-readiness.md.
                 $add('poolrelation', 'unknown', 0, null, 'bytes', ['rule' => 'autominzero']);
-            } else if ($min !== null && $max !== null && $max > 0 && $min >= $max) {
+            } else if ($max > 0 && $min >= $max) {
                 $add('poolrelation', 'warn', $min, $max, 'bytes', ['rule' => 'autominatmax']);
-            } else if ($min !== null && $pool !== null && $min > $pool) {
+            } else if ($min > $pool) {
                 $add('poolrelation', 'warn', $min, $pool, 'bytes', ['rule' => 'autominabovecurrent']);
             } else {
                 $add('poolrelation', 'ok', $pool, null, 'bytes', ['rule' => 'ordered']);
@@ -359,73 +622,122 @@ class db_readiness {
                 isset($v['innodb_lock_wait_timeout']) ? 'ok' : 'unknown',
                 $v['innodb_lock_wait_timeout'] ?? null,
                 null,
-                's'
+                's',
+                ['rowlockwaits' => ($d = $delta('innodb_row_lock_waits')) === null ? '?' : $d['n']]
             );
+            // The performance_schema: off limits diagnosis only — never a fault.
             $add('perfschema', isset($v['performance_schema']) ? 'ok' : 'unknown', $v['performance_schema'] ?? null, null, '');
             $add('threads', isset($v['thread_handling']) ? 'ok' : 'unknown', $v['thread_handling'] ?? null, null, '');
-            $add('redo', isset($v['innodb_log_file_size']) ? ((int) ($s['innodb_log_waits'] ?? 0) > 0 ? 'warn' : 'ok')
-                : 'unknown', $v['innodb_log_file_size'] ?? null, null, 'bytes', ['logwaits' => $s['innodb_log_waits'] ?? null]);
+            // Redo: log waits as a delta between two snapshots, or since the start; a missing counter is unknown.
+            $waits = $delta('innodb_log_waits');
+            if (!isset($v['innodb_log_file_size']) || $waits === null) {
+                $add('redo', 'unknown', $v['innodb_log_file_size'] ?? null, null, 'bytes', ['logwaits' => '?']);
+            } else {
+                $add(
+                    'redo',
+                    $waits['n'] > 0 ? 'warn' : 'ok',
+                    $v['innodb_log_file_size'],
+                    null,
+                    'bytes',
+                    ['logwaits' => $waits['n'], 'rule' => $waits['since'], 'seconds' => $waits['seconds'] ?? '?']
+                );
+            }
             $maxconn = isset($v['max_connections']) ? (int) $v['max_connections'] : null;
-            $used = isset($s['max_used_connections']) ? (int) $s['max_used_connections'] : null;
-            // Short of the planned slots and the reserve, or the limit already reached since the server started.
-            $rule = $maxconn === null ? null : ($workers + self::RESERVE > $maxconn ? 'short'
+            $used = isset($s['max_used_connections']) && is_numeric($s['max_used_connections'])
+                ? (int) $s['max_used_connections'] : null;
+            $now = isset($s['threads_connected']) && is_numeric($s['threads_connected']) ? (int) $s['threads_connected'] : null;
+            $rule = $maxconn === null ? null : ($workers + $reserve > $maxconn ? 'short'
                 : ($used !== null && $used >= $maxconn ? 'reached' : null));
             $add(
                 'connections',
                 $maxconn === null ? 'unknown' : ($rule === null ? 'ok' : 'warn'),
                 $maxconn,
-                $workers + self::RESERVE,
+                $workers + $reserve,
                 '',
-                ['workers' => $workers, 'used' => $used,
-                'now' => $s['threads_connected'] ?? null] + ($rule === null ? [] : ['rule' => $rule])
+                ['workers' => $workers, 'reserve' => $reserve, 'used' => $used ?? '?', 'now' => $now ?? '?',
+                'live' => (int) ($plan['live'] ?? 0)] + ($rule === null ? [] : ['rule' => $rule])
             );
-            $add('noninnodb', ($facts['sizes']['noninnodb'] ?? 0) > 0 ? 'warn' : 'ok', $facts['sizes']['noninnodb'] ?? 0, 0, '');
-        } else if (($facts['family'] ?? '') === 'postgres') {
+            if ($sizes['noninnodb'] === null) {
+                $add('noninnodb', 'unknown', null, 0, '');
+            } else {
+                $add('noninnodb', $sizes['noninnodb'] > 0 ? 'warn' : 'ok', $sizes['noninnodb'], 0, '');
+            }
+        } else if ($family === 'postgres') {
             $buffers = isset($v['shared_buffers']) ? (int) $v['shared_buffers'] : null;
             if ($buffers === null || $data === null || $data <= 0) {
                 $add('coverage', 'unknown', $buffers, null, 'bytes');
             } else {
+                // The shared_buffers are no measure of PostgreSQL's cache (the operating system's caches the rest): below the
+                // site's reference a hint, above it no all-clear — not judged.
                 $share = $buffers / $data;
                 $add(
                     'coverage',
-                    $share < self::COVERAGE_WARN ? 'warn' : 'ok',
+                    $share < $threshold ? 'warn' : 'na',
                     $buffers,
-                    (int) ceil($data * self::COVERAGE_WARN),
+                    (int) ceil($data * $threshold),
                     'bytes',
-                    ['share' => round(100 * $share, 1), 'data' => $data]
+                    ['share' => round(100 * $share, 1), 'data' => static::human((string) $data, 'bytes'),
+                    'threshold' => round(100 * $threshold), 'rule' => 'postgres',
+                    'schema' => static::human(
+                        isset($s['databasebytes']) ? (string) $s['databasebytes'] : null,
+                        'bytes'
+                    )]
                 );
             }
-            foreach (['poolrelation', 'durability', 'redo', 'noninnodb'] as $key) {
+            foreach (['poolrelation', 'durability', 'redo', 'noninnodb', 'threads'] as $key) {
                 $add($key, 'na', null, null, '');
             }
             $maxconn = isset($v['max_connections']) ? (int) $v['max_connections'] : null;
-            $short = $maxconn !== null && $workers + self::RESERVE > $maxconn;
+            $short = $maxconn !== null && $workers + $reserve > $maxconn;
             $add(
                 'connections',
                 $maxconn === null ? 'unknown' : ($short ? 'warn' : 'ok'),
                 $maxconn,
-                $workers + self::RESERVE,
+                $workers + $reserve,
                 '',
-                ['workers' => $workers, 'used' => '?', 'now' => $s['connections'] ?? null] + ($short ? ['rule' => 'short'] : [])
+                ['workers' => $workers, 'reserve' => $reserve, 'used' => '?', 'now' => $s['connections'] ?? '?',
+                'live' => (int) ($plan['live'] ?? 0)] + ($short ? ['rule' => 'short'] : [])
             );
         } else {
-            $add('backend', 'na', $facts['family'] ?? '', null, '');
+            $add('backend', 'na', $family, null, '');
+        }
+        // The database host's memory: only what an operator says (setting dbreadiness_hostmemory, bytes) — the web
+        // server's memory is not the database server's.
+        $hostmemory = get_config('local_catquizlab', 'dbreadiness_hostmemory');
+        $poolbytes = $family === 'mysql' ? ($v['innodb_buffer_pool_size'] ?? null) : ($v['shared_buffers'] ?? null);
+        if (!is_numeric($hostmemory) || (int) $hostmemory <= 0 || $poolbytes === null) {
+            $add('hostmemory', 'unknown', null, null, 'bytes');
+        } else {
+            $share = (int) $poolbytes / (int) $hostmemory;
+            $add(
+                'hostmemory',
+                $share > 0.8 ? 'warn' : 'ok',
+                $poolbytes,
+                (int) $hostmemory,
+                'bytes',
+                ['share' => round(100 * $share, 1)]
+            );
         }
         if ($need !== []) {
-            $add(
-                'growth',
-                $need['bytes'] === null ? 'unknown' : 'ok',
-                $need['bytes'],
-                null,
-                'bytes',
-                ['answers' => $need['answers'], 'perquba' => $need['perquba'] === null ? null : round($need['perquba'])]
-            );
+            if ($need['bytes'] === null) {
+                $add('growth', 'unknown', null, null, 'bytes', ['answers' => $need['answers']]);
+            } else {
+                $add('growth', $need['basis'] === 'partial' ? 'unknown' : 'ok', $need['bytes'], null, 'bytes', [
+                    'answers' => $need['answers'], 'answersmin' => $need['answersmin'] ?? $need['answers'],
+                    'perquba' => round((float) $need['perquba']),
+                    'quba' => static::human((string) $need['quba'], 'bytes'),
+                    'qubamin' => static::human((string) ($need['qubamin'] ?? $need['quba']), 'bytes'),
+                    'traces' => static::human($need['traces'] === null ? null : (string) $need['traces'], 'bytes'),
+                    'reserve' => static::human((string) $need['reserve'], 'bytes'),
+                    'rule' => $need['basis'] === 'partial' ? 'partial' : 'estimate',
+                ]);
+            }
         }
         foreach ($out as $i => $f) {
             $id = 'dbready:' . $f['key'] . '_' . $f['status'] . (isset($f['a']['rule']) ? '_' . $f['a']['rule'] : '');
             $out[$i]['text'] = get_string($id, 'local_catquizlab', (object) ($f['a'] + [
                 'value' => static::human($f['value'], $f['unit']), 'wanted' => static::human($f['wanted'], $f['unit']),
-                'version' => $facts['version'] ?? '']));
+                'version' => $facts['version'] ?? '', 'why' => '']));
         }
 
         return $out;

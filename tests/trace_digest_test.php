@@ -30,6 +30,8 @@ use local_catquizlab\local\subscale_evaluator;
 use local_catquizlab\local\trace_digest;
 use local_catquizlab\local\trace_reader;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\trace_digest::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * The results read digests, and every figure, row and file is the same as from the whole traces (#147, AK7, D4).
  *

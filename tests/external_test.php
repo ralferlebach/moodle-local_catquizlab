@@ -35,6 +35,11 @@ use local_catquizlab\external\job_complete;
 use local_catquizlab\external\hub_submit_run;
 use local_catquizlab\external\hub_fetch_results;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\oracle_answer::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\hub_submit_run::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\hub_fetch_results::class)]
 /**
  * External function tests: each endpoint authenticates, validates and returns
  * a well-formed stub response.

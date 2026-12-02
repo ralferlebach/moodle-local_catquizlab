@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\eta;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\eta::class)]
 /**
  * The forecast's units and unknowns (#181 AK02, AK09; order of 30.11.2026 §7).
  *

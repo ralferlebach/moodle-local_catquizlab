@@ -20,6 +20,8 @@ use local_catquizlab\local\experiment_order;
 use local_catquizlab\local\progress_overview;
 use local_catquizlab\output\shell;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_order::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\shell::class)]
 /**
  * Experiments A–Z everywhere (#153): library, selector, overview; stable, whatever changes.
  *

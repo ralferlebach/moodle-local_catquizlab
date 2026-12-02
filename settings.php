@@ -203,6 +203,28 @@ if ($hassiteconfig) {
     );
     $cap->set_updatedcallback('local_catquizlab_capacity_updated');
     $settings->add($cap);
+    // The database readiness check's references (#182): this site's, not universal minimums.
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_coverage',
+        get_string('setting:dbreadiness_coverage', $component),
+        get_string('setting:dbreadiness_coverage_desc', $component),
+        25,
+        PARAM_INT
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_reserve',
+        get_string('setting:dbreadiness_reserve', $component),
+        get_string('setting:dbreadiness_reserve_desc', $component),
+        20,
+        PARAM_INT
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_hostmemory',
+        get_string('setting:dbreadiness_hostmemory', $component),
+        get_string('setting:dbreadiness_hostmemory_desc', $component),
+        '',
+        PARAM_INT
+    ));
 
     // Load spread out (#120): workers one after another, retries scattered.
     // Starting all at once, and retrying a whole cohort in the same minute,

@@ -27,6 +27,8 @@
  * --state=stopped: the CLARA case, six runs of 1000 stopped with 1018 collected (#141, #158, #166).
  * --state=technical: finished, but nine sittings of the first run collected as technical ends — the CLARA run 128 case
  * after its reconciliation (order of 01.12.2026 §4.1): "Finished, incomplete", results counted apart.
+ * --state=rows: the run rows 120–125 (R2, #181 DoD03): held, failed, CLASSIC past 1000 answers, complete, stopped,
+ * aggregating — one run each.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -57,9 +59,127 @@ $regular = json_encode(['class' => completion_contract::REGULAR, 'source' => 'se
 $state = (string) $options['state'];
 if (
     !in_array($state, ['running', 'calculating', 'blocked', 'finished', 'technical', 'empty', 'parallel', 'overview', 'library',
-        'stopped'], true)
+        'stopped', 'rows'], true)
 ) {
-    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library or stopped');
+    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library, stopped'
+        . ' or rows');
+}
+
+// The run rows 120–125 of CLARA (R2, #181 DoD03): one experiment, six runs of 50 sittings in the states those rows had —
+// 49 collected and 1 held; 49 collected and 1 failed for good; ten CLASSIC sittings of a 2500-item form in play with
+// more than 1000 answers each (and 40 queued); all 50 collected; stopped with 20 collected; all collected and being
+// aggregated. Prints ROWS_EXPERIMENTID and ROWS_RUNS=<id:kind,…> in run order.
+if ($state === 'rows') {
+    $now = time();
+    $definition = experiment_definition::example_baseline();
+    $definition['name'] = '0 Rows 120-125 ' . date('Ymd-His');
+    $experimentid = (int) experiment_service::save($definition)['id'];
+    $module = (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']);
+    $out = [];
+    foreach (['held', 'failed', 'classic', 'complete', 'stopped', 'aggregating'] as $r => $kind) {
+        $strategy = $kind === 'classic' ? 'classic' : 'fastest';
+        $runid = (int) $DB->insert_record('local_catquizlab_run', (object) ['experimentid' => $experimentid,
+            'cellkey' => 'strategy=' . $strategy . '|row' . (120 + $r), 'seed' => 1, 'replication' => 1,
+            'status' => registry::STATUS_RUNNING,
+            'manifestjson' => json_encode(['config' => ['strategy' => ['key' => $strategy],
+                'definition' => ['strategy' => $strategy] + ($strategy === 'classic' ? [] : ['budgets' => ['global' =>
+                    ['minitems' => 15, 'maxitems' => 25]]])]]),
+            'usermodified' => 0, 'timecreated' => $now - DAYSECS, 'timemodified' => $now]);
+        $instance = 900000 + $runid;
+        if ($kind === 'classic') {
+            // A 2500-item form, an activity to count the engine's answers in (the host attempts below).
+            $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => SITEID, 'module' => $module,
+                'instance' => $instance, 'section' => 0, 'added' => $now]);
+            $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+            $items = [];
+            for ($q = 1; $q <= 2500; $q++) {
+                $items[] = (object) ['runid' => $runid, 'itemkey' => 'i' . $q, 'questionid' => 800000 + $q,
+                    'truedifficulty' => 0.0, 'discrimination' => 1.0, 'timecreated' => $now];
+            }
+            $DB->insert_records('local_catquizlab_item', $items);
+        }
+        for ($i = 1; $i <= 50; $i++) {
+            $userid = 0;
+            if ($kind === 'classic' && $i <= 10) {
+                $userid = (int) $DB->insert_record('user', (object) ['username' => 'rows' . $runid . 'u' . $i,
+                    'auth' => 'nologin', 'confirmed' => 1, 'mnethostid' => $CFG->mnet_localhost_id,
+                    'firstname' => 'Row', 'lastname' => (string) $i, 'email' => 'rows' . $runid . 'u' . $i . '@example.invalid',
+                    'timecreated' => $now, 'timemodified' => $now]);
+            }
+            $personid = (int) $DB->insert_record('local_catquizlab_person', (object) ['runid' => $runid,
+                'twinid' => sprintf('r%03d-t%05d', $r, $i), 'twinindex' => $i, 'stratum' => 'conforming', 'severity' => 'none',
+                'abilityglobal' => 0.0, 'profilejson' => json_encode(['global' => 0.0, 'categories' => []]),
+                'moodleuserid' => $userid ?: null, 'timecreated' => $now, 'timemodified' => $now]);
+            $collected = ['held' => 49, 'failed' => 49, 'classic' => 0, 'complete' => 50, 'stopped' => 20,
+                'aggregating' => 50][$kind];
+            $status = $i <= $collected ? attempt_scheduler::STATUS_COLLECTED : attempt_scheduler::STATUS_QUEUED;
+            if (in_array($kind, ['held', 'failed'], true) && $i === 50) {
+                $status = attempt_scheduler::STATUS_FAILED;
+            }
+            if ($kind === 'classic' && $i <= 10) {
+                $status = attempt_scheduler::STATUS_RUNNING;
+            }
+            $engine = null;
+            if ($kind === 'classic' && $i <= 10) {
+                $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1,
+                    'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
+                $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $instance,
+                    'userid' => $userid, 'uniqueid' => $usage, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
+                    'questionsattempted' => 1100 + 10 * $i, 'timecreated' => $now - 3 * HOURSECS, 'timemodified' => $now]);
+            }
+            $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid,
+                'personid' => $personid, 'status' => $status, 'engineattemptid' => $engine,
+                'tries' => $status === attempt_scheduler::STATUS_QUEUED ? 0 : 1,
+                'leaseowner' => $status === attempt_scheduler::STATUS_RUNNING ? 'seed-worker' : null,
+                'leaseexpires' => $status === attempt_scheduler::STATUS_RUNNING ? $now + DAYSECS : 0,
+                'nextruntime' => $status === attempt_scheduler::STATUS_QUEUED ? $now + 30 * DAYSECS : 0,
+                'runtimems' => $status === attempt_scheduler::STATUS_COLLECTED ? 60000 : 0,
+                'completionjson' => $status === attempt_scheduler::STATUS_COLLECTED ? $regular : null,
+                'lasterror' => $status === attempt_scheduler::STATUS_FAILED ? 'seeded end' : null,
+                'timecreated' => $now - DAYSECS, 'timemodified' => $now]);
+            if ($status === attempt_scheduler::STATUS_QUEUED) {
+                continue;
+            }
+            $begin = $now - 20000 + 300 * $i;
+            $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
+                'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::STARTED, 'workerid' => 'seed-worker',
+                'timecreated' => $begin]);
+            $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
+            $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
+            if ($status === attempt_scheduler::STATUS_COLLECTED) {
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $runid,
+                    'tryno' => 1, 'outcome' => attempt_history::COLLECTED, 'workerid' => 'seed-worker', 'runtimems' => 60000,
+                    'executionid' => $execution, 'timecreated' => $begin + 60]);
+            } else if ($status === attempt_scheduler::STATUS_FAILED) {
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $runid,
+                    'tryno' => 1, 'outcome' => attempt_history::FAILED, 'workerid' => 'seed-worker', 'runtimems' => 30000,
+                    'executionid' => $execution, 'reasoncode' => 'budget_violation', 'timecreated' => $begin + 30]);
+                if ($kind === 'held') {
+                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $runid,
+                        'tryno' => 1, 'outcome' => attempt_history::HELD, 'reasoncode' => 'budget_violation',
+                        'timecreated' => $begin + 31]);
+                }
+            } else {
+                // Bound at its first question with the server's count then, as the worker binds it (#173, #181).
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $runid,
+                    'tryno' => 1, 'outcome' => attempt_history::BOUND, 'executionid' => $execution, 'engineattemptid' => $engine,
+                    'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]]),
+                    'timecreated' => $begin]);
+            }
+        }
+        if ($kind === 'complete') {
+            run_lifecycle::set_status($runid, registry::STATUS_FINISHED, 'seeded');
+        } else if ($kind === 'aggregating') {
+            run_lifecycle::set_status($runid, registry::STATUS_AGGREGATING, 'seeded');
+        } else if ($kind === 'stopped') {
+            run_lifecycle::set_status($runid, registry::STATUS_CANCELLED, 'seeded');
+            \local_catquizlab\local\experiment_stop::close_sittings([$runid]);
+        }
+        $out[] = $runid . ':' . $kind;
+    }
+    cli_writeln('ROWS_EXPERIMENTID=' . $experimentid);
+    cli_writeln('ROWS_RUNS=' . implode(',', $out));
+    exit(0);
 }
 
 // The CLARA case of 15.11.2026 (#141 DoD-CLARA-02, #158, #166): six runs of 1000 sittings, stopped by the operator

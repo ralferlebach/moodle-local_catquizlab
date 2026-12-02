@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\queue_deferral;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\queue_deferral::class)]
 /**
  * A test run sets other queued work aside and gives each sitting its own time back (#120, audit 11.11.2026).
  *

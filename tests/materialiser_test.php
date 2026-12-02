@@ -28,6 +28,7 @@ use local_catquizlab\local\materialiser;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\materialiser::class)]
 /**
  * Materialiser tests.
  *

@@ -16,6 +16,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * The mode comparison plot speaks German as it speaks English (#144, DE/EN accessibility, re-audit 18.11.2026).
  *

@@ -21,6 +21,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * The results pages at the size of a real experiment (#99).
  *
@@ -64,6 +66,7 @@ final class results_scale_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('sizes')]
     /**
      * Overview, raw data, export count and CSV stay within bounds.
      *
@@ -167,6 +170,15 @@ final class results_scale_test extends \advanced_testcase {
         }
         if ($rows) {
             $DB->insert_records('local_catquizlab_attempt', $rows);
+        }
+        // D2 (#185 AK02), a measurement switch, off unless asked for: the planner's statistics of the tables just
+        // seeded brought up to date before measuring, for the A/B against the run without (the test database only).
+        // Nothing of the test's limits or steps changes with it.
+        if (getenv('CATQUIZLAB_D2_ANALYZE') === '1' && $DB->get_dbfamily() === 'postgres') {
+            foreach (['local_catquizlab_attempt', 'local_catquizlab_item', 'local_catquizlab_run'] as $table) {
+                $DB->execute('ANALYZE {' . $table . '}');
+            }
+            fwrite(STDERR, "  benchmark  (statistics of the seeded tables brought up to date: ANALYZE)\n");
         }
 
         $PAGE->set_url('/local/catquizlab/results.php');
@@ -282,15 +294,29 @@ final class results_scale_test extends \advanced_testcase {
             gc_collect_cycles();
             $before = memory_get_usage();
             memory_reset_peak_usage();
+            $queries = $DB->perf_get_queries();
+            $dbtime = $DB->perf_get_queries_time();
             $started = microtime(true);
 
             $step();
 
             $used = (memory_get_peak_usage() - $before) / 1048576;
             $took = microtime(true) - $started;
+            // Where the time went (#185 AK02, D2): the database's share as Moodle's driver times its statements (from
+            // sending to the answer; rows fetched later from a recordset count with the fetch), the rest is PHP.
+            $dbtook = $DB->perf_get_queries_time() - $dbtime;
 
             // The measurements themselves, not only "below the bound".
-            fwrite(STDERR, sprintf("  benchmark %6d sittings  %-15s %6.1f MB  %5.1f s\n", $n, $label, $used, $took));
+            fwrite(STDERR, sprintf(
+                "  benchmark %6d sittings  %-15s %6.1f MB  %5.1f s  db %5.1f s  php %5.1f s  %5d queries\n",
+                $n,
+                $label,
+                $used,
+                $took,
+                $dbtook,
+                $took - $dbtook,
+                $DB->perf_get_queries() - $queries
+            ));
             $this->assertLessThan($megabytes, $used, sprintf('%s on %d sittings used %.1f MB', $label, $n, $used));
             $this->assertLessThan($seconds, $took, sprintf('%s on %d sittings took %.1f s', $label, $n, $took));
 

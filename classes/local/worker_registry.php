@@ -139,6 +139,27 @@ class worker_registry {
         }
 
         $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+        // What held this slot before (R2 #184 AK06): another identity, in whatever state the registry has it.
+        $before = $DB->get_records_select(
+            'local_catquizlab_worker',
+            'slot = :slot AND workerid <> :self',
+            ['slot' => $slot, 'self' => $workerid],
+            'timemodified DESC',
+            'id, workerid, status, heartbeat',
+            0,
+            1
+        );
+        $before = $before === [] ? null : reset($before);
+        $registered = static function (int $id, bool $restart) use ($slot, $workerid, $pid, $now, $existing, $before): void {
+            run_log::record(0, run_log::WORKER_REGISTERED, [
+                'workerid' => $workerid, 'slot' => $slot, 'row' => $id, 'process' => $now, 'pid' => $pid,
+                'restart' => $restart,
+                'previousprocess' => $restart ? (int) $existing->timestarted : null,
+                'previousstatus' => $restart ? (int) $existing->status : null,
+                'replaces' => $before === null ? null : ['workerid' => (string) $before->workerid,
+                    'status' => (int) $before->status, 'heartbeatage' => $now - (int) $before->heartbeat],
+            ]);
+        };
         if ($existing) {
             // The same identity restarting. Reuse the row rather than failing,
             // so a restarted worker does not need a different name each time.
@@ -163,12 +184,13 @@ class worker_registry {
                 'timestarted'   => $now,
                 'timemodified'  => $now,
             ]);
+            $registered((int) $existing->id, true);
 
             return (int) $existing->id;
         }
 
         try {
-            return (int) $DB->insert_record('local_catquizlab_worker', (object) [
+            $id = (int) $DB->insert_record('local_catquizlab_worker', (object) [
                 'workerid'     => $workerid,
                 'slot'         => $slot,
                 'status'       => self::STATUS_STARTING,
@@ -183,6 +205,9 @@ class worker_registry {
                 'timecreated'   => $now,
                 'timemodified'  => $now,
             ]);
+            $registered($id, false);
+
+            return $id;
         } catch (\dml_exception $e) {
             // The unique index refused it: another process filled this identity
             // between the check and the insert. Losing that race is the correct
@@ -301,6 +326,9 @@ class worker_registry {
                 'timemodified' => time(),
             ]);
             $released++;
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $row->workerid, 'slot' => (int) $row->slot,
+                'process' => (int) ($row->timestarted ?? 0), 'why' => 'process-gone', 'pid' => (int) $row->pid,
+                'heartbeatage' => time() - (int) $row->heartbeat, 'leases' => 0]);
         }
 
         return $released;
@@ -519,7 +547,7 @@ class worker_registry {
             'status ' . $insql . ' AND heartbeat < :cutoff',
             $params,
             '',
-            'id, workerid, heartbeat'
+            'id, workerid, heartbeat, slot, timestarted'
         );
 
         $attempts = 0;
@@ -547,7 +575,11 @@ class worker_registry {
             // how a queue stops draining with nobody able to say why. Only the
             // executions it started: one started after its last heartbeat is a
             // new process's under the same worker id.
-            $attempts += attempt_scheduler::release_lease((string) $worker->workerid, (int) $worker->heartbeat);
+            $released = attempt_scheduler::release_lease((string) $worker->workerid, (int) $worker->heartbeat);
+            $attempts += $released;
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $worker->workerid, 'slot' => (int) $worker->slot,
+                'process' => (int) $worker->timestarted, 'why' => 'heartbeat', 'heartbeatage' => $now - (int) $worker->heartbeat,
+                'limit' => self::HEARTBEAT_TIMEOUT, 'leases' => $released]);
         }
 
         // A stopped or crashed worker plays nothing. Rows that stopped before 0.7.69 kept the sitting they last held
@@ -657,13 +689,18 @@ class worker_registry {
     /**
      * The starts still planned: of live workers that have not begun (#184).
      *
+     * @param int|null $now The clock (a test clock, R2 #184 DoD01).
      * @return int[] Unix times.
      */
-    public static function planned_starts(): array {
-        $now = time();
+    public static function planned_starts(?int $now = null): array {
+        $now = $now ?? time();
         $out = [];
         foreach (self::live() as $worker) {
-            if ((int) ($worker->startsat ?? 0) > $now && (int) ($worker->currentattempt ?? 0) === 0) {
+            // A worker asked to stop before it began will not begin: its window is free (R2, #184 AK03).
+            if (
+                (int) ($worker->startsat ?? 0) > $now && (int) ($worker->currentattempt ?? 0) === 0
+                    && (int) ($worker->stoprequested ?? 0) === 0
+            ) {
                 $out[] = (int) $worker->startsat;
             }
         }
@@ -732,14 +769,15 @@ class worker_registry {
      * Until 0.7.92 a stale row was counted with the crashed ones and the playing ones were not said apart. One read of
      * the registry, no configuration read.
      *
+     * @param int|null $now The clock (default: now).
      * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: ?string,
      *     playing: int, ready: int, draining: int, stale: int, nextadmission: int, heartbeatage: int}
      */
-    public static function summary(): array {
+    public static function summary(?int $now = null): array {
         global $DB;
 
         $rows = $DB->get_records('local_catquizlab_worker');
-        $now = time();
+        $now = $now ?? time();
         $cutoff = $now - self::HEARTBEAT_TIMEOUT;
 
         // Starting is counted separately from live so a caller can tell a
@@ -761,6 +799,13 @@ class worker_registry {
             // Seconds until the next waiting worker may claim (0: none waiting); the oldest live heartbeat's age.
             'nextadmission' => 0,
             'heartbeatage' => 0,
+            // Overlaps said as such (R2, #184 AK03): of the playing, those asked to stop (they finish their sitting
+            // first) and those that began before their planned start (a worker of before 0.7.93, CLARA 30.11.2026).
+            'playingdraining' => 0,
+            'early' => 0,
+            // Sittings in play whose lease holder is no live worker: held by a process the registry no longer knows
+            // (CLARA 30.11.2026: 18); the reaper or the lease's end hands them back.
+            'orphanleases' => 0,
         ];
         foreach ($rows as $row) {
             $summary['jobsdone'] += (int) $row->jobsdone;
@@ -774,17 +819,20 @@ class worker_registry {
                 if ((int) $row->status === self::STATUS_STARTING) {
                     $summary['starting']++;
                 }
+                // Each live worker in one state (R2, #184 AK03): playing, draining (asked to stop, not playing),
+                // waiting for its start, or ready; the overlaps of the playing (asked to stop, begun early) counted apart.
                 $wait = self::waits_for($row, $now);
-                if ($wait > 0) {
-                    $summary['waiting']++;
-                    $summary['nextadmission'] = $summary['nextadmission'] === 0 ? $wait : min($summary['nextadmission'], $wait);
-                }
                 if ((int) ($row->currentattempt ?? 0) > 0) {
                     $summary['playing']++;
+                    $summary['playingdraining'] += (int) ($row->stoprequested ?? 0) > 0 ? 1 : 0;
+                    $summary['early'] += (int) ($row->startsat ?? 0) > $now ? 1 : 0;
                 } else if ((int) ($row->stoprequested ?? 0) > 0) {
                     // Asked to stop — by a person, or by note_change() for a slot above the limit (#124).
                     $summary['draining']++;
-                } else if ($wait === 0) {
+                } else if ($wait > 0) {
+                    $summary['waiting']++;
+                    $summary['nextadmission'] = $summary['nextadmission'] === 0 ? $wait : min($summary['nextadmission'], $wait);
+                } else {
                     $summary['ready']++;
                 }
             } else if ($up) {
@@ -800,6 +848,27 @@ class worker_registry {
             if (!empty($row->lasterror) && $summary['lasterror'] === null) {
                 $summary['lasterror'] = (string) $row->lasterror;
             }
+        }
+        $live = [];
+        foreach ($rows as $row) {
+            $up = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true);
+            if ($up && (int) $row->heartbeat >= $cutoff) {
+                $live[] = (string) $row->workerid;
+            }
+        }
+        if ($live === []) {
+            $summary['orphanleases'] = $DB->count_records_select(
+                'local_catquizlab_attempt',
+                'status = :running AND leaseowner IS NOT NULL',
+                ['running' => attempt_scheduler::STATUS_RUNNING]
+            );
+        } else {
+            [$insql, $params] = $DB->get_in_or_equal($live, SQL_PARAMS_NAMED, 'lw', false);
+            $summary['orphanleases'] = $DB->count_records_select(
+                'local_catquizlab_attempt',
+                "status = :running AND leaseowner IS NOT NULL AND leaseowner {$insql}",
+                $params + ['running' => attempt_scheduler::STATUS_RUNNING]
+            );
         }
 
         return $summary;

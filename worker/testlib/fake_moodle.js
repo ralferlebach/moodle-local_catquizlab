@@ -38,6 +38,10 @@
  * The worker's calls are kept with their execution (state.executions): bind, heartbeat (with a sitting) and report.
  * contract: the worker contract the claim names (3; 1 to serve a worker before 0.7.85 for a negative control).
  * admission: seconds the first claim is answered with "not yet" (the server's planned start, contract 3, #184).
+ * startsat: the planned start on the stand-in's own clock, in seconds after it started (R2, #184 DoD01): every claim
+ *   before it is answered "not yet" with the seconds left by that clock (state.notyet), the first after it gets the
+ *   sitting (state.admittedat). serverskew: seconds the stand-in's clock is ahead of the machine's (negative: behind).
+ * stopwaiting: the Nth heartbeat of a worker waiting for its start (no sitting) answers "stop".
  *
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -71,7 +75,13 @@ async function start(options = {}) {
         executions: {bind: [], heartbeat: [], report: []},
         late: null,
         statesafterlate: 0,
+        notyet: [],
+        admittedat: null,
+        waitingbeats: 0,
     };
+    // The stand-in's clock (R2, #184 DoD01): the machine's, shifted by serverskew; the planned start on it.
+    const serverNow = () => Date.now() / 1000 + Number(options.serverskew || 0);
+    const plannedStart = options.startsat === undefined ? null : serverNow() + Number(options.startsat);
     const execution = options.execution || (options.baseline ? 2 : 1);
     const executionid = 5000 + execution;
     // A stand-in of contract 1 fences nothing: it serves a worker before 0.7.85, which names no execution.
@@ -120,6 +130,16 @@ async function start(options = {}) {
                 if (options.strictcontract && Number(params.contract || 0) < 3) {
                     return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
                 }
+                if (plannedStart !== null && state.admittedat === null) {
+                    const now = serverNow();
+                    if (now < plannedStart) {
+                        state.notyet.push(now);
+                        return {hasjob: false, message: 'not yet', admission: Math.ceil(plannedStart - now), nextdue: 1,
+                            refusal: 'notyet'};
+                    }
+                    state.admittedat = now;
+                    state.plannedstart = plannedStart;
+                }
                 if (options.admission && !state.admitted) {
                     state.admitted = true;
                     return {hasjob: false, message: 'not yet', admission: options.admission, nextdue: 1, refusal: 'notyet'};
@@ -136,6 +156,11 @@ async function start(options = {}) {
             case 'local_catquizlab_worker_heartbeat':
                 if (Number(params.attemptid || 0) > 0) {
                     state.executions.heartbeat.push(Number(params.executionid || 0));
+                } else if (params.state === 'waiting') {
+                    state.waitingbeats++;
+                    if (options.stopwaiting && state.waitingbeats >= options.stopwaiting) {
+                        return {acknowledged: true, stop: true, leaselost: false, leasefate: ''};
+                    }
                 }
                 return {acknowledged: true, stop: false, leaselost: fences && Number(params.attemptid || 0) > 0
                     && Number(params.executionid || 0) !== executionid, leasefate: ''};

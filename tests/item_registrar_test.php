@@ -28,6 +28,7 @@ use local_catquizlab\local\cat_item_provisioner;
 use local_catquizlab\local\item_registrar;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\item_registrar::class)]
 /**
  * Item registrar tests.
  *

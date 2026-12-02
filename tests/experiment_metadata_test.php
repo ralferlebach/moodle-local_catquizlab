@@ -24,6 +24,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\reproducibility;
 use local_catquizlab\local\run_labels;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_metadata::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\experiment_metadata_updated::class)]
 /**
  * Name and description changed after runs exist, the design untouched (#152).
  *

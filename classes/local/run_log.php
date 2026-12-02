@@ -110,6 +110,18 @@ class run_log {
     /** @var string Workers above the limit were asked to finish and stop (runid 0, #124). */
     public const WORKERS_DRAINING = 'workers_draining';
 
+    /**
+     * @var string A worker process took a slot (runid 0, R2 #184 AK06): its identity, the slot, the process generation
+     *     (registry row and start time), and what held the slot before it — the replaced identity and its state.
+     */
+    public const WORKER_REGISTERED = 'worker_registered';
+
+    /**
+     * @var string The reaper declared a worker gone (runid 0, R2 #184 AK06): which, why (heartbeat older than the limit,
+     *     or its process gone on this host), the heartbeat's age and the leases handed back.
+     */
+    public const WORKER_REAPED = 'worker_reaped';
+
     /** @var string The load guard reduced the claims (runid 0, #124). */
     public const LOAD_THROTTLED = 'load_throttled';
 

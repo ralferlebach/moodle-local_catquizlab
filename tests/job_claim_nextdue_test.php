@@ -20,6 +20,7 @@ use local_catquizlab\external\job_claim;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
 /**
  * An empty claim says when the next queued sitting is due (audit 11.11.2026).
  *

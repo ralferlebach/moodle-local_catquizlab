@@ -29,6 +29,7 @@ use local_catquizlab\local\environment;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\task\collect_attempts;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_collector::class)]
 /**
  * Attempt collector tests.
  *

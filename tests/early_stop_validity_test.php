@@ -25,6 +25,9 @@ use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_validity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * An end before the minimum number of questions is not a regular one (#118).
  *

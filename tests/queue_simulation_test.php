@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\queue_simulation;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\queue_simulation::class)]
 /**
  * The queue simulation against a slot-by-slot reference (#181 AK11, DoD06; 0.7.90).
  *

@@ -33,6 +33,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Engine-defect pins.
  *

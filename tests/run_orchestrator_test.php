@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\run_orchestrator;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
 /**
  * Run orchestrator tests.
  *

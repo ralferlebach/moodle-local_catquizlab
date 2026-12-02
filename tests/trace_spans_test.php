@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\trace_spans;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\trace_spans::class)]
 /**
  * Every span of the engine's traces, by name, position and time (#177, 0.7.89).
  *

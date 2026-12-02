@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\log_scan;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_scan::class)]
 /**
  * Existing logs are counted by secret name and line, never by value, and a copy can be written without them (#149).
  *

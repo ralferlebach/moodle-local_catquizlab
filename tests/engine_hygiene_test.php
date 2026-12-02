@@ -29,6 +29,9 @@ use local_catquizlab\local\engine_hygiene;
 use local_catquizlab\local\engine_identity;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_hygiene::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\pipeline_tick::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\kick_pipeline::class)]
 /**
  * No tick deletes a start in progress (#178, re-audit 27.11.2026).
  *

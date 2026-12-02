@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\worker_launcher;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
 /**
  * Worker launcher tests.
  *

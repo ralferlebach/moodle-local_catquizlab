@@ -20,6 +20,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\engine_perf;
 use local_catquizlab\output\engine_perf_view;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_perf::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\engine_perf_view::class)]
 /**
  * The engine's request timing read per sitting and per run (#110, local_catquiz #136).
  *

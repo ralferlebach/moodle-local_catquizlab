@@ -257,7 +257,10 @@ class live_progress {
                 'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
                     'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
                     'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0)]),
+                    'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0)])
+                    . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
+                    'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
+                    'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)]),
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],
@@ -418,7 +421,7 @@ class live_progress {
         // answers of engine attempts no sitting owns; and, counted but not ahead, the kept answers of sittings on hold
         // and what ended sittings will not answer without a decision. What does not add up is said too.
         $apart = [];
-        foreach (['discarded', 'unknown', 'held', 'notahead'] as $key) {
+        foreach (['discarded', 'unknown', 'held', 'unclassified', 'tracepending', 'notahead'] as $key) {
             $q[$key] = $key === 'notahead' && ($q[$key] ?? null) === null ? null : (int) ($q[$key] ?? 0);
             $q[$key . 'text'] = (int) ($q[$key] ?? 0) > 0 ? get_string('questions:' . $key, $component, $q[$key]) : '';
             if ($q[$key . 'text'] !== '') {

@@ -326,6 +326,28 @@ jobs:
           runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=300 | grep -E '^runid=' | cut -d= -f2)
           php local/catquizlab/cli/claim_race.php --runid="$runid" --processes=8 --claims=25
 
+      # R2-P0-1 (#173 AK09/DoD03, #184 DoD02): the binding of a sitting's engine
+      # attempt against real concurrent PHP processes, each with its own database
+      # connection and lock holder, calling the worker's web services as anything
+      # with a worker token can: six processes binding at once (one binding), an
+      # old and a new generation of the same slot id (only the new one changes
+      # anything), a usage of another component, of another context, a deleted
+      # usage, an attempt the host ended, another account's and a second attempt
+      # (each refused with its reason, nothing bound), and a bind racing the
+      # reap of its worker in both orders; direct claims of a worker not yet
+      # admitted (start more than an hour ahead) and of one asked to stop (#184);
+      # the tick's hygiene in four processes while a start completes (#178).
+      # Everything outside the cases unchanged.
+      - name: R2-P0-1/P0-2/P1-2 — binding, claims and hygiene against concurrent processes and an adversarial caller
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=14 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
+          php local/catquizlab/cli/identity_race.php --runid="$runid" --processes=6 \
+            --report="$GITHUB_WORKSPACE/evidence/identity-race.json" | tee "$GITHUB_WORKSPACE/evidence/identity-race.txt"
+
       # Issue 163: a claim hands out only sittings of the experiment holding the
       # execution line. On the live installation the line was held by one
       # experiment for a day while every worker played another's sittings: the

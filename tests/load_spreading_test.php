@@ -21,6 +21,10 @@ use local_catquizlab\local\status_report;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\status_report::class)]
 /**
  * Workers begin one after another, retries are spread — and the interface says so (#120).
  *

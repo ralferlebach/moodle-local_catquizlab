@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_log::class)]
 /**
  * Machine codes said in words where they reach a person; unknown ones kept as they are.
  *

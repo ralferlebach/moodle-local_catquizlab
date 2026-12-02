@@ -1,0 +1,124 @@
+# D1 — the one-off end-to-end attribution campaign (R2 §5 D1, #177 AK01/AK03/DoD01/DoD02, #183 AK04/AK05/DoD03).
+#
+# Started by hand only (workflow_dispatch): a measurement campaign, not a gate — no push or schedule starts it (the
+# operator's decision of 01.10.2026: no regular E2E jobs). Paired A/B: the same plugin commit, the same seed and
+# workload, the same runner image and service images, PHP and web server, once with the previous engine set (A) and
+# once with the release engine set (B), on PostgreSQL and on MariaDB, at 1, 5, 20 and 30 worker slots (above 30 only
+# with the operator's approval), for CLASSIC sittings of 25, 100 and 625 answers (2500 answers: the long-run jobs of
+# acceptance.yml, one sitting and twenty). Per step the server traces every request (request_trace): per page
+# n/p50/p95/p99/max, the outliers, PHP peak, queries, the synchronous peaks; the engine's own tracing gives the
+# selector's time per request; load_sampler.php samples the web server's processes and the database's connections;
+# vmstat the machine. Raw samples are kept (request_report.php --raw); the comparison job pairs A and B cell by cell and
+# says growth per answer apart from the total, and where the samples do not carry an attribution, says so.
+name: D1 attribution campaign (one-off)
+
+on:
+  workflow_dispatch:
+    inputs:
+      workers:
+        description: 'Worker slots per step (above 30 only with the operator''s approval)'
+        default: '1 5 20 30'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: "D1 — ${{ matrix.db }}, ${{ matrix.set }} engine set, ${{ matrix.answers }} answers"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        db: [pgsql, mariadb]
+        set: [previous, release]
+        answers: [25, 100, 625]
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle 4.5, the ${{ matrix.set }} engine set, ${{ matrix.db }}, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: '${{ matrix.set }}', DB: '${{ matrix.db }}', WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on for the selector's times
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: D1 — ${{ matrix.answers }} answers at ${{ github.event.inputs.workers }} worker slots
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 300
+        env:
+          WORKERS: ${{ github.event.inputs.workers }}
+          MODES: classic
+          PER: '1'
+          MINANSWERS: ${{ matrix.answers }}
+          MINUTES: '60'
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+          OUT: ${{ github.workspace }}/evidence/d1
+        run: |
+          set -o pipefail
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)'); do
+            sudo choom -n -1000 -p "$pid" || true
+            sudo renice -n -5 -p "$pid" > /dev/null || true
+          done
+          echo 500 > /proc/self/oom_score_adj
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" 2>&1 &
+          started=$(date +%s)
+          nice -n 10 bash local/catquizlab/cli/load_matrix.sh | tee "$GITHUB_WORKSPACE/evidence/d1-matrix.txt"
+          php local/catquizlab/cli/request_report.php --from="$started" --json --raw="$GITHUB_WORKSPACE/evidence/requests-raw.csv" \
+            > "$GITHUB_WORKSPACE/evidence/requests.json" || true
+      - name: The selector's time per request
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: php local/catquizlab/cli/trace_report.php --from=$(( $(date +%s) - 21600 )) > "$GITHUB_WORKSPACE/evidence/traces.txt" || true
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "d1 ${{ matrix.db }} ${{ matrix.set }} ${{ matrix.answers }}"
+        run: |
+          mkdir -p evidence
+          bash plugin/.github/scripts/release-manifest.sh > "evidence/manifest.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.set }}-${{ matrix.answers }}
+          path: evidence
+          retention-days: 90
+
+  compare:
+    name: "D1 — A against B, cell by cell"
+    runs-on: ubuntu-24.04
+    needs: [measure]
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: d1-*
+          path: d1
+      - name: Paired comparison
+        run: python3 plugin/.github/scripts/d1_compare.py d1 | tee d1-comparison.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: d1-comparison
+          path: d1-comparison.txt
+          retention-days: 90

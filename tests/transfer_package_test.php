@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\transfer_package;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\transfer_package::class)]
 /**
  * Transfer package tests.
  *

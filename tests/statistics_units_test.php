@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\stream_summary;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\stream_summary::class)]
 /**
  * Runs, sittings and people counted apart; intervals over the independent unit (#127).
  *

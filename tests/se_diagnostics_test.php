@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\se_diagnostics;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\se_diagnostics::class)]
 /**
  * SE-aware diagnostics tests.
  *

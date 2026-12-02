@@ -28,6 +28,10 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\sitting_lock;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_collector::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\analysis_population::class)]
 /**
  * "Collected" only with a trace (#138).
  *

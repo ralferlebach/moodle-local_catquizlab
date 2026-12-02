@@ -134,7 +134,7 @@ class status_report {
         $counts = $figures !== null
             ? ['total' => (int) $figures['total'], 'open' => (int) $figures['open'],
                 'collected' => (int) $figures['collected'], 'failed' => (int) $figures['failed'],
-                'cancelled' => (int) ($figures['cancelled'] ?? 0)]
+                'cancelled' => (int) ($figures['cancelled'] ?? 0), 'held' => (int) ($figures['heldsittings'] ?? 0)]
             : run_lifecycle::attempt_counts($runid);
 
         if ($status === registry::STATUS_SCHEDULED) {
@@ -275,6 +275,25 @@ class status_report {
                 return self::card(
                     self::GOOD,
                     get_string('report:runrotating', $component),
+                    self::progress_line($counts, $component),
+                    null
+                );
+            }
+
+            // Nothing queued and nothing in play, some on hold or failed for good (R2, #181 DoD03, CLARA rows 120/121):
+            // no worker will pick anything up — a decision is what it waits for, or there is nothing left to play.
+            if ($counts['open'] === 0 && (int) ($counts['held'] ?? 0) > 0) {
+                return self::card(
+                    self::WATCH,
+                    get_string('report:rundecision', $component),
+                    self::progress_line($counts, $component),
+                    null
+                );
+            }
+            if ($counts['open'] === 0 && (int) $counts['failed'] > 0) {
+                return self::card(
+                    self::WATCH,
+                    get_string('report:runnothingleft', $component),
                     self::progress_line($counts, $component),
                     null
                 );
@@ -577,8 +596,13 @@ class status_report {
             'total' => $counts['total'],
         ]);
 
-        if ((int) ($counts['failed'] ?? 0) > 0) {
-            $line .= ' ' . get_string('report:progressfailed', $component, $counts['failed']);
+        // On hold (resumable after a decision) and failed for good said apart (R2, #181 DoD03).
+        $held = min((int) ($counts['held'] ?? 0), (int) ($counts['failed'] ?? 0));
+        if ($held > 0) {
+            $line .= ' ' . get_string('report:progressheld', $component, $held);
+        }
+        if ((int) ($counts['failed'] ?? 0) - $held > 0) {
+            $line .= ' ' . get_string('report:progressfailed', $component, (int) $counts['failed'] - $held);
         }
         // Closed by an operator (#166): said, and not as failed.
         if ((int) ($counts['cancelled'] ?? 0) > 0) {

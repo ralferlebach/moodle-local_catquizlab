@@ -28,6 +28,7 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\preset_library;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\preset_library::class)]
 /**
  * Preset-library tests.
  *

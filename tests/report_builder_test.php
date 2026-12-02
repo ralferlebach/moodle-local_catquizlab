@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\report_builder;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\report_builder::class)]
 /**
  * Report builder tests.
  *

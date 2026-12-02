@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\experiment_definition;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_definition::class)]
 /**
  * Experiment definition validator tests.
  *
@@ -68,6 +69,7 @@ final class experiment_definition_test extends \advanced_testcase {
         experiment_definition::from_json('not json at all');
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('defect_provider')]
     /**
      * Each individual defect is reported.
      *

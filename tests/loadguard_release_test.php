@@ -22,6 +22,7 @@ use local_catquizlab\local\run_log;
 use local_catquizlab\local\worker_capacity;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_capacity::class)]
 /**
  * The load guard released by a person, on purpose, recorded, and not for good (#162).
  *
@@ -87,7 +88,14 @@ final class loadguard_release_test extends \advanced_testcase {
 
         return array_values(array_map(
             static fn($r): array => [$r->event, json_decode((string) $r->detail, true) ?: []],
-            $DB->get_records_select('local_catquizlab_runlog', 'runid = 0', [], 'id ASC', 'id, event, detail')
+            // The workers' lifecycle (R2 #184 AK06) is in the same log and has its own test.
+            $DB->get_records_select(
+                'local_catquizlab_runlog',
+                "runid = 0 AND event NOT IN ('worker_registered', 'worker_reaped')",
+                [],
+                'id ASC',
+                'id, event, detail'
+            )
         ));
     }
 

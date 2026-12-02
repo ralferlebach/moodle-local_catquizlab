@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\scale_states;
 use local_catquizlab\local\test_flow;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\scale_states::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_flow::class)]
 /**
  * Which scales were active, locked or dropped after each step — from the engine's record, never guessed (#106, #109).
  *

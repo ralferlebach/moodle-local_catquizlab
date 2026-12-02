@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\budget_feasibility;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\budget_feasibility::class)]
 /**
  * Question budgets against the pool they are given.
  *

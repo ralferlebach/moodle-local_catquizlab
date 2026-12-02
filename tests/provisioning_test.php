@@ -30,6 +30,9 @@ use local_catquizlab\local\materialiser;
 use local_catquizlab\local\run_orchestrator;
 use local_catquizlab\local\run_verifier;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\cat_item_provisioner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_verifier::class)]
 /**
  * Provisioning tests.
  *

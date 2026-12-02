@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\naming;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\naming::class)]
 /**
  * Naming engine tests.
  *

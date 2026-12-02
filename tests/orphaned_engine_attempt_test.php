@@ -25,6 +25,8 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\sitting_integrity;
 use local_catquizlab\external\job_claim;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
 /**
  * A sitting whose execution vanished while the engine kept its attempt (#133, #134).
  *

@@ -23,6 +23,8 @@ use local_catquizlab\local\experiment_status;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
 /**
  * Claims follow the execution line (#163).
  *

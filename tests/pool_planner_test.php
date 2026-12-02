@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\pool_planner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\pool_planner::class)]
 /**
  * Pool planner tests.
  *

@@ -1,57 +1,159 @@
-# Datenbank-Bereitschaft (#182, seit 0.7.93)
+# Datenbank-Bereitschaft (#182, seit 0.7.93, überarbeitet in 0.7.94 / R2-P1-1)
 
 `local_catquizlab\local\db_readiness` liest nur. Es setzt nichts, macht kein DDL, liest kein fremdes Schema und braucht
-keine Rechte über die Moodle-Verbindung hinaus.
+keine Rechte über die Moodle-Verbindung hinaus (kein PROCESS, kein SUPER, kein `pg_read_all_stats`). Die einzige
+Schreibaktion der Klasse ist der Schnappschuss in der Plugin-Konfiguration (`dbreadiness_facts`, 300 s gültig).
 
 ## Quellen
 
 | Backend | Werte | Abfrage |
 |---|---|---|
-| MariaDB/MySQL | innodb_buffer_pool_size, …_max, …_auto_min, innodb_log_file_size, max_connections, innodb_lock_wait_timeout, innodb_flush_log_at_trx_commit, performance_schema, thread_handling, version | `information_schema.GLOBAL_VARIABLES` |
-| MariaDB/MySQL | Threads_connected, Max_used_connections, Innodb_buffer_pool_reads/_read_requests, Innodb_log_waits, Innodb_row_lock_waits, Aborted_connects (ein Messpunkt, keine Rate) | `information_schema.GLOBAL_STATUS` |
-| MariaDB/MySQL | Daten + Indizes und Zeilenschätzung der eigenen Tabellen (Präfix der Website) | `information_schema.TABLES` des aktuellen Schemas |
-| PostgreSQL | shared_buffers, max_connections, effective_cache_size, server_version | `pg_settings` (Einheiten in Byte umgerechnet) |
-| PostgreSQL | Verbindungen der eigenen Datenbank | `pg_stat_activity` |
-| PostgreSQL | `pg_total_relation_size` und `reltuples` der eigenen Tabellen | `pg_class` im aktuellen Schema |
+| MariaDB/MySQL | innodb_buffer_pool_size, …_max, …_auto_min, innodb_log_file_size, max_connections, innodb_lock_wait_timeout, innodb_flush_log_at_trx_commit, performance_schema, thread_handling, version | `SHOW GLOBAL VARIABLES WHERE Variable_name IN (…)` |
+| MariaDB/MySQL | Threads_connected, Max_used_connections, Innodb_buffer_pool_reads/_read_requests, Innodb_log_waits, Innodb_row_lock_waits, Aborted_connects, Uptime | `SHOW GLOBAL STATUS WHERE Variable_name IN (…)` |
+| MariaDB/MySQL | Daten- und Index-Byte, Zeilenschätzung und Engine aller Tabellen des aktuellen Schemas | `information_schema.TABLES` (`TABLE_SCHEMA = DATABASE()`) |
+| PostgreSQL | shared_buffers, max_connections, effective_cache_size, server_version (in Byte umgerechnet) | `pg_settings` |
+| PostgreSQL | Verbindungen und Größe der eigenen Datenbank | `pg_stat_activity`, `pg_database_size(current_database())` |
+| PostgreSQL | `pg_table_size`, `pg_indexes_size`, `reltuples` der Tabellen des aktuellen Schemas | `pg_class` |
+| alle | Trace-Byte der gesammelten Bearbeitungen des Labs | eine Aggregation über `local_catquizlab_attempt` |
 
-Jede Abfrage ist eine einzelne, nach der Zahl der Tabellen begrenzte Abfrage; keine Tabelle wird gescannt. Eine
-Abfrage, die scheitert, macht nur ihre Werte unbekannt. Die Fakten werden 300 s in der Plugin-Konfiguration gehalten.
-„Neu lesen“ liest sofort.
+`SHOW GLOBAL …` statt `information_schema.GLOBAL_VARIABLES`: MySQL 8 hat diese Sicht nicht mehr (dort
+`performance_schema.global_variables`, das ein Recht braucht); `SHOW GLOBAL` funktioniert auf MariaDB und MySQL ohne
+Zusatzrecht.
+
+Höchstens acht Abfragen je Lesen (gemessen: `cli/readiness_adapters.php`), jede durch die Zahl der Tabellen
+begrenzt; keine Tabelle wird gescannt. Eine Abfrage, die scheitert, macht nur ihre Werte unbekannt und wird in
+`errors` mit `denied` (Recht fehlt) oder `failed` (anderer Fehler) genannt.
+
+### Server und Version
+
+- Hersteller: der Treiber (`get_dbvendor()`), korrigiert durch die Versionszeichenkette (`MariaDB` darin → mariadb;
+  sonst bei der Familie mysql → mysql).
+- Variablen, die die Version nicht hat, stehen in `absent` und werden nicht mit „fehlgeschlagen“ verwechselt.
+- `innodb_buffer_pool_size_max` und `_auto_min` gibt es ab MariaDB 10.11.12, 11.4.6 und 11.8.2
+  (`POOL_LIMIT_VERSIONS`); eine spätere Linie als 11.8 hat sie, eine frühere bzw. ältere Unterversion nicht. MySQL hat
+  sie nie.
+
+### Größen
+
+- `sizes.total` / `data` / `index`: nur die Tabellen mit dem Präfix der Website. `schema`: alle Tabellen des Schemas
+  (eine geteilte Datenbank ist größer als die Website). `schemainnodb`: davon auf InnoDB (bzw. Heap bei PostgreSQL).
+- `groups`: lab, engine, quba (question_attempt*, question_usages), host (adaptivequiz*).
+- `noninnodb`: Tabellen der Website, die nicht auf InnoDB liegen oder deren Engine der Server nicht nennt.
+- `null` heißt: nicht gelesen. 0 heißt: gelesen, nichts da.
+
+### Deltas
+
+Zähler (`DELTAS`: log_waits, row_lock_waits, buffer_pool_reads/_read_requests, aborted_connects) werden gegen den
+vorigen Schnappschuss verglichen, wenn dieser mindestens 10 s und höchstens 24 h alt ist und der Zähler nicht kleiner
+geworden ist (sonst Neustart): `since = snapshot`. Ohne passenden Schnappschuss gilt der Wert seit Serverstart
+(`since = start`, mit Uptime). Eine Rate wird nie behauptet.
 
 ## Befunde und Formeln
 
 | Schlüssel | Regel | Status |
 |---|---|---|
-| coverage | Pool bzw. shared_buffers / (Daten + Indizes der Website) < 0,25 | Warnung, sonst OK. Deckung, keine Trefferquote |
-| poolrelation | aktuell > Maximum; auto_min ≥ Maximum (keine Verkleinerung bei Druck); auto_min > aktuell | Warnung |
-| poolrelation | auto_min = 0 | unbekannt: versionsabhängig, nicht bewertet |
-| poolrelation | weder Maximum noch auto_min vorhanden (MySQL, ältere MariaDB) | nicht anwendbar |
-| durability | innodb_flush_log_at_trx_commit ≠ 1 | Warnung, 1 empfohlen, nichts geändert |
-| redo | Innodb_log_waits > 0 | Warnung, als Zählung seit Serverstart |
-| connections | Worker-Plätze + 20 Reserve > max_connections (`short`) oder Max_used_connections ≥ max_connections (`reached`) | Warnung |
-| connections | (Annahme) | höchstens eine laufende Anfrage je Worker |
-| lockwait, perfschema, threads | berichtet | nie ein Fehlerkriterium |
-| noninnodb | Tabellen der Website ohne InnoDB | Warnung |
-| growth | geplante Antworten × Byte je Antwort der Question Engine (1 × question_attempts + 2 × steps + 2 × step_data, je Größe/Zeilen) + Bearbeitungen × Trace-Byte je Bearbeitung | Schätzung, Platte, nicht RAM |
-| growth | keine Zeilen zum Messen | unbekannt |
+| coverage (MariaDB/MySQL) | Pool / (Daten + Indizes der Website) < Schwelle | `warn`, sonst `ok`; Pool oder Größen nicht gelesen → `unknown` |
+| coverage (PostgreSQL) | shared_buffers / (Daten + Indizes der Website) < Schwelle | `warn`, sonst `na` (`na_postgres`): PostgreSQL nutzt den Cache des Betriebssystems, shared_buffers allein ist kein Maß — also nie `ok` |
+| poolrelation | MySQL | `na_mysql` |
+| poolrelation | MariaDB vor 10.11.12 / 11.4.6 / 11.8.2 | `na_olderversion` |
+| poolrelation | Version sollte die Variablen haben, sie fehlen oder die Version ist nicht erkennbar | `unknown` |
+| poolrelation | aktuell > Maximum | `warn` (`currentabovemax`) |
+| poolrelation | auto_min = 0 zur Laufzeit | `unknown` (`autominzero`, siehe unten) |
+| poolrelation | auto_min ≥ Maximum | `warn` (`autominatmax`): keine Verkleinerung unter Druck |
+| poolrelation | auto_min > aktuell | `warn` (`autominabovecurrent`) |
+| poolrelation | sonst | `ok` (`ordered`) |
+| durability | innodb_flush_log_at_trx_commit ≠ 1 | `warn`, 1 empfohlen, nichts geändert |
+| redo | Innodb_log_waits (Delta bzw. seit Start) > 0 | `warn`, Bezug `snapshot` oder `start` mit Sekunden; Zähler oder Log-Größe fehlt → `unknown` |
+| connections | Worker-Plätze + Reserve > max_connections (`short`) oder Max_used_connections ≥ max_connections (`reached`, nur MariaDB/MySQL) | `warn` |
+| connections | — | Annahme: höchstens eine laufende Anfrage je Worker; dazu `live` (Worker mit frischem Heartbeat) und `now` (Verbindungen jetzt) |
+| lockwait, perfschema, threads | berichtet | nie ein Fehlerkriterium; fehlend → `unknown` |
+| noninnodb | Tabellen der Website ohne InnoDB | `warn`; nicht gelesen → `unknown` |
+| hostmemory | Pool bzw. shared_buffers / Speicher des DB-Hosts > 80 % | `warn`; nur wenn der Betreiber den Speicher angibt (`dbreadiness_hostmemory`), sonst `unknown` |
+| growth | siehe Bedarf | `ok` (Schätzung), `unknown_partial`, `unknown` |
+
+Gesamtstatus (`overall()`): `warn` vor `unknown` vor `ok`; nur `na` ergibt `na`. Ein „nicht gelesen“ ist nie „in
+Ordnung“.
+
+### Einstellungen
+
+| Einstellung | Bedeutung | Vorgabe |
+|---|---|---|
+| `dbreadiness_coverage` | Schwelle für coverage in Prozent | 25 |
+| `dbreadiness_reserve` | Verbindungen über die Worker-Plätze hinaus (Cron, Oberfläche, andere Clients) | 20 |
+| `dbreadiness_hostmemory` | Speicher des DB-Hosts in Byte (der Webserver ist nicht der DB-Server) | leer → `unknown` |
 
 Das CLARA-Profil vom 29.11.2026 (8 GiB Pool, 16 GiB Maximum, 4 GiB auto_min) ist ein Referenzprofil der Tests, kein
 Mindestwert.
 
+### Plan und Bedarf (#182 AK04)
+
+`plan($experimentid | $runid)`: eine gruppierte Abfrage der offenen Bearbeitungen je Run mit den bereits gespeicherten
+Antworten (`adaptivequiz_attempt.questionsattempted`), eine der Pools; je Run das Design.
+
+- je Run: `max` = maximale Items des Designs, sonst die Poolgröße; `min` = minimale Items, höchstens `max`
+- `budget` = Σ offene Bearbeitungen × max
+- `answers` = Σ max(0, offene × max − gespeichert); `answersmin` entsprechend mit `min`
+- `live` = Worker mit Status starting/running und frischem Heartbeat
+
+`need($plan, …, $facts)`:
+
+- Byte je Antwort der Question Engine: `perquba` = 1 × (Byte/Zeile von question_attempts) + 2 × (… steps) + 2 ×
+  (… step_data); Byte = Daten + Indizes, Zeilen = Schätzung des Servers
+- `quba` = answers × perquba, `qubamin` = answersmin × perquba
+- `traces` = offene Bearbeitungen × (Trace-Byte / gesammelte Bearbeitungen mit Trace)
+- `bytes` = quba + traces, `reserve` = 20 % von bytes (Freiraum, Wachstum der Indizes), getrennt ausgewiesen
+- `basis`: `none` (keine gespeicherten Antworten zum Messen), `partial` (keine Traces), `estimate`
+
+Der Bedarf ist Platte, nicht RAM. Die Bestätigungsseite „Fortsetzen“ ruft `need($plan, 0, $facts)` mit dem Plan des
+Runs; nach einer Kapazitätsänderung (`local_catquizlab_capacity_updated`) wird bei Warnungen `dbready:capacitywarn`
+angezeigt.
+
+## auto_min = 0 — beobachtet, nicht angenommen (#182 AK02)
+
+`werkzeug/automin_isolated.sh` (Auslieferung 0.7.94) startet je Fall eine Wegwerf-Instanz (eigenes Datenverzeichnis,
+eigener Port, nie ein geteilter Server) mit Pool 128 MiB, Maximum 256 MiB:
+
+| Version | Start | auto_min zur Laufzeit | SET GLOBAL 0 | SET GLOBAL 96 MiB |
+|---|---|---|---|---|
+| 10.11.14 | nicht gesetzt | 256 MiB (= Maximum) | angenommen → 0 | angenommen → 96 MiB |
+| 10.11.14 | `=0` | 256 MiB (= Maximum) | angenommen → 0 | angenommen → 96 MiB |
+| 10.11.14 | `=64M` | 64 MiB | angenommen → 0 | angenommen → 96 MiB |
+| 11.4.13 | nicht gesetzt | 256 MiB (= Maximum) | angenommen → 0 | angenommen → 96 MiB |
+| 11.4.13 | `=0` | 256 MiB (= Maximum) | angenommen → 0 | angenommen → 96 MiB |
+| 11.4.13 | `=64M` | 64 MiB | angenommen → 0 | angenommen → 96 MiB |
+
+Rohdaten: `nachweise-lokal/automin-isoliert.txt`. Folgerung für die Prüfung: Steht zur Laufzeit 0, wurde es per SET
+GLOBAL gesetzt; ein Start mit 0 oder ohne Wert ergibt das Maximum und damit `autominatmax` (`warn`). Was der Server
+mit 0 unter Speicherdruck tut, ist **nicht beobachtet** (Druck wurde nicht erzeugt): deshalb bleibt `autominzero`
+`unknown`.
+
+## Adapter und eingeschränkte Rechte (#182 AK07, DoD03)
+
+`cli/readiness_adapters.php --targets=… --report=…` verbindet sich mit Moodles eigenem DML-Treiber (mariadb, mysqli,
+pgsql) als Benutzer `rdy`, der nur Rechte auf sein Schema hat, und führt `read()` und `evaluate()` aus. Geprüft: kein
+Lesen verweigert, Hersteller/Version erkannt, die versionsabhängigen Variablen gelesen bzw. als `absent` genannt,
+nur die Tabellen mit Präfix `m_` gezählt, das Schema daneben größer, Nicht-InnoDB-Tabellen gezählt, Traces gelesen,
+Befunde coverage/connections/hostmemory vorhanden, keine Schreibaktion, höchstens 8 Abfragen.
+
+Lokal grün gegen MariaDB 10.11.14, MariaDB 11.4.13, MySQL 8.0.46, PostgreSQL 16 und PostgreSQL 17
+(`nachweise-lokal/readiness-adapters.json`). In CI: Job `readiness-adapters` in `acceptance.yml` mit denselben fünf
+Servern als Services.
+
 ## Wo sichtbar
 
 - Moodle-Leistungsprüfungen: `local_catquizlab_performance_checks()`, Check `local_catquizlab\check\db_readiness`.
-- Bestätigungsseite „Fortsetzen“, mit „Neu lesen“.
-- Meldung nach dem Start eines Runs, nur bei Warnungen.
+- Bestätigungsseite „Fortsetzen“ mit Bedarf und „Neu lesen“.
+- Meldung nach dem Start eines Runs und nach einer Kapazitätsänderung, nur bei Warnungen.
 
 Ein Befund ist nie eine Sperre. Für Lock-Contention bleibt #177 zuständig: Der Check ersetzt weder Lock-Graph noch
 Benchmark.
 
 ## Grenzen
 
-- Die Bedeutung von auto_min = 0 ist nicht belegt und wird als unbekannt ausgegeben.
-- RAM, cgroup und Swap des DB-Hosts werden nicht gelesen; eine entfernte Datenbank ist nicht der PHP-Host.
-- Eine Rate braucht zwei Messpunkte und wird nicht behauptet.
-- Ein Lauf unter eingeschränkten Rechten ist nicht getestet: Die lokalen Konten haben alle Rechte. `information_schema`
-  ist auch ohne PROCESS lesbar.
-- Die Behat-/UI-Abdeckung der Hinweise fehlt noch (#182 DoD03).
+- Verhalten von auto_min = 0 unter Speicherdruck: nicht beobachtet (`unknown`).
+- RAM, cgroup und Swap des DB-Hosts werden nicht gelesen; nur die Angabe des Betreibers zählt.
+- Zeilenzahlen sind Schätzungen des Servers (`TABLE_ROWS`, `reltuples`); auf einer frischen oder nie analysierten
+  Datenbank können sie 0 sein → `growth` `unknown`.
+- Die Bedarfsrechnung schätzt Platte für Question-Engine-Zeilen und Traces; Engine-Tabellen (local_catquiz_*) sind
+  nicht eingerechnet.
+- CLARA selbst wurde nicht gelesen (keine CLARA-Läufe ohne Freigabe).

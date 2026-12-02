@@ -28,6 +28,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_history::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
 /**
  * A sitting that fails, is diagnosed, retried and completed (#98).
  *

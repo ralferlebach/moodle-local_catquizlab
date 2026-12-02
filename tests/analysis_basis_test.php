@@ -29,6 +29,9 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\registry;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\analysis_population::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reproducibility::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
 /**
  * The analysis basis in the numbers the issues name (#112, #115, #127, #130).
  *

@@ -25,6 +25,8 @@ use local_catquizlab\local\engine_policy;
 use local_catquizlab\local\population_guard;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_guard::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_policy::class)]
 /**
  * The engine's two operator settings in the lab (order of 01.12.2026 §2.1; local_catquiz #181/#182; lab #174, #181,
  * #184): the minimum population as the guard's threshold exactly, 0 as off, the admissible abilities in a scope's cap,
@@ -339,5 +341,31 @@ final class engine_policy_test extends \advanced_testcase {
         $this->assertSame(30, \local_catquizlab\local\worker_launcher::assignable());
         set_config('population_minimum', '0', 'local_catquiz');
         $this->assertSame(100, \local_catquizlab\local\worker_launcher::assignable());
+    }
+
+    /**
+     * Nobody holds the line, an experiment waits at its front (resumed after the line had emptied): its sittings are
+     * what the next claim plays — it takes the turn —, so they are what workers are started for (CI run 126640809536,
+     * #163 scheduler: nothing was started, nothing claimed, nothing played for 35 minutes).
+     *
+     * @return void
+     */
+    public function test_the_launcher_counts_the_front_of_a_line_nobody_holds(): void {
+        global $DB;
+
+        $runid = $this->run_on_context();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+        $DB->set_field('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_READY, ['id' => $runid]);
+        $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $experimentid, 'position' => 1,
+            'state' => \local_catquizlab\local\execution_queue::WAITING, 'timecreated' => time(), 'timemodified' => time()]);
+        $rows = [];
+        for ($i = 0; $i < 3; $i++) {
+            $rows[] = (object) ['runid' => $runid, 'personid' => 0, 'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 1,
+                'nextruntime' => 0, 'timecreated' => time(), 'timemodified' => time()];
+        }
+        $DB->insert_records('local_catquizlab_attempt', $rows);
+        $this->assertSame(0, \local_catquizlab\local\execution_queue::holder(), 'nobody holds the line');
+        $this->assertSame(3, attempt_scheduler::queue_breakdown()['claimable']);
+        $this->assertSame(3, \local_catquizlab\local\worker_launcher::assignable(), 'the front is what the next claim plays');
     }
 }

@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\trend_analysis;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\trend_analysis::class)]
 /**
  * Trend analysis tests.
  *

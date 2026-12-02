@@ -20,6 +20,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
 /**
  * The local-deviation plot only where the true deviation varies (#105, section 7).
  *

@@ -53,16 +53,18 @@ class question_progress {
     public const MIN_SAMPLE = 3;
 
     /** @var string[] The buckets an answered question falls in, each exactly once (#180). */
-    public const BUCKETS = ['collected', 'technical', 'running', 'queued', 'held', 'terminal', 'discarded', 'unknown',
-        'foreign', 'missing'];
+    public const BUCKETS = ['collected', 'technical', 'unclassified', 'tracepending', 'qubamissing', 'running', 'queued',
+        'held', 'terminal', 'discarded', 'unknown', 'foreign', 'missing'];
 
     /**
      * Questions answered and expected, per run: one projection by identity (#141, #142, #180).
      *
      * Every answer is the engine's count of one engine attempt, and every engine attempt of the run's persons in the
      * run's test is counted once, by what it is for the lab — never by its id or its age:
-     * - bound to a sitting (engineattemptid, #173): by the sitting's state — collected (a trace stored or on its way),
-     *   technical (collected, but ended by the host or before the design, completion contract #179), running, queued
+     * - bound to a sitting (engineattemptid, #173): by the sitting's state — collected (a trace stored, a regular end),
+     *   technical (collected, but ended by the host or before the design, completion contract #179), unclassified
+     *   (collected, no verdict or one the contract could not decide: no regular end, R2), tracepending (its trace on
+     *   its way), qubamissing (open or held, its engine attempt there but its question usage gone), running, queued
      *   (requeued for a retry: the same engine attempt goes on, its answers are kept), held (failed or cancelled with
      *   its engine attempt still open: resumable on a decision), terminal (failed or cancelled, the attempt closed);
      * - not bound to any sitting of the run: discarded where an explicit decision retired it (local_catquizlab_retired),
@@ -123,11 +125,14 @@ class question_progress {
 
         $q = attempt_scheduler::STATUS_QUEUED;
         $r = attempt_scheduler::STATUS_RUNNING;
-        $finished = implode(', ', [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED,
-            attempt_scheduler::STATUS_TRACEPENDING]);
-        // The completion contract's verdict as stored (attempt_collector: json_encode, the class a plain word).
-        $technical = "(a.completionjson LIKE '%\"class\":\"" . completion_contract::TECHNICAL . "\"%'"
-            . " OR a.completionjson LIKE '%\"class\":\"" . completion_contract::INCOMPLETE . "\"%')";
+        $tp = attempt_scheduler::STATUS_TRACEPENDING;
+        $finished = implode(', ', [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED]);
+        // The completion contract's verdict as stored (attempt_collector: json_encode, the class a plain word). Collected
+        // is only a regular end; a technical or incomplete one is "technical"; no verdict, or one the contract could not
+        // decide, is "unclassified" — never counted as a regular end (R2, #180 AK03, #179).
+        $verdict = static fn(string $class): string => "a.completionjson LIKE '%\"class\":\"" . $class . "\"%'";
+        $technical = '(' . $verdict(completion_contract::TECHNICAL) . ' OR ' . $verdict(completion_contract::INCOMPLETE) . ')';
+        $regular = $verdict(completion_contract::REGULAR);
         // Held by the persisted disposition (0.7.90, #180 AK03): until 0.7.89 any failed or cancelled sitting whose engine
         // attempt was still open; now what the history says, as the sittings table and the queue say it.
         $held = attempt_scheduler::held_sql('a');
@@ -135,6 +140,8 @@ class question_progress {
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');
 
+        // Open or held with its engine attempt there but the attempt's question usage gone (R2, #180): said apart.
+        $nousage = 'aa.id IS NOT NULL AND qu.id IS NULL';
         $sql = "SELECT s.runid, s.bucket, COUNT(1) AS n, SUM(s.answers) AS answers, SUM(s.runtimems) AS runtimems,
                        MAX(s.answers) AS top, 0 AS extra
                   FROM (SELECT a.runid,
@@ -142,22 +149,29 @@ class question_progress {
                                    WHEN a.engineattemptid > 0 AND aa.id IS NULL THEN 'missing'
                                    WHEN aa.id IS NOT NULL AND (p.id IS NULL OR cm.id IS NULL OR aa.userid <> p.moodleuserid
                                         OR aa.instance <> cm.instance) THEN 'foreign'
+                                   WHEN a.status = {$tp} THEN 'tracepending'
                                    WHEN a.status IN ({$finished}) THEN
                                        CASE WHEN aa.id IS NULL THEN 'collectednohost'
-                                            WHEN {$technical} THEN 'technical' ELSE 'collected' END
-                                   WHEN a.status = {$r} THEN CASE WHEN aa.id IS NULL THEN 'unboundopen' ELSE 'running' END
-                                   WHEN a.status = {$q} THEN CASE WHEN aa.id IS NULL THEN 'unboundopen' ELSE 'queued' END
+                                            WHEN {$technical} THEN 'technical'
+                                            WHEN {$regular} THEN 'collected' ELSE 'unclassified' END
+                                   WHEN a.status = {$r} THEN
+                                       CASE WHEN aa.id IS NULL THEN 'unboundopen' WHEN {$nousage} THEN 'qubamissing'
+                                            ELSE 'running' END
+                                   WHEN a.status = {$q} THEN
+                                       CASE WHEN aa.id IS NULL THEN 'unboundopen' WHEN {$nousage} THEN 'qubamissing'
+                                            ELSE 'queued' END
+                                   WHEN {$held} THEN CASE WHEN {$nousage} THEN 'qubamissing' ELSE 'held' END
                                    WHEN aa.id IS NULL THEN 'endedunbound'
-                                   WHEN {$held} THEN 'held'
                                    ELSE 'terminal'
                                END AS bucket,
                                COALESCE(aa.questionsattempted, 0) AS answers,
-                               CASE WHEN a.status IN ({$finished}) THEN COALESCE(a.runtimems, 0) ELSE 0 END AS runtimems
+                               CASE WHEN a.status IN ({$finished}, {$tp}) THEN COALESCE(a.runtimems, 0) ELSE 0 END AS runtimems
                           FROM {local_catquizlab_attempt} a
                           JOIN {local_catquizlab_run} r ON r.id = a.runid
                      LEFT JOIN {course_modules} cm ON cm.id = r.testcmid
                      LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid
                      LEFT JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid
+                     LEFT JOIN {question_usages} qu ON qu.id = aa.uniqueid
                          WHERE a.runid {$in1}) s
               GROUP BY s.runid, s.bucket
              UNION ALL
@@ -212,6 +226,9 @@ class question_progress {
         $sittings = [
             'collected' => $collected['n'] + $b['collectednohost']['n'],
             'technical' => $b['technical']['n'],
+            'unclassified' => $b['unclassified']['n'],
+            'tracepending' => $b['tracepending']['n'],
+            'qubamissing' => $b['qubamissing']['n'],
             'running' => $b['running']['n'],
             'queued' => $b['queued']['n'],
             'unbound' => $b['unboundopen']['n'],
@@ -234,11 +251,14 @@ class question_progress {
         }
 
         $done = 0;
-        foreach (['collected', 'technical', 'running', 'queued', 'held', 'terminal'] as $name) {
+        foreach (
+            ['collected', 'technical', 'unclassified', 'tracepending', 'qubamissing', 'running', 'queued', 'held',
+                'terminal'] as $name
+        ) {
             $done += $b[$name]['answers'];
         }
         $diagnostics = [];
-        foreach (['foreign', 'missing', 'collectednohost'] as $name) {
+        foreach (['foreign', 'missing', 'collectednohost', 'qubamissing'] as $name) {
             if ($b[$name]['n'] > 0) {
                 $diagnostics[] = $name;
             }
@@ -270,7 +290,10 @@ class question_progress {
                 $expected = (int) round($total * $persitting);
                 // What ended without its whole form and will not be played without a decision.
                 $notahead = $expected - $done - $remaining;
-                if ($notahead < 0 || $b['collected']['top'] > $persitting || $b['technical']['top'] > $persitting) {
+                if (
+                    $notahead < 0 || $b['collected']['top'] > $persitting || $b['technical']['top'] > $persitting
+                        || $b['unclassified']['top'] > $persitting
+                ) {
                     $diagnostics[] = 'overcount';
                 }
             } else {
@@ -298,6 +321,9 @@ class question_progress {
             'discarded' => $b['discarded']['answers'],
             'held' => $b['held']['answers'],
             'unknown' => $b['unknown']['answers'],
+            // Counted in done, said apart (R2, #180): answers of ends that are no regular result, or not yet one.
+            'unclassified' => $b['unclassified']['answers'],
+            'tracepending' => $b['tracepending']['answers'],
             'buckets' => $buckets,
             'sittings' => $sittings + ['total' => $total],
             'unbound' => $b['unboundopen']['n'],
@@ -321,7 +347,8 @@ class question_progress {
         $remaining = 0;
         $discarded = 0;
         $unknown = false;
-        $sums = ['held' => 0, 'unknown' => 0, 'queuedanswered' => 0, 'unbound' => 0, 'ambiguous' => 0];
+        $sums = ['held' => 0, 'unknown' => 0, 'unclassified' => 0, 'tracepending' => 0, 'queuedanswered' => 0, 'unbound' => 0,
+            'ambiguous' => 0];
         $notahead = 0;
         $exact = $perrun !== [];
         $diagnostics = [];

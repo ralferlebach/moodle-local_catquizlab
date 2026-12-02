@@ -111,6 +111,12 @@ class attempt_history {
     public const HOST_RECONCILED = 'hostreconciled';
 
     /**
+     * @var string The server refused to bind the usage a worker showed to the sitting (R2-P0-1, #173 AK09): the reason
+     *     code, the usage and the attempt behind it; nothing was bound. Once per execution and reason.
+     */
+    public const BIND_REFUSED = 'bindrefused';
+
+    /**
      * Ends found before their collected row was written: sitting id => reason code (#134).
      *
      * A worker's completion report collects the trace first, which is when the stop reason is known, and writes the
@@ -145,7 +151,7 @@ class attempt_history {
         // The execution the row belongs to (#173, #176): the one named, or the one holding the sitting now.
         $execution = array_key_exists('executionid', $detail) ? (int) $detail['executionid'] : (int) $attempt->executionid;
 
-        return (int) $DB->insert_record('local_catquizlab_attemptlog', (object) [
+        $id = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) [
             'attemptid'       => $attemptid,
             'runid'           => (int) $attempt->runid,
             'tryno'           => (int) ($detail['tryno'] ?? $attempt->tries),
@@ -172,6 +178,12 @@ class attempt_history {
                 : ($outcome === self::COLLECTED ? self::take_pending_code($attemptid) : null)),
             'timecreated'     => time(),
         ]);
+        // The terminal row of a collection is written: its step of the finalisation is done (R2-P0-2).
+        if ($outcome === self::COLLECTED) {
+            attempt_collector::history_written($attemptid);
+        }
+
+        return $id;
     }
 
     /**
@@ -266,7 +278,9 @@ class attempt_history {
         // 'server': the engine attempt as the server itself read it when it decided (#176 AK02); 'fence' and
         // 'reported': why a report was not applied, and what it said (#173).
         $keys = ['browser', 'transport', 'artefacts', 'truncated', 'reconciliations', 'reconciliation', 'lease', 'trace',
-            'progress', 'server', 'fence', 'reported', 'hostend', 'hygiene'];
+            'progress', 'server', 'fence', 'reported', 'hostend', 'hygiene',
+            // R2: a cleanup decision with what it expected and found; how a collection was finished; a bind refusal.
+            'cleanup', 'finalisation', 'refusal', 'qubaid'];
         foreach ($keys as $key) {
             if (!empty($extra[$key])) {
                 $diagnosis[$key] = json_decode(self::redact(json_encode($extra[$key], JSON_UNESCAPED_SLASHES)), true);
@@ -400,6 +414,7 @@ class attempt_history {
         foreach ($DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid], 'id ASC') as $row) {
             $rows[] = [
                 'tryno'           => (int) $row->tryno,
+                'executionid'     => (int) ($row->executionid ?? 0),
                 'outcome'         => (string) $row->outcome,
                 'outcomelabel'    => get_string('attemptlog:' . $row->outcome, 'local_catquizlab'),
                 'failed'          => $row->outcome === self::FAILED,

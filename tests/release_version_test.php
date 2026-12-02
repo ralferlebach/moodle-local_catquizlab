@@ -16,6 +16,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * The release gate of #167: the numeric version and the upgrade savepoints cannot drift apart again.
  *

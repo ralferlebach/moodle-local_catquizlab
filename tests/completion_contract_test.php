@@ -21,6 +21,9 @@ use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\result_validity;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\completion_contract::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_validity::class)]
 /**
  * Technically finished and a regular result, told apart (P0 "[ENGINE-LIFECYCLE]", re-audit 27.11.2026, DoD02).
  *

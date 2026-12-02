@@ -104,6 +104,21 @@ function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $
  */
 function local_catquizlab_capacity_updated(): void {
     \local_catquizlab\local\worker_capacity::note_change();
+    // The database's readiness for the new number of worker slots (#182 AK06): a hint after the change, never a block.
+    try {
+        $findings = \local_catquizlab\local\db_readiness::evaluate(
+            \local_catquizlab\local\db_readiness::facts(),
+            ['workers' => \local_catquizlab\local\worker_capacity::configured()]
+        );
+        $warns = array_column(array_filter($findings, static fn(array $f): bool => $f['status'] !== 'ok'
+            && $f['status'] !== 'na' && in_array($f['key'], ['connections', 'coverage', 'hostmemory'], true)), 'text');
+        if ($warns !== []) {
+            \core\notification::warning(get_string('dbready:capacitywarn', 'local_catquizlab', implode(' ', $warns)));
+        }
+    } catch (\Throwable $e) {
+        // A readiness that cannot be read is said on the readiness check, not here: the setting is saved regardless.
+        debugging('Database readiness after a capacity change: ' . $e->getMessage(), DEBUG_DEVELOPER);
+    }
 }
 
 /**

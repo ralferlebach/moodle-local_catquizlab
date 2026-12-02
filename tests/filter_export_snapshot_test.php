@@ -20,6 +20,8 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * The download of a selection is the selection, for each of the six factor filters (#140, #122).
  *
@@ -106,6 +108,7 @@ final class filter_export_snapshot_test extends \advanced_testcase {
         ));
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('filters')]
     /**
      * Filtered by one factor: every level of the download holds the selected runs and only them, in CSV and JSON,
      * and says which filter made it.

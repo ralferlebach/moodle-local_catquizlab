@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\queue_simulation;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\queue_simulation::class)]
 /**
  * The forecast's queue against a ground truth (order of 01.12.2026 §4.3, #181): experiment 27 — six strategies of
  * 1000 sittings, CLASSIC with 2500 questions —, 100 slots, the population guard at 50 per run, CLASSIC sittings in

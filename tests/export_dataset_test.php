@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\export_dataset;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\export_dataset::class)]
 /**
  * Export dataset tests.
  *

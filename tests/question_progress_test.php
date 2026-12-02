@@ -24,6 +24,9 @@ use local_catquizlab\local\question_progress;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\question_progress::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\eta::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_progress::class)]
 /**
  * Progress and ETA in questions, on a fake clock (#141, #142), by identity (#180).
  *
@@ -133,6 +136,13 @@ final class question_progress_test extends \advanced_testcase {
             'personid' => $person->id, 'status' => $status, 'tries' => 1,
             'engineattemptid' => $engine ?: null,
             'runtimems' => $runtime > 0 ? $runtime * 1000 : null,
+            // A collected sitting carries the completion contract's verdict (#179): here a regular end; a test that
+            // wants another one sets it (R2: no verdict is no regular end).
+            'completionjson' => in_array(
+                $status,
+                [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED],
+                true
+            ) ? json_encode(['class' => 'regular']) : null,
             'leaseowner' => $status === attempt_scheduler::STATUS_RUNNING ? 'w-1' : null,
             // Held well past the fake clock: in flight on it (#160 reads leases at the clock it is given).
             'leaseexpires' => $status === attempt_scheduler::STATUS_RUNNING ? self::T0 + 100000 : 0,
@@ -176,8 +186,12 @@ final class question_progress_test extends \advanced_testcase {
     protected function engine_attempt(array $run, int $userid, int $answered, string $state): int {
         global $DB;
 
+        // With its question usage, as the host starts it: an attempt whose usage is gone is said apart (R2, #180).
+        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
+            'preferredbehaviour' => 'deferredfeedback']);
+
         return (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $run['instance'],
-            'userid' => $userid, 'uniqueid' => 0, 'attemptstate' => $state, 'attemptstopcriteria' => '',
+            'userid' => $userid, 'uniqueid' => $usage, 'attemptstate' => $state, 'attemptstopcriteria' => '',
             'questionsattempted' => $answered, 'timecreated' => time(), 'timemodified' => time()]);
     }
 
@@ -447,7 +461,9 @@ final class question_progress_test extends \advanced_testcase {
         $this->assertSame((2500 - 575) + 40 * 1300 + 5 * 2500, $q['remaining']);
         $this->assertSame((2500 - 1000) + (2500 - 587), $q['notahead']);
         $this->assertSame(125000, $q['done'] + $q['remaining'] + $q['notahead']);
-        $this->assertSame([2, 1], [$q['buckets']['collected'][0], $q['buckets']['technical'][0]]);
+        // Collected is a regular end with its trace; the one waiting for its trace is said apart (R2, #180).
+        $this->assertSame([1, 1, 1], [$q['buckets']['collected'][0], $q['buckets']['tracepending'][0],
+            $q['buckets']['technical'][0]]);
         $this->assertSame(50, $q['sittings']['total']);
         $this->assertSame([], $q['diagnostics']);
         $this->assertSame((int) floor(100 * $done / 125000), $q['percent']);
@@ -865,9 +881,12 @@ final class question_progress_test extends \advanced_testcase {
                 }
                 $rows = [];
                 for ($i = 0; $i < $per - 4; $i++) {
-                    $rows[] = (object) ['runid' => $run['runid'], 'personid' => 0,
-                        'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'nextruntime' => 0,
-                        'timecreated' => time(), 'timemodified' => time()];
+                    // A large stock of unclassified ends and sittings waiting for their trace beside the queued (R2).
+                    $status = [attempt_scheduler::STATUS_QUEUED, attempt_scheduler::STATUS_COLLECTED,
+                        attempt_scheduler::STATUS_TRACEPENDING][$i % 3];
+                    $rows[] = (object) ['runid' => $run['runid'], 'personid' => 0, 'status' => $status, 'tries' => 0,
+                        'nextruntime' => 0, 'completionjson' => $status === attempt_scheduler::STATUS_COLLECTED
+                            ? json_encode(['class' => 'unknown']) : null, 'timecreated' => time(), 'timemodified' => time()];
                 }
                 $DB->insert_records('local_catquizlab_attempt', $rows);
             }
@@ -882,5 +901,57 @@ final class question_progress_test extends \advanced_testcase {
         $small = $cost(10);
         $large = $cost(1000);
         $this->assertSame($small, $large, "6 × 10 sittings cost {$small} queries, 6 × 1000 cost {$large}");
+    }
+
+    /**
+     * R2 (#180 AK03, re-audit of 0.7.92/0.7.93): what is not a regular end is not "collected". A collected sitting whose
+     * end the completion contract could not decide (or that has no verdict) is unclassified; one waiting for its trace
+     * is tracepending; an open or held sitting whose engine attempt lost its question usage is qubamissing (and a
+     * diagnostic); a held sitting without an engine attempt is held, not "ended unbound". Their answers stay counted,
+     * once; the estimate per sitting comes from regular ends only.
+     *
+     * @return void
+     */
+    public function test_what_is_not_a_regular_end_is_said_apart(): void {
+        global $DB;
+        $run = $this->make_run('fastest', 400, 25);
+        for ($i = 0; $i < 3; $i++) {
+            $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 20, 60);
+        }
+        $unclassified = $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 25, 60);
+        $DB->set_field(
+            'local_catquizlab_attempt',
+            'completionjson',
+            json_encode(['class' => 'unknown']),
+            ['id' => $unclassified['attemptid']]
+        );
+        $noverdict = $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 25, 60);
+        $DB->set_field('local_catquizlab_attempt', 'completionjson', null, ['id' => $noverdict['attemptid']]);
+        $this->sitting($run, attempt_scheduler::STATUS_TRACEPENDING, 22);
+        $lost = $this->sitting($run, attempt_scheduler::STATUS_RUNNING, 7);
+        $DB->delete_records('question_usages', ['id' => $DB->get_field(
+            'adaptivequiz_attempt',
+            'uniqueid',
+            ['id' => $lost['engine']]
+        )]);
+        // Held by its disposition, without an engine attempt bound.
+        $heldunbound = $this->sitting($run, attempt_scheduler::STATUS_QUEUED);
+        $this->move($heldunbound, attempt_scheduler::STATUS_FAILED);
+        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $heldunbound['attemptid'],
+            'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::HELD, 'timecreated' => time()]);
+
+        $q = $this->project($run);
+        $buckets = array_map(static fn(array $b): int => $b[0], $q['buckets']);
+        $this->assertSame(3, $buckets['collected'], 'regular ends only');
+        $this->assertSame(2, $buckets['unclassified'], 'not decided, or no verdict');
+        $this->assertSame(1, $buckets['tracepending']);
+        $this->assertSame(1, $buckets['qubamissing']);
+        $this->assertSame(1, $q['sittings']['held'], 'held, not ended unbound');
+        $this->assertSame(0, $q['sittings']['terminal']);
+        $this->assertContains('qubamissing', $q['diagnostics']);
+        $this->assertSame(3 * 20 + 25 + 25 + 22 + 7, $q['done'], 'every answer once');
+        // The estimate per sitting from the three regular ends (20 each), not from the unclassified 25s.
+        $this->assertSame(question_progress::ESTIMATE, $q['kind']);
+        $this->assertEquals(20.0, $q['persitting']);
     }
 }

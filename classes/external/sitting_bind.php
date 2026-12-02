@@ -110,6 +110,32 @@ class sitting_bind extends external_api {
                 ),
             ]);
         }
+        // A refusal about the identity (R2-P0-1): kept in the history with its reason, once per execution and reason.
+        // Busy and a fence are said above; a database that could not be asked decided nothing and leaves no row.
+        $transient = [\local_catquizlab\local\engine_identity::LOOKUP_FAILED,
+            \local_catquizlab\local\engine_identity::BIND_WRITE_UNKNOWN];
+        $refused = empty($answer['found']) && (string) $answer['fence'] === '';
+        if ($refused && !in_array((string) $answer['reason'], $transient, true)) {
+            $history = \local_catquizlab\local\attempt_history::class;
+            $note = sprintf('bind of usage %d refused: %s', (int) $params['qubaid'], (string) $answer['reason']);
+            $already = $DB->record_exists_select(
+                'local_catquizlab_attemptlog',
+                'attemptid = :attemptid AND executionid = :executionid AND outcome = :outcome AND '
+                    . $DB->sql_compare_text('detail', 255) . ' = ' . $DB->sql_compare_text(':detail', 255),
+                ['attemptid' => (int) $params['attemptid'], 'executionid' => (int) $params['executionid'],
+                    'outcome' => $history::BIND_REFUSED, 'detail' => $note]
+            );
+            if (!$already) {
+                $history::record((int) $params['attemptid'], $history::BIND_REFUSED, [
+                    'workerid' => (string) $params['workerid'],
+                    'executionid' => (int) $params['executionid'],
+                    'engineattemptid' => (int) $answer['engineattemptid'] ?: null,
+                    'reasoncode' => (string) $answer['reason'],
+                    'detail' => $note,
+                    'extra' => ['refusal' => (string) $answer['reason'], 'qubaid' => (int) $params['qubaid']],
+                ]);
+            }
+        }
         // Each execution's baseline, as the server read it under the lock, once per execution (#173, #176 AK02): the
         // binding itself, or the confirmation by a later execution — which until 0.7.84 left no row, so a retry's
         // starting count was the worker's word alone.

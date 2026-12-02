@@ -20,6 +20,8 @@ use local_catquizlab\local\log_redactor;
 use local_catquizlab\local\resource_guard;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resource_guard::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_redactor::class)]
 /**
  * The fatal-error log line carries no query string, no secret and nothing that can start a line of its own (#149).
  *

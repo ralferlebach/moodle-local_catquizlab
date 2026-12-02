@@ -447,21 +447,16 @@ class worker_capacity {
     public static function snapshot(?int $now = null): array {
         $now = $now ?? time();
         $effective = self::effective($now);
-        $counts = ['live' => 0, 'starting' => 0, 'waiting' => 0, 'draining' => 0, 'playing' => 0, 'above' => 0];
+        // The workers' states as the registry says them (R2, #184 AK03/AK05): the live ones each in one state —
+        // playing, draining (asked to stop, not playing), waiting for their planned start, ready — and the overlaps of
+        // the playing (asked to stop, begun before their planned start) apart; the same reading the progress page
+        // shows. Above the limit: from the live workers' slots.
+        $summary = worker_registry::summary($now);
+        $counts = ['live' => $summary['live'], 'starting' => $summary['starting'], 'waiting' => $summary['waiting'],
+            'draining' => $summary['draining'], 'playing' => $summary['playing'], 'ready' => $summary['ready'],
+            'playingdraining' => $summary['playingdraining'], 'early' => $summary['early'], 'stale' => $summary['stale'],
+            'orphanleases' => $summary['orphanleases'], 'above' => 0];
         foreach (worker_registry::live() as $worker) {
-            $counts['live']++;
-            if ((int) $worker->status === worker_registry::STATUS_STARTING) {
-                $counts['starting']++;
-            }
-            if (worker_registry::waits_for($worker, $now) > 0) {
-                $counts['waiting']++;
-            }
-            if ((int) $worker->stoprequested > 0) {
-                $counts['draining']++;
-            }
-            if ((int) $worker->currentattempt > 0) {
-                $counts['playing']++;
-            }
             if ((int) $worker->slot > $effective['limit']) {
                 $counts['above']++;
             }
@@ -545,7 +540,10 @@ class worker_capacity {
         $line = get_string('capacity:line', $component, (object) [
             'configured' => $effective['configured'], 'limit' => $effective['limit'], 'live' => $counts['live'],
             'playing' => $counts['playing'], 'starting' => $counts['starting'], 'waiting' => $counts['waiting'],
-            'draining' => $counts['draining'], 'free' => $free,
+            'draining' => $counts['draining'], 'ready' => $counts['ready'] ?? 0, 'free' => $free,
+        ]) . ' ' . get_string('capacity:overlaps', $component, (object) [
+            'playingdraining' => $counts['playingdraining'] ?? 0, 'early' => $counts['early'] ?? 0,
+            'stale' => $counts['stale'] ?? 0, 'orphanleases' => $counts['orphanleases'] ?? 0,
         ]);
         $why = '';
         if ($effective['by'] === 'cap') {

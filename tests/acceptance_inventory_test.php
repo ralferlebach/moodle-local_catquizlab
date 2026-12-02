@@ -24,6 +24,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\acceptance_inventory::class)]
 /**
  * The read-only inventory (re-audit 18.11.2026, section 3): it writes nothing, a clean installation has no
  * contradiction, and each contradiction it looks for is found when it is there.

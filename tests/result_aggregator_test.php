@@ -29,6 +29,7 @@ use local_catquizlab\local\person_generator;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\task\aggregate_results;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_aggregator::class)]
 /**
  * Result aggregator tests.
  *

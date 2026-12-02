@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\form\experiment_form;
 use local_catquizlab\local\lognormal;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\lognormal::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
 /**
  * Log-normal discrimination: μlog, σlog and E(a), any two giving the third (#159).
  *

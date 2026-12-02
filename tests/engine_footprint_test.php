@@ -24,6 +24,10 @@ use local_catquizlab\local\purge_incomplete;
 use local_catquizlab\local\purger;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_footprint::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_inventory::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\purger::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\deletion_log::class)]
 /**
  * Deep deletion against the real engine and its host activity, with crossing ids (#161 DoD1, DoD3; #145 AK1/AK6).
  *

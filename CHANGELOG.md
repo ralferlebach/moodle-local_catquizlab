@@ -6,6 +6,117 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.94] — 2026-12-02 — Version 2026120200. Re-audit of 0.7.93, round R2: the binding checked whole before it is written, finalisation that finishes once, cleanup that waits, results said apart, readiness for MySQL/PostgreSQL and unknown values, segmented long runs
+
+No database change (the comment of `local_catquizlab_attempt.paramcleanup` now names its bits; existing values 1 are
+read as "parameters pending"). Three settings added (`dbreadiness_coverage`, `dbreadiness_reserve`,
+`dbreadiness_hostmemory`). The engine's numerical core is not touched; nothing outside the lab is changed. Engine pins
+checked on 02.12.2026 (git ls-remote): every branch head is the SHA pinned since 0.7.93, so the set is unchanged.
+
+### R2-P0-1 — the binding (#173 AK09/DoD03/DoD05)
+- `engine_identity::bind()` checks a first binding whole before it writes: lease fence, owner, the attempt shown,
+  foreign usage, retired, the usage belongs to the activity's module context (`usage_belongs`), the usage is described
+  (a missing one is refused), a different binding, the host attempt in progress (`host-not-inprogress`), ambiguity.
+  Then one conditional UPDATE (`engineattemptid` empty, same execution, same lease owner, status running) and a read
+  back: a binding lost in between is `bind-lost`, a lost lease is fenced. A database error after the write began is
+  `bind-write-unknown` (the worker ends with `[state:unavailable]`), before it `lookup-failed`.
+- Refusals are kept once per execution and reason in the history (`bindrefused`, with reason code, usage), not for
+  transient reasons.
+- `cli/identity_race.php` (new): real concurrent PHP processes — duplicate binds, two generations, six adversarial
+  usages, reap against bind, direct claims of a worker not yet admitted and of one asked to stop — with a fingerprint
+  of everything outside the cases; a step of the worker E2E workflow.
+
+### R2-P0-2 — finalisation and cleanup (#174 AK02/AK04, #176 AK06, #178 AK04/AK06)
+- `paramcleanup` holds three bits: 1 person parameters, 2 the end documented in the artefact, 4 the terminal history
+  row. Each is cleared only when its step is shown done; the sweep finishes exactly what is left after a crash at any
+  point after the trace (`aftertrace`, `afterparams`, `afterartefact`, `beforedelete`), the artefact line and the
+  COLLECTED row once (`artefact_store::document_once()`).
+- The person parameters go only when nothing else may need them: fail-closed without account, run scope or engine;
+  under the claim lock taken without waiting (`deferred:claim-lock-busy`); not while another sitting of the account in
+  a shared context — or one whose run's scope is unknown — is open (`deferred:account-sitting-open`); done only when
+  counted gone (`blocked:params-remain`). Each changed decision is one `paramcleanup` history row with what was
+  expected and found; a deferred sitting goes to the back of the sweep's line. Lock order: `docs/dev/sperren-reihenfolge.md`.
+- The hygiene's "kept" decisions are recorded under a lock (`local_catquizlab_hygiene`/`decisions`): the scheduled and an
+  ad hoc tick at once recorded the same decision twice. Nothing is deleted, as since 0.7.85.
+
+### R2-P0-3 — results apart (#179 AK03, #180 AK03/AK05)
+- The question progress says unclassified ends, sittings waiting for their trace and sittings whose usage is gone apart
+  (`unclassified`, `tracepending`, `qubamissing`); only a regular verdict counts as collected. The status card has
+  cards for a run held for a decision and for one with nothing left to start; its progress line says held apart from
+  failed.
+
+### R2-P1-1 — database readiness (#182)
+- Read with `SHOW GLOBAL VARIABLES/STATUS` (MariaDB and MySQL, no extra right), server told apart by vendor and
+  version, variables the version lacks said absent; data and index bytes apart, the schema beside the site, non-InnoDB
+  tables; PostgreSQL with `pg_table_size`/`pg_indexes_size` and the database size. Counters as deltas between two
+  snapshots or since the start. Unknown is never OK; PostgreSQL's coverage is never "OK" (shared_buffers is no
+  measure of its cache). Pool limits by version (10.11.12/11.4.6/11.8.2), MySQL not applicable; auto_min = 0 at runtime
+  unknown — observed on 10.11.14 and 11.4.13 (`werkzeug/automin_isolated.sh`): 0 or no value at startup becomes the
+  maximum, 0 only by SET GLOBAL. Coverage threshold, connection reserve and the database host's memory configurable.
+- The plan of an experiment or run (grouped: open sittings, answers stored, most and least answers still to give) and
+  the bytes it adds (question engine per answer from this site's rows, traces per sitting, reserve) with its basis
+  (none, partial, estimate). A change of the worker limit warns when the readiness does.
+- `cli/readiness_adapters.php` (new): Moodle's own drivers against MariaDB 10.11/11.4, MySQL 8.0 and PostgreSQL 16/17 as
+  a user without extra rights; a CI job (`readiness-adapters`).
+
+### R2-P1-2/P1-3 — workers (#184)
+- Worker summary and capacity line in one reading: the live workers each in one state (playing, draining, waiting,
+  ready), the overlaps said as overlaps (asked to stop while playing, begun before the planned start), stale workers
+  and sittings held by no live worker (`orphanleases`). Planned starts leave out workers asked to stop.
+- Lifecycle events (installation log): `worker_registered` (slot, process generation, restart, the identity it
+  replaced and its state) and `worker_reaped` (why: heartbeat or process gone, heartbeat age, leases handed back).
+- Test clock: PHP (`admission_testclock_test`: 0/1/20 s staggers, 100/400/500 slots, starts beyond an hour, two waves,
+  gaps, an outage, stop while waiting, heartbeat 299/301 s, the CLARA state of 30.11.2026) and Node
+  (`worker/test/admission_clock.test.js`: the worker's clock two hours off, a stop while waiting for a start more than
+  an hour away).
+
+### R2-P1-4 — oracle (#183 DoD01)
+- Rows read per oracle answer measured (PostgreSQL per-transaction counters, MariaDB/MySQL `Handler_read%`) at
+  1/100/625/2500/10000 slots: constant.
+
+### D1/D2 — measurement (#177, #183 DoD03, #185)
+- `d1-attribution.yml` (new, dispatch only): paired A/B of the previous and the release engine set on PostgreSQL and
+  MariaDB, 25/100/625 answers at 1/5/20/30 slots; `scripts/d1_compare.py` pairs the cells.
+- D2: `werkzeug/d2_campaign.sh` — the 9k/50k results benchmark three times on four environments, PostgreSQL statistics
+  before and after, auto_explain on the test database only. Report: `nachweise-lokal/d2/`.
+
+### Tests
+- The 217 PHPUnit deprecations of the Moodle 5.x stacks (PHPUnit 11) were all the lab's own: metadata in doc comments
+  of 204 test classes (`@covers`, `@coversNothing`) and 13 test methods (`@dataProvider`). Each now carries the same
+  metadata as an attribute as well (`#[CoversClass]`, `#[CoversMethod]`, `#[CoversFunction]`, `#[CoversNothing]`,
+  `#[DataProvider]`), placed before the doc comment (moodle-cs 3.9.2 looks for the doc comment right before the
+  declaration); PHPUnit 9 (Moodle 4.5) keeps reading the doc comments. No warning is suppressed
+  (`werkzeug/deprecation_attributes.py`, `deprecation_attributes_order.py`).
+- `results_scale_test` says per step the database's time (Moodle's driver timing), PHP's and the queries beside the
+  total (D2); its limits are unchanged. `CATQUIZLAB_D2_ANALYZE=1` brings the planner statistics of the seeded tables up
+  to date before measuring — a switch for the D2 comparison on a test database, off by default.
+
+### Defects found in R2
+- The launcher counted only the line's holder as assignable (`worker_launcher::assignable()`, since 0.7.93): with the
+  line empty and an experiment waiting at its front — resumed after the others were through —, its sittings were
+  claimable but no worker was started for them, and without a worker no claim moved the line. CI run 46827370773
+  (acceptance, #163 scheduler, all four cells): after "Resume S" nothing was played for 35 minutes. Now the front of a
+  line nobody holds counts, as for the claim and `queue_breakdown()` (`execution_queue::next_holder()`); test
+  `engine_policy_test::test_the_launcher_counts_the_front_of_a_line_nobody_holds`. `cli/scheduler_check.php` runs the
+  site's tick once before its last reading (the line closes a finished holder at the next claim or tick).
+- The progress page's poll dropped the workers' states (`live_status` did not declare `now.workerstates`): every poll
+  emptied the line the page was rendered with (since 0.7.93). Found by `progress_rows.spec.js`.
+- `cli/long_run_check.php` counted the late report of an execution ended by the operator's stop — fenced as "stale",
+  as it should be — as a problem: the segmented long run would have failed at its end. Now such a report is counted
+  and said apart; any other stale or held execution is still a problem. `cli/long_run_segment.php`: resuming with
+  nothing left open and every sitting collected is done, not a refusal.
+
+### CI
+- Long runs on both engine lines (Moodle 4.5/PostgreSQL 16 and 5.3/PostgreSQL 17); twenty sittings of 2500 answers as
+  three segments within GitHub's 360-minute job limit, state carried by artifacts (`pg_dump`/`pg_restore`, moodledata);
+  `cli/long_run_segment.php` (new). The retry job with a second run for the fault cases; the paired job with the
+  engine's six strategies.
+
+### Interface
+- Seeded rows 120–125 (`cli/seed_progress.php --state=rows`) and a browser test for them (`progress_rows.spec.js`);
+  "Discard and start again" refused when the sitting changed since it was shown (`restart_changed.spec.js`,
+  `cli/seed_restart.php`).
+
 ## [0.7.93] — 2026-12-02 — Version 2026120103. Final order of 01.12.2026, round R1: engine settings in the lab, recovery without crash windows, results apart from diagnoses, worker admission and contract 3, the oracle fenced, database readiness
 
 Database change: `local_catquizlab_attempt.paramcleanup` (with an index), added by the upgrade; existing rows 0. The

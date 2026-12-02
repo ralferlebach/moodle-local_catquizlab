@@ -23,6 +23,7 @@ use local_catquizlab\local\idle_diagnosis;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\idle_diagnosis::class)]
 /**
  * Why waiting work is not played, run by run (#110, #133, #163: CLARA 17.11.2026).
  *

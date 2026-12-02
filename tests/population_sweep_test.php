@@ -24,6 +24,9 @@ use local_catquizlab\local\person_generator;
 use local_catquizlab\local\person_integrity;
 use local_catquizlab\local\run_orchestrator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
 /**
  * Fifty twins in six strategy cells stay fifty per run, however often they are provisioned (#116).
  *

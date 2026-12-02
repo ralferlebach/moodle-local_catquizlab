@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\resource_guard;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resource_guard::class)]
 /**
  * A page that runs out of memory says so (#99).
  *

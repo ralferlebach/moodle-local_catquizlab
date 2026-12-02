@@ -28,6 +28,9 @@ use local_catquizlab\local\distribution;
 use local_catquizlab\local\model_catalog;
 use local_catquizlab\local\strategy_catalog;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\strategy_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\model_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\distribution::class)]
 /**
  * Catalogue tests.
  *

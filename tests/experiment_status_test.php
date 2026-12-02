@@ -30,6 +30,9 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\output\shell;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\shell::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\live_status::class)]
 /**
  * One status per experiment, the same wherever it is shown, and the one next step it allows (#128).
  *

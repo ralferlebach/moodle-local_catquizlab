@@ -29,6 +29,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\situation;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\situation::class)]
 /**
  * Situation tests.
  *

@@ -22,6 +22,9 @@ use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_validity::class)]
 /**
  * Valid, invalid and unknown kept apart in counts, filters and exports (re-audit 16.10.2026, AK 7).
  *

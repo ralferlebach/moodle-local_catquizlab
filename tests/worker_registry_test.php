@@ -34,6 +34,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
 /**
  * Worker registry tests.
  *

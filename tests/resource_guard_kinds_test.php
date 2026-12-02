@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\log_redactor;
 use local_catquizlab\local\resource_guard;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resource_guard::class)]
 /**
  * Every kind of resource death is said as what it is, and the page stays whole (#147, AK1, AK2, AK8, D2).
  *

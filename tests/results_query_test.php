@@ -29,6 +29,8 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\metrics;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\metrics::class)]
 /**
  * Results-query tests.
  *

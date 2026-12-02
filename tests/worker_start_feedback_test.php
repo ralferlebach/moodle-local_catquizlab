@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\worker_launcher;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
 /**
  * "Start workers" says what it did, in a sentence, and when it goes on by itself.
  *

@@ -29,6 +29,9 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\sweep;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\sweep::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
 /**
  * Sweep-factor and lifecycle tests.
  *

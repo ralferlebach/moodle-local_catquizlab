@@ -26,6 +26,8 @@ use local_catquizlab\local\question_template;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\seed_domains;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\item_identity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\materialiser::class)]
 /**
  * The same item across runs, proven (#154).
  *

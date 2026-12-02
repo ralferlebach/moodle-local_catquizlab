@@ -70,6 +70,30 @@ class engine_identity {
     /** @var string The server could not be asked (a database error): unknown, transient — nothing decided (#173 AK09). */
     public const LOOKUP_FAILED = 'lookup-failed';
 
+    /** @var string The usage is not the activity module's (component), checked before a binding (R2-P0-1, #173 AK09). */
+    public const QUBA_FOREIGN_COMPONENT = 'quba-foreign-component';
+
+    /** @var string The usage is in another context than the run's activity, checked before a binding (R2-P0-1). */
+    public const QUBA_FOREIGN_CONTEXT = 'quba-foreign-context';
+
+    /** @var string The run's activity context cannot be read, so the usage's context cannot be checked (R2-P0-1). */
+    public const QUBA_CONTEXT_UNKNOWN = 'quba-context-unknown';
+
+    /** @var string A first binding of an activity attempt the host no longer has in progress (R2-P0-1). */
+    public const HOST_NOT_IN_PROGRESS = 'host-not-inprogress';
+
+    /**
+     * @var string The sitting changed between the checks and the write of a first binding (another binding, another
+     *     execution, the lease lost): the conditional write changed nothing (R2-P0-1).
+     */
+    public const BIND_LOST = 'bind-lost';
+
+    /**
+     * @var string The database failed on the write of a first binding: whether it was stored is not known. Transient;
+     *     the next call confirms or makes the binding (R2-P0-1).
+     */
+    public const BIND_WRITE_UNKNOWN = 'bind-write-unknown';
+
     /** @var string The question usage asked about is not the bound attempt's. */
     public const QUBA_MISMATCH = 'quba-mismatch';
 
@@ -136,6 +160,31 @@ class engine_identity {
 
     /** @var bool Whether describe() counts the slots (resolve()'s $countslots for this call). */
     protected static bool $countslots = true;
+
+    /**
+     * @var array<string, callable> Faults a test injects (R2-P0-1): 'beforebind' runs after every check of a first
+     *     binding and before its write (another process changing the sitting there, or the database failing on a read);
+     *     'bindwrite' runs as the write begins (the database failing on the write).
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'beforebind' or 'bindwrite'.
+     * @param callable|null $fn What happens there (it may throw); null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
 
     /**
      * Whether a question usage is the run's activity's: component mod_adaptivequiz and the activity's context (order of
@@ -229,10 +278,16 @@ class engine_identity {
     /**
      * Bind the activity attempt behind the usage the browser shows to the sitting, or confirm the binding (#173).
      *
-     * Call with the sitting's lock held. Only the execution holding the lease may bind (lease_fence: this worker, this
-     * execution, a lease that has not run out); a usage that is not an attempt of the sitting's account on the run's
-     * activity, a binding to another attempt, or a second attempt of the account beside the one shown is refused and
-     * changes nothing.
+     * Call with the sitting's lock held (lock order: docs/dev/locks.md). Only the execution holding the lease may bind
+     * (lease_fence: this worker, this execution, a lease that has not run out). Before anything is written, everything
+     * the binding asserts is checked against the server (R2-P0-1, #173 AK09): the activity attempt behind the usage
+     * exists and is the sitting's account's on the run's activity, it is not retired from the sitting, its question
+     * usage exists, is the activity module's and lies in the activity's context, its count is a whole number, and —
+     * for a first binding — the host has it in progress and the account has no other attempt on the activity. Each
+     * refusal says which way it fails and writes nothing. The write itself is conditional on the sitting as checked
+     * (still unbound, same execution, same lease holder, running): a sitting changed in between is refused
+     * (bind-lost), a write the database failed on is unknown and transient (bind-write-unknown), never a silent
+     * success.
      *
      * @param int $sittingid The sitting.
      * @param int $qubaid The question usage the browser shows.
@@ -242,23 +297,46 @@ class engine_identity {
      *     not hold the lease, '' when it does).
      */
     public static function bind(int $sittingid, int $qubaid, string $workerid, int $execution): array {
+        $writing = false;
+        try {
+            return static::bind_unguarded($sittingid, $qubaid, $workerid, $execution, $writing);
+        } catch (\dml_exception $e) {
+            // Before the write nothing was decided (transient, as resolve()); on the write it is not known whether the
+            // binding was stored — the next call reads it.
+            return self::none($writing ? self::BIND_WRITE_UNKNOWN : self::LOOKUP_FAILED) + ['newly' => false, 'fence' => ''];
+        }
+    }
+
+    /**
+     * bind(), letting a database error through.
+     *
+     * @param int $sittingid The sitting.
+     * @param int $qubaid The question usage the browser shows.
+     * @param string $workerid The calling worker.
+     * @param int $execution The execution's identity.
+     * @param bool $writing Set to true right before the write of a first binding.
+     * @return array As bind().
+     */
+    protected static function bind_unguarded(int $sittingid, int $qubaid, string $workerid, int $execution, bool &$writing): array {
         global $DB;
 
+        $refuse = static fn(string $why, int $attemptid = 0, string $fence = ''): array => self::none($why, $attemptid)
+            + ['newly' => false, 'fence' => $fence];
         $sitting = $DB->get_record(
             'local_catquizlab_attempt',
             ['id' => $sittingid],
             'id, runid, personid, engineattemptid, status, leaseowner, executionid, leaseexpires'
         );
         if (!$sitting) {
-            return self::none(self::SITTING_NOT_FOUND) + ['newly' => false, 'fence' => ''];
+            return $refuse(self::SITTING_NOT_FOUND);
         }
         $fence = lease_fence::check($sitting, $workerid, $execution);
         if ($fence !== lease_fence::HOLDS) {
-            return self::none(self::NOT_LEASE_HOLDER) + ['newly' => false, 'fence' => $fence];
+            return $refuse(self::NOT_LEASE_HOLDER, 0, $fence);
         }
         [$userid, $instance, $why] = self::owner($sitting);
         if ($why !== '') {
-            return self::none($why) + ['newly' => false, 'fence' => ''];
+            return $refuse($why);
         }
         $shown = $qubaid > 0 ? $DB->get_record(
             'adaptivequiz_attempt',
@@ -268,18 +346,33 @@ class engine_identity {
         // Not one of the account's attempts on the activity: which way it is not, said apart (#173 AK09).
         $why = self::foreign($shown, $userid, $instance);
         if ($why !== '') {
-            return self::none($why) + ['newly' => false, 'fence' => ''];
+            return $refuse($why);
         }
         if (in_array((int) $shown->id, self::retired($sittingid), true)) {
-            return self::none(self::RETIRED, (int) $shown->id) + ['newly' => false, 'fence' => ''];
+            return $refuse(self::RETIRED, (int) $shown->id);
+        }
+        // The usage itself: there, the activity module's, in the activity's context (R2-P0-1).
+        $why = self::usage_belongs((int) $shown->uniqueid, (int) $sitting->runid);
+        if ($why !== '') {
+            return $refuse($why, (int) $shown->id);
+        }
+        // Its count and usage as the readers will take them: a binding is only made to what describe() finds.
+        $answer = self::describe($shown, true);
+        if (!$answer['found']) {
+            return $answer + ['newly' => false, 'fence' => ''];
         }
         $bound = (int) ($sitting->engineattemptid ?? 0);
         if ($bound > 0) {
             if ($bound !== (int) $shown->id) {
-                return self::none(self::IDENTITY_MISMATCH, $bound) + ['newly' => false, 'fence' => ''];
+                return $refuse(self::IDENTITY_MISMATCH, $bound);
             }
 
-            return self::describe($shown, true) + ['newly' => false, 'fence' => ''];
+            return $answer + ['newly' => false, 'fence' => ''];
+        }
+        // A first binding is made only to an attempt the host has in progress: one it ended is not this execution's to
+        // take over (a sitting played before bindings existed is resolved, never bound, when it has ended).
+        if ((string) $shown->attemptstate !== 'inprogress') {
+            return $refuse(self::HOST_NOT_IN_PROGRESS, (int) $shown->id);
         }
         // Not bound yet: the attempt shown is the sitting's only if it is the account's only one on the activity —
         // apart from those an explicit decision retired from the sitting.
@@ -290,11 +383,42 @@ class engine_identity {
             ['instance' => $instance, 'userid' => $userid, 'shown' => (int) $shown->id] + $params
         );
         if ($others > 0) {
-            return self::none(self::AMBIGUOUS) + ['newly' => false, 'fence' => ''];
+            return $refuse(self::AMBIGUOUS);
         }
-        $DB->set_field('local_catquizlab_attempt', 'engineattemptid', (int) $shown->id, ['id' => $sittingid]);
+        if (isset(self::$faults['beforebind'])) {
+            (self::$faults['beforebind'])($sittingid);
+        }
+        // The write, on the sitting as it was checked: unbound, this execution, this lease holder, running.
+        $writing = true;
+        if (isset(self::$faults['bindwrite'])) {
+            (self::$faults['bindwrite'])($sittingid);
+        }
+        $DB->execute(
+            'UPDATE {local_catquizlab_attempt}
+                SET engineattemptid = :shown
+              WHERE id = :id AND (engineattemptid IS NULL OR engineattemptid = 0)
+                AND executionid = :execution AND leaseowner = :owner AND status = :running',
+            ['shown' => (int) $shown->id, 'id' => $sittingid, 'execution' => $execution, 'owner' => $workerid,
+                'running' => attempt_scheduler::STATUS_RUNNING]
+        );
+        $writing = false;
+        $after = $DB->get_record(
+            'local_catquizlab_attempt',
+            ['id' => $sittingid],
+            'id, engineattemptid, status, leaseowner, executionid, leaseexpires'
+        );
+        if (!$after || (int) $after->engineattemptid !== (int) $shown->id) {
+            // Changed in between: a lease this execution no longer holds is said as such (the worker's lease:lost),
+            // anything else is a binding lost to another writer.
+            $fence = $after ? lease_fence::check($after, $workerid, $execution) : lease_fence::NOT_RUNNING;
+            if ($fence !== lease_fence::HOLDS) {
+                return $refuse(self::NOT_LEASE_HOLDER, 0, $fence);
+            }
 
-        return self::describe($shown, true) + ['newly' => true, 'fence' => ''];
+            return $refuse(self::BIND_LOST, (int) $after->engineattemptid);
+        }
+
+        return $answer + ['newly' => true, 'fence' => ''];
     }
 
     /**

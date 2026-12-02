@@ -28,6 +28,10 @@ use local_catquizlab\local\run_log;
 use local_catquizlab\local\setup_wizard;
 use local_catquizlab\local\sitting_recovery;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resume_integrity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_resume::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\sitting_recovery::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_identity::class)]
 /**
  * A run like CLARA run 103, made up: its shape, none of its data (#173 DoD04/DoD05, #174 AK07–AK09/DoD05; re-audit
  * 27.11.2026).
@@ -111,6 +115,8 @@ final class run103_legacy_test extends \advanced_testcase {
                 'timecreated' => self::GEN_A, 'timemodified' => self::GEN_A];
         }
         $DB->insert_records('local_catquizlab_item', $items);
+        // The activity's context: the usages lie in it, as the host makes them (a binding checks it, R2-P0-1).
+        $contextid = (int) \context_module::instance($cmid)->id;
         $columns = $DB->get_columns('adaptivequiz_attempt');
         $timeout = get_string('attemptclosedbytimelimit', 'local_catquiz');
         $sittings = [];
@@ -130,7 +136,7 @@ final class run103_legacy_test extends \advanced_testcase {
             // Generation A: closed by the time limit a day after it began, 1362 … 2459 answered.
             $answereda = 1362 + intdiv(($i * (2459 - 1362)), max(1, $n - 1));
             // Each with its question usage, as the engine creates it (an attempt without one is not found, #173 AK09).
-            $usage = static fn(): int => (int) $DB->insert_record('question_usages', (object) ['contextid' => 1,
+            $usage = static fn(): int => (int) $DB->insert_record('question_usages', (object) ['contextid' => $contextid,
                 'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
             $a = ['instance' => self::INSTANCE, 'userid' => $user->id, 'uniqueid' => $usage(), 'attemptstate' => 'complete',
                 'attemptstopcriteria' => $timeout, 'questionsattempted' => $answereda, 'timecreated' => self::GEN_A + $i,
@@ -305,8 +311,13 @@ final class run103_legacy_test extends \advanced_testcase {
             'personid',
             ['id' => $second]
         )]);
-        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
-            'preferredbehaviour' => 'deferredfeedback']);
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => (int) $DB->get_field(
+            'local_catquizlab_attempt',
+            'runid',
+            ['id' => $second]
+        )]);
+        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => (int) \context_module::instance($cmid)->id,
+            'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
         $c = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => self::INSTANCE, 'userid' => $userid,
             'uniqueid' => $usage, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 0,
             'timecreated' => time(), 'timemodified' => time()]);

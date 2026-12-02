@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\request_trace;
 use local_catquizlab\local\trace_decomposition;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\trace_decomposition::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
 /**
  * The request time taken apart from measured counters only (#164 AK02, DoD02): each part measured whole, or said not
  * to be — never estimated, never a pass on missing data.

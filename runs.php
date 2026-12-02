@@ -170,7 +170,7 @@ if ($action === 'resumeexperiment') {
         echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
             $facts,
             $plan,
-            \local_catquizlab\local\db_readiness::need($plan['answers'], $plan['sittings'], $facts)
+            \local_catquizlab\local\db_readiness::need($plan, 0, $facts)
         ));
         echo html_writer::link(new moodle_url('/local/catquizlab/runs.php', ['action' => 'resumeexperiment',
             'experimentid' => $target, 'sesskey' => sesskey(), 'dbrefresh' => 1]), get_string('dbready:refresh', $component));
@@ -505,7 +505,8 @@ if ($action === 'restartattempt' && optional_param('attemptid', 0, PARAM_INT) > 
     redirect(
         $back,
         $done['changed'] ? get_string('restartsitting:done', $component, $attemptid)
-            : get_string('restartsitting:not', $component, (object) ['id' => $attemptid, 'reason' => $done['reason']]),
+            : ($done['reason'] === 'changed-since-shown' ? get_string('restartsitting:changed', $component, $attemptid)
+                : get_string('restartsitting:not', $component, (object) ['id' => $attemptid, 'reason' => $done['reason']])),
         null,
         $done['changed'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
     );

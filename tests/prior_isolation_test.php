@@ -27,6 +27,7 @@ use adaptivequizcatmodel_catquiz\trace_scenario;
 use local_catquizlab\local\population_guard;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_guard::class)]
 /**
  * No twin's estimate is another's prior, also while a finished twin waits for its collection (#174 AK04, DoD02;
  * re-audit 27.11.2026).

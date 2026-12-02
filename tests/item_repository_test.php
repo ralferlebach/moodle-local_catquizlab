@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\item_repository;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\item_repository::class)]
 /**
  * Item repository tests.
  *

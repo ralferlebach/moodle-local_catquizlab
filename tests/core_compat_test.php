@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\core_compat;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\core_compat::class)]
 /**
  * No core function the running Moodle calls deprecated (#139).
  *

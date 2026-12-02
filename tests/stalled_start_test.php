@@ -26,6 +26,12 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\setup_wizard;
 use local_catquizlab\local\worker_launcher;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
 /**
  * The incident of 9 November 2026: workers did not start, and nothing said why.
  *

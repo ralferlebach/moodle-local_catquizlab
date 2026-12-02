@@ -25,6 +25,9 @@ use local_catquizlab\local\run_contract;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_orchestrator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\provisioning_check::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_contract::class)]
 /**
  * Configuration → engine settings, read back from a real engine after a real setup (#123, 0.7.50).
  *
@@ -66,6 +69,7 @@ final class provisioning_readback_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('configurations')]
     /**
      * Set up a run of a definition against the engine and read back what the engine holds.
      *

@@ -22,6 +22,8 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\item_identity;
 use local_catquizlab\local\run_orchestrator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\item_identity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\materialiser::class)]
 /**
  * The same items in every strategy cell, on a real setup with the engine (#154 DoD1, DoD4).
  *

@@ -20,6 +20,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * The export tab's row counts are the downloads' row counts, for every validity (#115, audit 11.11.2026).
  *

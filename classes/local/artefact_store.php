@@ -83,6 +83,46 @@ class artefact_store {
     }
 
     /**
+     * document(), once per sitting, execution and outcome (R2-P0-2): a collection finished by the sweep after a crash,
+     * or collected again, does not add a second line to the run's record of ends.
+     *
+     * @param int $attemptid The sitting.
+     * @param string $outcome The outcome.
+     * @param string $reasoncode The reason code.
+     * @return bool Whether a line was written now.
+     */
+    public static function document_once(int $attemptid, string $outcome, string $reasoncode): bool {
+        global $DB;
+
+        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, tries');
+        $run = $attempt ? $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid], 'id, experimentid') : false;
+        if (!$run) {
+            return false;
+        }
+        $file = self::run_dir((int) $run->experimentid, (int) $run->id) . '/reasons.jsonl';
+        if (is_readable($file)) {
+            $handle = fopen($file, 'r');
+            while ($handle && ($line = fgets($handle)) !== false) {
+                $row = json_decode($line, true);
+                if (
+                    is_array($row) && (int) ($row['attemptid'] ?? 0) === $attemptid
+                        && (int) ($row['execution'] ?? 0) === (int) $attempt->tries && ($row['outcome'] ?? '') === $outcome
+                ) {
+                    fclose($handle);
+
+                    return false;
+                }
+            }
+            if ($handle) {
+                fclose($handle);
+            }
+        }
+        self::document($attemptid, $outcome, $reasoncode);
+
+        return true;
+    }
+
+    /**
      * Document how an execution ended — every execution, not only failures.
      *
      * A failure gets a reason.json beside the worker's artefacts, with the run's

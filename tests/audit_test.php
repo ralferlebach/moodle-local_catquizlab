@@ -37,6 +37,7 @@ use local_catquizlab\local\scale_health;
 use local_catquizlab\local\scale_inventory;
 use local_catquizlab\output\shell;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Release gate audit.
  *

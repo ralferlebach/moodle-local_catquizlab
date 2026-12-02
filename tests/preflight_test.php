@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\environment;
 use local_catquizlab\local\preflight;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\environment::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\preflight::class)]
 /**
  * Moodle 5: no run starts while the question banks are still being moved (#135).
  *

@@ -25,6 +25,14 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_figures;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_stop::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_figures::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_progress::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_plan::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reproducibility::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_registry::class)]
 /**
  * A stop is a decision, not a defect: the sittings it closes are cancelled, never failed (#166).
  *

@@ -28,6 +28,15 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_orchestrator;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_stop::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\purger::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\worker_heartbeat::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\delete_experiment::class)]
 /**
  * Stopping an experiment, completely and now (0.7.49).
  *

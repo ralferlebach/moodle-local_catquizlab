@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\engine_information;
 use local_catquizlab\local\test_flow;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_information::class)]
 /**
  * TI@n and the remaining potential, from the engine.
  *

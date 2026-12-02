@@ -20,6 +20,8 @@ use local_catquizlab\local\situation;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\output\scatter_chart;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\situation::class)]
 /**
  * No session key and no other key in a URL the plugin renders (#149).
  *

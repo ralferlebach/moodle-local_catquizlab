@@ -22,6 +22,8 @@ use local_catquizlab\local\engine_identity;
 use local_catquizlab\local\lease_fence;
 use local_catquizlab\local\oracle_binding;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\oracle_binding::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\oracle_answer::class)]
 /**
  * The oracle finds the presented question by one bounded lookup, and only for the sitting's own (#183, #173 AK09).
  *
@@ -319,5 +321,108 @@ final class oracle_binding_test extends \advanced_testcase {
         $answer = oracle_answer::execute($runid, 0, $attemptid, $usage, 2, 'w2', 7);
         $this->assertFalse($answer['ready']);
         $this->assertStringContainsString(lease_fence::OTHER_OWNER, $answer['message']);
+    }
+
+    /**
+     * Rows of question_attempts the database reads for what runs in $fn: PostgreSQL's counters of the transaction
+     * (pg_stat_xact_user_tables/indexes), MariaDB's and MySQL's of the session (Handler_read_*). Null where the backend
+     * has neither.
+     *
+     * @param callable $fn What to measure.
+     * @return int|null
+     */
+    protected function rows_read(callable $fn): ?int {
+        global $DB;
+
+        $family = $DB->get_dbfamily();
+        if ($family === 'postgres') {
+            $table = $DB->get_prefix() . 'question_attempts';
+            // Entries returned by the table's scans and its indexes' scans (index-only scans included), this transaction.
+            $read = static fn(): int => (int) $DB->get_field_sql(
+                "SELECT pg_stat_get_xact_tuples_returned(c.oid)
+                        + COALESCE((SELECT SUM(pg_stat_get_xact_tuples_returned(i.indexrelid)) FROM pg_index i
+                                     WHERE i.indrelid = c.oid), 0)
+                   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE c.relname = :t AND n.nspname = current_schema()",
+                ['t' => $table]
+            );
+            $transaction = $DB->start_delegated_transaction();
+            $before = $read();
+            $fn();
+            $rows = $read() - $before;
+            $transaction->allow_commit();
+
+            return $rows;
+        }
+        if ($family === 'mysql') {
+            $read = static function () use ($DB): int {
+                $sum = 0;
+                foreach ($DB->get_records_sql("SHOW SESSION STATUS LIKE 'Handler_read%'") as $row) {
+                    $row = array_values((array) $row);
+                    $sum += (int) $row[1];
+                }
+
+                return $sum;
+            };
+            $before = $read();
+            $fn();
+
+            // The status read itself is a handler read of its own, the same each time: not subtracted, it is constant.
+            return $read() - $before;
+        }
+
+        return null;
+    }
+
+    /**
+     * R2-P1-4 (#183 DoD01): the rows the database reads for one oracle look-up do not grow with the usage — 1, 100,
+     * 625, 2500 and, synthetically, 10000 slots: the slot shown and the one after it, by their unique key. Until 0.7.92
+     * every slot of the usage was counted on every answer (2500 rows at the 2500th), and before 0.7.86 the whole usage
+     * was loaded. Nothing is written.
+     *
+     * @return void
+     */
+    public function test_the_rows_read_do_not_grow_with_the_slots(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $measured = [];
+        foreach ([1, 100, 625, 2500, 10000] as $slots) {
+            [$attemptid, $userid, $runid] = $this->sitting();
+            if ($slots <= 2500) {
+                [$usage] = $this->usage($slots);
+            } else {
+                // 10000 slots written directly (a real usage of that size takes the question engine minutes to start).
+                [$usage] = $this->usage(1);
+                $questionid = (int) $DB->get_field('question_attempts', 'questionid', ['questionusageid' => $usage]);
+                $rows = [];
+                for ($slot = 2; $slot <= $slots; $slot++) {
+                    $rows[] = (object) ['questionusageid' => $usage, 'slot' => $slot, 'behaviour' => 'deferredfeedback',
+                        'questionid' => $questionid, 'variant' => 1, 'maxmark' => 1, 'minfraction' => 0, 'maxfraction' => 1,
+                        'flagged' => 0, 'timemodified' => time()];
+                }
+                $DB->insert_records('question_attempts', $rows);
+            }
+            $this->engine($attemptid, $userid, $usage, $slots - 1);
+            // Statistics as a busy server would have them: the planner chooses by them.
+            if ($DB->get_dbfamily() === 'postgres') {
+                $DB->execute('ANALYZE {question_attempts}');
+            }
+            $writes = $DB->perf_get_writes();
+            $answer = null;
+            $rows = $this->rows_read(function () use (&$answer, $runid, $attemptid, $usage, $slots): void {
+                $answer = oracle_binding::presented($runid, $attemptid, $usage, $slots, 0, 'w1', 7);
+            });
+            $this->assertTrue($answer['ok'], (string) $answer['reason']);
+            $this->assertSame($writes, $DB->perf_get_writes(), 'nothing written');
+            $measured[$slots] = $rows;
+        }
+        if ($measured[1] === null) {
+            $this->markTestSkipped('No row counters on this database.');
+        }
+        foreach ($measured as $slots => $rows) {
+            $this->assertLessThanOrEqual($measured[1] + 4, $rows, "rows read at {$slots} slots: " . json_encode($measured));
+        }
     }
 }

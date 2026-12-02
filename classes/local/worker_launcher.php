@@ -784,7 +784,12 @@ class worker_launcher {
         global $DB;
 
         $now = $now ?? time();
-        $holder = execution_queue::holder();
+        // The experiment the next claim plays: the holder of the line, or — when nobody holds it — the front entry the
+        // claim takes the turn for (job_claim moves the line by take_turn()). The same view as queue_breakdown().
+        // Until 0.7.94 only the holder: after the line had emptied and an experiment was resumed (CI run 126640809536,
+        // #163 scheduler, every cell), its sittings counted as claimable but not as assignable, so no worker was
+        // started, and without a worker no claim moved the line — nothing played for 35 minutes.
+        $holder = execution_queue::next_holder();
         if ($holder <= 0) {
             return 0;
         }

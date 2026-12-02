@@ -33,6 +33,9 @@ use local_catquizlab\local\sitting_recovery;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_collector::class)]
 /**
  * Executions correlated across requests and history, and a lifecycle export that is complete (#176).
  *

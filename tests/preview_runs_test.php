@@ -22,6 +22,9 @@ use local_catquizlab\local\run_registry;
 use local_catquizlab\local\strategy_catalog;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_service::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\manifest::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_provisioner::class)]
 /**
  * What the preview promises is what the created runs carry; save, edit and copy lose nothing (#126).
  *

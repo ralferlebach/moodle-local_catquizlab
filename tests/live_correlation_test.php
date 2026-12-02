@@ -20,6 +20,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\live_correlation;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_correlation::class)]
 /**
  * An engine trace finds its lab sitting while the sitting is being played (#164 AK4).
  *

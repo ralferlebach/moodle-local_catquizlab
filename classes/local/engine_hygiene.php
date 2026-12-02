@@ -143,10 +143,36 @@ class engine_hygiene {
      * progress reads as such in the sitting's history; nothing is written twice, and nothing for an attempt of no
      * sitting being played (said in the task's output and the debug trace instead).
      *
+     * Two ticks at once (the scheduled and an ad hoc one, R2-P0-2 T4) record each decision once: the check and the write
+     * happen under one lock; a tick that cannot have it within a few seconds leaves the recording to the one that has.
+     *
      * @param array $inventory From inventory().
      * @return int History rows written.
      */
     public static function record_decisions(array $inventory): int {
+        global $DB;
+
+        if ($inventory['rows'] === []) {
+            return 0;
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_hygiene')->get_lock('decisions', 5);
+        if (!$lock) {
+            return 0;
+        }
+        try {
+            return self::record_decisions_locked($inventory);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * record_decisions() with its lock held.
+     *
+     * @param array $inventory From inventory().
+     * @return int History rows written.
+     */
+    protected static function record_decisions_locked(array $inventory): int {
         global $DB;
 
         $written = 0;

@@ -24,6 +24,9 @@ use local_catquizlab\local\question_progress;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\eta::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\queue_simulation::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_guard::class)]
 /**
  * The queue of experiment 27 played through, against its ground truth (#181 AK09, AK11, DoD06; order of 30.11.2026 §7).
  *

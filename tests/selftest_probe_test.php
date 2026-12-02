@@ -21,6 +21,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\selftest;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\selftest::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\sitting_state::class)]
 /**
  * The self-test asks the web service with the worker's token and takes no work (0.7.66).
  *

@@ -29,6 +29,7 @@ use local_catquizlab\local\purger;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\purger::class)]
 /**
  * Purger tests.
  *

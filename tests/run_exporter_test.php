@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\run_exporter;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_exporter::class)]
 /**
  * Run exporter tests.
  *

@@ -24,6 +24,8 @@ use local_catquizlab\local\run_registry;
 use local_catquizlab\local\sweep;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\sweep::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
 /**
  * CAT parameters per concrete cell of a sweep, and reproduction (#96).
  *

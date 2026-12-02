@@ -36,6 +36,8 @@ use local_catquizlab\local\preflight;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\preflight::class)]
 /**
  * Lifecycle tests.
  *

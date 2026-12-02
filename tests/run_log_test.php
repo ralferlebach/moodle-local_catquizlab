@@ -28,6 +28,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_log::class)]
 /**
  * Run log tests.
  *

@@ -22,6 +22,7 @@ use local_catquizlab\local\log_redactor;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_redactor::class)]
 /**
  * One rule for every log the plugin writes (#149): the names the audit lists, encoded, repeated and as arrays, in
  * every channel that can carry a URI or a parameter list.

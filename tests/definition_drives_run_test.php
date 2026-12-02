@@ -32,6 +32,10 @@ use local_catquizlab\local\pool_planner;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\pool_planner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\materialiser::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_provisioner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\pool_mutator::class)]
 /**
  * Definition-to-run tests.
  *

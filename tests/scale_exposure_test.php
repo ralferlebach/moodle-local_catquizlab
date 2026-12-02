@@ -24,6 +24,9 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\scale_exposure;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\scale_exposure::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\local_analysis::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * The items administered per scale, from the sitting's own steps — and unknown is not zero (#113).
  *

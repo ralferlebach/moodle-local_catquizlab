@@ -24,6 +24,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Checks that no test helper collides with a final PHPUnit method.
  *

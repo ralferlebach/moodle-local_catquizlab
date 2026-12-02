@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\output\axis_scale;
 use local_catquizlab\output\scatter_chart;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\axis_scale::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
 /**
  * Plot conventions (#105, sections 3 to 9).
  *

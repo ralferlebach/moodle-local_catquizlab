@@ -27,6 +27,10 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\setup_wizard;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_resume::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\resume_view::class)]
 /**
  * A stopped experiment goes on, keeping everything it collected (#165).
  *

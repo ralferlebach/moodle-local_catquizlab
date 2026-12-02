@@ -28,6 +28,7 @@ use local_catquizlab\local\environment;
 use local_catquizlab\local\strategy_catalog;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_provisioner::class)]
 /**
  * Test provisioner tests.
  *

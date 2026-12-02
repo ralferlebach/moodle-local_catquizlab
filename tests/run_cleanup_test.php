@@ -32,6 +32,7 @@ use local_catquizlab\local\course_provisioner;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\scale_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_cleanup::class)]
 /**
  * Run cleanup tests.
  *

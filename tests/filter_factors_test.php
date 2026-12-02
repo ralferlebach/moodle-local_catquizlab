@@ -20,6 +20,8 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
 /**
  * The factor menus offer every value of the experiment, whatever is selected (#122).
  *

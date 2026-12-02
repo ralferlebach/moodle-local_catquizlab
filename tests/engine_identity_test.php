@@ -25,6 +25,12 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\engine_identity;
 use local_catquizlab\local\lease_fence;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_identity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\sitting_bind::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\sitting_state::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\worker_heartbeat::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\lease_fence::class)]
 /**
  * A sitting's engine attempt and question usage, bound and checked (#173).
  *
@@ -46,6 +52,9 @@ final class engine_identity_test extends \advanced_testcase {
     /** @var int The activity instance of the fixture. */
     protected const INSTANCE = 4713;
 
+    /** @var int The fixture's course module (its context is the usages' context, R2-P0-1). */
+    protected int $cmid = 0;
+
     /**
      * A running sitting held by worker "w1", with an activity and an account; no engine attempt yet.
      *
@@ -65,6 +74,7 @@ final class engine_identity_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
             'instance' => self::INSTANCE, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        $this->cmid = $cmid;
         // Its root scale's context: the stand-in activity is no CAT test whose context the population guard could read
         // (#174 AK04).
         $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id, 'catscaleid' => 1,
@@ -97,8 +107,10 @@ final class engine_identity_test extends \advanced_testcase {
     ): array {
         global $DB;
 
-        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
-            'preferredbehaviour' => 'deferredfeedback']);
+        // The usage lies in the activity's context, as the host makes it; another activity's usage in another one.
+        $contextid = $instance === self::INSTANCE && $this->cmid > 0 ? (int) \context_module::instance($this->cmid)->id : 1;
+        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => $contextid,
+            'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
         $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $instance, 'userid' => $userid,
             'uniqueid' => $usage, 'attemptstate' => $state, 'attemptstopcriteria' => '', 'questionsattempted' => $answered,
             'timecreated' => time(), 'timemodified' => time()]);
@@ -277,7 +289,13 @@ final class engine_identity_test extends \advanced_testcase {
     }
 
     /**
-     * A finished report naming another attempt than the bound one is not collected; it is held with the reason.
+     * A finished report naming another attempt than the bound one is never collected as reported: while the bound
+     * attempt is still in progress on the host the sitting is held with the reason; when the host has completed the
+     * bound attempt, the server takes that one — its own, read on the server — instead of holding it (host
+     * reconciliation, order of 01.12.2026 §3.1), and the report's attempt is still not collected.
+     *
+     * Until 0.7.93 the fixture's usages lay in no activity context, so the reconciliation refused them and the second
+     * case looked like the first; with the usages where the host puts them (R2-P0-1) the two are said apart.
      *
      * @return void
      */
@@ -285,23 +303,37 @@ final class engine_identity_test extends \advanced_testcase {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
-        [$attemptid, $userid] = $this->sitting();
-        [$engine, $usage] = $this->engine($userid, 12, 12, 'complete');
-        engine_identity::bind($attemptid, $usage, 'w1', 1);
         $stranger = (int) $this->getDataGenerator()->create_user()->id;
-        [$foreign] = $this->engine($stranger, 12, 12, 'complete');
+        foreach (['inprogress', 'complete'] as $hoststate) {
+            [$attemptid, $userid] = $this->sitting();
+            // Bound while the host had it in progress (a first binding is made only then, R2-P0-1).
+            [$engine, $usage] = $this->engine($userid, 12, 12);
+            $this->assertTrue(engine_identity::bind($attemptid, $usage, 'w1', 1)['newly']);
+            $DB->set_field('adaptivequiz_attempt', 'attemptstate', $hoststate, ['id' => $engine]);
+            [$foreign] = $this->engine($stranger, 12, 12, 'complete');
 
-        $answer = job_complete::execute($attemptid, 'finished', 1000, $foreign, '', '', 'w1', '', 1);
-        $this->assertDebuggingCalled();
-        $this->assertTrue($answer['acknowledged']);
-        $row = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
-        $this->assertSame(attempt_scheduler::STATUS_FAILED, (int) $row->status, 'held, not collected');
-        $this->assertSame($engine, (int) $row->engineattemptid, 'the binding is kept');
-        $this->assertStringContainsString('[identity:identity-mismatch]', (string) $row->lasterror);
-        $outcomes = array_column(attempt_history::of_attempt($attemptid), 'reasoncode', 'outcome');
-        $this->assertSame('identity_mismatch', $outcomes[attempt_history::FAILED]);
-        $this->assertSame('identity_mismatch', $outcomes[attempt_history::HELD]);
-        $this->assertArrayNotHasKey(attempt_history::COLLECTED, $outcomes);
+            $answer = job_complete::execute($attemptid, 'finished', 1000, $foreign, '', '', 'w1', '', 1);
+            $this->assertDebuggingCalled();
+            $this->assertTrue($answer['acknowledged']);
+            $row = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
+            $this->assertSame($engine, (int) $row->engineattemptid, 'the binding is kept');
+            $outcomes = array_column(attempt_history::of_attempt($attemptid), 'reasoncode', 'outcome');
+            $this->assertSame('identity_mismatch', $outcomes[attempt_history::FAILED]);
+            $this->assertArrayNotHasKey(attempt_history::COLLECTED, $outcomes, 'the reported attempt is not collected');
+            if ($hoststate === 'inprogress') {
+                $this->assertSame(attempt_scheduler::STATUS_FAILED, (int) $row->status, 'held, not collected');
+                $this->assertStringContainsString('[identity:identity-mismatch]', (string) $row->lasterror);
+                $this->assertSame('identity_mismatch', $outcomes[attempt_history::HELD]);
+            } else {
+                // Its own complete attempt, taken by the server; the fixture has no trace, so it waits for it.
+                $this->assertSame(attempt_scheduler::STATUS_TRACEPENDING, (int) $row->status);
+                $this->assertArrayHasKey(attempt_history::HOST_RECONCILED, $outcomes);
+                $this->assertArrayNotHasKey(attempt_history::HELD, $outcomes);
+                $reconciled = $DB->get_record('local_catquizlab_attemptlog', ['attemptid' => $attemptid,
+                    'outcome' => attempt_history::HOST_RECONCILED]);
+                $this->assertSame($engine, (int) $reconciled->engineattemptid, 'the bound attempt, not the reported one');
+            }
+        }
     }
 
     /**
@@ -814,5 +846,175 @@ final class engine_identity_test extends \advanced_testcase {
             'state_unavailable',
             \local_catquizlab\local\reason_catalog::failure('[state:unavailable] Before the start, the server does not know')
         );
+    }
+
+    /**
+     * What a first binding of the sitting writes, read back: the sitting, its history, the account's activity attempts.
+     *
+     * @param int $attemptid The sitting.
+     * @return string A fingerprint.
+     */
+    protected function fingerprint(int $attemptid): string {
+        global $DB;
+
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
+        $hosts = $DB->get_records(
+            'adaptivequiz_attempt',
+            null,
+            'id',
+            'id, userid, instance, uniqueid, attemptstate, questionsattempted'
+        );
+        $log = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid], 'id', 'id, outcome');
+
+        return sha1(json_encode([$sitting, $hosts, $log]));
+    }
+
+    /**
+     * R2-P0-1 (#173 AK09): everything a binding asserts is checked before it is written. A usage of another component,
+     * in another context, an attempt without its usage, with a broken count, or one the host no longer has in progress
+     * is refused with its own reason, and nothing changes — until 0.7.93 the binding was written first and the usage
+     * checked after.
+     *
+     * @return void
+     */
+    public function test_a_first_binding_is_checked_whole_before_it_is_written(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [$attemptid, $userid] = $this->sitting();
+        $cases = [
+            'component' => static function (int $engine, int $usage) use ($DB): void {
+                $DB->set_field('question_usages', 'component', 'mod_quiz', ['id' => $usage]);
+            },
+            'context' => static function (int $engine, int $usage) use ($DB): void {
+                $DB->set_field('question_usages', 'contextid', 1, ['id' => $usage]);
+            },
+            'quba' => static function (int $engine, int $usage) use ($DB): void {
+                $DB->delete_records('question_attempts', ['questionusageid' => $usage]);
+                $DB->delete_records('question_usages', ['id' => $usage]);
+            },
+            'count' => static function (int $engine, int $usage) use ($DB): void {
+                $DB->set_field('adaptivequiz_attempt', 'questionsattempted', -1, ['id' => $engine]);
+            },
+            'complete' => static function (int $engine, int $usage) use ($DB): void {
+                $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $engine]);
+            },
+        ];
+        $expected = ['component' => engine_identity::QUBA_FOREIGN_COMPONENT, 'context' => engine_identity::QUBA_FOREIGN_CONTEXT,
+            'quba' => engine_identity::QUBA_MISSING, 'count' => engine_identity::INVALID_COUNT,
+            'complete' => engine_identity::HOST_NOT_IN_PROGRESS];
+        foreach ($cases as $name => $break) {
+            [$engine, $usage] = $this->engine($userid, 0, 1);
+            $break($engine, $usage);
+            $before = $this->fingerprint($attemptid);
+            $answer = engine_identity::bind($attemptid, $usage, 'w1', 1);
+            $this->assertFalse($answer['found'], $name);
+            $this->assertFalse($answer['newly'], $name);
+            $this->assertSame($expected[$name], $answer['reason'], $name);
+            $this->assertSame($before, $this->fingerprint($attemptid), "{$name}: nothing written");
+            $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+            // The next case starts from the account's only attempt again.
+            $DB->delete_records('question_attempts', ['questionusageid' => $usage]);
+            $DB->delete_records('question_usages', ['id' => $usage]);
+            $DB->delete_records('adaptivequiz_attempt', ['id' => $engine]);
+        }
+        // The whole attempt, checked the same way, is bound.
+        [$engine, $usage] = $this->engine($userid, 0, 1);
+        $answer = engine_identity::bind($attemptid, $usage, 'w1', 1);
+        $this->assertTrue($answer['newly']);
+        $this->assertSame($engine, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+    }
+
+    /**
+     * R2-P0-1: between the checks and the write another writer binds the sitting, takes its execution, or the database
+     * fails. The write is conditional on the sitting as checked: another binding stays and is said (bind-lost), a lost
+     * lease is said as the fence, a failed write is unknown and transient — never a success.
+     *
+     * @return void
+     */
+    public function test_a_change_between_the_checks_and_the_write_is_never_a_binding(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [$attemptid, $userid] = $this->sitting();
+        [$engine, $usage] = $this->engine($userid, 0, 1);
+        try {
+            // Another binding made in between (a writer outside the lock).
+            engine_identity::simulate('beforebind', static function (int $id) use ($DB): void {
+                $DB->set_field('local_catquizlab_attempt', 'engineattemptid', 424242, ['id' => $id]);
+            });
+            $answer = engine_identity::bind($attemptid, $usage, 'w1', 1);
+            $this->assertSame(engine_identity::BIND_LOST, $answer['reason']);
+            $this->assertFalse($answer['newly']);
+            $this->assertSame(424242, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+            $DB->set_field('local_catquizlab_attempt', 'engineattemptid', 0, ['id' => $attemptid]);
+
+            // The execution taken over in between (a reclaim): the fence, nothing bound.
+            engine_identity::simulate('beforebind', static function (int $id) use ($DB): void {
+                $DB->set_field('local_catquizlab_attempt', 'executionid', 2, ['id' => $id]);
+            });
+            $answer = engine_identity::bind($attemptid, $usage, 'w1', 1);
+            $this->assertSame(engine_identity::NOT_LEASE_HOLDER, $answer['reason']);
+            $this->assertSame(lease_fence::OTHER_EXECUTION, $answer['fence']);
+            $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+            $DB->set_field('local_catquizlab_attempt', 'executionid', 1, ['id' => $attemptid]);
+
+            // The database failing on a read before the write: decided nothing; on the write: unknown.
+            engine_identity::simulate('beforebind', static function (): void {
+                throw new \dml_read_exception('simulated');
+            });
+            $this->assertSame(engine_identity::LOOKUP_FAILED, engine_identity::bind($attemptid, $usage, 'w1', 1)['reason']);
+            engine_identity::simulate('beforebind', null);
+            engine_identity::simulate('bindwrite', static function (): void {
+                throw new \dml_write_exception('simulated');
+            });
+            $answer = engine_identity::bind($attemptid, $usage, 'w1', 1);
+            $this->assertSame(engine_identity::BIND_WRITE_UNKNOWN, $answer['reason']);
+            $this->assertFalse($answer['found']);
+            $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+        } finally {
+            engine_identity::simulate('beforebind', null);
+            engine_identity::simulate('bindwrite', null);
+        }
+        // Afterwards the same call binds.
+        $this->assertTrue(engine_identity::bind($attemptid, $usage, 'w1', 1)['newly']);
+        $this->assertSame($engine, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+    }
+
+    /**
+     * R2-P0-1: the web service keeps a refusal in the history with its reason code — once per execution and reason —
+     * and a transient one not at all.
+     *
+     * @return void
+     */
+    public function test_the_web_service_keeps_a_refusal_once(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$attemptid, $userid] = $this->sitting();
+        [, $usage] = $this->engine($userid, 0, 1);
+        $DB->set_field('question_usages', 'component', 'mod_quiz', ['id' => $usage]);
+        $this->assertSame(engine_identity::QUBA_FOREIGN_COMPONENT, sitting_bind::execute($attemptid, $usage, 'w1', 1)['reason']);
+        sitting_bind::execute($attemptid, $usage, 'w1', 1);
+        $refused = array_values(array_filter(
+            attempt_history::of_attempt($attemptid),
+            static fn($r) => $r['outcome'] === attempt_history::BIND_REFUSED
+        ));
+        $this->assertCount(1, $refused);
+        $this->assertSame(engine_identity::QUBA_FOREIGN_COMPONENT, $DB->get_field(
+            'local_catquizlab_attemptlog',
+            'reasoncode',
+            ['attemptid' => $attemptid, 'outcome' => attempt_history::BIND_REFUSED]
+        ));
+        $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'engineattemptid', ['id' => $attemptid]));
+        try {
+            engine_identity::simulate('beforebind', static function (): void {
+                throw new \dml_read_exception('simulated');
+            });
+            $DB->set_field('question_usages', 'component', 'mod_adaptivequiz', ['id' => $usage]);
+            $this->assertSame(engine_identity::LOOKUP_FAILED, sitting_bind::execute($attemptid, $usage, 'w1', 1)['reason']);
+        } finally {
+            engine_identity::simulate('beforebind', null);
+        }
+        $this->assertSame(1, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid,
+            'outcome' => attempt_history::BIND_REFUSED]));
     }
 }

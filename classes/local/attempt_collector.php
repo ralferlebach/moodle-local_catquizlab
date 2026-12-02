@@ -42,15 +42,37 @@ namespace local_catquizlab\local;
  */
 class attempt_collector {
     /**
-     * @var array<string, callable> Faults a test injects (order of 01.12.2026 §3.1): 'aftertrace' runs right after
-     *     the trace is stored and before the person's engine parameters go (a process that dies there).
+     * @var int What is left to do after a sitting's trace was stored, as bits of local_catquizlab_attempt.paramcleanup
+     *     (R2-P0-2, #174 AK02, #176): the person's engine parameters (1), the run's record of ends in moodledata (2)
+     *     and the terminal history row (4). Set together with the trace; each bit is cleared once its step is done and
+     *     shown done; whatever a crash cut off, the sweep finishes (resume_cleanup()). A row of 0.7.93 has 1.
+     */
+    public const FINALISE_PARAMS = 1;
+
+    /** @var int The run's record of ends (artefact_store) is still to be written. */
+    public const FINALISE_ARTEFACT = 2;
+
+    /** @var int The terminal "collected" history row is still to be written. */
+    public const FINALISE_HISTORY = 4;
+
+    /** @var int Everything, as the trace is stored. */
+    public const FINALISE_ALL = 7;
+
+    /** @var string Outcome of the history for a cleanup decision (R2-P0-2, #176 AK06): its code is the decision. */
+    public const CLEANUP_EVENT = 'paramcleanup';
+
+    /**
+     * @var array<string, callable> Faults a test injects (order of 01.12.2026 §3.1, R2-P0-2): 'aftertrace' runs right
+     *     after the trace is stored and before the person's engine parameters go, 'afterparams' after they went,
+     *     'afterartefact' after the record of ends was written — a process that dies there. 'beforedelete' runs with
+     *     every check of a cleanup done and the claim lock held, right before the delete.
      */
     protected static array $faults = [];
 
     /**
      * Inject a fault, for a test. Refused outside PHPUnit and Behat.
      *
-     * @param string $fault 'aftertrace'.
+     * @param string $fault 'aftertrace', 'afterparams', 'afterartefact' or 'beforedelete'.
      * @param callable|null $fn What happens there (it may throw); null takes the fault away.
      * @return void
      */
@@ -567,9 +589,9 @@ class attempt_collector {
             'tracebytes'      => strlen((string) $json),
             'engineattemptid' => (int) $attempt->engineattemptid,
             'completionjson'  => json_encode(self::$lastcompletion, JSON_UNESCAPED_SLASHES),
-            // Set with the trace, cleared once the parameters are gone: a cleanup cut off between the two is resumed
-            // by the sweep (resume_cleanup(), order of 01.12.2026 §3.1, #174 AK02).
-            'paramcleanup'    => 1,
+            // Set with the trace, each bit cleared once its step is done: whatever is cut off between them is resumed
+            // by the sweep (resume_cleanup(), order of 01.12.2026 §3.1, R2-P0-2).
+            'paramcleanup'    => self::FINALISE_ALL,
             'timemodified'    => time(),
         ] + $set));
 
@@ -582,16 +604,40 @@ class attempt_collector {
             (self::$faults['aftertrace'])($attemptid);
         }
         self::cleanup_params($attemptid);
+        if (isset(self::$faults['afterparams'])) {
+            (self::$faults['afterparams'])($attemptid);
+        }
 
         // Why it ended, as a code, now that the stop reason is known — and in
         // the run's record of ends in moodledata (#107). The ends a test was
         // designed to reach are results as much as failures are faults.
+        $code = self::outcome_code($attemptid, $trace);
+        self::finalise_artefact($attemptid, $code);
+        if (isset(self::$faults['afterartefact'])) {
+            (self::$faults['afterartefact'])($attemptid);
+        }
+
+        return $trace;
+    }
+
+    /**
+     * The reason code of a collected sitting's end, from its trace and run (#107, #118), recorded on its collected
+     * history row (or kept for it until it is written).
+     *
+     * @param int $attemptid The sitting.
+     * @param array $trace Its trace.
+     * @return string The code.
+     */
+    protected static function outcome_code(int $attemptid, array $trace): string {
+        global $DB;
+
         $runid = (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $attemptid]);
         $runrecord = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         $rundefinition = $runrecord ? run_registry::definition_for($runrecord) : [];
         $options = $rundefinition === [] ? [] : test_provisioner::options_from_definition($rundefinition);
         $strategy = (string) ($rundefinition['strategy'] ?? '');
-        $code = attempt_history::record_outcome_reason($attemptid, (string) ($trace['stopreason'] ?? ''), [
+
+        return attempt_history::record_outcome_reason($attemptid, (string) ($trace['stopreason'] ?? ''), [
             'strategy' => $strategy,
             'finalse'  => $trace['finalse'] ?? null,
             'semin'    => $rundefinition['budgets']['se']['min'] ?? null,
@@ -605,19 +651,84 @@ class attempt_collector {
             'played'   => (int) ($trace['nitems'] ?? count((array) ($trace['items'] ?? []))),
             'poolsize' => $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
         ] + (isset($trace['enginevalidity']['n']) ? ['answered' => (int) $trace['enginevalidity']['n']] : []));
-        artefact_store::document($attemptid, attempt_history::COLLECTED, $code);
-
-        return $trace;
     }
 
     /**
-     * The person's engine parameters in the run's contexts go, once the trace is stored; the flag is cleared after.
-     *
-     * Only for a sitting whose trace is stored (collected or validated, with its trace). Not while the same account has
-     * another sitting in play: its parameters are that sitting's (0.7.93) — the flag stays, the sweep comes back.
+     * Clear steps of a sitting's finalisation (bits of paramcleanup). Call with the sitting's lock held.
      *
      * @param int $attemptid The sitting.
-     * @return string done, deferred:<why> or nothing:<why>.
+     * @param int $bits FINALISE_* bits done.
+     * @return int The bits still pending.
+     */
+    protected static function finalised(int $attemptid, int $bits): int {
+        global $DB;
+
+        $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
+        $left = $flag & ~$bits & self::FINALISE_ALL;
+        if ($left !== $flag) {
+            $DB->set_field('local_catquizlab_attempt', 'paramcleanup', $left, ['id' => $attemptid]);
+        }
+
+        return $left;
+    }
+
+    /**
+     * The run's record of ends for a collected sitting, once (R2-P0-2): written when its bit is pending, then cleared.
+     *
+     * @param int $attemptid The sitting.
+     * @param string $code The reason code.
+     * @return bool Whether it was written now.
+     */
+    public static function finalise_artefact(int $attemptid, string $code): bool {
+        global $DB;
+
+        $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
+        if (!($flag & self::FINALISE_ARTEFACT)) {
+            return false;
+        }
+        artefact_store::document_once($attemptid, attempt_history::COLLECTED, $code);
+        self::finalised($attemptid, self::FINALISE_ARTEFACT);
+
+        return true;
+    }
+
+    /**
+     * A collected history row was written for the sitting (attempt_history::record()): its pending bit goes.
+     *
+     * @param int $attemptid The sitting.
+     * @return void
+     */
+    public static function history_written(int $attemptid): void {
+        global $DB;
+
+        if (!$DB->get_manager()->field_exists('local_catquizlab_attempt', 'paramcleanup')) {
+            return;
+        }
+        $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
+        if ($flag & self::FINALISE_HISTORY) {
+            self::finalised($attemptid, self::FINALISE_HISTORY);
+        }
+    }
+
+    /**
+     * The person's engine parameters in the run's contexts go, once the trace is stored; its bit is cleared after.
+     *
+     * R2-P0-2 (#174 AK02, #178 AK04): the parameters are deleted only when it is shown that nothing else needs them,
+     * and only as shown gone is the step done.
+     * - Only for a sitting whose trace is stored (collected or validated, with its trace).
+     * - Scoped to the person's account and the run's contexts; an account, a run scope or an engine that cannot be
+     *   established holds the step (blocked:…, fail-closed) instead of clearing it.
+     * - Serialised with every claim: the check and the delete happen under the claim lock (job_claim), taken without
+     *   waiting — so no other sitting of the account can be handed out between them; a lock not free now defers.
+     * - Not while another sitting of the same account whose run shares a context — or whose run's scope is unknown — is
+     *   anything but collected, validated or cancelled: queued, running, held, waiting for its trace or failed, its
+     *   host attempt and parameters may still be continued (deferred:account-sitting-open).
+     * - Done only when the parameters are counted gone after the delete (blocked:params-remain otherwise).
+     * Each decision different from the last is kept in the history (CLEANUP_EVENT) with the identity it expected and
+     * what it found; a deferred or blocked sitting goes to the back of the sweep's line.
+     *
+     * @param int $attemptid The sitting.
+     * @return string done, deferred:<why>, blocked:<why> or nothing:<why>.
      */
     public static function cleanup_params(int $attemptid): string {
         global $DB;
@@ -630,53 +741,138 @@ class attempt_collector {
               WHERE a.id = :id",
             ['id' => $attemptid]
         );
-        if (!$sitting || (int) $sitting->paramcleanup !== 1) {
+        if (!$sitting || !((int) $sitting->paramcleanup & self::FINALISE_PARAMS)) {
             return 'nothing:not-pending';
         }
         $stored = in_array((int) $sitting->status, [attempt_scheduler::STATUS_COLLECTED,
             attempt_scheduler::STATUS_VALIDATED], true) && (int) $sitting->hastrace === 1;
         if (!$stored) {
-            // No trace stored (a reset, a retire): the parameters stay, as they would without the flag.
-            $DB->set_field('local_catquizlab_attempt', 'paramcleanup', 0, ['id' => $attemptid]);
+            // No trace stored (a reset, a retire): the parameters stay, as they would without the flag, and there is no
+            // collection to finish.
+            self::finalised($attemptid, self::FINALISE_ALL);
+            self::cleanup_decision($attemptid, 'nothing:no-trace', []);
 
             return 'nothing:no-trace';
         }
         $userid = (int) ($sitting->moodleuserid ?? 0);
-        if ($userid > 0) {
-            $busy = $DB->record_exists_sql(
-                "SELECT 1
+        $contexts = array_map('intval', $DB->get_fieldset_select(
+            'local_catquizlab_scalemap',
+            'DISTINCT contextid',
+            'runid = :runid AND contextid > 0',
+            ['runid' => (int) $sitting->runid]
+        ));
+        $expected = ['userid' => $userid, 'runid' => (int) $sitting->runid, 'contexts' => $contexts];
+        $hold = static function (string $why, array $found = []) use ($attemptid, $expected, $DB): string {
+            // To the back of the line: the next tick takes the others first (resume_cleanup() reads oldest first).
+            $DB->set_field('local_catquizlab_attempt', 'timemodified', time(), ['id' => $attemptid]);
+            self::cleanup_decision($attemptid, $why, ['expected' => $expected, 'found' => $found]);
+
+            return $why;
+        };
+        if ($userid <= 0) {
+            return $hold('blocked:no-account');
+        }
+        if ($contexts === []) {
+            return $hold('blocked:no-scope');
+        }
+        if (!environment::engine_available() || !$DB->get_manager()->table_exists('local_catquiz_personparams')) {
+            return $hold('blocked:no-engine');
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 0);
+        if (!$lock) {
+            return $hold('deferred:claim-lock-busy');
+        }
+        try {
+            [$ctxsql, $ctxparams] = $DB->get_in_or_equal($contexts, SQL_PARAMS_NAMED, 'ctx');
+            $open = $DB->get_records_sql(
+                "SELECT o.id, o.status, o.runid
                    FROM {local_catquizlab_attempt} o
                    JOIN {local_catquizlab_person} op ON op.id = o.personid
-                  WHERE op.moodleuserid = :userid AND o.id <> :id AND o.status = :running",
-                ['userid' => $userid, 'id' => $attemptid, 'running' => attempt_scheduler::STATUS_RUNNING]
+                  WHERE op.moodleuserid = :userid AND o.id <> :id
+                    AND o.status NOT IN (:collected, :validated, :cancelled)
+                    AND (EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sm
+                                  WHERE sm.runid = o.runid AND sm.contextid {$ctxsql})
+                         OR NOT EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sn
+                                         WHERE sn.runid = o.runid AND sn.contextid > 0))",
+                ['userid' => $userid, 'id' => $attemptid, 'collected' => attempt_scheduler::STATUS_COLLECTED,
+                    'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+                    + $ctxparams,
+                0,
+                20
             );
-            if ($busy) {
-                // To the back of the line: the next tick takes the others first (resume_cleanup() reads oldest first).
-                $DB->set_field('local_catquizlab_attempt', 'timemodified', time(), ['id' => $attemptid]);
-
-                return 'deferred:account-in-play';
+            if ($open !== []) {
+                return $hold('deferred:account-sitting-open', ['open' => array_values(array_map(
+                    static fn($o) => ['sitting' => (int) $o->id, 'status' => (int) $o->status, 'runid' => (int) $o->runid],
+                    $open
+                ))]);
             }
+            if (isset(self::$faults['beforedelete'])) {
+                (self::$faults['beforedelete'])($attemptid);
+            }
+            $select = 'userid = :userid AND contextid ' . $ctxsql;
+            $before = $DB->count_records_select('local_catquiz_personparams', $select, ['userid' => $userid] + $ctxparams);
             user_provisioner::forget_engine_person_params((int) $sitting->runid, $userid);
+            $after = $DB->count_records_select('local_catquiz_personparams', $select, ['userid' => $userid] + $ctxparams);
+        } finally {
+            $lock->release();
         }
-        $DB->set_field('local_catquizlab_attempt', 'paramcleanup', 0, ['id' => $attemptid]);
+        if ($after > 0) {
+            return $hold('blocked:params-remain', ['before' => $before, 'after' => $after]);
+        }
+        self::finalised($attemptid, self::FINALISE_PARAMS);
+        self::cleanup_decision($attemptid, 'done', ['expected' => $expected, 'found' => ['before' => $before, 'after' => 0]]);
 
         return 'done';
     }
 
     /**
-     * Resume cleanups cut off after the trace was stored (the sweep, order of 01.12.2026 §3.1): sittings still flagged a
-     * minute after their last change, each with its lock (one held is left for the next tick).
+     * Keep a cleanup decision in the sitting's history (R2-P0-2, #176 AK06, #178 AK06) — when it differs from the
+     * last one kept, so that a sitting deferred tick after tick leaves one row, not one per tick. No tokens, no secrets:
+     * ids, contexts and counts.
+     *
+     * @param int $attemptid The sitting.
+     * @param string $decision done, deferred:…, blocked:… or nothing:….
+     * @param array $facts What it expected and found.
+     * @return void
+     */
+    protected static function cleanup_decision(int $attemptid, string $decision, array $facts): void {
+        global $DB;
+
+        $last = $DB->get_records(
+            'local_catquizlab_attemptlog',
+            ['attemptid' => $attemptid, 'outcome' => self::CLEANUP_EVENT],
+            'id DESC',
+            'id, reasoncode',
+            0,
+            1
+        );
+        $last = reset($last);
+        if ($last && (string) $last->reasoncode === $decision) {
+            return;
+        }
+        attempt_history::record($attemptid, self::CLEANUP_EVENT, [
+            'reasoncode' => \core_text::substr($decision, 0, 40),
+            'detail' => 'engine person parameters after the stored trace: ' . $decision,
+            'extra' => ['cleanup' => ['decision' => $decision] + $facts],
+        ]);
+    }
+
+    /**
+     * Finish collections cut off after the trace was stored (the sweep, order of 01.12.2026 §3.1, R2-P0-2): sittings
+     * with a step pending a minute after their last change, oldest first, each with its lock (one held is left for the
+     * next tick). The parameters as cleanup_params() decides; the record of ends from the stored trace; the terminal
+     * history row when none was written after the sitting's last start — once, never a second outcome.
      *
      * @param int $now The clock.
      * @param int $limit At most this many per call.
-     * @return int Cleanups completed.
+     * @return int Sittings whose finalisation is complete now.
      */
     public static function resume_cleanup(int $now, int $limit): int {
         global $DB;
 
         $ids = array_map('intval', array_keys($DB->get_records_select(
             'local_catquizlab_attempt',
-            'paramcleanup = 1 AND timemodified < :before',
+            'paramcleanup > 0 AND timemodified < :before',
             ['before' => $now - 60],
             'timemodified, id',
             'id',
@@ -685,11 +881,70 @@ class attempt_collector {
         )));
         $done = 0;
         foreach ($ids as $id) {
-            [$had, $result] = sitting_lock::run($id, 0, static fn(): string => self::cleanup_params($id));
-            $done += $had && $result === 'done' ? 1 : 0;
+            [$had, $left] = sitting_lock::run($id, 0, static fn(): int => self::finish($id));
+            $done += $had && $left === 0 ? 1 : 0;
         }
 
         return $done;
+    }
+
+    /**
+     * Finish what is pending of one sitting's collection. Call with the sitting's lock held.
+     *
+     * @param int $attemptid The sitting.
+     * @return int The bits still pending.
+     */
+    protected static function finish(int $attemptid): int {
+        global $DB;
+
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, status, paramcleanup, tracejson, tries,
+            engineattemptid');
+        if (!$sitting || (int) $sitting->paramcleanup === 0) {
+            return 0;
+        }
+        if ((int) $sitting->paramcleanup & self::FINALISE_PARAMS) {
+            self::cleanup_params($attemptid);
+        }
+        $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
+        if (!($flag & (self::FINALISE_ARTEFACT | self::FINALISE_HISTORY))) {
+            return $flag;
+        }
+        $trace = json_decode((string) $sitting->tracejson, true);
+        $stored = is_array($trace) && in_array((int) $sitting->status, [attempt_scheduler::STATUS_COLLECTED,
+            attempt_scheduler::STATUS_VALIDATED], true);
+        if (!$stored) {
+            // Reset or retired since: no collection to finish.
+            return self::finalised($attemptid, self::FINALISE_ARTEFACT | self::FINALISE_HISTORY);
+        }
+        $code = self::outcome_code($attemptid, $trace);
+        if ($flag & self::FINALISE_ARTEFACT) {
+            self::finalise_artefact($attemptid, $code);
+        }
+        if ($flag & self::FINALISE_HISTORY) {
+            // The terminal row after the sitting's last start, written by whoever collected it — or, when that process
+            // was cut off before it, now, once.
+            $laststart = (int) $DB->get_field_sql(
+                'SELECT MAX(id) FROM {local_catquizlab_attemptlog} WHERE attemptid = :id AND outcome = :started',
+                ['id' => $attemptid, 'started' => attempt_history::STARTED]
+            );
+            $written = $DB->record_exists_select(
+                'local_catquizlab_attemptlog',
+                'attemptid = :id AND outcome = :collected AND id > :laststart',
+                ['id' => $attemptid, 'collected' => attempt_history::COLLECTED, 'laststart' => $laststart]
+            );
+            if (!$written) {
+                attempt_history::record($attemptid, attempt_history::COLLECTED, [
+                    'tryno' => (int) $sitting->tries,
+                    'engineattemptid' => (int) $sitting->engineattemptid ?: null,
+                    'reasoncode' => $code,
+                    'detail' => get_string('history:collectedbysweep', 'local_catquizlab'),
+                    'extra' => ['finalisation' => ['source' => 'sweep', 'pending' => $flag]],
+                ]);
+            }
+            self::finalised($attemptid, self::FINALISE_HISTORY);
+        }
+
+        return (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
     }
 
     /**

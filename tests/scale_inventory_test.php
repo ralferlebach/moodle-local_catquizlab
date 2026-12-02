@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\scale_inventory;
 use local_catquizlab\local\scale_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\scale_inventory::class)]
 /**
  * Scale inventory tests.
  *

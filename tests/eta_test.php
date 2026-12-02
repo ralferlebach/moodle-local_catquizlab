@@ -27,6 +27,9 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\eta::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_figures::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_progress::class)]
 /**
  * A run's own remaining work and when it will be done, on a fake clock (#125, #142, #160).
  *
@@ -133,6 +136,18 @@ final class eta_test extends \advanced_testcase {
     }
 
     /**
+     * A question usage, as the host starts one with every attempt (R2, #180: an attempt without its usage is said apart).
+     *
+     * @return int Its id.
+     */
+    protected function usage(): int {
+        global $DB;
+
+        return (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
+            'preferredbehaviour' => 'deferredfeedback']);
+    }
+
+    /**
      * Collected sittings, $slots at a time, each $seconds long, the last ending $before seconds before NOW, each
      * with an engine attempt of $answered questions.
      *
@@ -156,7 +171,7 @@ final class eta_test extends \advanced_testcase {
                 'twinid' => 't' . $userid, 'twinindex' => 1, 'stratum' => 'conforming', 'abilityglobal' => 0,
                 'profilejson' => '{}', 'moodleuserid' => $userid, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
             $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $run['instance'],
-                'userid' => $userid, 'uniqueid' => 0, 'attemptstate' => 'complete', 'attemptstopcriteria' => '',
+                'userid' => $userid, 'uniqueid' => $this->usage(), 'attemptstate' => 'complete', 'attemptstopcriteria' => '',
                 'questionsattempted' => $q, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
             $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run['runid'],
                 'personid' => $personid, 'engineattemptid' => $engine, 'status' => attempt_scheduler::STATUS_COLLECTED,
@@ -192,7 +207,7 @@ final class eta_test extends \advanced_testcase {
             'twinid' => 't' . $user->id, 'twinindex' => 1, 'stratum' => 'conforming', 'abilityglobal' => 0,
             'profilejson' => '{}', 'moodleuserid' => $user->id, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
         $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $run['instance'],
-            'userid' => $user->id, 'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
+            'userid' => $user->id, 'uniqueid' => $this->usage(), 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
             'questionsattempted' => $answered, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
         // Bound, as the worker binds it at the first page (#173): progress counts by that binding (#180).
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run['runid'],

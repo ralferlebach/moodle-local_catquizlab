@@ -24,6 +24,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\artefact_store::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
 /**
  * Debug artefacts: reason codes, documentation, ZIP, retention (#107).
  *
@@ -56,6 +58,7 @@ final class artefact_store_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('reports')]
     /**
      * A reported failure gets its normalised code.
      *

@@ -27,6 +27,7 @@ use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\progress_provenance::class)]
 /**
  * Whose engine progress a stored sitting carries (#168): the rules, the inventory that only reads, and the decisions —
  * a sitting left out of every analysis and export, re-derived from its own progress, and the re-derivation undone.

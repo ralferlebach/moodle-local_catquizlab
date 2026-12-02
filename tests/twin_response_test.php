@@ -30,6 +30,10 @@ use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\seed_domains;
 use local_catquizlab\local\twin_response;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\twin_response::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\seed_domains::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\response_oracle::class)]
 /**
  * The same twin answers the same item the same way in every strategy cell (#155).
  *

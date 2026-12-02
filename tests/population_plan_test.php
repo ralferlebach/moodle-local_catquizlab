@@ -26,6 +26,7 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_registry;
 use local_catquizlab\local\sweep;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_plan::class)]
 /**
  * People, digital twins and sittings: planned, materialised, compared (#117).
  *

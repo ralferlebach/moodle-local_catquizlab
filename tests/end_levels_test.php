@@ -21,6 +21,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * Three levels of how a sitting ended, kept apart (#134, audit 11.11.2026).
  *

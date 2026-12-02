@@ -25,6 +25,8 @@ use local_catquizlab\local\research_codebook;
 use local_catquizlab\local\research_package;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\research_package::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\research_codebook::class)]
 /**
  * The research data package (#156): complete, joinable without the database, counted and checksummed.
  *

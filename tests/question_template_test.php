@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\question_template;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\question_template::class)]
 /**
  * Question template tests.
  *

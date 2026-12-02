@@ -21,8 +21,8 @@
  * collected before have no flag: this lists, read-only, those of a run whose account still has engine parameters in
  * the run's contexts — with whether another sitting of the account is in play (then they are that sitting's).
  *
- * --apply removes them only for the sittings named, with a note, and only while the trace is stored and no sitting of
- * the account is in play; nothing else is changed.
+ * --apply removes them only for the sittings named, with a note, and only as attempt_collector::cleanup_params() allows
+ * (stored trace, no open sitting of the account in a shared context, under the claim lock); nothing else is changed.
  *
  *     php local/catquizlab/cli/param_cleanup.php --runid=128 [--json]
  *     php local/catquizlab/cli/param_cleanup.php --apply --sittings=48453,48243 --note="CLARA run 128, approved by …"
@@ -101,7 +101,7 @@ if ($options['json']) {
             $l['status'],
             $l['params'],
             $l['inplay'] > 0 ? ', another sitting of the account in play' : '',
-            $l['flag'] ? ', cleanup pending (the sweep resumes it)' : ''
+            ($l['flag'] & attempt_collector::FINALISE_PARAMS) ? ', cleanup pending (the sweep resumes it)' : ''
         );
     }
     echo count($list) . " sitting(s) with parameters left.\n";
@@ -115,7 +115,13 @@ if ($named === [] || trim((string) $options['note']) === '') {
 }
 foreach ($list as $l) {
     [$had, $result] = sitting_lock::run($l['sitting'], 5, static function () use ($l, $DB, $options): string {
-        $DB->set_field('local_catquizlab_attempt', 'paramcleanup', 1, ['id' => $l['sitting']]);
+        $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $l['sitting']]);
+        $DB->set_field(
+            'local_catquizlab_attempt',
+            'paramcleanup',
+            $flag | attempt_collector::FINALISE_PARAMS,
+            ['id' => $l['sitting']]
+        );
         $result = attempt_collector::cleanup_params($l['sitting']);
         attempt_history::record($l['sitting'], attempt_history::DECIDED, [
             'reasoncode' => 'param-cleanup',

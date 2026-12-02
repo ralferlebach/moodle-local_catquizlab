@@ -93,8 +93,9 @@ trait engine_world {
         $runid = (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $attemptid]);
         $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
         $instance = (int) $DB->get_field('course_modules', 'instance', ['id' => $cmid]);
-        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => 1, 'component' => 'mod_adaptivequiz',
-            'preferredbehaviour' => 'deferredfeedback']);
+        // In the activity's context, as the host makes it (a binding checks it, R2-P0-1).
+        $usage = (int) $DB->insert_record('question_usages', (object) ['contextid' => (int) \context_module::instance($cmid)->id,
+            'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
         $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $instance, 'userid' => $userid,
             'uniqueid' => $usage, 'attemptstate' => $state, 'attemptstopcriteria' => '', 'questionsattempted' => $answered,
             'timecreated' => time(), 'timemodified' => time()]);

@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
 /**
  * Experiment runner tests.
  *

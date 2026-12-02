@@ -25,6 +25,11 @@ use local_catquizlab\local\worker_capacity;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_capacity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\worker_heartbeat::class)]
 /**
  * Worker limit enforced by draining, safety cap, load guard, process uptime (#124).
  *
@@ -59,7 +64,15 @@ final class worker_capacity_test extends \advanced_testcase {
     protected function installation_events(): array {
         global $DB;
 
-        return array_values($DB->get_fieldset_select('local_catquizlab_runlog', 'event', 'runid = 0', [], 'id ASC'));
+        // The capacity's own events: the workers' lifecycle (worker_registered, worker_reaped; R2 #184 AK06) is in the
+        // same log and has its own test (worker_lifecycle_test).
+        return array_values($DB->get_fieldset_select(
+            'local_catquizlab_runlog',
+            'event',
+            "runid = 0 AND event NOT IN ('worker_registered', 'worker_reaped')",
+            [],
+            'id ASC'
+        ));
     }
 
     /**

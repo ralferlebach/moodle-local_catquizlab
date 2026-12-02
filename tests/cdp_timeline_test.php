@@ -20,6 +20,8 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\cdp_timeline;
 use local_catquizlab\local\db_health;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\cdp_timeline::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\db_health::class)]
 /**
  * The life of an uncertain answer submission and its side (#110 AK-CLARA-01), and the database under a step.
  *

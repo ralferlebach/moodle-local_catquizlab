@@ -31,6 +31,8 @@ use local_catquizlab\local\run_orchestrator;
 use local_catquizlab\local\subscale_evaluator;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\subscale_evaluator::class)]
 /**
  * Experiment-validity tests.
  *

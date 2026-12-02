@@ -28,6 +28,9 @@ use local_catquizlab\event\run_scheduled;
 use local_catquizlab\event\run_aggregated;
 use local_catquizlab\event\run_aborted;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\run_scheduled::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\run_aggregated::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\run_aborted::class)]
 /**
  * Run lifecycle event tests.
  *

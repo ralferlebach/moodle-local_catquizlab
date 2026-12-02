@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\stream_summary;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\stream_summary::class)]
 /**
  * The streaming summary grows with the sittings, not with their square (re-audit 2026-11-09).
  *

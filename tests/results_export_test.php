@@ -29,6 +29,7 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * Results-export tests.
  *

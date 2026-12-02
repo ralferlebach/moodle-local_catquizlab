@@ -25,6 +25,9 @@ use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\mode_detection::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\analysis_population::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
 /**
  * Mode-specific detection (#114) and what an analysis is made of (#115, #112).
  *

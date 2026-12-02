@@ -22,6 +22,10 @@ use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_history::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\sitting_state::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * Answer submissions told apart, reconciled with the server, and kept (#134).
  *

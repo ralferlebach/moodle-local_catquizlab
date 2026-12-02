@@ -33,6 +33,7 @@ use local_catquizlab\local\environment;
 use local_catquizlab\local\strategy_catalog;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\strategy_catalog::class)]
 /**
  * The strategy catalogue follows the engine, not a cache or a list of our own (#103).
  *

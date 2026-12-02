@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\pool_planner;
 use local_catquizlab\local\pool_mutator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\pool_mutator::class)]
 /**
  * Pool mutator tests.
  *

@@ -16,6 +16,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Every web service function takes its parameters in the order it describes them (0.7.85, found by the real long run).
  *

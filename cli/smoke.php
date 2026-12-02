@@ -60,6 +60,7 @@ use local_catquizlab\local\worker_registry;
     'stall'    => 300,
     'list-strategies' => false,
     'provisioning-only' => false,
+    'prepare-only' => false,
     'case' => '',
     'concurrency' => 0,
     'no-navigation-failures' => false,
@@ -95,6 +96,7 @@ Options:
   --minanswers=15      How many answers an attempt must give to count.
   --minutes=5          How long to wait for the worker.
   --require-all        Fail unless every queued sitting was collected or failed in that time (load matrix).
+  --prepare-only       Prepare the experiment and queue its sittings, play nothing (a long run's segments play it).
   --strategies=a,b     A sweep over these strategies: one run each, played by the same workers (#160).
   --eta-probe=FILE     Every 5 s a progress snapshot into FILE (JSON lines), each checked for contradictions; at the
                        end every forecast against the actual end of its run, summary in FILE.summary.json (#160).
@@ -413,6 +415,12 @@ if ($queued === 0) {
 }
 step($queued . ' attempts queued.');
 smoke_summary(['queued' => $queued]);
+if (!empty($options['prepare-only'])) {
+    // Prepared and queued, nothing played (R2-P0-3): a long run's segments play it (cli/long_run_segment.php).
+    smoke_summary(['verdict' => 'prepared']);
+    cli_writeln('PREPARED: experiment ' . $experimentid . ', ' . $queued . ' sittings queued, nothing played.');
+    exit(0);
+}
 
 // Every run exactly its planned twins, each once, each with one sitting (#116):
 // a setup done twice at once used to store every twin twice and give each copy

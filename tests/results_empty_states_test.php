@@ -24,6 +24,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\results_query;
 use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\results_page::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
 /**
  * Results: the empty states told apart, the analysis basis compact, downloads in one menu (#130).
  *

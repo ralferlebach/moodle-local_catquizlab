@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\engine_validity;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_validity::class)]
 /**
  * Validity by the engine's definitions, measured with the engine's functions (#112).
  *

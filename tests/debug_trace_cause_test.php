@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\debug_trace;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\debug_trace::class)]
 /**
  * Exceptions with their root cause, and form submissions without secrets (#90).
  *
