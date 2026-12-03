@@ -378,4 +378,16 @@ if ($state === 'blocked') {
     run_lifecycle::set_paused((int) $runs[1]->id, true, 'circuit_breaker:submit_http_5xx', ['seeded' => true]);
 }
 
+if ($state === 'parallel') {
+    // A forecast is what this state is seeded for, and a forecast plays the execution line through: a running
+    // experiment is the one holding it. Seeded runs are started outside the line, so they only got a place at its end,
+    // behind whatever an earlier spec left holding it — then "no reliable estimate" is the right answer, and the
+    // check of the estimate failed (CI 0.7.94 and locally 03.12.2026 on Moodle 5.3, held by an experiment an earlier
+    // spec had started). The seed takes the front for two minutes, as the smoke and load tools do, openly and limited;
+    // then the experiment it displaced holds the line again.
+    $front = \local_catquizlab\local\execution_queue::take_front($experimentid, 'cli/seed_progress.php', 2 * MINSECS);
+    if (empty($front['ok'])) {
+        cli_error('The execution line could not be taken for the seeded experiment: ' . $front['reason']);
+    }
+}
 cli_writeln('PROGRESS_' . strtoupper($state) . '_EXPERIMENTID=' . $experimentid);

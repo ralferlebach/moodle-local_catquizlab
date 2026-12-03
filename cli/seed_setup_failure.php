@@ -62,6 +62,13 @@ if (
     exit(1);
 }
 
+// The experiment course, as the setup wizard makes it: a run's items go into its experiment's question category in
+// that course. On a fresh site (the acceptance job of #186 on GitHub, 03.12.2026) there was none, every
+// materialisation returned nothing ("stage-returned-no-result") — locally the development site had it already.
+if (\local_catquizlab\local\experiment_container::ensure_course() <= 0) {
+    cli_problem('The experiment course could not be created.');
+    exit(1);
+}
 $definition = experiment_definition::example_baseline();
 $definition['name'] = (string) $options['name'];
 $definition['persons']['count'] = max(1, (int) $options['persons']);

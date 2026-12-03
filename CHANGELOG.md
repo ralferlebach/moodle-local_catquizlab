@@ -15,6 +15,50 @@ Engine pins moved on 02.12.2026 evening to the heads of that evening (git ls-rem
 - adaptivequizcatmodel_catquiz legacy 53021bc3;
 - local_wunderbyte_table 4f17efd3.
 
+Moved again on 03.12.2026 (same version, after the CI of 208fddf; git ls-remote at 12:10 CET) to the heads of that
+morning, committed 05:51–06:02 — before the delivery of 06:29, which still carried the pins of the evening before:
+- local_catquiz 2026120300 (legacy 7b140c31) / 2026120301 (Moodle 5, 498fd07b);
+- mod_adaptivequiz 2026120300 / 2026120301 (7fb5ff95 / b0dab481);
+- adaptivequizcatmodel_catquiz 2026120300 / 2026120301 (legacy bbd255d0, v-3.0 2006f5fb);
+- local_wunderbyte_table unchanged (4f17efd3).
+
+### CI of 208fddf (03.12.2026) — the same version, fixed
+- **Acceptance `setup-recovery` (#186), both lines, red at its first step:** every setup of `cli/materialise_profile.php`
+  returned "stage-returned-no-result" in 0.2 s. On a fresh site there is no experiment course, so no question category,
+  so the materialisation had nowhere to put the items. `materialise_profile.php` and `seed_setup_failure.php` now make
+  the experiment course as the setup wizard does (`experiment_container::ensure_course()`) before their experiment. The
+  job had only been run on a development site that had the course.
+- **Interface end-to-end, moodle5 and moodle53 (already in the CI of 0.7.94):** the progress pages' database readiness
+  table (#182) made the page 16 to 42 px wider than 320 px under Moodle 5's Boost (`experiments_resume.spec.js:140`).
+  The table now sits in its own scrolling box (`table-responsive`) and its findings wrap (`text-break`).
+- **Acceptance `long-run-retry` (#173), moodle53:** "execution 2 started at 1098 answers" against `--min-baseline=1099`.
+  The fault fails the 1100th POST to `attempt.php`. On the Moodle 5 host the first of them is the start button (a
+  `single_button`, POSTed; the legacy host has a link), so the 1100th is the 1099th answer: the engine held 1098, and
+  both retries rightly started at 1098, the engine's count (reproduced on a fresh 5.3 site at POST 60: 58, 58; the
+  web server's log has the start's POST right after `view.php`). `cli/long_run_check.php` now compares each later
+  execution's start with the count the execution before it ended at, as its worker reported it; the job asks the start
+  to be past 1000 (`--min-baseline=1001`) instead of a fixed 1099.
+- **PHPUnit `results_scale_test` "fifty thousand" (D2, #185; 5.3 / PHP 8.4 / PostgreSQL):** on every PostgreSQL cell of
+  the CI each of the ~600 queries of the larger size took ~25 ms instead of ~2 ms (database 18–31 s of the global tab,
+  PHP unchanged); MariaDB not. The test measures right after inserting tens of thousands of rows, with planner
+  statistics that have not seen them. It now brings them up to date on PostgreSQL before measuring, as autovacuum does
+  on an installation (`CATQUIZLAB_D2_ANALYZE=0` measures without, for the A/B). The limits are unchanged.
+- **Interface end-to-end `progress_time.spec.js` #160 "a nearly finished run" (moodle53 in the CI of 0.7.94, and here on
+  03.12.2026):** "No reliable estimate" where "≈" was expected. The seeded experiment's runs are started outside the
+  execution line, so it only got a place behind whatever an earlier spec had left holding the line, and a forecast
+  behind a holder that never finishes rightly says it has none. `cli/seed_progress.php --state=parallel` now takes the
+  front of the line for two minutes (`execution_queue::take_front()`, as the smoke and load tools do); then the
+  displaced experiment holds it again.
+- **Worker unit test `admission_clock` ("two hours ahead"):** the planned start lay 4 s after the stand-in server
+  started; a worker slower to come up than that asked only after the start, and "asked before the start" failed. The
+  stand-in now takes the start relative to the worker's first claim (`startsafterfirstclaim`). With the worker's start
+  delayed by 6 s: before 0 of 2, after 2 of 2.
+- **Acceptance release manifest, "readiness-adapters: no job of this name":** GitHub shows a job name without an
+  expression that is longer than 100 bytes cut to 97 bytes and "...", and the manifest matches a run's jobs by name.
+  The #182 job's name (109 bytes) is now 95 bytes.
+- **Not fixed here: acceptance `long-run-twenty` (#172):** one or two of the twenty sittings failed in a segment
+  (legacy segments 2 and 3, moodle53 segment 1). Why is only in the run's artefacts; it stays open until they are read.
+
 ### mod_adaptivequiz #27 — failed starts removed by the host (#178)
 - `engine_hygiene::abort_failed_starts()`, called by the pipeline tick after the inventory, hands every attempt of no
   sitting being played to the host's `lifecycle::abort_initialization($quiz, $attemptid, $userid, $timecreated)`, with

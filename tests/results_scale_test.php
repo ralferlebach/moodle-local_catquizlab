@@ -171,10 +171,15 @@ final class results_scale_test extends \advanced_testcase {
         if ($rows) {
             $DB->insert_records('local_catquizlab_attempt', $rows);
         }
-        // D2 (#185 AK02), a measurement switch, off unless asked for: the planner's statistics of the tables just
-        // seeded brought up to date before measuring, for the A/B against the run without (the test database only).
-        // Nothing of the test's limits or steps changes with it.
-        if (getenv('CATQUIZLAB_D2_ANALYZE') === '1' && $DB->get_dbfamily() === 'postgres') {
+        // D2 (#185 AK02): the planner's statistics of the tables just seeded brought up to date before measuring, on
+        // PostgreSQL. Tens of thousands of rows inserted a moment ago are rows the planner has not seen: on the GitHub
+        // runners every one of the ~600 queries of the larger size took ~25 ms instead of ~2 ms (database 18 of 22 s
+        // for the global tab, every other step alike, PHP unchanged; 5.2, 5.3 and 4.5 on PostgreSQL, 0.7.94 and
+        // 0.7.95), while MariaDB keeps its statistics up to date by itself. On an installation autovacuum analyses a
+        // table after such an insert within a minute; the test measures right after it. So the statistics are brought
+        // up to date as autovacuum would, by default; CATQUIZLAB_D2_ANALYZE=0 measures without, for the A/B. Nothing
+        // of the test's limits or steps changes with it.
+        if (getenv('CATQUIZLAB_D2_ANALYZE') !== '0' && $DB->get_dbfamily() === 'postgres') {
             foreach (['local_catquizlab_attempt', 'local_catquizlab_item', 'local_catquizlab_run'] as $table) {
                 $DB->execute('ANALYZE {' . $table . '}');
             }

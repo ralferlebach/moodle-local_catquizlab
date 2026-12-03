@@ -129,15 +129,35 @@ foreach ($runids as $runid) {
                 $say('execution ' . $row['tryno'] . ' ' . $row['outcome']);
             }
         }
-        // Every execution after the first: its start the engine's count, of the same attempt (#173).
+        // Every execution after the first: its start the engine's count, of the same attempt (#173) — the count the
+        // execution before it ended at, as its worker reported it (answers the engine took; an answer sent and not
+        // taken is not one). Not the number of the POST a fault ended it at: on the Moodle 5 host the start button is a
+        // form POSTed to attempt.php (single_button), on the legacy host a link; there the 1100th POST is the 1099th
+        // answer, the engine held 1098 and both retries rightly started at 1098 (CI 03.12.2026, moodle53; reproduced
+        // locally at POST 60: 58).
         if ((int) $s->tries > 1) {
             $report['retried']++;
+            $endedat = [];
+            foreach ($history as $row) {
+                $progress = (array) ($row['diagnosis']['progress'] ?? []);
+                if ($progress !== [] && $row['outcome'] !== attempt_history::STARTED && isset($progress['answered'])) {
+                    $endedat[(int) $row['tryno']] = (int) $progress['answered'];
+                }
+            }
             foreach ($history as $row) {
                 $progress = (array) ($row['diagnosis']['progress'] ?? []);
                 if ((int) $row['tryno'] < 2 || $progress === [] || $row['outcome'] === attempt_history::STARTED) {
                     continue;
                 }
                 $report['baselines'][] = (int) ($progress['baseline'] ?? -1);
+                $before = $endedat[(int) $row['tryno'] - 1] ?? null;
+                if ($before === null) {
+                    $say('execution ' . ((int) $row['tryno'] - 1) . ' reported no count to compare execution '
+                        . $row['tryno'] . ' with');
+                } else if ((int) ($progress['baseline'] ?? -1) !== $before) {
+                    $say('execution ' . $row['tryno'] . ' started at ' . ($progress['baseline'] ?? '?') . ' answers, the one'
+                        . ' before it ended at ' . $before);
+                }
                 if ((int) ($progress['engineattemptid'] ?? 0) !== (int) $engine['engineattemptid']) {
                     $say('execution ' . $row['tryno'] . ' played engine attempt ' . (int) ($progress['engineattemptid'] ?? 0));
                 }

@@ -70,8 +70,10 @@ function runWorker(moodle, skewms, timeoutms) {
 for (const [label, skewms] of [['two hours ahead', 7200000], ['two hours behind', -7200000]]) {
     test(`a worker whose clock is ${label} begins at the server's planned start, not by its own clock`, {timeout: 180000},
         async() => {
-            // The server's clock 90 s off the machine's as well: neither clock is the other's.
-            const moodle = await fake.start({length: 3, budget: 3, strictcontract: true, startsat: 4, serverskew: 90});
+            // The server's clock 90 s off the machine's as well: neither clock is the other's. The start 4 s after the
+            // worker's first claim, not after the stand-in started: how long the worker takes to come up is not the test.
+            const moodle = await fake.start({length: 3, budget: 3, strictcontract: true, startsafterfirstclaim: 4,
+                serverskew: 90});
             try {
                 const {out} = await runWorker(moodle, skewms, 170000);
                 const state = moodle.state;

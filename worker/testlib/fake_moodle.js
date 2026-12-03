@@ -41,6 +41,10 @@
  * startsat: the planned start on the stand-in's own clock, in seconds after it started (R2, #184 DoD01): every claim
  *   before it is answered "not yet" with the seconds left by that clock (state.notyet), the first after it gets the
  *   sitting (state.admittedat). serverskew: seconds the stand-in's clock is ahead of the machine's (negative: behind).
+ * startsafterfirstclaim: the same, with the planned start that many seconds after the worker's first claim instead of
+ *   after the stand-in started: the worker's own start-up time (loading its modules, slow on a busy CI runner) does not
+ *   decide whether it asks before the start at all (Worker CI 03.12.2026: the first claim came after a start 4 s from
+ *   the stand-in's start, and "asked before the start" failed).
  * stopwaiting: the Nth heartbeat of a worker waiting for its start (no sitting) answers "stop".
  *
  * @copyright  2026 Ralf Erlebach
@@ -81,7 +85,7 @@ async function start(options = {}) {
     };
     // The stand-in's clock (R2, #184 DoD01): the machine's, shifted by serverskew; the planned start on it.
     const serverNow = () => Date.now() / 1000 + Number(options.serverskew || 0);
-    const plannedStart = options.startsat === undefined ? null : serverNow() + Number(options.startsat);
+    let plannedStart = options.startsat === undefined ? null : serverNow() + Number(options.startsat);
     const execution = options.execution || (options.baseline ? 2 : 1);
     const executionid = 5000 + execution;
     // A stand-in of contract 1 fences nothing: it serves a worker before 0.7.85, which names no execution.
@@ -129,6 +133,9 @@ async function start(options = {}) {
                 state.contracts.push(params.contract);
                 if (options.strictcontract && Number(params.contract || 0) < 3) {
                     return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
+                }
+                if (plannedStart === null && options.startsafterfirstclaim !== undefined) {
+                    plannedStart = serverNow() + Number(options.startsafterfirstclaim);
                 }
                 if (plannedStart !== null && state.admittedat === null) {
                     const now = serverNow();

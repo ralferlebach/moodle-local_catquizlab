@@ -42,8 +42,9 @@ class db_readiness_view {
         $rows = '';
         foreach ($findings as $f) {
             $label = get_string('dbready:status_' . $f['status'], $component);
-            $rows .= html_writer::tag('tr', html_writer::tag('td', html_writer::span($label, 'badge ' . self::BADGES[$f['status']]))
-                . html_writer::tag('td', s($f['text'])), ['data-status' => $f['status'], 'data-key' => $f['key']]);
+            $cells = html_writer::tag('td', html_writer::span($label, 'badge ' . self::BADGES[$f['status']]))
+                . html_writer::tag('td', s($f['text']), ['class' => 'text-break']);
+            $rows .= html_writer::tag('tr', $cells, ['data-status' => $f['status'], 'data-key' => $f['key']]);
         }
         $intro = get_string('dbready:intro', $component, (object) ['family' => s($facts['family'] ?? ''),
             'version' => s($facts['version'] ?? ''), 'time' => userdate((int) ($facts['time'] ?? time()))]);
@@ -51,8 +52,11 @@ class db_readiness_view {
         return html_writer::div(
             html_writer::tag('h4', get_string('dbready:heading', $component), ['class' => 'h6'])
                 . html_writer::tag('p', $intro, ['class' => 'small text-muted'])
-                . html_writer::tag('table', html_writer::tag('tbody', $rows), ['class' => 'table table-sm',
-                    'aria-label' => get_string('dbready:heading', $component)]),
+                // In its own scrolling box, its findings wrapping: at 320 px the table was up to 42 px wider than the
+                // page on Moodle 5 (Boost of 5.x, CI 0.7.94 and 0.7.95: experiments_resume.spec.js), and the whole
+                // page scrolled sideways.
+                . html_writer::div(html_writer::tag('table', html_writer::tag('tbody', $rows), ['class' => 'table table-sm',
+                    'aria-label' => get_string('dbready:heading', $component)]), 'table-responsive'),
             'catquizlab-dbreadiness',
             ['data-region' => 'catquizlab-dbreadiness', 'data-overall' => \local_catquizlab\local\db_readiness::overall($findings)]
         );

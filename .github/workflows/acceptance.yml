@@ -776,10 +776,11 @@ jobs:
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
 
-      # #173 DoD 2: every first execution ends at its 1100th answer — that answer's POST never reaches the server
-      # (endexecution@1100), so the engine holds 1099 —; the retry continues the same engine attempt from the engine's
-      # count, more than 1000, and finishes it. The baseline asked for is that count: 1099 (CI of 0.7.87, 29.11.2026:
-      # both retries started at 1099, the check asked for 1100).
+      # #173 DoD 2: every first execution ends at its 1100th answer POST — that POST never reaches the server
+      # (endexecution@1100) —; the retry continues the same engine attempt from the engine's count, more than 1000, and
+      # finishes it. long_run_check.php compares each retry's start with the count the execution before it ended at
+      # (what the engine took), and asks it to be past 1000. Not a fixed 1099: on the Moodle 5 host the start button is
+      # POSTed to attempt.php too, so the 1100th POST is the 1099th answer (CI 03.12.2026, moodle53: both at 1098).
       - name: Issue 173 — a retry past 1000 answers, continued from the engine's count
         working-directory: ${{ env.MOODLE_ROOT }}
         timeout-minutes: 90
@@ -797,7 +798,7 @@ jobs:
             --no-navigation-failures --require-all --keep --expect-injected-ends=2 --summary="$out/resumed.json" \
             | tee "$out/resumed.txt"
           e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/resumed.json")
-          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=1302 --min-baseline=1099 \
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=1302 --min-baseline=1001 \
             --allowed-failures=execution_context_destroyed | tee "$out/resumed-check.txt"
 
       # R2-P0-3 (#173 DoD02, #179 DoD03): faults past 1000 answers, CLASSIC sittings of 1302 items, in two runs. First the
@@ -1053,8 +1054,10 @@ jobs:
   # #182 DoD03, AK07 (R2-P1-1): the database readiness check against real servers — MariaDB 10.11 and 11.4, MySQL 8.0,
   # PostgreSQL 16 and 17 — each as a user with rights on its own schema only (no PROCESS, no SUPER, no extra role),
   # through Moodle's own driver for it; and the auto_min semantics of the MariaDB versions, read on throwaway servers.
+  # The name stays within 100 bytes: GitHub cuts a longer job name to 97 bytes and "...", and the release manifest
+  # then finds no job of this name (CI of 208fddf, 03.12.2026). Checked by werkzeug/job_names_check.py.
   readiness-adapters:
-    name: "Issue 182 — the readiness check on MariaDB 10.11/11.4, MySQL 8.0 and PostgreSQL 16/17, as a restricted user"
+    name: "Issue 182 — readiness check, MariaDB 10.11/11.4, MySQL 8.0, PostgreSQL 16/17, restricted user"
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -1189,11 +1192,16 @@ jobs:
           php local/catquizlab/cli/materialise_profile.php --runs=6 --mode=parallel --categories=10 --subcategories=10 \
             --items=25 --persons=2 --out="$out/parallel-2500.json" | tee "$out/parallel-2500.txt"
 
-      # #186 DoD02: CLARA's case end to end. Six strategies, the large pool; one run set up and finished, five whose
-      # materialisation is made to fail (the engine's own seam: their pools' revision changes under every load) and then
-      # get the circuit breaker's reset, as on CLARA. One Continue; the five set up in five parallel task processes;
-      # cron and the workers play everything. PASS only with six of six finished, every planned sitting collected,
-      # results there, no question twice, the finished run unchanged, the line closed and no setup task left.
+      # #186 DoD02: CLARA's case end to end. Six strategies, the scale tree of stress test 2 (111 scales); one run set
+      # up and finished, five whose materialisation is made to fail (the engine's own seam: their pools' revision
+      # changes under every load) and then get the circuit breaker's reset, as on CLARA. One Continue; the five set up
+      # in five parallel task processes; cron and the workers play everything. PASS only with six of six finished,
+      # every planned sitting collected, results there, no question twice, the finished run unchanged, the line closed
+      # and no setup task left. Three items per subscale (300), not 25: the classical run plays its whole pool, and
+      # with 2500 items its two sittings alone were ~5000 answers for one worker — locally (03.12.2026) the first
+      # sitting after the Continue stood at 589 answers after 22 minutes, far from the step's 70 for all of them. The
+      # large pool's setup in parallel is the step above; this one is the Continue, the five setups again and the play
+      # to six of six. Three workers play, as a site with three slots does.
       - name: Issue 186 — a failed setup, one Continue, six of six
         working-directory: ${{ env.MOODLE_ROOT }}
         timeout-minutes: 80
@@ -1201,7 +1209,8 @@ jobs:
           set -o pipefail
           out="$GITHUB_WORKSPACE/evidence/setup"
           mkdir -p "$out"
-          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=25 \
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --component=local_catquizlab --name=worker_concurrency --set=3)
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=3 \
             | tee "$out/seed.txt"
           experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed.txt" | cut -d= -f2)
           finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed.txt" | cut -d= -f2)
