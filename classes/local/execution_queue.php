@@ -155,6 +155,10 @@ class execution_queue {
         if ($DB->record_exists('local_catquizlab_run', ['experimentid' => $experimentid, 'status' => registry::STATUS_SCHEDULED])) {
             return false;
         }
+        // Runs a Continue reset to drafts and nobody started yet (#186 AK03): setup still to come, not done.
+        if (experiment_continue::marked_drafts($experimentid) > 0) {
+            return false;
+        }
         // In play anywhere: not done. Queued: not done where the run hands out work — a run the circuit breaker holds
         // waits for a person, and holding the line for it would hold everything behind it (a run paused by a person
         // is a decision, and the line waits for it).
@@ -649,6 +653,21 @@ class execution_queue {
                 continue;
             }
 
+            // Setup still to come (#186 AK03): runs a Continue reset to drafts are prepared by the line, as at a first
+            // turn; a run being set up whose setup task is gone gets its task again. The entry holds the line meanwhile.
+            if (experiment_continue::marked_drafts($experimentid) > 0) {
+                \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid);
+
+                return ['started' => 0, 'reason' => 'busy', 'holder' => $experimentid,
+                    'since' => (int) $entry->timestarted, 'closed' => $closed, 'preparing' => true, 'adopted' => $adopted];
+            }
+            foreach (
+                $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ? AND status = ?', [$experimentid,
+                    registry::STATUS_SCHEDULED]) as $scheduled
+            ) {
+                experiment_continue::ensure_setup_task((int) $scheduled);
+            }
+
             $state = experiment_runner::state($experimentid);
             if ($state['state'] === experiment_runner::STATE_FINISHED) {
                 self::close($entry, self::FINISHED, '');
@@ -754,6 +773,8 @@ class execution_queue {
         if (
             in_array($state['state'], [experiment_runner::STATE_DRAFT, experiment_runner::STATE_CREATED,
                 experiment_runner::STATE_PREPARING], true)
+            // Runs a Continue reset to drafts (#186 AK03), whatever the others' state says: prepared at the turn.
+            || experiment_continue::marked_drafts($experimentid) > 0
         ) {
             $DB->update_record('local_catquizlab_execqueue', (object) [
                 'id'          => $entry->id,
@@ -761,7 +782,7 @@ class execution_queue {
                 'reason'      => self::PREPARING,
                 'timestarted' => time(),
             ]);
-            if ($state['state'] !== experiment_runner::STATE_PREPARING) {
+            if ($state['state'] !== experiment_runner::STATE_PREPARING || experiment_continue::marked_drafts($experimentid) > 0) {
                 \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid);
             }
 

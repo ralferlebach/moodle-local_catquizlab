@@ -76,6 +76,62 @@ class resume_view {
     }
 
     /**
+     * Run by run: what a Continue does with each run of the experiment, and why not where it cannot (#186 AK01/AK05).
+     *
+     * @param array $preview experiment_continue::preview().
+     * @return string HTML.
+     */
+    public static function continue_table(array $preview): string {
+        $component = 'local_catquizlab';
+        $table = new \html_table();
+        $table->attributes = ['class' => 'table table-sm small', 'data-region' => 'catquizlab-continue-preview'];
+        $table->caption = get_string('continue:caption', $component);
+        $table->head = array_map(
+            static fn(string $k): string => get_string('continue:col' . $k, $component),
+            ['run', 'status', 'setup', 'sittings', 'action']
+        );
+        foreach ($preview['runs'] as $run) {
+            $action = get_string('continue:action' . $run['action'], $component);
+            if ($run['blocker'] !== '') {
+                $action .= ': ' . get_string('continue:blocker' . $run['blocker'], $component);
+            }
+            if ($run['removes'] !== []) {
+                $action .= '. ' . get_string('continue:removes', $component, \local_catquizlab\local\purger::counts_line(
+                    $run['removes']
+                ));
+            }
+            $setup = get_string('continue:setup' . $run['setup'], $component);
+            if ($run['missing'] !== [] && $run['setup'] !== \local_catquizlab\local\setup_evidence::PENDING) {
+                $setup .= ' (' . get_string(
+                    'continue:missing',
+                    $component,
+                    \local_catquizlab\local\setup_evidence::missing_text($run['missing'])
+                ) . ')';
+            }
+            $cell = new \html_table_cell(\html_writer::link(
+                new \moodle_url('/local/catquizlab/runs.php', ['runid' => $run['runid']]),
+                '#' . $run['runid']
+            ) . ' ' . s($run['cellkey']));
+            $cell->header = true;
+            $cell->scope = 'row';
+            $row = new \html_table_row([$cell, s($run['statuslabel']), s($setup),
+                get_string('continue:sittingsvalue', $component, (object) ['collected' => $run['collected'],
+                    'sittings' => $run['sittings'], 'planned' => max($run['planned'], $run['sittings'])]),
+                s($action)]);
+            $row->attributes['data-runid'] = $run['runid'];
+            $row->attributes['data-action'] = $run['action'];
+            $row->attributes['data-setup'] = $run['setup'];
+            if ($run['action'] === \local_catquizlab\local\experiment_continue::BLOCKED) {
+                $row->attributes['class'] = 'table-warning';
+            }
+            $table->data[] = $row;
+        }
+
+        return \html_writer::div(\html_writer::table($table), 'table-responsive')
+            . \html_writer::tag('p', get_string('continue:keeps', $component), ['class' => 'small text-muted']);
+    }
+
+    /**
      * Run by run: what resetting and running again deletes for good.
      *
      * @param array $inventory experiment_resume::restart_inventory().

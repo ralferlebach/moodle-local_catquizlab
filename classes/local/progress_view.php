@@ -194,7 +194,9 @@ class progress_view {
                     // Create and start are the status bar's one primary action
                     // above; here only preparing again, for a blocked experiment.
                     'canstart'   => false,
-                    'canprepare' => $status['phase'] === 'blocked' && !empty($status['runner']['canprepare']),
+                    // Not beside a Continue (#186 AK05): one button for going on, not two that do different things.
+                    'canprepare' => $status['phase'] === 'blocked' && !empty($status['runner']['canprepare'])
+                        && empty($status['runner']['cancontinue']),
                     // Runs created and never started (incident 2026-11-09): since #151 the one start above takes
                     // them on, so no second button here — technical single steps are not the normal path.
                     'canstartruns' => false,
@@ -204,6 +206,9 @@ class progress_view {
                     // A stopped experiment goes on, keeping what it collected; or, apart and destructive, all over
                     // again (#165). The same authority as starting it.
                     'canresume' => !empty($status['runner']['canresume'])
+                        && has_capability('local/catquizlab:execute', \context_system::instance()),
+                    // Every run that is not done goes on, from one button (#186 AK01). The same authority.
+                    'cancontinue' => !empty($status['runner']['cancontinue'])
                         && has_capability('local/catquizlab:execute', \context_system::instance()),
                 ] + $status['runner'] + [
                     'experimentid' => $experimentid,

@@ -176,6 +176,12 @@ foreach ($listed as $row) {
             'url' => (new moodle_url('/local/catquizlab/runs.php'))->out(false),
             'id' => $row['id'], 'action' => 'resumeexperiment', 'sesskey' => sesskey()];
     }
+    // Blocked — a run whose setup failed or never happened, a held run (#186 AK01): one Continue, previewed first.
+    if ($state['phase'] === 'blocked' && $canexecute) {
+        $more[] = ['label' => get_string('runner:continue', $component), 'post' => true,
+            'url' => (new moodle_url('/local/catquizlab/runs.php'))->out(false),
+            'id' => $row['id'], 'action' => 'continueexperiment', 'sesskey' => sesskey()];
+    }
     if ($canedit) {
         $more[] = ['label' => get_string('manage:duplicate', $component), 'post' => true,
             'url' => (new moodle_url('/local/catquizlab/experiment.php'))->out(false),
@@ -192,7 +198,13 @@ foreach ($listed as $row) {
         'statebadge'   => ['ok' => 'badge-success', 'active' => 'badge-info', 'warn' => 'badge-warning',
             'problem' => 'badge-danger'][$state['tone']],
         // Running ones show how far, not how many workers (#129 AK 2).
-        'progress'     => $state['total'] > 0 ? get_string('status:sittings', $component, (object) $state) : '',
+        // Runs apart from sittings (#186 AK05): "1 of 6 runs finished · 1000 of 6000 sittings".
+        'progress'     => $state['total'] > 0 ? (($state['runstotal'] ?? 0) > 0 ? get_string(
+            'status:runs',
+            $component,
+            (object) ['done' => $state['runsdone'], 'total' => $state['runstotal']]
+        ) . ' · ' : '')
+            . get_string('status:sittings', $component, (object) $state) : '',
         'hasprogress'  => $state['total'] > 0,
         'percent'      => $state['percent'],
         'tierlabel'    => get_string_manager()->string_exists('tier:' . $row['tier'], $component)

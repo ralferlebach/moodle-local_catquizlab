@@ -143,6 +143,7 @@ const applyStatusBar = (state) => {
         bar.setAttribute('data-phase', state.phase);
     }
     setRegion('catquizlab-status-label', state.label);
+    setRegion('catquizlab-status-runs', state.runs);
     setRegion('catquizlab-status-sittings', state.sittings);
     setRegion('catquizlab-status-problems', state.problemtext);
     setRegion('catquizlab-status-reason', state.reason);

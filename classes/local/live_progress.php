@@ -125,7 +125,11 @@ class live_progress {
         }
         $rows = [];
         $totals = ['done' => 0, 'total' => 0, 'running' => 0, 'queued' => 0, 'failed' => 0, 'held' => 0, 'cancelled' => 0,
-            'regular' => 0, 'technical' => 0, 'incompleteends' => 0, 'unclassified' => 0];
+            'regular' => 0, 'technical' => 0, 'incompleteends' => 0, 'unclassified' => 0,
+            // Planned sittings no setup has created (#186 AK05), by why: to come (draft, being set up), the setup
+            // failed, said to be set up without them (the CLARA case), or a stop cancelled the run before its setup.
+            'unbuilt' => 0, 'setuppending' => 0, 'setupfailed' => 0, 'setupmissing' => 0, 'setupcancelled' => 0];
+        $setupruns = ['failed' => [], 'missing' => [], 'pending' => []];
 
         foreach ($runs as $run) {
             $f = $figures['runs'][(int) $run->id];
@@ -150,6 +154,15 @@ class live_progress {
             $totals['cancelled'] += $cancelled;
             $totals['running'] += $inflight;
             $totals['queued'] += max(0, (int) $f['open'] - $inflight);
+            $unbuilt = (int) ($f['unbuilt'] ?? 0);
+            $setup = $unbuilt > 0 ? setup_evidence::classify((int) $f['status'], ['sittings']) : setup_evidence::COMPLETE;
+            $totals['unbuilt'] += $unbuilt;
+            if ($unbuilt > 0) {
+                $totals['setup' . $setup] += $unbuilt;
+                if (isset($setupruns[$setup])) {
+                    $setupruns[$setup][] = (int) $run->id;
+                }
+            }
 
             $rows[] = [
                 'runid'    => (int) $run->id,
@@ -184,6 +197,10 @@ class live_progress {
                 'paused'   => (bool) $f['paused'],
                 // Its sittings on hold or failed for good can be continued, or discarded and started again (#181 AK06).
                 'restartable' => (bool) ($f['restartable'] ?? false),
+                // Planned sittings its setup has not created, and why (#186 AK05): said in the row, counted in the total.
+                'unbuilt'  => $unbuilt,
+                'setup'    => $setup,
+                'setuptext' => $unbuilt > 0 ? get_string('progress:setup' . $setup, $component, $unbuilt) : '',
             ];
         }
 
@@ -212,6 +229,10 @@ class live_progress {
                     $apart[] = get_string($string, $component, $row[$key]);
                 }
             }
+            // Planned sittings no setup has created, and why (#186 AK05): in the row the poll updates, too.
+            if ($row['setuptext'] !== '') {
+                $apart[] = $row['setuptext'];
+            }
             $rows[$i]['sittingsapart'] = implode(' · ', $apart);
             $rows[$i]['sittingsshort'] = get_string(
                 'progress:sittingsshort',
@@ -223,7 +244,7 @@ class live_progress {
         $onhold = $totals['held'];
 
         $workers = $figures['workers'];
-        $state = self::derive($runs, $totals, $workers, $experimentid, $rows);
+        $state = self::derive($runs, $totals + ['setupruns' => $setupruns], $workers, $experimentid, $rows);
 
         $snapshot = [
             'experimentid' => $experimentid,
@@ -269,6 +290,11 @@ class live_progress {
                 'failed'    => $totals['failed'],
                 'heldsittings' => $onhold,
                 'cancelled' => $totals['cancelled'],
+                // Planned and not created, by why (#186 AK05).
+                'unbuilt'   => $totals['unbuilt'],
+                'setuppending' => $totals['setuppending'],
+                'setupfailed' => $totals['setupfailed'] + $totals['setupmissing'],
+                'setupruns' => count($setupruns['failed']) + count($setupruns['missing']),
             ],
         ];
         // The times rest on the same counts the bar shows (#125).
@@ -304,8 +330,12 @@ class live_progress {
 
         $held = 0;
         foreach ($rows as $row) {
-            // Failed, or paused by the circuit breaker (#133).
-            if ($row['held']) {
+            // Failed, or paused by the circuit breaker (#133). A run whose setup failed or never happened is failed too,
+            // but its reason is the setup, said below with every such run named (#186 AK05; found by the interface
+            // end-to-end run of 03.12.2026: "Run #9 was stopped after repeated failures" for five failed setups).
+            $setup = $row['setup'] ?? setup_evidence::COMPLETE;
+            $nosetup = in_array($setup, [setup_evidence::FAILED, setup_evidence::MISSING], true);
+            if ($row['held'] && !$nosetup) {
                 $held = (int) $row['runid'];
                 break;
             }
@@ -316,20 +346,34 @@ class live_progress {
                 'reason' => get_string('progress:reasonblocked', $component, $held),
             ];
         }
+        // A run whose setup failed, or one said to be set up without its sittings (#186 AK02/AK05, CLARA runs 133–137):
+        // its planned sittings are neither done nor coming by themselves. Blocked, with the runs named — never
+        // "Complete" over the sittings that happen to exist.
+        $setupruns = (array) ($totals['setupruns'] ?? []);
+        $notsetup = array_merge((array) ($setupruns['failed'] ?? []), (array) ($setupruns['missing'] ?? []));
+        if ($notsetup !== []) {
+            sort($notsetup);
+
+            return ['state' => self::BLOCKED, 'reason' => get_string('progress:reasonsetup', $component, (object) [
+                'runs' => '#' . implode(', #', $notsetup), 'count' => count($notsetup),
+                'sittings' => (int) ($totals['setupfailed'] ?? 0) + (int) ($totals['setupmissing'] ?? 0)])];
+        }
 
         // Nothing left to play: collected, failed for good, on hold or closed by an operator. A run that ended
-        // with a failed sitting used to stay "Waiting" for ever (#128).
-        $ended = $totals['done'] + $totals['failed'] + $totals['held'] + $totals['cancelled'];
+        // with a failed sitting used to stay "Waiting" for ever (#128). Planned sittings of a run a stop cancelled before
+        // its setup are closed with it; those of a run still to be set up are not ended (#186 AK05).
+        $cancelled = $totals['cancelled'] + (int) ($totals['setupcancelled'] ?? 0);
+        $ended = $totals['done'] + $totals['failed'] + $totals['held'] + $cancelled;
         if ($totals['total'] > 0 && $ended >= $totals['total']) {
             if (in_array(registry::STATUS_AGGREGATING, $statuses, true)) {
                 return ['state' => self::AGGREGATING, 'reason' => ''];
             }
             // Closed by a stop is not done: resuming plays it (#141, #158, #166).
-            if ($totals['cancelled'] > 0) {
+            if ($cancelled > 0) {
                 return ['state' => self::STOPPED, 'reason' => get_string(
                     'eta:stoppedleft',
                     $component,
-                    $totals['cancelled']
+                    $cancelled
                 )];
             }
 
@@ -388,6 +432,15 @@ class live_progress {
                     'reason' => get_string('progress:reasonpaused', $component),
                 ];
             }
+        }
+
+        // Runs still to be set up, nothing of the others queued (#186 AK05): waiting for their setup, said as such.
+        if ((int) ($totals['setuppending'] ?? 0) > 0 && $totals['queued'] === 0) {
+            return ['state' => self::WAITING, 'reason' => get_string(
+                'progress:reasonsetuppending',
+                $component,
+                count((array) ($setupruns['pending'] ?? []))
+            )];
         }
 
         if ($totals['queued'] > 0) {

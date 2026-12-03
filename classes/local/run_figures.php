@@ -115,6 +115,9 @@ class run_figures {
                 // Whether its sittings on hold or failed for good can be continued or started again: its activity is
                 // there and the run was not cancelled (#181 AK06).
                 'restartable' => (int) $run->hastest === 1 && (int) $run->status !== registry::STATUS_CANCELLED,
+                // What the run's cell plans (#186 AK05): the denominator before, and whatever, its sittings exist. Its
+                // sittings not created yet (a setup to come, or one that failed) are "unbuilt" and part of the total.
+                'planned' => setup_evidence::planned_sittings($manifest), 'sittings' => 0, 'unbuilt' => 0,
                 'total' => 0, 'collected' => 0, 'failed' => 0, 'cancelled' => 0, 'queued' => 0, 'inflight' => 0, 'stale' => 0,
                 'tracepending' => 0, 'open' => 0,
                 // Of the collected, by the completion contract's verdict (order of 01.12.2026 §4.1, 0.7.93): a regular
@@ -208,6 +211,13 @@ class run_figures {
             unset($r);
         }
         $rows->close();
+        // The plan is the denominator (#186 AK05): a run whose setup has not created its sittings counts with what it
+        // planned, so one finished run beside five without sittings is 1000 of 6000, never 1000 of 1000.
+        foreach ($out['runs'] as $runid => $run) {
+            $out['runs'][$runid]['sittings'] = $run['total'];
+            $out['runs'][$runid]['unbuilt'] = max(0, $run['planned'] - $run['total']);
+            $out['runs'][$runid]['total'] = max($run['total'], $run['planned']);
+        }
 
         // Durations (#181 AK01): a sample is a whole sitting — collected regularly in one execution, with a running
         // time. A failed or abandoned execution, the last part of a retried sitting, a technical or incomplete end

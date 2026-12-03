@@ -64,6 +64,9 @@ if ((int) $options['engine'] > 0) {
 $definition = experiment_definition::example_baseline();
 $definition['name'] = 'Question progress ' . time();
 $definition['strategy'] = 'classic';
+// One planned person for the one sitting seeded below: since #186 (AK05) the sittings count is the plan, so the
+// example's 50 persons would read "0 / 50" beside a run that only ever has this one sitting.
+$definition['persons']['count'] = 1;
 $experimentid = (int) experiment_service::save($definition)['id'];
 $runid = (int) $DB->insert_record('local_catquizlab_run', (object) [
     'experimentid' => $experimentid, 'cellkey' => 'strategy=classic', 'replication' => 1, 'seed' => 42,
@@ -94,7 +97,9 @@ $personid = (int) $DB->insert_record('local_catquizlab_person', (object) [
 ]);
 // With a question usage, as an engine attempt has from its first question on. Without one it is an attempt that
 // never started, and the pipeline tick deletes it (engine_hygiene) — in CI, whenever the tick ran during the test.
-$quba = question_engine::make_questions_usage_by_activity('mod_adaptivequiz', context_system::instance());
+// In the activity's own context: the binding takes only a usage of the run's activity (engine_identity::usage_belongs,
+// since 0.7.94); a usage in the system context is refused as quba-foreign-context.
+$quba = question_engine::make_questions_usage_by_activity('mod_adaptivequiz', context_module::instance($cmid));
 $quba->set_preferred_behaviour('deferredfeedback');
 question_engine::save_questions_usage_by_activity($quba);
 $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) [

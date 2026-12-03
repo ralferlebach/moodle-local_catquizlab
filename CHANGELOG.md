@@ -6,6 +6,140 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.95] — 2026-12-02 — Version 2026120201. #186: an experiment goes on with one Continue; "ready" only with its setup, never "Complete" over the sittings that happen to exist; parallel materialisation no longer invalidates every pool of the installation
+
+No database change, no new setting. The engine's numerical core is not touched; nothing outside the lab is changed.
+Engine pins moved on 02.12.2026 evening to the heads of that evening (git ls-remote, 20:40 CET):
+- local_catquiz 2026120200 (legacy 80bb2f3e) / 2026120201 (Moodle 5, 58ed3a1c);
+- mod_adaptivequiz 2026120200 / 2026120201 (aa99eb60 / 469db490), #27 second round;
+- adaptivequizcatmodel_catquiz legacy 53021bc3;
+- local_wunderbyte_table 4f17efd3.
+
+### mod_adaptivequiz #27 — failed starts removed by the host (#178)
+- `engine_hygiene::abort_failed_starts()`, called by the pipeline tick after the inventory, hands every attempt of no
+  sitting being played to the host's `lifecycle::abort_initialization($quiz, $attemptid, $userid, $timecreated)`, with
+  the owner and generation of the row read.
+- The host removes only a start whose first binding failed for a technical reason (`initfailed`) at least 60 s ago, with
+  no request and no question on it, and says why it keeps every other (`notfailed`, `young`, `busy`, `generation`, ...).
+- The lab still deletes nothing itself. A host without the four-parameter API: nothing removed, as before.
+- Test: `engine_hygiene_test::test_a_failed_start_is_removed_only_by_the_host`. Taken from a parallel 0.7.93 variant of
+  01.12.2026 evening, together with `cli/claim_race.php` (no headroom limit when the engine takes no population). Its
+  third change, the population guard reading the engine's minimum exactly, has been in this line since 0.7.93 R1
+  (`population_guard::policy()`).
+
+CLARA 02.12.2026, stress test 2 (runs 133–138): six runs of 111 scales and 2500 items set up at once; five failed in
+materialisation ("engine-item-not-visible"), the circuit breaker's reset then made them "ready" with no activity, people or
+sittings, and the experiment read "Complete, no problems" at 1000 of 1000 sittings — the 1000 of the one run that had any.
+
+### AK04 — the cause of "engine-item-not-visible" in parallel setups
+- `cat_item_provisioner::provision()` purged by event (`changesintestitems`) after every item. That event's listeners
+  include the engine's store of pool revisions (`runtimepoolrevision`): every item of one run's materialisation threw
+  away the revision tokens of every pool of the installation. A parallel materialisation that verified its pool saw the
+  revision change under each load, and the engine gave up after three loads with `poolunstable`.
+- `visible_items()` caught that exception and answered "no items", kept for the request: every item of the scale was
+  reported "not visible", and the engine's message was lost.
+- Now: no global purge in the materialisation path. After all items and their parameters are written, the run's own
+  pools are marked changed through the engine's revision tokens (`pool_revision::params_changed(context, scales)`,
+  `pools_changed()`). A new scale tree is announced scoped: `scales_created()` purges the scale list store directly and
+  bumps its context. The people stage's purge (`purge_engine_cache($runid)`) is scoped to the run. An engine without
+  revision tokens is purged by event as before.
+- `visibility()` keeps the engine's exception: class, error code, message, scale, context, root and pool revision as
+  the engine computes them. A transient answer (`poolunstable`, `locktimeout`) is asked again, three times with a growing
+  pause. Errors are not cached.
+- The materialisation's failure says `engine-visibility-unavailable` where the engine could not answer, not
+  `engine-item-not-visible`. A diagnosis per scale (expected, delivered, missing sample, error, tries) goes into the
+  stage result and the run's log. The materialise step is logged as failed when it failed; it was logged "completed"
+  with its reason.
+- A transient visibility failure retries the setup by itself: at most three times, 60/120/240 s apart, with the run
+  staying scheduled (`orchestrate_run` queues itself with distinct custom data). Then the setup fails. The visibility
+  check itself is unchanged and not switched off.
+
+### AK02 — setup errors apart from execution errors; no blind "ready"
+- `setup_evidence` (new) judges a run's setup from what a setup builds last: its planned sittings (the cell
+  definition's persons; at least one for a run without a plan of its own). The attempts stage creates them only after
+  a complete materialisation, the activity and the people, and checks their number; people and activity are reported
+  beside it.
+- "Ready" comes from a setup that passed every stage, and from nothing else: `circuit_breaker::reset_and_continue()`,
+  `run_lifecycle::recheck()` and `reopen_for_work()` refuse a run without its setup (`setup-incomplete`).
+- A pool that only half exists fails the materialisation (`materialisation-incomplete`) instead of being built a second
+  time on top of itself.
+- The reset of a run also removes questions a failed materialisation created without recording an item. They are found
+  by the run's ID number prefix in the lab's question categories (`materialiser::unrecorded_questions()`); the
+  engine footprint counts them as the run's. The pool's question category is recorded when the pool is.
+
+### AK01/AK03 — one Continue for the whole experiment
+- `experiment_continue` (new). The preview shows each run's status, setup state, sittings, action and blocker, and what
+  a reset of a setup removes. Then, under a lock and idempotent:
+  - finished runs are left as they are;
+  - drafts are started;
+  - runs whose setup failed or is missing are reset (only with nothing collected, else blocked `hasresults`) and set up
+    again with the same cell and seed;
+  - runs held by the breaker, or failed while played with their setup there, are released through the breaker;
+  - pauses are taken back;
+  - cancelled runs are resumed as `experiment_resume` does;
+  - a lost setup task is queued again.
+  
+  The experiment then takes its place in the execution line.
+- Runs page action `continueexperiment` (sesskey, `local/catquizlab:execute`), one button on the runner card, the status
+  bar's next step "Continue experiment" for a blocked experiment, and the library's "More" menu. "Prepare again" is not
+  offered beside it, and "Resume" only when a stop is all there is to continue.
+- The line does not close an experiment while setups are to come. Runs a Continue reset to drafts are marked; a crash
+  between reset and start leaves a marked draft that the line prepares. A scheduled run whose setup task is gone gets
+  its task again on the next tick (`ensure_setup_task()`).
+
+### AK05 — the plan is the denominator
+- `run_figures` counts each run with its planned sittings (`planned`, `sittings`, `unbuilt`; total = max). This flows
+  through the progress, the header, the library, the poll, the exports and the ETA.
+- `live_progress` says per run what is planned and not created and why: to come, setup failed, marked as set up without
+  it, or stopped before its setup. A run whose setup failed or is missing blocks the experiment, with the runs named.
+- `experiment_runner::state()` counts a ready/running run with fewer sittings than planned as needing a person
+  (`setupmissing`); `cancontinue`, `continueruns`.
+- `experiment_status`: such runs are problems ("N run(s) without their setup"), never "No problems". The library uses
+  the same denominator.
+- ETA: planned sittings of runs whose setup failed or was stopped are no work left until continued.
+- The reason of a blocked experiment names every run whose setup failed or never happened. Such a run has the status
+  FAILED, and `live_progress::derive()` took it for a run stopped by the circuit breaker: "Run #9 was stopped after
+  repeated failures" for five failed setups (found by the interface end-to-end run of 03.12.2026,
+  `experiments_continue.spec.js`). Held runs with their setup are still said first.
+- The status bar of a blocked experiment with a held run offers the one "Continue experiment" (a POST to the preview),
+  no "Review problems" beside it; `status_bar.spec.js` follows. The recovery section stays on the page.
+- `cli/seed_question_progress.php` (fixture of `trace_progress.spec.js`) creates its question usage in the activity's
+  context: since 0.7.94 the binding refuses a usage of another context (`quba-foreign-context`), and the 625-question
+  check could not be seeded. It also plans the one person whose sitting it seeds: with the planned count as the
+  denominator (AK05) the example's 50 persons read "0 / 50" where the check expects the one sitting, "0 / 1".
+
+### Runs apart from sittings, the task's end apart from the setup's
+- The status bar, its poll and the library say the runs finished of the runs planned beside the sittings ("1 of 6 runs
+  finished · 1000 of 6000 sittings"; `status:runs`, `runstext`, the poll's `runs`).
+- `orchestrate_run` reports a failed setup as `FAILED (not retried automatically): <reason>` (it said "skipped"); a
+  transient one as its retry.
+
+### Evidence and tools
+- `tests/experiment_continue_test.php` (new, real engine). It covers:
+  - CLARA's stress test 2 end to end (6 strategies, one finished, five failed by the engine's own seam, the breaker's
+    reset, one Continue, setups by their tasks, 6 of 6, the finished run's hash unchanged, no question twice);
+  - the engine's exception said as such, with bounded retries;
+  - one run's materialisation leaving another run's pool revision alone;
+  - a half pool not built twice;
+  - no way round the setup makes a run "ready";
+  - the line keeping a setup to come.
+- `cli/materialise_profile.php` (new): N runs set up by N real processes at one barrier (parallel; start order
+  forward, reverse or rotated, optionally staggered) or one after the other, with queries, seconds and peak memory per
+  run and stage and the engine's diagnosis. `--invalidation=legacy` puts 0.7.93's invalidation in place (a test seam,
+  `cat_item_provisioner::$legacyinvalidation`): the causal A/B with the same diagnosis around it.
+- `experiment_continue_test::test_the_state_0_7_93_left_goes_on_with_one_continue`: the database state 0.7.93 left on
+  CLARA (five runs FAILED→READY by the old breaker, the line's entry closed), recognised and continued.
+- `cli/seed_setup_failure.php` and `cli/continue_check.php` (new): CLARA's case seeded, then one Continue, five setups
+  in parallel task processes, cron and the workers to the end, with the verdict.
+- CI: acceptance job `setup-recovery` (both engine lines). It runs six parallel setups with 111 scales and 2500 items
+  each, then CLARA's case end to end. The interface workflow seeds the fixture for
+  `tests/playwright/experiments_continue.spec.js` (one-click recovery, 1 of 6 → 6 of 6, sesskey, capability, 320 px,
+  keyboard, EN/DE).
+- `experiment_status_test`: the fixture plans as many people as it gives sittings, and the blocked phase's next step is
+  the Continue.
+
+---
+
 ## [0.7.94] — 2026-12-02 — Version 2026120200. Re-audit of 0.7.93, round R2: the binding checked whole before it is written, finalisation that finishes once, cleanup that waits, results said apart, readiness for MySQL/PostgreSQL and unknown values, segmented long runs
 
 No database change (the comment of `local_catquizlab_attempt.paramcleanup` now names its bits; existing values 1 are

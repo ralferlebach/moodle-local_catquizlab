@@ -155,6 +155,12 @@ class scale_provisioner {
             ]);
         }
 
+        // The engine's list of scales, and the revision of this run's context, now that its tree exists (#186 AK04):
+        // written past the engine's API, the tree was unknown to the engine's index of the hierarchy until something
+        // purged it — and the pool key of every item assigned before that named the wrong root. Scoped: nothing of
+        // another run's pools changes.
+        cat_item_provisioner::scales_created($contextid);
+
         return ['contextid' => $contextid, 'rootscaleid' => $rootscaleid, 'count' => count($plan)];
     }
 

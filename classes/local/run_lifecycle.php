@@ -349,6 +349,10 @@ class run_lifecycle {
 
         $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         if (in_array($status, [registry::STATUS_FINISHED, registry::STATUS_FAILED, registry::STATUS_AGGREGATING], true)) {
+            // Not a run that was never set up (#186 AK02): there is no work of it to reopen.
+            if ($status === registry::STATUS_FAILED && !setup_evidence::is_complete($runid)) {
+                return;
+            }
             self::set_status($runid, registry::STATUS_READY, 'reopened_for_work');
         }
     }
@@ -954,6 +958,12 @@ class run_lifecycle {
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         if (!$run || (int) $run->status !== registry::STATUS_FAILED) {
             return ['ok' => false, 'reason' => 'run-not-failed', 'requeued' => 0];
+        }
+        // A setup that failed is not re-checked into "ready" (#186 AK02): what it did not build is still not there.
+        $evidence = setup_evidence::of_run($runid);
+        if ($evidence['missing'] !== []) {
+            return ['ok' => false, 'reason' => setup_evidence::REASON_INCOMPLETE . ': '
+                . implode(', ', $evidence['missing']), 'requeued' => 0];
         }
 
         $readiness = cat_readiness::check($runid);

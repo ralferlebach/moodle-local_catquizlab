@@ -197,6 +197,53 @@ if ($action === 'resumeexperiment') {
     );
 }
 
+// Continue the whole experiment (#186 AK01): every run that is not done goes on — set up again where its setup failed
+// or never happened, started, released, unpaused or resumed. Shown first, run by run with its status and blocker and
+// what a reset of a setup removes; then, on a second POST, done.
+if ($action === 'continueexperiment') {
+    require_sesskey();
+    require_capability('local/catquizlab:execute', $context);
+
+    $target = optional_param('experimentid', 0, PARAM_INT) ?: required_param('id', PARAM_INT);
+    $back = new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $target]);
+    $preview = \local_catquizlab\local\experiment_continue::preview($target);
+    if (!$preview['ok']) {
+        redirect(
+            $back,
+            get_string('continue:not_' . $preview['reason'], $component),
+            null,
+            \core\output\notification::NOTIFY_WARNING
+        );
+    }
+    if (!optional_param('confirm', 0, PARAM_BOOL) || !data_submitted()) {
+        echo $OUTPUT->header();
+        echo $OUTPUT->heading(get_string('continue:heading', $component), 3);
+        echo \local_catquizlab\output\resume_view::continue_table($preview);
+        echo $OUTPUT->confirm(
+            get_string('continue:confirm', $component, (object) $preview['totals']),
+            new moodle_url('/local/catquizlab/runs.php', [
+                'action' => 'continueexperiment', 'experimentid' => $target, 'sesskey' => sesskey(), 'confirm' => 1,
+            ]),
+            $back
+        );
+        echo $OUTPUT->footer();
+        exit;
+    }
+
+    $result = \local_catquizlab\local\experiment_continue::continue($target);
+    \local_catquizlab\local\debug_trace::record('ui', 'continueexperiment', ['experimentid' => $target] + $result);
+    $message = $result['ok'] ? get_string('continue:done', $component, (object) $result)
+        : get_string('continue:not_' . $result['reason'], $component);
+    if ($result['ok'] && $result['failed'] !== []) {
+        $message .= ' ' . get_string('continue:failedruns', $component, implode('; ', array_map(
+            static fn(array $f): string => ($f['runid'] > 0 ? '#' . $f['runid'] . ': ' : '') . $f['reason'],
+            $result['failed']
+        )));
+    }
+    redirect($back, $message, null, $result['ok'] && $result['failed'] === []
+        ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING);
+}
+
 // The other way, and destructive (#165 AK6): every run the stop cancelled reset and run again from the start. Its
 // sittings, people, items and results are deleted for good; the inventory is shown first and the deletion has to be
 // confirmed in its own words.

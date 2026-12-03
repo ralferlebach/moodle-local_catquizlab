@@ -311,6 +311,17 @@
                         </button>
                     </form>
                 {{/canstop}}
+                {{#cancontinue}}
+                    <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-continue">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="continueexperiment">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-primary" data-action="catquizlab-continueexperiment">
+                            {{#str}}runner:continue, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                    <p class="small text-muted mb-0 mt-1">{{#str}}runner:continuehint, local_catquizlab{{/str}}</p>
+                {{/cancontinue}}
                 {{#canresume}}
                     <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-resume">
                         <input type="hidden" name="sesskey" value="{{sesskey}}">

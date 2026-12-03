@@ -153,6 +153,13 @@ class pipeline_tick extends \core\task\scheduled_task {
                 . "({$empty['initialising']} of a sitting being played, {$empty['notplayed']} of none).");
             \local_catquizlab\local\debug_trace::record('task', 'engine_attempts_without_usage', $empty);
             \local_catquizlab\local\engine_hygiene::record_decisions($empty);
+            // A failed start, judged by the host's own lifecycle API (mod_adaptivequiz #27): removed only there.
+            $aborted = \local_catquizlab\local\engine_hygiene::abort_failed_starts($empty);
+            if ($aborted['verdicts']) {
+                mtrace("local_catquizlab: the host removed {$aborted['aborted']} failed start(s) of "
+                    . count($aborted['verdicts']) . ' handed over; the others it kept.');
+                \local_catquizlab\local\debug_trace::record('task', 'engine_failed_starts', $aborted);
+            }
         }
 
         $reclaimed = attempt_scheduler::reclaim_stale(null, self::STALE_SECONDS);

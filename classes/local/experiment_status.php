@@ -91,6 +91,8 @@ class experiment_status {
         // On hold (resumable after a decision) apart from failed for good (#175 AK05, #181 AK06).
         $onhold = (int) ($progress['now']['heldsittings'] ?? 0);
         $failed = (int) $progress['now']['failed'];
+        // Runs whose setup failed or never happened (#186 AK05): a problem, said — never "No problems" beside them.
+        $setup = (int) ($progress['now']['setupruns'] ?? 0);
         $phase = self::phase($progress, $runner, $queued, $held);
 
         $component = 'local_catquizlab';
@@ -107,11 +109,17 @@ class experiment_status {
             'sittings'     => get_string('status:sittings', $component, (object) [
                 'done' => $progress['done'], 'total' => $progress['total'], 'percent' => $progress['percent'],
             ]),
-            'problems'     => $failed + $held + $onhold,
-            'hasproblems'  => $failed + $held + $onhold > 0,
-            'problemtext'  => $failed + $held + $onhold > 0
+            // Runs and sittings apart (#186 AK05): 1 of 6 runs finished beside 1000 of 6000 sittings.
+            'runsdone'     => (int) ($runner['runs']['finished'] ?? 0),
+            'runstotal'    => (int) ($runner['runs']['total'] ?? 0),
+            'runstext'     => get_string('status:runs', $component, (object) [
+                'done' => (int) ($runner['runs']['finished'] ?? 0), 'total' => (int) ($runner['runs']['total'] ?? 0),
+            ]),
+            'problems'     => $failed + $held + $onhold + $setup,
+            'hasproblems'  => $failed + $held + $onhold + $setup > 0,
+            'problemtext'  => $failed + $held + $onhold + $setup > 0
                 ? get_string('status:problemsonhold', $component, (object) ['failed' => $failed, 'held' => $held,
-                    'onhold' => $onhold])
+                    'onhold' => $onhold]) . ($setup > 0 ? '; ' . get_string('status:problemssetup', $component, $setup) : '')
                 : get_string('status:noproblems', $component),
             'next'         => self::next($phase, $experimentid, $runner, $queued),
             'technical'    => get_string('status:technical', $component, (object) [
@@ -228,16 +236,23 @@ class experiment_status {
             }
         }
         $rows->close();
+        // The plan as the denominator (#186 AK05), as live_progress counts it: each run's planned sittings that no setup
+        // created, by why — still to come, the setup failed or is missing (blocked), or cancelled by a stop.
+        $unbuilt = self::unbuilt($experimentids);
 
         foreach ($experimentids as $id) {
             $run = $runs[$id] ?? null;
             $count = $sittings[$id] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
                 'restartable' => 0, 'nonregular' => 0];
+            $u = $unbuilt[$id] ?? ['pending' => 0, 'failed' => 0, 'missing' => 0, 'cancelled' => 0];
+            $count['total'] += $u['pending'] + $u['failed'] + $u['missing'] + $u['cancelled'];
+            $count['cancelled'] += $u['cancelled'];
             $line = $inline[$id] ?? null;
             if ($run === null || (int) $run->n === 0) {
                 $phase = $line === execution_queue::WAITING ? 'queued' : ($line === execution_queue::RUNNING ? 'preparing'
                     : 'planned');
-            } else if (!empty($held[$id])) {
+            } else if (!empty($held[$id]) || $u['failed'] + $u['missing'] > 0) {
+                // Held, or a run whose setup failed or never happened (#186): needs a person, never "complete".
                 $phase = 'blocked';
             } else if ((int) $run->cancelled > 0 && (int) $run->cancelled + (int) $run->finished === (int) $run->n) {
                 // Stopped (0.7.49): not "complete with failures" — the sittings it closed did not fail.
@@ -265,6 +280,9 @@ class experiment_status {
             $out[$id] = [
                 'phase' => $phase,
                 'label' => get_string('status:phase' . $phase, 'local_catquizlab'),
+                // Runs apart from sittings (#186 AK05).
+                'runsdone' => $run === null ? 0 : (int) $run->finished,
+                'runstotal' => $run === null ? 0 : (int) $run->n,
                 'done' => $count['done'],
                 'total' => $count['total'],
                 'failed' => $count['failed'],
@@ -273,6 +291,39 @@ class experiment_status {
                 'tone' => self::tone($phase),
             ];
         }
+
+        return $out;
+    }
+
+    /**
+     * Planned sittings no setup has created, per experiment and by why (#186 AK05): one query for the list.
+     *
+     * @param int[] $experimentids The experiments.
+     * @return array<int, array{pending: int, failed: int, missing: int, cancelled: int}>
+     */
+    protected static function unbuilt(array $experimentids): array {
+        global $DB;
+
+        [$insql, $params] = $DB->get_in_or_equal($experimentids, SQL_PARAMS_NAMED, 'ue');
+        $rows = $DB->get_recordset_sql(
+            "SELECT r.id, r.experimentid, r.status, r.manifestjson,
+                    (SELECT COUNT(1) FROM {local_catquizlab_attempt} a WHERE a.runid = r.id) AS sittings
+               FROM {local_catquizlab_run} r
+              WHERE r.experimentid {$insql} AND r.status <> :finished",
+            $params + ['finished' => registry::STATUS_FINISHED]
+        );
+        $out = [];
+        foreach ($rows as $row) {
+            $planned = setup_evidence::planned_sittings(json_decode((string) $row->manifestjson, true) ?: []);
+            $missing = max(0, $planned - (int) $row->sittings);
+            if ($missing === 0) {
+                continue;
+            }
+            $e = (int) $row->experimentid;
+            $out[$e] = $out[$e] ?? ['pending' => 0, 'failed' => 0, 'missing' => 0, 'cancelled' => 0];
+            $out[$e][setup_evidence::classify((int) $row->status, ['sittings'])] += $missing;
+        }
+        $rows->close();
 
         return $out;
     }
@@ -388,6 +439,11 @@ class experiment_status {
         if ($phase === 'planned') {
             return $make('plan', new \moodle_url('/local/catquizlab/index.php', ['tab' => 'experiments',
                 'experimentid' => $experimentid]), 'plan');
+        }
+        // One Continue for everything not done (#186 AK01/AK05): runs whose setup failed or never happened, held,
+        // paused, drafts beside started runs — shown first, run by run, then confirmed.
+        if (!empty($runner['cancontinue']) && !in_array($phase, ['complete', 'aggregating'], true)) {
+            return $make('continue', new \moodle_url('/local/catquizlab/runs.php'), 'progress', 'continueexperiment');
         }
         if ($phase === 'blocked' || $phase === 'incomplete') {
             return $make($phase === 'blocked' ? 'problems' : 'recover', new \moodle_url(

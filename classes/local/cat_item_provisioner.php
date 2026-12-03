@@ -134,18 +134,17 @@ class cat_item_provisioner {
             'contextid'     => $contextid,
         ]);
 
-        // The engine caches get_testitems() per scale and context in its
-        // adaptivequizattempt store, and that store listens for
-        // changesinadaptivequizattempt — not for the changesintestitems event
-        // that assigning an item fires. Writing the parameters afterwards
-        // therefore leaves a stale snapshot in place, taken when the scale held
-        // one item fewer. In a real run of six items that showed up as
-        // "planned 6, visible 2": each scale kept the list from its first item.
-        // Only what an item changes (0.7.50): purging the scale cache here as
-        // well made the engine read its whole scale table again for the next
-        // item — the "full catscales read per item" measured in 0.7.48 was
-        // this, not the engine.
-        self::purge_item_caches();
+        // The revision of this item's pool, now that its parameters are written (#186 AK04): the engine's own
+        // assignment bumped it before the parameters existed. Scoped to the item's context and scale — until 0.7.95
+        // this purged every pool revision of the installation after every item ('changesintestitems'), and a parallel
+        // materialisation of another run saw the revision of its own pool change under every load, until the engine
+        // gave up with "poolunstable" (CLARA 02.12.2026, runs 133–137). A materialisation writes many items and asks
+        // once per scale afterwards (verify false): it marks the revisions once, after all writes (materialiser).
+        if (self::$legacyinvalidation) {
+            self::purge_item_caches();
+        } else if ($options['verify'] ?? true) {
+            self::pools_changed($contextid, [$catscaleid]);
+        }
 
         // And our own list with it. Holding the engine's answer for the request
         // is what makes checking a large pool affordable; holding it across the
@@ -165,25 +164,116 @@ class cat_item_provisioner {
     }
 
     /**
-     * Drop the engine's cached item lists.
+     * @var bool Test seam (#186 DoD03 A/B): the invalidation of 0.7.93 — a purge by event after every item and the
+     * global purge of the people stage — for the causal comparison with the scoped one, with the same diagnosis around
+     * it. Never set outside cli/materialise_profile.php --invalidation=legacy and tests.
+     */
+    public static bool $legacyinvalidation = false;
+
+    /** @var string The engine could not answer which items it sees (an exception), not "it does not see them". */
+    public const REASON_VISIBILITY_UNAVAILABLE = 'engine-visibility-unavailable';
+
+    /** @var int How often a visibility question the engine could not answer is asked (#186 AK04): bounded. */
+    public const VISIBILITY_TRIES = 3;
+
+    /** @var int Milliseconds before the second try; doubled for each further one. */
+    public const VISIBILITY_BACKOFF_MS = 200;
+
+    /** @var string[] Engine error codes that are transient: the pool changed while it was read, a lock was busy. */
+    public const TRANSIENT_ERRORS = ['poolunstable', 'locktimeout'];
+
+    /**
+     * Mark the pools of these scales in a context as changed: their next read loads them anew (#186 AK04).
      *
+     * Scoped through the engine's own revision tokens (local_catquiz\local\pool_revision): only these pools, and
+     * nothing is purged that another process is reading. An engine without them is asked by its event, as before.
+     *
+     * @param int $contextid The CAT context.
+     * @param int[] $scaleids The scales.
+     * @return string 'scoped' or 'event'.
+     */
+    public static function pools_changed(int $contextid, array $scaleids): string {
+        $scaleids = array_values(array_unique(array_filter(array_map('intval', $scaleids))));
+        if (
+            class_exists('\local_catquiz\local\pool_revision')
+                && method_exists('\local_catquiz\local\pool_revision', 'params_changed')
+        ) {
+            // The pools of these scales' roots in this context ("cr" tokens): what the parameters written past the
+            // engine's API change. The assignment itself bumped the scale's own tokens through the engine.
+            \local_catquiz\local\pool_revision::params_changed($contextid, $scaleids);
+
+            return 'scoped';
+        }
+        self::purge_item_caches();
+
+        return 'event';
+    }
+
+    /**
+     * A run's scale tree was written into the engine's tables (#186 AK04): the engine's list of scales, from which it
+     * knows the hierarchy and so the root of every pool, is read anew, and the context's pools are marked as changed.
+     *
+     * The list is a store of its own ('catscales'): purged directly, not by its event, whose listeners include every
+     * pool revision of the installation.
+     *
+     * @param int $contextid The run's CAT context.
      * @return void
      */
-    public static function purge_engine_cache(): void {
+    public static function scales_created(int $contextid): void {
+        if (self::$legacyinvalidation) {
+            // 0.7.93 announced nothing here (the A/B seam).
+            return;
+        }
+        try {
+            if (class_exists('\cache')) {
+                \cache::make('local_catquiz', 'catscales')->purge();
+            }
+            if (
+                class_exists('\local_catquiz\local\pool_revision')
+                    && method_exists('\local_catquiz\local\pool_revision', 'context_changed')
+            ) {
+                \local_catquiz\local\pool_revision::context_changed($contextid);
+            }
+        } catch (\Throwable $e) {
+            debugging('Could not mark the CAT engine scales as changed: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
+
+    /**
+     * Drop the engine's cached item lists — of one run's pools where the engine has revisions, otherwise all.
+     *
+     * @param int $runid The run whose pools changed; 0 for every pool (an engine without revisions).
+     * @return void
+     */
+    public static function purge_engine_cache(int $runid = 0): void {
         if (!class_exists('\cache_helper')) {
             return;
         }
 
         try {
+            // Scoped (#186 AK04): with the engine's revision tokens, only the run's own pools are marked as changed,
+            // and the list of scales is read anew. A global purge by event — what this did until 0.7.95 — also
+            // purged every pool revision of the installation while other runs materialised and verified, and with
+            // every attempt store of experiments being played.
+            if ($runid > 0 && !self::$legacyinvalidation && class_exists('\local_catquiz\local\pool_revision')) {
+                global $DB;
+                $map = $DB->get_records('local_catquizlab_scalemap', ['runid' => $runid], '', 'id, catscaleid, contextid');
+                $bycontext = [];
+                foreach ($map as $row) {
+                    $bycontext[(int) $row->contextid][] = (int) $row->catscaleid;
+                }
+                \cache::make('local_catquiz', 'catscales')->purge();
+                foreach ($bycontext as $contextid => $scaleids) {
+                    self::pools_changed($contextid, $scaleids);
+                }
+
+                return;
+            }
             // Every store that describes the pool a test will be played from.
             // Leaving any of them stale is not a slow start but a dead one: a
             // freshly provisioned run whose caches still held the previous
             // state presented no first question at all, and the engine's own
             // message blamed the configuration.
-            //
-            // Purging the stores directly is safe here because provisioning
-            // runs before any attempt exists, so there is no attempt state to
-            // lose.
             foreach (['changesintestitems', 'changesincatscales', 'changesincatcontexts'] as $event) {
                 \cache_helper::purge_by_event($event);
             }
@@ -199,11 +289,8 @@ class cat_item_provisioner {
     }
 
     /**
-     * Purge what the engine caches about the items of a pool, not about its scales.
-     *
-     * After each item: the item lists (changesintestitems — item tables, active scales, item numbers, the
-     * runtime pool) and the attempt store holding get_testitems(). The scales themselves do not change with an
-     * item; their cache goes once, with {@see purge_engine_cache()}, when the scales are made and before the test.
+     * Purge what the engine caches about the items of a pool, not about its scales: by event, for an engine without
+     * revision tokens only (pools_changed()).
      *
      * @return void
      */
@@ -329,6 +416,12 @@ class cat_item_provisioner {
     /** @var array<string, array> Engine item lists already fetched in this request. */
     protected static $visiblecache = [];
 
+    /** @var array|null The last answer the engine could not give, with its diagnosis (#186 AK04). */
+    protected static $lasterror = null;
+
+    /** @var array<string, array> Refusals for good kept for the request, by key: said as errors when asked again. */
+    protected static $refused = [];
+
     /**
      * Forget the cached engine item lists.
      *
@@ -340,6 +433,8 @@ class cat_item_provisioner {
      */
     public static function forget_visible_items(): void {
         self::$visiblecache = [];
+        self::$lasterror = null;
+        self::$refused = [];
     }
 
     /**
@@ -364,14 +459,39 @@ class cat_item_provisioner {
     /**
      * The items the engine reports for a scale in a context.
      *
+     * Empty when the engine is absent, and when it could not answer — then visibility() says why; the empty answer is
+     * not kept for the request (#186 AK04: kept, one "poolunstable" made every item of the scale "not visible").
+     *
      * @param int $catscaleid The scale.
      * @param int $contextid The CAT context.
      * @param bool $includesubscales Whether to include items of subscales.
-     * @return array The engine's item records, empty when the engine is absent.
+     * @return array The engine's item records.
      */
     public static function visible_items(int $catscaleid, int $contextid, bool $includesubscales = false): array {
+        return self::visibility($catscaleid, $contextid, $includesubscales)['items'];
+    }
+
+    /**
+     * The engine's answer to "which items do you see on this scale here", or why it gave none (#186 AK04).
+     *
+     * An exception of the engine is not an answer: until 0.7.95 it was taken as "no items", and a pool the engine
+     * could not load at that moment ("poolunstable": its revision changed under every load) was reported as a pool of
+     * items it could not see. Now the exception is kept — class, error code, message (the pool's root and revision as
+     * the engine computes them are pool_identity()'s, asked where a diagnosis is written) —, and a transient one
+     * (TRANSIENT_ERRORS) is asked again, VISIBILITY_TRIES times at most, with a growing pause. A successful answer is
+     * held for the request; an error is not.
+     *
+     * @param int $catscaleid The scale.
+     * @param int $contextid The CAT context.
+     * @param bool $includesubscales Whether to include items of subscales.
+     * @return array{items: array, ok: bool, error: string, errorcode: string, transient: bool, tries: int,
+     *      root: int, revision: string}
+     */
+    public static function visibility(int $catscaleid, int $contextid, bool $includesubscales = false): array {
+        $answer = ['items' => [], 'ok' => true, 'error' => '', 'errorcode' => '', 'transient' => false, 'tries' => 0,
+            'root' => 0, 'revision' => ''];
         if (!environment::engine_available() || !class_exists('\local_catquiz\catscale')) {
-            return [];
+            return $answer;
         }
 
         // Held for the request. Checking a pool of items asks this once per
@@ -381,20 +501,77 @@ class cat_item_provisioner {
         // the scales it varies over are counted in tens.
         $key = $catscaleid . ':' . $contextid . ':' . (int) $includesubscales;
         if (array_key_exists($key, self::$visiblecache)) {
-            return self::$visiblecache[$key];
+            $refused = self::$refused[$key] ?? null;
+
+            return $refused !== null ? ['tries' => 0] + $refused : ['items' => self::$visiblecache[$key], 'tries' => 0] + $answer;
         }
 
+        for ($try = 1; $try <= self::VISIBILITY_TRIES; $try++) {
+            $answer['tries'] = $try;
+            try {
+                $scale = new \local_catquiz\catscale($catscaleid);
+                $items = $scale->get_testitems($contextid, $includesubscales);
+                self::$lasterror = null;
+
+                return ['items' => self::$visiblecache[$key] = (is_array($items) ? $items : []), 'ok' => true,
+                    'error' => '', 'errorcode' => '', 'transient' => false] + $answer;
+            } catch (\Throwable $e) {
+                $code = $e instanceof \moodle_exception ? (string) $e->errorcode : '';
+                $answer = ['ok' => false, 'error' => get_class($e) . ': ' . \core_text::substr($e->getMessage(), 0, 500),
+                    'errorcode' => $code, 'transient' => in_array($code, self::TRANSIENT_ERRORS, true)] + $answer;
+                self::$lasterror = $answer;
+                if (!$answer['transient']) {
+                    // Refused for good (no such scale, say): kept for the request like an answer — asking once per
+                    // item turned one refusal into thousands. Said as an error all the same.
+                    self::$visiblecache[$key] = [];
+                    self::$refused[$key] = $answer;
+                    break;
+                }
+                if ($try >= self::VISIBILITY_TRIES) {
+                    break;
+                }
+                usleep(self::VISIBILITY_BACKOFF_MS * 1000 * (2 ** ($try - 1)));
+            }
+        }
+
+        return $answer;
+    }
+
+    /**
+     * The last answer visibility() could not give, in this request, or null.
+     *
+     * @return array|null
+     */
+    public static function last_error(): ?array {
+        return self::$lasterror;
+    }
+
+    /**
+     * The root of a scale and the revision of its pool, as the engine computes them now: for the diagnosis of an
+     * answer the engine could not give (#186 AK04). Never throws.
+     *
+     * @param int $catscaleid The scale.
+     * @param int $contextid The CAT context.
+     * @param bool $includesubscales As asked.
+     * @return array{0: int, 1: string} Root (0 unknown) and the first 16 characters of the pool key's hash ('' unknown).
+     */
+    public static function pool_identity(int $catscaleid, int $contextid, bool $includesubscales = false): array {
+        $root = 0;
+        $revision = '';
         try {
-            $scale = new \local_catquiz\catscale($catscaleid);
-            $items = $scale->get_testitems($contextid, $includesubscales);
+            $parents = \local_catquiz\catscale::hierarchy()['parent'] ?? [];
+            $root = $catscaleid;
+            for ($guard = 0; !empty($parents[$root]) && $guard < 1000; $guard++) {
+                $root = (int) $parents[$root];
+            }
+            if (method_exists('\local_catquiz\catscale', 'pool_key')) {
+                $revision = substr(sha1(\local_catquiz\catscale::pool_key($contextid, $includesubscales, $catscaleid, [])), 0, 16);
+            }
         } catch (\Throwable $e) {
-            // Cached too: an engine that refuses this scale will refuse it
-            // again in the same request, and asking once per item turns one
-            // failure into thousands.
-            return self::$visiblecache[$key] = [];
+            $revision = $revision === '' ? 'unknown: ' . get_class($e) : $revision;
         }
 
-        return self::$visiblecache[$key] = (is_array($items) ? $items : []);
+        return [$root, $revision];
     }
 
     /**
@@ -422,6 +599,7 @@ class cat_item_provisioner {
             self::REASON_NO_ITEM_ROW => 'provision:noitemrow',
             self::REASON_PARAMETERS  => 'provision:parametersfailed',
             self::REASON_NOT_VISIBLE => 'provision:notvisible',
+            self::REASON_VISIBILITY_UNAVAILABLE => 'provision:visibilityunavailable',
         ];
 
         return isset($keys[$reason])

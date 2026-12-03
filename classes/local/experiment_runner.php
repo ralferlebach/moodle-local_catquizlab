@@ -308,21 +308,44 @@ class experiment_runner {
 
         $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid]);
         $counts = ['total' => count($runs), 'draft' => 0, 'provisioning' => 0, 'ready' => 0, 'running' => 0,
-            'finished' => 0, 'failed' => 0, 'cancelled' => 0, 'stoppable' => 0];
+            'finished' => 0, 'failed' => 0, 'cancelled' => 0, 'stoppable' => 0, 'setupmissing' => 0, 'paused' => 0,
+            'held' => 0];
+        // Sittings per run (#186 AK02): a run said to be ready or running with fewer sittings than its cell plans was
+        // never set up (CLARA runs 133–137: FAILED→READY by the circuit breaker). It needs a person as much as a
+        // failed one, and is counted as such — not as ready, which closed the line and read "Complete".
+        $sittings = [];
+        if ($runs !== []) {
+            [$sinsql, $sparams] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'sr');
+            $sittings = $DB->get_records_sql_menu(
+                "SELECT runid, COUNT(1) FROM {local_catquizlab_attempt} WHERE runid {$sinsql} GROUP BY runid",
+                $sparams
+            );
+        }
 
         foreach ($runs as $run) {
             $status = (int) $run->status;
+            $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
+            $planned = setup_evidence::planned_sittings($manifest);
+            $setupmissing = $planned > 0 && (int) ($sittings[(int) $run->id] ?? 0) < $planned
+                && in_array($status, [registry::STATUS_READY, registry::STATUS_RUNNING, registry::STATUS_AGGREGATING], true);
             if (in_array($status, experiment_stop::STOPPABLE, true)) {
                 $counts['stoppable']++;
             }
             if ($status === registry::STATUS_CANCELLED) {
                 $counts['cancelled']++;
             }
+            $held = circuit_breaker::is_held($run);
+            $counts['held'] += $held ? 1 : 0;
+            $counts['paused'] += !$held && !empty($manifest['lifecycle']['paused'])
+                && in_array($status, [registry::STATUS_READY, registry::STATUS_RUNNING], true) ? 1 : 0;
             if ($status === registry::STATUS_FINISHED) {
                 $counts['finished']++;
+            } else if ($setupmissing) {
+                $counts['setupmissing']++;
+                $counts['failed']++;
             } else if (
                 $status === registry::STATUS_FAILED || $status === registry::STATUS_CANCELLED
-                || circuit_breaker::is_held($run)
+                || $held
             ) {
                 // Paused by the circuit breaker needs a person as much as failed does (#133).
                 $counts['failed']++;
@@ -350,6 +373,11 @@ class experiment_runner {
         }
 
         $state = self::derive_state($counts, $runs);
+        // What a Continue would act on, apart from the runs a stop cancelled (those alone are a resume, #165).
+        // Drafts count only beside started runs and with the experiment out of the line: in it, the line prepares them.
+        $inline = execution_queue::state_of($experimentid) !== null;
+        $startedother = $counts['total'] > $counts['draft'] && !$inline;
+        $continue = ($startedother ? $counts['draft'] : 0) + $counts['failed'] - $counts['cancelled'] + $counts['paused'];
 
         return [
             'state'    => $state,
@@ -366,11 +394,16 @@ class experiment_runner {
                 && in_array($state, [self::STATE_CREATED, self::STATE_PREPARING], true),
             // Something that can still build or hand out work (0.7.49): offered as "Stop experiment".
             // Created runs alone are not that: nothing runs, and deleting or starting them is the question.
-            'canstop' => $counts['stoppable'] > $counts['draft'] || execution_queue::state_of($experimentid) !== null,
+            'canstop' => $counts['stoppable'] > $counts['draft'] || $inline,
             // Runs a stop cancelled, nothing of the experiment running and it not in the line: it can go on, keeping
             // what it collected (#165). Whether each run can is the resume's own preview.
             'canresume' => $counts['cancelled'] > 0 && $counts['running'] === 0
-                && execution_queue::state_of($experimentid) === null,
+                && !$inline && $continue === 0,
+            // One Continue for the whole experiment (#186 AK01): runs whose setup failed or never happened, drafts beside
+            // started runs, runs held by the circuit breaker or paused — and, with them, the runs a stop cancelled.
+            // Offered instead of "Resume" whenever there is more to continue than what a stop cancelled.
+            'cancontinue' => $continue > 0,
+            'continueruns' => $continue,
         ];
     }
 

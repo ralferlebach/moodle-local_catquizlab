@@ -64,6 +64,9 @@ final class experiment_status_test extends \advanced_testcase {
 
         $definition = experiment_definition::example_baseline();
         $definition['name'] = 'Status';
+        // Ten people per run, as many as the fixture gives each run sittings: since #186 the plan is the denominator,
+        // and a "ready" run with fewer sittings than it plans is one whose setup is missing.
+        $definition['persons']['count'] = 10;
         $definition['sweep'] = ['factors' => ['strategy' => ['fastest', 'allsubs']]];
         $this->experimentid = (int) experiment_service::save($definition)['id'];
     }
@@ -169,9 +172,11 @@ final class experiment_status_test extends \advanced_testcase {
         // Blocked: a run held by the breaker.
         run_lifecycle::set_paused($this->runs[1], true, 'circuit_breaker:submit_http_5xx');
         $status = $this->current_status();
-        $this->assertSame(['blocked', 'problems', 'problem'], [$status['phase'], $status['next']['kind'], $status['tone']]);
+        // Since #186 the next step is the experiment's one Continue (previewed run by run), not a link to the recovery.
+        $this->assertSame(['blocked', 'continue', 'problem'], [$status['phase'], $status['next']['kind'], $status['tone']]);
         $this->assertSame(1, $status['problems']);
-        $this->assertStringContainsString('#catquizlab-recovery', $status['next']['url']);
+        $this->assertSame('continueexperiment', $status['next']['action']);
+        $this->assertTrue($status['next']['post']);
         run_lifecycle::set_paused($this->runs[1], false);
 
         // Complete: every sitting collected with a regular end. Then one collected as a technical end (order of

@@ -281,6 +281,17 @@ jobs:
             echo "${which}_EXPERIMENTID=$id" >> "$GITHUB_ENV"
           done
 
+      # Issue 186: CLARA's stress test 2 for experiments_continue.spec.js — six runs set up in the real engine, one
+      # finished, five whose setup failed and which got the circuit breaker's reset. Continued with one click through
+      # the interface; cron (running in the background) sets the five up again, and the workers play them.
+      - name: Issue 186 — six runs, one finished, five whose setup failed
+        working-directory: ${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 | tee /tmp/seed186.txt
+          grep -E '^CONTINUE_EXPERIMENTID=' /tmp/seed186.txt >> "$GITHUB_ENV"
+          echo "CONTINUE_WAIT_MINUTES=20" >> "$GITHUB_ENV"
+
       - name: Play one experiment through the interface
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright
         env:

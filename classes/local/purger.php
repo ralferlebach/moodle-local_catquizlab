@@ -840,7 +840,10 @@ class purger {
         // parameters (#161): deleting a question makes the engine drop its item and leave the item's parameters.
         if ($DB->get_manager()->table_exists('local_catquizlab_item')) {
             $questionids = $DB->get_fieldset_select('local_catquizlab_item', 'questionid', 'runid = ?', [$runid]);
-            $removed['questions'] = self::delete_questions(array_filter(array_map('intval', $questionids)));
+            // And those a failed materialisation created without recording an item (#186 AK02): left, a setup after the
+            // reset found the run's ID numbers taken and the category held the pool's first half twice.
+            $questionids = array_merge(array_map('intval', $questionids), materialiser::unrecorded_questions($runid));
+            $removed['questions'] = self::delete_questions(array_values(array_unique(array_filter($questionids))));
         }
 
         // The abilities the engine still holds for the run's own simulated accounts (#161): the activity's deletion

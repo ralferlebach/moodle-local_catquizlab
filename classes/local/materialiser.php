@@ -200,6 +200,11 @@ class materialiser {
         }
 
         $poolid = self::record_pool($runid, $variant, $recipe, $poolseed, $mutationseed);
+        if ($poolid > 0) {
+            // The category now, not only at the end: a materialisation that does not get there leaves questions whose
+            // category the lab must know to find them again (unrecorded_questions(), #186 AK02).
+            $DB->set_field('local_catquizlab_pool', 'questioncategoryid', $categoryid, ['id' => $poolid]);
+        }
         $template = $options['template'] ?? null;
         $verify = $options['verify'] ?? true;
 
@@ -286,15 +291,30 @@ class materialiser {
         // The labels, written together now that every question exists.
         self::flush_idnumbers();
 
+        // The pools' revisions, once, now that every item and its parameters are written (#186 AK04): scoped to this
+        // run's context and scales. Until 0.7.95 every item purged every pool revision of the installation, and a
+        // parallel materialisation of another run lost the race below to it.
+        $bycontext = [];
+        foreach (array_keys($pending) as $key) {
+            [$catscaleid, $contextid] = array_map('intval', explode(':', $key));
+            $bycontext[$contextid][] = $catscaleid;
+        }
+        foreach (cat_item_provisioner::$legacyinvalidation ? [] : $bycontext as $contextid => $scaleids) {
+            cat_item_provisioner::pools_changed($contextid, $scaleids);
+        }
+
         // And the engine's verdict, asked once per scale rather than once per
         // item. The answer names the items it cannot see, so nothing about
-        // locating a failure is given up for the saving.
+        // locating a failure is given up for the saving. An answer the engine
+        // could not give is said as such, with its exception — never "not visible".
+        $diagnostics = [];
         if ($verify) {
             foreach ($pending as $key => $specs) {
                 [$catscaleid, $contextid] = array_map('intval', explode(':', $key));
 
                 cat_item_provisioner::forget_visible_items();
-                $visible = cat_item_provisioner::visible_items($catscaleid, $contextid);
+                $answer = cat_item_provisioner::visibility($catscaleid, $contextid);
+                $visible = $answer['items'];
 
                 $seen = [];
                 foreach ($visible as $item) {
@@ -304,10 +324,12 @@ class materialiser {
                     $seen[(int) $id] = true;
                 }
 
+                $missing = [];
                 foreach ($specs as $questionid => $spec) {
                     if (isset($seen[(int) $questionid])) {
                         continue;
                     }
+                    $missing[] = (int) $questionid;
 
                     $counts['faileditems']++;
                     $counts['enginevisible'] = max(0, $counts['enginevisible'] - 1);
@@ -315,9 +337,22 @@ class materialiser {
                         'itemname'    => $spec['itemname'] ?? '',
                         'questionid'  => (int) $questionid,
                         'catscaleid'  => $catscaleid,
-                        'reason'      => cat_item_provisioner::REASON_NOT_VISIBLE,
-                        'engineerror' => '',
+                        'reason'      => $answer['ok'] ? cat_item_provisioner::REASON_NOT_VISIBLE
+                            : cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE,
+                        'engineerror' => $answer['error'],
                     ]);
+                }
+                if ($missing !== [] || !$answer['ok'] || $answer['tries'] > 1) {
+                    // Reproducible: which pool, as the engine computes it, what was expected, what came back, and the
+                    // engine's own exception (#186 AK04).
+                    [$root, $revision] = cat_item_provisioner::pool_identity($catscaleid, $contextid);
+                    $diagnostics[] = [
+                        'catscaleid' => $catscaleid, 'contextid' => $contextid, 'root' => $root, 'revision' => $revision,
+                        'expected' => count($specs), 'delivered' => count($visible), 'missing' => count($missing),
+                        'missingsample' => array_slice($missing, 0, 10), 'ok' => $answer['ok'],
+                        'errorcode' => $answer['errorcode'], 'error' => $answer['error'],
+                        'transient' => $answer['transient'], 'tries' => $answer['tries'],
+                    ];
                 }
             }
         }
@@ -334,8 +369,17 @@ class materialiser {
         }
 
         $failed = $counts['faileditems'] > 0 || $counts['enginevisible'] !== $counts['planned'];
+        $reason = $failed ? self::failure_reason($counts, $errors) : null;
+        if (
+            $failed && $reason === cat_item_provisioner::REASON_NOT_VISIBLE
+            && array_filter($diagnostics, static fn(array $d): bool => !$d['ok']) !== []
+        ) {
+            // The engine could not answer for some scale: that is the reason, not "not visible" (#186 AK04).
+            $reason = cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE;
+        }
 
         return $counts + [
+            'diagnostics' => $diagnostics,
             // Kept so existing readers of the old key keep working; it now
             // means "items the engine can retrieve", which is what a caller
             // asking "how many were created" actually wants to know.
@@ -344,7 +388,7 @@ class materialiser {
             'poolid'  => $poolid,
             'model'   => $model,
             'failed'  => $failed,
-            'reason'  => $failed ? self::failure_reason($counts, $errors) : null,
+            'reason'  => $reason,
             'errors'  => $errors,
         ];
     }
@@ -397,16 +441,17 @@ class materialiser {
     }
 
     /**
-     * The result of a run whose pool is already complete, if it is.
+     * The result of a run whose pool exists already, complete or not.
      *
      * Completeness is judged the same way a fresh materialisation is: every
      * recorded item must still be retrievable through the engine's own path.
-     * A pool that only half survived is rebuilt rather than trusted.
+     * A pool that only half exists fails the stage (#186 AK02): it is neither
+     * trusted nor built a second time on top of itself.
      *
      * @param int $runid The run.
      * @param int $planned How many items the plan calls for.
      * @param bool $verify Whether to check engine visibility.
-     * @return array|null The stage result, or null when there is nothing to reuse.
+     * @return array|null The stage result, or null when nothing of a pool exists yet.
      */
     protected static function existing_pool(int $runid, int $planned, bool $verify): ?array {
         global $DB;
@@ -417,46 +462,108 @@ class materialiser {
         cat_item_provisioner::forget_visible_items();
 
         $items = $DB->get_records('local_catquizlab_item', ['runid' => $runid]);
-        if (count($items) !== $planned || $planned === 0) {
+        if ($items === []) {
             return null;
         }
-
-        $visible = 0;
-        foreach ($items as $item) {
-            if (
-                !$verify || cat_item_provisioner::is_visible(
-                    (int) $item->questionid,
-                    (int) $item->assignedcatscaleid,
-                    self::context_of_item($item)
-                )
-            ) {
-                $visible++;
-            }
-        }
-
-        if ($visible !== $planned) {
-            return null;
-        }
-
         $pool = $DB->get_records('local_catquizlab_pool', ['runid' => $runid], 'id DESC', '*', 0, 1);
         $pool = $pool ? reset($pool) : null;
-
-        return [
+        $result = [
             'planned'              => $planned,
-            'questionscreated'     => $planned,
-            'itemsregistered'      => $planned,
-            'parametersregistered' => $planned,
-            'enginevisible'        => $planned,
+            'questionscreated'     => count($items),
+            'itemsregistered'      => count($items),
+            'parametersregistered' => count($items),
+            'enginevisible'        => 0,
             'faileditems'          => 0,
-            'created'              => $planned,
+            'created'              => 0,
             'variant'              => $pool ? (string) $pool->variant : 'ideal',
             'poolid'               => $pool ? (int) $pool->id : 0,
-            'model'                => (string) ($items ? reset($items)->model : ''),
+            'model'                => (string) reset($items)->model,
             'failed'               => false,
             'reason'               => null,
             'errors'               => [],
+            'diagnostics'          => [],
             'reused'               => true,
         ];
+
+        // A pool that only half exists is not built a second time on top of itself (#186 AK02: "no duplicate
+        // objects"): until 0.7.95 it was, and the run had its first half twice. It fails the stage, saying so; the
+        // experiment's Continue resets what of it exists, and the next setup builds it whole.
+        if (count($items) !== $planned || $planned === 0) {
+            return ['failed' => true, 'reason' => self::REASON_INCOMPLETE, 'faileditems' => abs($planned - count($items))]
+                + $result;
+        }
+
+        $visible = 0;
+        $unanswered = [];
+        if ($verify) {
+            // Once per scale, as the materialisation itself asks (#186 DoD03: no question per item).
+            $byscale = [];
+            foreach ($items as $item) {
+                $byscale[(int) $item->assignedcatscaleid . ':' . self::context_of_item($item)][] = (int) $item->questionid;
+            }
+            foreach ($byscale as $key => $questionids) {
+                [$catscaleid, $contextid] = array_map('intval', explode(':', $key));
+                $answer = cat_item_provisioner::visibility($catscaleid, $contextid);
+                $seen = [];
+                foreach ($answer['items'] as $record) {
+                    $seen[(int) ($record->componentid ?? $record->id ?? 0)] = true;
+                }
+                foreach ($questionids as $questionid) {
+                    $visible += isset($seen[$questionid]) ? 1 : 0;
+                }
+                if (!$answer['ok']) {
+                    [$root, $revision] = cat_item_provisioner::pool_identity($catscaleid, $contextid);
+                    $unanswered[] = ['catscaleid' => $catscaleid, 'contextid' => $contextid, 'ok' => false,
+                        'errorcode' => $answer['errorcode'], 'error' => $answer['error'], 'tries' => $answer['tries'],
+                        'transient' => $answer['transient'], 'root' => $root, 'revision' => $revision,
+                        'expected' => count($questionids), 'delivered' => 0];
+                }
+            }
+        } else {
+            $visible = $planned;
+        }
+
+        if ($visible !== $planned) {
+            return ['failed' => true, 'enginevisible' => $visible, 'faileditems' => $planned - $visible,
+                'reason' => $unanswered !== [] ? cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE
+                    : cat_item_provisioner::REASON_NOT_VISIBLE, 'diagnostics' => $unanswered] + $result;
+        }
+
+        return ['enginevisible' => $planned, 'created' => $planned] + $result;
+    }
+
+    /**
+     * Questions of a run that no item of it records (#186 AK02): created by a materialisation that failed after the
+     * question and before its item — found by the run's ID number prefix (question_template::idnumber(), "r<run>-"), in
+     * the question categories the lab's pools use. Nothing outside those categories is looked at.
+     *
+     * @param int $runid The run.
+     * @return int[] Question ids.
+     */
+    public static function unrecorded_questions(int $runid): array {
+        global $DB;
+
+        $dbman = $DB->get_manager();
+        if ($runid <= 0 || !$dbman->table_exists('local_catquizlab_pool') || !$dbman->table_exists('question_bank_entries')) {
+            return [];
+        }
+        $categories = array_values(array_filter(array_map('intval', $DB->get_fieldset_sql(
+            'SELECT DISTINCT questioncategoryid FROM {local_catquizlab_pool} WHERE questioncategoryid > 0'
+        ))));
+        if ($categories === []) {
+            return [];
+        }
+        [$catsql, $params] = $DB->get_in_or_equal($categories, SQL_PARAMS_NAMED, 'uqc');
+        $ids = array_map('intval', $DB->get_fieldset_sql(
+            "SELECT qv.questionid
+               FROM {question_bank_entries} qbe
+               JOIN {question_versions} qv ON qv.questionbankentryid = qbe.id
+              WHERE qbe.questioncategoryid {$catsql} AND " . $DB->sql_like('qbe.idnumber', ':prefix', false) . "
+                AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_item} i WHERE i.questionid = qv.questionid)",
+            $params + ['prefix' => $DB->sql_like_escape('r' . $runid . '-') . '%']
+        ));
+
+        return array_values(array_unique($ids));
     }
 
     /**

@@ -142,7 +142,10 @@ class engine_footprint {
             ? self::ids('local_catquiz_tests', 'componentid = ? AND component = ?', [$out['instance'], 'mod_adaptivequiz']) : [];
         $questions = $has('local_catquizlab_item')
             ? $DB->get_fieldset_select('local_catquizlab_item', 'questionid', 'runid = ? AND questionid > 0', [$runid]) : [];
-        $out['owned']['question'] = self::ids_in('question', 'id', array_map('intval', $questions));
+        // With those a failed materialisation created and recorded no item for (#186 AK02): the run's by their ID
+        // number, in the lab's own question categories.
+        $questions = array_merge(array_map('intval', $questions), materialiser::unrecorded_questions($runid));
+        $out['owned']['question'] = self::ids_in('question', 'id', array_values(array_unique($questions)));
 
         // Others' rows that share a number with the run's attempts, in either id space.
         $numbers = array_values(array_unique(array_merge($host, $cat)));

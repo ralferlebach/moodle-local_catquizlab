@@ -101,8 +101,9 @@ register_shutdown_function(static function () use ($experimentid): void {
 // abilities in its contexts, plus those being played, below the engine's threshold. That many can be raced for, no
 // more; the rest must be refused by the guard, not lost — counted apart below.
 $guard = \local_catquizlab\local\population_guard::state($runid);
-$headroom = $guard['threshold'] === null ? PHP_INT_MAX : max(0, (int) $guard['threshold'] - $guard['admissible']
-    - $guard['running']);
+// Switched off in the engine (local_catquiz #181, threshold 0): the guard holds nothing back.
+$unbounded = $guard['threshold'] === null || ($guard['policy'] ?? '') === 'disabled';
+$headroom = $unbounded ? PHP_INT_MAX : max(0, (int) $guard['threshold'] - $guard['admissible'] - $guard['running']);
 
 $start = microtime(true) + 2.0;
 $children = [];

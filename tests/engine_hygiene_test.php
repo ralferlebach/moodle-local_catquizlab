@@ -159,4 +159,51 @@ final class engine_hygiene_test extends \advanced_testcase {
         $this->assertTrue($DB->record_exists('adaptivequiz_attempt', ['id' => $stranger]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_attemptlog'), 'no sitting being played: no history row');
     }
+
+    /**
+     * A failed start is removed only by the host's lifecycle API (mod_adaptivequiz #27, #178): an attempt of no sitting
+     * being played whose first binding failed long enough ago goes; a start without that mark, a young failure and an
+     * attempt of a sitting being played stay.
+     *
+     * @return void
+     */
+    public function test_a_failed_start_is_removed_only_by_the_host(): void {
+        global $DB;
+        $this->resetAfterTest();
+        if (!method_exists('\\mod_adaptivequiz\\local\\attempt\\lifecycle', 'abort_initialization')) {
+            $this->markTestSkipped('Needs mod_adaptivequiz with the lifecycle API (#27).');
+        }
+        /** @var \local_catquizlab_generator $lab */
+        $lab = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $course = $this->getDataGenerator()->create_course();
+        $activity = $this->getDataGenerator()->create_module('adaptivequiz', ['course' => $course->id]);
+        $runid = (int) $lab->create_run(['status' => registry::STATUS_RUNNING, 'testcmid' => (int) $activity->cmid])->id;
+        $attempt = function (int $failedago, bool $playing) use ($DB, $lab, $runid, $activity): int {
+            $user = $this->getDataGenerator()->create_user();
+            $person = $lab->create_person(['runid' => $runid, 'moodleuserid' => $user->id]);
+            if ($playing) {
+                $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => $person->id,
+                    'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 0, 'nextruntime' => 0, 'timecreated' => time(),
+                    'timemodified' => time()]);
+            }
+            $time = time() - 600;
+            return (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $activity->id,
+                'userid' => $user->id, 'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
+                'questionsattempted' => 0, 'difficultysum' => 0, 'standarderror' => 999, 'measure' => 0,
+                'timecreated' => $time, 'timemodified' => $time, 'initfailed' => $failedago > 0 ? time() - $failedago : 0]);
+        };
+        $failed = $attempt(120, false);
+        $unmarked = $attempt(0, false);
+        $young = $attempt(10, false);
+        $playing = $attempt(120, true);
+
+        $result = engine_hygiene::abort_failed_starts(engine_hygiene::inventory());
+
+        $this->assertSame(1, $result['aborted']);
+        $this->assertSame([$failed => 'aborted', $unmarked => 'notfailed', $young => 'young'], $result['verdicts']);
+        $this->assertFalse($DB->record_exists('adaptivequiz_attempt', ['id' => $failed]));
+        foreach ([$unmarked, $young, $playing] as $kept) {
+            $this->assertTrue($DB->record_exists('adaptivequiz_attempt', ['id' => $kept]));
+        }
+    }
 }

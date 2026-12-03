@@ -93,8 +93,16 @@ test('blocked: "Needs attention", the problems counted, and the way to them', as
     await expect(bar(page)).toHaveAttribute('data-phase', 'blocked');
     await expect(bar(page).locator('[data-region="catquizlab-status-label"]')).toHaveText('Needs attention');
     await expect(bar(page).locator('[data-region="catquizlab-status-problems"]')).toContainText('1 run(s) held');
-    const next = bar(page).getByRole('link', {name: 'Review problems'});
-    await expect(next).toHaveAttribute('href', /#catquizlab-recovery$/);
+    // Since #186 (AK01/AK05) the way on from a held run is the one "Continue experiment": a POST to the preview, which
+    // shows each run and what happens to it before anything is released. No separate "Review problems" beside it.
+    const next = bar(page).locator('form[data-region="catquizlab-status-next"]');
+    await expect(next).toHaveAttribute('method', 'post');
+    await expect(next).toHaveAttribute('action', /\/local\/catquizlab\/runs\.php$/);
+    await expect(next.locator('input[name="action"]')).toHaveValue('continueexperiment');
+    await expect(next.getByRole('button')).toHaveAccessibleName('Continue experiment');
+    await expect(bar(page).getByRole('link', {name: 'Review problems'})).toHaveCount(0);
+    // The problems themselves stay reachable on the page: the recovery section the count speaks of.
+    await expect(page.locator('#catquizlab-recovery')).toHaveCount(1);
 });
 
 test('finished: the next step is the results; planned: the one start, by POST (#151)', async({page}) => {

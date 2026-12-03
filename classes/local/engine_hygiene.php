@@ -28,11 +28,13 @@ namespace local_catquizlab\local;
  * nobody's attempt (foreign-usage) and the sitting was held. Selecting by uniqueid 0 and deleting by id, without an age,
  * a lease, the sitting, a second look or the engine's lock, cannot tell a dead start from a live one.
  *
- * So nothing is deleted any more, by any path. What remains is the inventory: each such attempt with whose it is
+ * So nothing is deleted any more by the lab itself. What remains is the inventory: each such attempt with whose it is
  * (person, run, activity), whether a sitting of that person is being played on that activity now (a start in progress),
  * its age — and the decision, which is always "kept". A clean-up can come back only with the engine's own lifecycle
  * contract (the host closing or rolling back a start that failed, mod_adaptivequiz #27) and an official deletion over
- * every table involved; until then the leftovers are counted, not removed.
+ * every table involved. Since 0.7.95 (mod_adaptivequiz #27, 2026120200) the host has that contract:
+ * abort_failed_starts() hands the attempts of no sitting being played to lifecycle::abort_initialization(), which
+ * removes only a start whose first binding failed for a technical reason and keeps every other one.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -196,6 +198,57 @@ class engine_hygiene {
         }
 
         return $written;
+    }
+
+    /** @var string Decision: removed by the host's own lifecycle API (mod_adaptivequiz #27, #178). */
+    public const ABORTED = 'aborted';
+
+    /**
+     * Hand the attempts of no sitting being played to the host's lifecycle API (mod_adaptivequiz #27,
+     * `lifecycle::abort_initialization()`, from 2026120200) — the one way to remove a start that failed.
+     *
+     * The host decides, under its locks, with a positive criterion: only a start whose first question usage could not
+     * be bound for a technical reason at least 60 s ago, with no request on it and no question; owner and generation
+     * are the ones of the row read here. Everything else it keeps, and says why (young, notfailed, busy, generation,
+     * ...). An attempt of a sitting being played is never handed over. A host without that API (fewer than four
+     * parameters, or none): nothing is removed, as before.
+     *
+     * @param array $inventory From inventory().
+     * @return array{aborted: int, verdicts: array<int, string>} Attempt id => the host's verdict.
+     */
+    public static function abort_failed_starts(array $inventory): array {
+        global $DB;
+
+        $out = ['aborted' => 0, 'verdicts' => []];
+        $lifecycle = '\\mod_adaptivequiz\\local\\attempt\\lifecycle';
+        $available = class_exists($lifecycle) && method_exists($lifecycle, 'abort_initialization')
+            && (new \ReflectionMethod($lifecycle, 'abort_initialization'))->getNumberOfParameters() >= 4;
+        if (!$available) {
+            return $out;
+        }
+        foreach ($inventory['rows'] as $row) {
+            if ($row['state'] !== self::NOT_PLAYED) {
+                continue;
+            }
+            $attempt = $DB->get_record('adaptivequiz_attempt', ['id' => $row['attemptid']], 'id, instance, userid, timecreated');
+            $activity = $attempt ? $DB->get_record('adaptivequiz', ['id' => $attempt->instance]) : false;
+            if (!$attempt || !$activity) {
+                $out['verdicts'][(int) $row['attemptid']] = 'gone';
+                continue;
+            }
+            $verdict = (string) $lifecycle::abort_initialization(
+                $activity,
+                (int) $attempt->id,
+                (int) $attempt->userid,
+                (int) $attempt->timecreated
+            );
+            $out['verdicts'][(int) $attempt->id] = $verdict;
+            if ($verdict === self::ABORTED) {
+                $out['aborted']++;
+            }
+        }
+
+        return $out;
     }
 
     /**

@@ -74,6 +74,17 @@ class orchestrate_run extends \core\task\adhoc_task {
             return;
         }
 
+        if (!empty($result['transient'])) {
+            // The engine could not answer, for now (#186 AK03): the setup is asked again later, a bounded number of
+            // times (run_orchestrator::TRANSIENT_SETUP_RETRIES); the run stays scheduled and its pool is checked again,
+            // not built again. Distinct custom data, so that this task's own row does not count as the copy.
+            self::queue($runid, $options, (int) $result['retry'], time() + (int) $result['retryin']);
+            mtrace("local_catquizlab: run {$runid} setup: transient engine answer, retry {$result['retry']} in "
+                . "{$result['retryin']} s.");
+
+            return;
+        }
+
         // One place decides what the run's state is now; the task only reports
         // what happened.
         \local_catquizlab\local\run_lifecycle::provisioned(
@@ -81,7 +92,9 @@ class orchestrate_run extends \core\task\adhoc_task {
             !empty($result['ok']),
             (string) ($result['reason'] ?? '')
         );
-        $status = $result['ok'] ? 'ok' : ('skipped: ' . ($result['reason'] ?? 'unknown'));
+        // The task's end apart from the setup's (#186): a task that ends normally may report a failed setup, never a
+        // setup that did not happen as "skipped".
+        $status = $result['ok'] ? 'ok' : ('FAILED (not retried automatically): ' . ($result['reason'] ?? 'unknown'));
         mtrace("local_catquizlab: run {$runid} setup {$status}.");
     }
 
@@ -90,11 +103,16 @@ class orchestrate_run extends \core\task\adhoc_task {
      *
      * @param int $runid The run.
      * @param array $options Setup options.
+     * @param int $retry The transient retry this is, 0 for a first setup.
+     * @param int $at When, 0 for now.
      * @return void
      */
-    public static function queue(int $runid, array $options = []): void {
+    public static function queue(int $runid, array $options = [], int $retry = 0, int $at = 0): void {
         $task = new self();
-        $task->set_custom_data(['runid' => $runid, 'options' => $options]);
+        $task->set_custom_data(['runid' => $runid, 'options' => $options] + ($retry > 0 ? ['retry' => $retry] : []));
+        if ($at > 0) {
+            $task->set_next_run_time($at);
+        }
         \core\task\manager::queue_adhoc_task($task, true);
     }
 }

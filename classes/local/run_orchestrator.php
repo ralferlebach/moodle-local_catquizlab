@@ -271,6 +271,28 @@ class run_orchestrator {
 
         if ($failedstage !== null) {
             $reason = self::stage_reason($failedstage, $stages[$failedstage]);
+            // The engine could not say which items it sees (#186 AK03/AK04): transient, retried a bounded number of
+            // times by the setup task itself, the run staying scheduled meanwhile; the pool written so far is checked
+            // again, not built again (materialiser::existing_pool()). Then, or for anything else, the setup failed.
+            $transient = $failedstage === self::STAGE_MATERIALISE && is_array($stages[$failedstage])
+                && (string) ($stages[$failedstage]['reason'] ?? '') === cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE;
+            if ($transient) {
+                $tries = self::count_setup_retry($runid);
+                if ($tries <= self::TRANSIENT_SETUP_RETRIES) {
+                    run_log::record($runid, run_log::STAGE_FAILED, ['reason' => $reason, 'transient' => true,
+                        'retry' => $tries, 'of' => self::TRANSIENT_SETUP_RETRIES], $failedstage);
+
+                    return [
+                        'ok'          => false,
+                        'reason'      => $reason,
+                        'failedstage' => $failedstage,
+                        'stages'      => $stages,
+                        'transient'   => true,
+                        'retry'       => $tries,
+                        'retryin'     => self::TRANSIENT_SETUP_DELAY * (2 ** ($tries - 1)),
+                    ];
+                }
+            }
             run_lifecycle::set_status($runid, registry::STATUS_FAILED, 'setup_failed');
 
             return [
@@ -289,6 +311,29 @@ class run_orchestrator {
         ])->trigger();
 
         return ['ok' => true, 'stages' => $stages];
+    }
+
+    /** @var int Setups retried by themselves after a transient engine answer (#186 AK03): bounded, then failed. */
+    public const TRANSIENT_SETUP_RETRIES = 3;
+
+    /** @var int Seconds before the first such retry; doubled for each further one. */
+    public const TRANSIENT_SETUP_DELAY = 60;
+
+    /**
+     * Count one more transient retry of a run's setup, in its manifest; a reset clears it with the lifecycle.
+     *
+     * @param int $runid The run.
+     * @return int The retry this is (1 for the first).
+     */
+    protected static function count_setup_retry(int $runid): int {
+        global $DB;
+
+        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
+        $tries = (int) ($manifest['lifecycle']['setupretries'] ?? 0) + 1;
+        $manifest['lifecycle']['setupretries'] = $tries;
+        $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+
+        return $tries;
     }
 
     /**
@@ -606,9 +651,22 @@ class run_orchestrator {
         }
 
         $ok = !is_array($result) || !array_key_exists('ok', $result) || !empty($result['ok']);
-        run_log::finish_step($token, $ok, is_array($result) && !empty($result['reason'])
-            ? ['reason' => (string) $result['reason']]
-            : []);
+        // A failed materialisation says so in its step (#186 AK04): it answers "failed", not "ok", and was logged as
+        // completed with its reason beside it.
+        if ($stage === self::STAGE_MATERIALISE && is_array($result)) {
+            $ok = !self::stage_failed($stage, $result);
+        }
+        $detail = is_array($result) && !empty($result['reason']) ? ['reason' => (string) $result['reason']] : [];
+        // What the engine was asked and answered, scale by scale, where it was not what was expected — and the first
+        // item errors (#186 AK04): the diagnosis a failure is reproduced from.
+        if (is_array($result) && !empty($result['diagnostics'])) {
+            $detail['diagnostics'] = array_slice((array) $result['diagnostics'], 0, 20);
+            $detail['diagnosticscount'] = count((array) $result['diagnostics']);
+        }
+        if (!$ok && is_array($result) && !empty($result['errors'])) {
+            $detail['errors'] = array_slice((array) $result['errors'], 0, 3);
+        }
+        run_log::finish_step($token, $ok, $detail);
 
         return $result;
     }
@@ -893,8 +951,9 @@ class run_orchestrator {
         $course = course_provisioner::provision($runid);
 
         // The last word before the test is created: everything the engine
-        // caches about scales, contexts and items describes this run now.
-        cat_item_provisioner::purge_engine_cache();
+        // caches about scales, contexts and items describes this run now —
+        // this run's pools, not every pool of the installation (#186 AK04).
+        cat_item_provisioner::purge_engine_cache($runid);
 
         return [
             'persons' => $persons,

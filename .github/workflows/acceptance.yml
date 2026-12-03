@@ -30,6 +30,9 @@
 #                     twin by twin, CLASSIC and FASTEST (long-run-paired); a broken
 #                     invariant against a transient fault (long-run-failure). Side
 #                     by side, each with its own Moodle.
+#   setup-recovery #186  six runs of 111 scales and 2500 items set up in parallel;
+#                     CLARA's stress test 2 end to end — five failed setups, the
+#                     breaker's reset, one Continue, six of six — on both lines.
 #   manifest          every job's components and commits in one file.
 #
 # Every job uploads what it measured; nothing here is judged by eye. The
@@ -1145,6 +1148,90 @@ jobs:
           path: manifest
           retention-days: 30
 
+  setup-recovery:
+    name: "Issue 186 — six runs set up in parallel with a large pool, a failed setup, one Continue, six of six (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines: the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and PostgreSQL 17.
+        include:
+          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
+          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # #186 AK04/DoD03: six runs of 111 scales and 2500 items set up at the same instant by six processes — CLARA's
+      # stress test 2, where five of six failed with "engine-item-not-visible". Every setup must pass; the queries and
+      # seconds of every stage and the engine's diagnosis are in the report.
+      - name: Issue 186 — six setups in parallel, 111 scales and 2500 items each
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          php local/catquizlab/cli/materialise_profile.php --runs=6 --mode=parallel --categories=10 --subcategories=10 \
+            --items=25 --persons=2 --out="$out/parallel-2500.json" | tee "$out/parallel-2500.txt"
+
+      # #186 DoD02: CLARA's case end to end. Six strategies, the large pool; one run set up and finished, five whose
+      # materialisation is made to fail (the engine's own seam: their pools' revision changes under every load) and then
+      # get the circuit breaker's reset, as on CLARA. One Continue; the five set up in five parallel task processes;
+      # cron and the workers play everything. PASS only with six of six finished, every planned sitting collected,
+      # results there, no question twice, the finished run unchanged, the line closed and no setup task left.
+      - name: Issue 186 — a failed setup, one Continue, six of six
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 80
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=25 \
+            | tee "$out/seed.txt"
+          experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed.txt" | cut -d= -f2)
+          finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed.txt" | cut -d= -f2)
+          test -n "$experiment" && test -n "$finished"
+          php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" --runners=5 \
+            --minutes=70 --every=20 --json="$out/continue.json" | tee "$out/continue.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/lifecycle.ndjson" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "setup-recovery ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-setup-recovery-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: catquizlab-acceptance-setup-recovery-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: manifest-setup-recovery-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
   trace:
     name: "Issue 164 — engine tracing × lab debug, 2 × 2 (${{ matrix.cache }} cache)"
     runs-on: ubuntu-24.04
@@ -1621,7 +1708,7 @@ jobs:
   manifest:
     name: "Release manifest (every gate job of this commit, one file)"
     runs-on: ubuntu-24.04
-    needs: [scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, long-run-retry, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
+    needs: [scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
     if: ${{ !cancelled() }}
     permissions:
       contents: read

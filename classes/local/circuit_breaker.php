@@ -336,7 +336,8 @@ class circuit_breaker {
      * a history row each — their counters are cleared, their history is not.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, released: int, reason?: string}
+     * @return array{ok: bool, released: int, reason?: string, missing?: string[]} missing: what a setup builds and this
+     *      run has not, when it is refused for that (#186).
      */
     public static function reset_and_continue(int $runid): array {
         global $DB;
@@ -349,6 +350,17 @@ class circuit_breaker {
         if (!$failed && !run_lifecycle::is_paused($runid)) {
             // Nothing held: a second press, or a run somebody else resumed.
             return ['ok' => true, 'released' => 0, 'reason' => 'not-held'];
+        }
+        // A run whose setup failed is not held, it was never set up (#186 AK02): CLARA runs 133–137 went FAILED→READY
+        // here with no activity, no people and no sittings, and everything after believed "ready". Its setup is what
+        // has to happen, and that is the experiment's Continue (experiment_continue): refused here, with the reason.
+        $evidence = setup_evidence::of_run($runid);
+        if ($evidence['missing'] !== []) {
+            run_log::record($runid, run_log::RECHECKED, ['resume' => 'refused', 'why' => setup_evidence::REASON_INCOMPLETE,
+                'missing' => $evidence['missing']]);
+
+            return ['ok' => false, 'released' => 0, 'reason' => setup_evidence::REASON_INCOMPLETE,
+                'missing' => $evidence['missing']];
         }
 
         // Ready before running again: the readiness check provisioning uses,

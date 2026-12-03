@@ -426,7 +426,7 @@ class eta {
         // Closed by an operator (#166) is no work left, as failed for good is not; nor is a sitting on hold, which waits
         // for a decision (the row says failed for good and on hold apart since 0.7.90, #180 AK05).
         $left = max(0, (int) $row['total'] - (int) $row['done'] - (int) $row['failed'] - (int) ($row['heldsittings'] ?? 0)
-            - (int) ($row['cancelled'] ?? 0));
+            - (int) ($row['cancelled'] ?? 0) - self::stalled_unbuilt((int) ($row['status'] ?? 0), (int) ($row['unbuilt'] ?? 0)));
         $inflight = min($left, (int) ($row['inflight'] ?? 0));
         $pace = $f !== null ? self::pace_of($f, $q, $now) : null;
         $work = null;
@@ -787,6 +787,23 @@ class eta {
     }
 
     /**
+     * Planned sittings of a run that no setup will create by itself (#186 AK05): of a run a stop cancelled, one whose
+     * setup failed, or one said to be set up without them. No work left until somebody continues the experiment; those
+     * of a run still to be set up are.
+     *
+     * @param int $status The run's status.
+     * @param int $unbuilt Its planned sittings not created.
+     * @return int
+     */
+    protected static function stalled_unbuilt(int $status, int $unbuilt): int {
+        if ($unbuilt <= 0) {
+            return 0;
+        }
+
+        return setup_evidence::classify($status, ['sittings']) === setup_evidence::PENDING ? 0 : $unbuilt;
+    }
+
+    /**
      * Question figures of every run read, in one go.
      *
      * @param array $figures From run_figures::read().
@@ -795,7 +812,8 @@ class eta {
     protected static function questions(array $figures): array {
         $sittings = [];
         foreach ($figures['runs'] as $runid => $run) {
-            $left = max(0, $run['total'] - $run['collected'] - $run['failed'] - $run['cancelled']);
+            $left = max(0, $run['total'] - $run['collected'] - $run['failed'] - $run['cancelled']
+                - self::stalled_unbuilt((int) $run['status'], (int) ($run['unbuilt'] ?? 0)));
             $sittings[$runid] = ['inflight' => min($left, $run['inflight']),
                 'queued' => max(0, $left - $run['inflight'] - $run['tracepending'])];
         }
