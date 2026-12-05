@@ -6,6 +6,31 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.97] — 2026-12-05 — Version 2026120500. #187: a sitting the server has in progress is continued, not held as another attempt
+
+No database change, no new setting, no new string. The engine and the host are not touched.
+
+### #187 — CLARA 05.12.2026, run 135: nine sittings held as identity_mismatch, the run paused
+- Nine sittings whose answer the server had stored after an HTTP 5xx ("stored": same engine attempt, same usage, in
+  progress) were held as `identity_mismatch` ("the page offers none to continue"); three such holds paused the run.
+- Worker, `startAttempt()`: whether an attempt is in progress is read from the host's resume block
+  (`data-region="resume-attempt"`, mod_adaptivequiz `resume_attempt()`), which always carries Continue; the restart form,
+  rendered only where one more attempt is allowed, was the sign before. A page with Continue only (or Continue with a
+  new question for an expired item) led to "none to continue". Start and Continue are the host's own controls
+  (`activityOffer()`), never a generic submit button or primary link; a restart is still never clicked.
+- Worker, `gotoSettle()`/`gotoActivity()`: the HTTP status of the page is kept — an activity page answered with an
+  HTTP error, Moodle's error page, a redirect elsewhere or the page of another course module is a navigation failure
+  (`[nav:http-<status>]`, `[nav:error-page]`, `[nav:elsewhere]`), before anything is clicked.
+- Worker, start and `reenter()`: the server has the sitting's attempt in progress and the page does not offer it —
+  `[nav:no-continue]`, not `[identity:no-attempt-to-continue]`. Identity stays what the server says (an attempt or
+  usage it does not know is still `identity_mismatch` and held).
+- Server, `reason_catalog::WORKER_TAGS`: `[nav:http-` → `http_error`, `[nav:` → `navigation_error`; both capacity
+  causes of the circuit breaker (retried with backoff), neither a hold cause. The breaker's thresholds are unchanged.
+- Tests: `worker/test/start_resume_contract.test.js` (13 cases; RED against the 0.7.96 worker: 8 of 13 fail),
+  `engine_identity_test::test_a_page_without_the_attempt_is_navigation_not_identity`.
+- Open: the cause of the HTTP 5xx on CLARA and of "Ungültige Kursmodul-ID" (run 134) is not in the exports and is not
+  known; sittings already held on CLARA are not released by this version — that is the operator's decision.
+
 ## [0.7.96] — 2026-12-04 — Version 2026120400. Re-audit of 0.7.95 (03.12.2026): the remaining code criteria of #172–#186
 
 No new table, no new column. One new setting (`dbreadiness_profile`). The engine's numerical core is not touched;

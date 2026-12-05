@@ -1017,4 +1017,33 @@ final class engine_identity_test extends \advanced_testcase {
         $this->assertSame(1, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid,
             'outcome' => attempt_history::BIND_REFUSED]));
     }
+
+    /**
+     * CLARA run 135 (05.12.2026, #187): a page that did not offer the sitting's attempt, or answered with an HTTP
+     * error, while the server has that attempt in progress, is navigation — retried with backoff — not an identity
+     * verdict that holds the sitting and, three in a row, pauses the run. An attempt that is not the sitting's stays one.
+     *
+     * @covers \local_catquizlab\local\reason_catalog::failure
+     * @covers \local_catquizlab\local\circuit_breaker::category
+     */
+    public function test_a_page_without_the_attempt_is_navigation_not_identity(): void {
+        $cases = [
+            '[nav:no-continue] Back at the activity, engine attempt 36829 was in progress and the page offers none to '
+                . 'continue; the server now: inprogress (usage 34906, 10 answered).' => 'navigation_error',
+            '[nav:http-500] Opening https://x/mod/adaptivequiz/view.php answered HTTP 500. Nothing clicked.' => 'http_error',
+            '[nav:error-page] The activity page is Moodle\'s error page: Ungültige Kursmodul-ID. Nothing clicked.'
+                => 'navigation_error',
+            '[nav:elsewhere] Expected the activity page of course module 5, landed on /my/?id=.' => 'navigation_error',
+            '[identity:usage-mismatch] Before going back in, the server does not know this sitting\'s attempt.'
+                => 'identity_mismatch',
+        ];
+        foreach ($cases as $message => $code) {
+            $this->assertSame($code, local\reason_catalog::failure($message), $message);
+            $this->assertSame($code, local\reason_catalog::reported('', $message), $message);
+        }
+        $this->assertSame('capacity', local\circuit_breaker::category('navigation_error'));
+        $this->assertSame('capacity', local\circuit_breaker::category('http_error'));
+        $this->assertNotContains('navigation_error', local\circuit_breaker::HOLD_CAUSES);
+        $this->assertNotContains('http_error', local\circuit_breaker::HOLD_CAUSES);
+    }
 }

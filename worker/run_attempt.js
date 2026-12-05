@@ -404,7 +404,7 @@ function identityTag(reason) {
  */
 async function reenter(page, job, watch, recorder, deps = {}) {
     const ask = deps.askServer || askServer;
-    const go = deps.gotoSettle || gotoSettle;
+    const go = deps.gotoActivity || gotoActivity;
     const start = deps.startAttempt || startAttempt;
     const params = {attemptid: job.attemptid, qubaid: watch.qubaid};
     const first = await ask('local_catquizlab_sitting_state', params);
@@ -419,7 +419,7 @@ async function reenter(page, job, watch, recorder, deps = {}) {
         throw new Error(`[identity:state-${first.state}] Before going back in, engine attempt ${first.engineattemptid} is `
             + `${first.state}: nothing started, nothing answered.`);
     }
-    await go(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`);
+    await go(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
     const state = await start(page, recorder, false);
     if (state !== NO_CONTINUE && state !== nav.STATE.FINISH) {
         return {finished: false, server: first, state, source: ''};
@@ -428,9 +428,17 @@ async function reenter(page, job, watch, recorder, deps = {}) {
     if (now.found && now.state === 'complete') {
         return {finished: true, server: now, state: null, source: 'sitting_state:complete-at-reentry'};
     }
-    throw new Error(`[identity:no-attempt-to-continue] Back at the activity, engine attempt ${first.engineattemptid} `
-        + `was in progress and the page ${state === NO_CONTINUE ? 'offers none to continue' : 'shows a finish page'}; `
-        + `the server now: ${now.state || now.reason}. Nothing started, nothing answered.`);
+    // Same attempt, same usage, still in progress on the server — and a page without its Continue (#187, CLARA run
+    // 135): that is the page's state, not another attempt's. A navigation failure, retried; an identity in doubt is
+    // only what the server says it is.
+    if (!now.found) {
+        throw new Error(`${identityTag(now.reason || 'unknown')} Back at the activity, the server no longer knows this `
+            + `sitting's attempt (${now.reason || 'no answer'}): nothing started, nothing answered.`);
+    }
+    throw new Error(`[nav:no-continue] Back at the activity, engine attempt ${first.engineattemptid} was in progress and `
+        + `the page ${state === NO_CONTINUE ? 'offers none to continue' : 'shows a finish page'}; the server now: `
+        + `${now.state} (usage ${now.qubaid || first.qubaid}, ${now.questionsattempted || 0} answered). Nothing started, `
+        + 'nothing answered.');
 }
 
 /**
@@ -512,7 +520,7 @@ async function playAttempt(browser, job) {
                 + `worker ${WORKER_CONTRACT}: nothing played. Update the plugin or start its own worker.`);
         }
         await login(page, job.userid, job.username, recorder);
-        await gotoSettle(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`);
+        await gotoActivity(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
         // Where the sitting stands before anything is clicked (#173): an engine attempt already complete is collected,
         // not started again — the activity would offer a new attempt, and a second attempt of the same person is a
         // second sitting. A server that cannot be asked, or an attempt that is not the sitting's, ends the execution
@@ -542,10 +550,16 @@ async function playAttempt(browser, job) {
                         slot: now.slots + 1, source: 'complete-at-start'});
                     watch.serverend = serverEnd(now, 'sitting_state:complete-at-start');
                     state = nav.STATE.FINISH;
+                } else if (!now.found) {
+                    throw new Error(`${identityTag(now.reason || 'unknown')} The server had engine attempt `
+                        + `${before.engineattemptid} in progress and now does not know it (${now.reason}): nothing `
+                        + 'started, nothing answered.');
                 } else {
-                    throw new Error(`[identity:no-attempt-to-continue] The server has engine attempt `
-                        + `${before.engineattemptid} in progress, the activity page offers none to continue `
-                        + `(server now: ${now.state || now.reason}): nothing started, nothing answered.`);
+                    // The attempt is the sitting's and in progress; the page did not offer it (#187): a navigation
+                    // failure, retried — not an identity verdict that holds the sitting and pauses the run.
+                    throw new Error(`[nav:no-continue] The server has engine attempt ${before.engineattemptid} in `
+                        + `progress, the activity page offers none to continue (server now: ${now.state}): nothing `
+                        + 'started, nothing answered.');
                 }
             }
         }
@@ -1142,30 +1156,98 @@ async function startAttempt(page, recorder, mayStart = true) {
     if (await hasQuestion(page)) {
         return nav.STATE.QUESTION;
     }
-    // An attempt in progress is continued; a page that offers only a restart is
-    // said, not clicked: restarting would discard the sitting's answers.
-    const resumable = Boolean(await page.$(RESTART_FORM));
-    if (resumable && !(await page.$(CONTINUE_SELECTORS[0])) && !(await page.$(CONTINUE_SELECTORS[1]))) {
-        throw new Error('The activity page offers only to start the attempt again, not to continue it.');
+    const offer = await activityOffer(page);
+    if (offer.error) {
+        throw new Error(`[nav:error-page] The activity page is Moodle's error page: ${offer.error}. Nothing clicked.`);
+    }
+    if (!offer.activity) {
+        throw new Error(`[nav:not-activity-page] ${offer.url} is not the activity page: nothing clicked.`);
+    }
+    // An attempt in progress is the host's resume block (mod_adaptivequiz renderer resume_attempt(): Continue always,
+    // the restart only where one more attempt is allowed, #187); a host without the block marks it by its restart
+    // form. It is continued; a block that offers only the restart is said, never clicked: restarting would discard the
+    // sitting's answers.
+    if (offer.resume) {
+        if (!offer.continue) {
+            throw new Error('The activity page offers only to start the attempt again, not to continue it.');
+        }
+        if (recorder) {
+            recorder.event('resume', `attempt in progress (${offer.resumestate || 'resumable'}): continued, not restarted`);
+        }
+        const result = await nav.clickAndSettle(page, [offer.continue], QUESTION_SELECTORS, {
+            label: 'continue attempt', timeout: NAV_TIMEOUT, recorder,
+        });
+        if (!result.clicked) {
+            throw new Error('[nav:no-continue] The Continue control of the resume block could not be clicked.');
+        }
+        return result.state;
     }
     // Where the sitting has an engine attempt, only that one is continued (#173, re-audit 27.11.2026): a page that
-    // offers a new attempt instead means the attempt is no longer in progress — completed by an answer stored late —
-    // and starting one would give the person a second attempt. The caller asks the server what became of it.
-    if (!resumable && !mayStart) {
+    // offers a new attempt instead, or none, means the attempt is no longer in progress — completed by an answer
+    // stored late — and starting one would give the person a second attempt. The caller asks the server what became
+    // of it.
+    if (!mayStart) {
         return NO_CONTINUE;
     }
-    if (resumable && recorder) {
-        recorder.event('resume', 'attempt in progress: continued, not restarted');
+    if (!offer.start) {
+        throw new Error('No way to start the attempt was found on the activity page.');
     }
-    const result = await nav.clickAndSettle(page, resumable ? CONTINUE_SELECTORS : START_SELECTORS, QUESTION_SELECTORS, {
-        label: resumable ? 'continue attempt' : 'start attempt',
-        timeout: NAV_TIMEOUT,
-        recorder,
+    const result = await nav.clickAndSettle(page, [offer.start], QUESTION_SELECTORS, {
+        label: 'start attempt', timeout: NAV_TIMEOUT, recorder,
     });
     if (!result.clicked) {
         throw new Error('No way to start the attempt was found on the activity page.');
     }
     return result.state;
+}
+
+/**
+ * What the host's activity page offers, read from its markup (#187): never a generic submit button or primary link.
+ *
+ * @param {object} page The Puppeteer page.
+ * @returns {Promise<object>} activity, error, resume, resumestate, continue, start (selectors), url.
+ */
+async function activityOffer(page) {
+    return page.evaluate((restartform) => {
+        const body = document.body;
+        const title = document.title || '';
+        const errorbox = document.querySelector('.errorbox, [data-rel="fatalerror"], #page-error, body.path-error');
+        const error = errorbox || /^(Fehler|Error)\b/.test(title)
+            ? ((errorbox && errorbox.textContent) || title).replace(/\s+/g, ' ').trim().slice(0, 200) || 'error page'
+            : '';
+        const activity = Boolean(body && (body.id === 'page-mod-adaptivequiz-view'
+            || location.pathname.endsWith('/mod/adaptivequiz/view.php')));
+        const mark = (element, name) => {
+            element.setAttribute('data-catquizlab-control', name);
+            return `[data-catquizlab-control="${name}"]`;
+        };
+        const region = document.querySelector('[data-region="resume-attempt"]');
+        const restart = document.querySelector(restartform);
+        const scope = region || (restart ? document : null);
+        let cont = null;
+        if (scope) {
+            for (const form of scope.querySelectorAll('form[action*="attempt.php"]')) {
+                const isrestart = form.querySelector('input[name="resume"][value="restart"]');
+                const button = form.querySelector('button[type="submit"], input[type="submit"]');
+                if (!isrestart && button) {
+                    cont = mark(button, 'continue');
+                    break;
+                }
+            }
+        }
+        let start = null;
+        if (!scope) {
+            const link = document.querySelector('#region-main a.btn[href*="/mod/adaptivequiz/attempt.php"]')
+                || document.querySelector('a.btn[href*="/mod/adaptivequiz/attempt.php"]');
+            const form = document.querySelector('form[action*="/mod/adaptivequiz/attempt.php"] [type="submit"], '
+                + 'form[action*="/mod/adaptivequiz/startattempt.php"] [type="submit"], #id_submitbutton');
+            if (link || form) {
+                start = mark(link || form, 'start');
+            }
+        }
+        return {activity, error, resume: Boolean(scope), resumestate: region ? region.getAttribute('data-state') : '',
+            continue: cont, start, url: location.href};
+    }, RESTART_FORM);
 }
 
 /**
@@ -1377,20 +1459,29 @@ async function readEngineAttemptId(page) {
  */
 async function gotoSettle(page, url) {
     let firstError = null;
+    let response = null;
 
     try {
-        await page.goto(url, {waitUntil: 'networkidle2'});
+        response = await page.goto(url, {waitUntil: 'networkidle2'});
     } catch (error) {
         firstError = error;
         try {
-            await page.goto(url, {waitUntil: 'domcontentloaded'});
+            response = await page.goto(url, {waitUntil: 'domcontentloaded'});
         } catch (second) {
             // Both swallowed, the page stayed wherever it was, and the next
             // step reported whatever it failed to find there. The symptom was
             // "no question was presented" on the dashboard — true, and three
             // steps away from the cause.
-            throw new Error(`Could not open ${url}: ${second.message}`);
+            throw new Error(`[nav:unreachable] Could not open ${url}: ${second.message}`
+                + ` (first attempt: ${firstError.message})`);
         }
+    }
+    // The answer counts, not only where it landed (#187): an HTTP error with the right URL was taken as the page, and
+    // the missing controls on Moodle's error page then as an attempt that was not there.
+    const status = response ? response.status() : 0;
+    if (status >= 400) {
+        throw new Error(`[nav:http-${status}] Opening ${url.split('?')[0]} answered HTTP ${status}`
+            + (firstError ? ` (first attempt: ${firstError.message})` : '') + '. Nothing clicked.');
     }
 
     // Arriving somewhere else is its own failure: a redirect to the login page
@@ -1400,10 +1491,30 @@ async function gotoSettle(page, url) {
     const wanted = url.split('?')[0];
     if (!landed.startsWith(wanted)) {
         throw new Error(
-            `Expected ${url} but landed on ${landed}`
+            `[nav:elsewhere] Expected ${url} but landed on ${landed}`
             + (firstError ? ` (first attempt: ${firstError.message})` : '')
         );
     }
+    return {status, url: landed};
+}
+
+/**
+ * Open a sitting's activity page and make sure it is that page (#187): HTTP status, the course module, Moodle's error
+ * page told apart — each its own navigation failure, none of them an attempt that is not there.
+ *
+ * @param {object} page The Puppeteer page.
+ * @param {string} url The activity page (view.php?id=<cmid>).
+ * @param {number} cmid The sitting's course module.
+ * @returns {Promise<{status: number, url: string}>}
+ */
+async function gotoActivity(page, url, cmid) {
+    const result = await gotoSettle(page, url);
+    const landed = new URL(page.url());
+    if (!landed.pathname.endsWith('/mod/adaptivequiz/view.php') || landed.searchParams.get('id') !== String(cmid)) {
+        throw new Error(`[nav:elsewhere] Expected the activity page of course module ${cmid}, landed on `
+            + `${landed.pathname}?id=${landed.searchParams.get('id') || ''}. Nothing clicked.`);
+    }
+    return result;
 }
 
 /**
@@ -2322,6 +2433,8 @@ module.exports = {
     reasonOf,
     serverEnd,
     reenter,
+    gotoActivity,
+    activityOffer,
     NO_CONTINUE,
     FENCE_REASONS,
     WORKER_CONTRACT,

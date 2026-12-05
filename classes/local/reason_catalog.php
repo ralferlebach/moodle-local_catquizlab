@@ -208,6 +208,10 @@ class reason_catalog {
         '[guard:noprogress]' => 'no_progress',
         '[identity:' => 'identity_mismatch',
         '[state:unavailable]' => 'state_unavailable',
+        // The activity page answered with an HTTP error, was another page, or did not offer the sitting's attempt
+        // although the server has it in progress (#187): navigation, retried with backoff — never an identity verdict.
+        '[nav:http-' => 'http_error',
+        '[nav:' => 'navigation_error',
     ];
 
     /** @var string[] The submission classes the worker reports as "[submit:<class>]" (#134). */
