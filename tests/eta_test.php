@@ -16,6 +16,11 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/execution_identity.php');
+
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\eta;
@@ -45,6 +50,8 @@ use local_catquizlab\local\worker_registry;
  * @covers     \local_catquizlab\local\live_progress
  */
 final class eta_test extends \advanced_testcase {
+    use \local_catquizlab\tests\execution_identity;
+
     /** @var int The fake clock. */
     protected const NOW = 1800000000;
 
@@ -187,6 +194,7 @@ final class eta_test extends \advanced_testcase {
                 'outcome' => attempt_history::COLLECTED, 'runtimems' => $seconds * 1000, 'timecreated' => $end];
         }
         $DB->insert_records('local_catquizlab_attemptlog', $logs);
+        $this->give_executions();
     }
 
     /**
@@ -217,6 +225,7 @@ final class eta_test extends \advanced_testcase {
         $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
             'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::STARTED, 'timecreated' => self::NOW - $since]);
         $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
+        $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run['runid'],
             'tryno' => 1, 'executionid' => $execution, 'outcome' => attempt_history::BOUND, 'engineattemptid' => $engine,
             'diagnosis' => json_encode(['server' => ['source' => 'sitting_bind', 'found' => true, 'engineattemptid' => $engine,
@@ -234,6 +243,8 @@ final class eta_test extends \advanced_testcase {
     protected function workers(int $n): void {
         global $DB;
 
+        // As many as the limit lets take work (#184 AK05: a process above the limit is no capacity).
+        set_config('worker_concurrency', max(1, $n), 'local_catquizlab');
         $DB->delete_records('local_catquizlab_worker');
         for ($i = 1; $i <= $n; $i++) {
             $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w' . $i, 'slot' => $i,
@@ -491,6 +502,39 @@ final class eta_test extends \advanced_testcase {
         $this->assertSame(2, $capacity['physical']);
         $figures = run_figures::read([$run['runid']], self::NOW);
         $this->assertLessThanOrEqual(2 * 3 * HOURSECS, $figures['runs'][$run['runid']]['busy']);
+    }
+
+    /**
+     * The capacity is the workers admitted now, at most the limit in force (re-audit 03.12.2026 §3.6/§3.11, #184
+     * AK03/AK05, #181 AK07): of six processes up, one waiting for its planned start, one asked to stop and one playing
+     * but asked to stop are no slots for the work ahead; three are. The load guard's lowered limit of two: two. The
+     * waiting one is said apart, with the seconds until its admission. RED with eta.php and run_figures.php of 0.7.95:
+     * six, whatever their state.
+     *
+     * @return void
+     */
+    public function test_only_the_workers_admitted_now_are_capacity(): void {
+        global $DB;
+        $experimentid = $this->experiment();
+        $run = $this->make_run($experimentid, 0, 'classic');
+        $this->workers(6);
+        $this->collected($run, 6, HOURSECS, 2, 625);
+        $this->queued($run, 4, 60);
+        $DB->set_field('local_catquizlab_worker', 'startsat', time() + 600, ['workerid' => 'w4']);
+        $DB->set_field('local_catquizlab_worker', 'stoprequested', 1, ['workerid' => 'w5']);
+        $DB->set_field('local_catquizlab_worker', 'stoprequested', 1, ['workerid' => 'w6']);
+        $DB->set_field('local_catquizlab_worker', 'currentattempt', 4711, ['workerid' => 'w6']);
+
+        $capacity = $this->snapshot($experimentid)['time']['capacity'];
+        $this->assertSame(3, $capacity['physical'], 'the admitted workers');
+        $this->assertSame(1, $capacity['waiting'] ?? null, 'the waiting one, apart');
+        $this->assertGreaterThan(590, $capacity['nextadmission']);
+
+        // The guard's verdict at the forecast's clock.
+        set_config('loadguard', json_encode(['checked' => self::NOW, 'until' => self::NOW + 600, 'failures' => 9,
+            'executions' => 10, 'share' => 0.9]), 'local_catquizlab');
+        set_config('worker_concurrency', 4, 'local_catquizlab');
+        $this->assertSame(2, $this->snapshot($experimentid)['time']['capacity']['physical'], 'the guard halves 4 to 2');
     }
 
     /**
@@ -903,6 +947,7 @@ final class eta_test extends \advanced_testcase {
         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $runid,
             'tryno' => 1, 'outcome' => attempt_history::FAILED, 'runtimems' => $seconds * 1000,
             'reasoncode' => 'fetch_failed', 'timecreated' => self::NOW - $endedago]);
+        $this->give_executions();
     }
 
     /**

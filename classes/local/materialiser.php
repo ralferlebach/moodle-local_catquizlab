@@ -463,7 +463,19 @@ class materialiser {
 
         $items = $DB->get_records('local_catquizlab_item', ['runid' => $runid]);
         if ($items === []) {
-            return null;
+            // No item recorded — but a materialisation that died after a question and before its item left questions
+            // of this run (re-audit 03.12.2026 §3.5): not a pool to build on top of (it would be there twice), a half
+            // pool. The Continue's reset removes exactly those (unrecorded_questions(), by the run's ID number prefix in
+            // the lab's categories); nothing else is touched.
+            $unrecorded = self::unrecorded_questions($runid);
+            if ($unrecorded === []) {
+                return null;
+            }
+
+            return ['planned' => $planned, 'questionscreated' => count($unrecorded), 'itemsregistered' => 0,
+                'parametersregistered' => 0, 'enginevisible' => 0, 'faileditems' => $planned, 'created' => 0,
+                'variant' => 'ideal', 'poolid' => 0, 'model' => '', 'failed' => true, 'reason' => self::REASON_INCOMPLETE,
+                'errors' => [], 'diagnostics' => [], 'reused' => true, 'unrecorded' => count($unrecorded)];
         }
         $pool = $DB->get_records('local_catquizlab_pool', ['runid' => $runid], 'id DESC', '*', 0, 1);
         $pool = $pool ? reset($pool) : null;

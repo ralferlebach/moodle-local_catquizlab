@@ -104,6 +104,13 @@ class attempt_history {
     public const HYGIENE_KEPT = 'hygienekept';
 
     /**
+     * @var string The engine hygiene decided about a failed start of the sitting's person (#178 AK06): handed to the
+     *     host's lifecycle API with the generation it read, and the host's verdict, or why it was not handed over.
+     *     Once per engine attempt and verdict.
+     */
+    public const HYGIENE_HANDED = 'hygienehanded';
+
+    /**
      * @var string The host had completed the sitting's bound engine attempt while the lab failed or queued it again: the
      *     server collected it instead of playing it again (host_reconciliation, order of 01.12.2026 §3). With the path
      *     (before a retry, the sweep, the operator's CLI), the note and the server's snapshot.

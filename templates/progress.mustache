@@ -346,6 +346,12 @@
                 {{/queued}}
             </div>
         </div>
+        {{#dbreadiness}}
+            <details class="card-footer" data-region="catquizlab-dbreadiness">
+                <summary>{{#str}}dbready:beforestart, local_catquizlab{{/str}}</summary>
+                {{{dbreadiness}}}
+            </details>
+        {{/dbreadiness}}
     </div>
 {{/runner}}
 

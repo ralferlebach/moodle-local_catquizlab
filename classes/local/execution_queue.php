@@ -455,9 +455,10 @@ class execution_queue {
      * Put an experiment in the line.
      *
      * @param int $experimentid The experiment.
+     * @param bool $continuing Put there by a Continue, before it acts (#186 AK03): no check of the state.
      * @return array{ok: bool, position: int, place?: int, reason: string, warning?: string}
      */
-    public static function enqueue(int $experimentid): array {
+    public static function enqueue(int $experimentid, bool $continuing = false): array {
         global $DB;
 
         // An experiment being deleted (0.7.50) does not go back into the line.
@@ -466,9 +467,11 @@ class execution_queue {
         }
         // Prepared or not (#151): an experiment that has not been prepared is prepared when its turn comes, in the
         // background (advance()). What cannot join is one that is running, finished, stopped or needs recovery: it
-        // would reach the front and have nothing to do there.
+        // would reach the front and have nothing to do there. A Continue ($continuing) joins before it acts on the
+        // runs that need recovery (#186 AK03): it is what makes them go on, and a process dying in its middle must
+        // leave the experiment where the line finds it.
         $state = experiment_runner::state($experimentid);
-        if (!in_array($state['state'], experiment_runner::STARTABLE, true)) {
+        if (!$continuing && !in_array($state['state'], experiment_runner::STARTABLE, true)) {
             return ['ok' => false, 'position' => 0, 'reason' => 'not-ready'];
         }
 

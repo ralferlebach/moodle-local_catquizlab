@@ -35,6 +35,9 @@ namespace local_catquizlab\local;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class live_progress {
+    /** @var string[] The admission's words of this request and second (admission_text()). */
+    protected static array $admissionmemo = [];
+
     /** @var string Nothing built yet. */
     public const DRAFT = 'draft';
 
@@ -203,6 +206,12 @@ class live_progress {
                 'setuptext' => $unbuilt > 0 ? get_string('progress:setup' . $setup, $component, $unbuilt) : '',
             ];
         }
+        // The planned runs whose rows are missing (#186 AK01): no row to show, their sittings planned and blocked until
+        // Continue creates them — in the total and in what the setup is missing, as the experiment's state counts them.
+        $absent = (int) (experiment_service::missing_sittings([$experimentid])[$experimentid] ?? 0);
+        $totals['total'] += $absent;
+        $totals['unbuilt'] += $absent;
+        $totals['setupmissing'] += $absent;
 
         // Questions, not only sittings: a sitting of 625 questions moves the bar while it is played (#141). From the
         // forecast's own reading, so the counter and the times rest on the same figures (#160 AK09).
@@ -281,7 +290,8 @@ class live_progress {
                     'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0)])
                     . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
                     'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)]),
+                    'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)])
+                    . ' ' . self::admission_text($workers),
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],
@@ -484,9 +494,25 @@ class live_progress {
         if (!empty($q['ambiguous'])) {
             $apart[] = get_string('questions:ambiguous', $component, (int) $q['ambiguous']);
         }
+        // Sittings, not questions, said apart where they bear on the questions (re-audit 03.12.2026 §3.10, #180 AK05):
+        // those whose question usage is gone (no regular result, their answers unreadable) and the planned sittings not
+        // built yet, whose questions are in the total (#186).
+        foreach (['qubamissing', 'unbuilt'] as $key) {
+            $n = (int) ($q['sittings'][$key] ?? 0);
+            $q[$key . 'text'] = $n > 0 ? get_string('questions:' . $key, $component, $n) : '';
+            if ($q[$key . 'text'] !== '') {
+                $apart[] = $q[$key . 'text'];
+            }
+        }
+        // What does not add up, in words, not as the keys of the computation.
         $q['diagnostics'] = $q['diagnostics'] ?? [];
+        $words = array_map(static function (string $name) use ($component): string {
+            $key = 'questions:diag_' . $name;
+
+            return get_string_manager()->string_exists($key, $component) ? get_string($key, $component) : $name;
+        }, $q['diagnostics']);
         $q['diagnosticstext'] = $q['diagnostics'] === [] ? ''
-            : get_string('questions:diagnostics', $component, implode(', ', $q['diagnostics']));
+            : get_string('questions:diagnostics', $component, implode(', ', $words));
         if ($q['diagnosticstext'] !== '') {
             $apart[] = $q['diagnosticstext'];
         }
@@ -546,5 +572,58 @@ class live_progress {
             ],
             'time'         => eta::estimate(0, []),
         ];
+    }
+
+    /**
+     * Forget what this request has read (tests, and long-running processes between their rounds).
+     *
+     * @return void
+     */
+    public static function reset_caches(): void {
+        self::$admissionmemo = [];
+        experiment_service::reset_caches();
+    }
+
+    /**
+     * The server's admission as the page shows it (re-audit 03.12.2026 §3.6, #184 AK05): the limit in force and what
+     * set it, the last planned start, the oldest heartbeat's age and the last claim the server handed out — the same
+     * states the claim decides by (worker_capacity::admission()), read once, no query per worker.
+     *
+     * @param array $workers worker_registry::summary().
+     * @return string
+     */
+    public static function admission_text(array $workers): string {
+        global $DB;
+
+        // One reading per request: the overview builds a snapshot per experiment, and the admission is the
+        // installation's, not an experiment's — the same text, not the same queries again (#181 AK08). A request is
+        // short; reset_caches() starts again.
+        $memo = json_encode([$workers['lastplanned'] ?? 0, $workers['live'] ?? 0, $workers['heartbeatage'] ?? 0,
+            current_language()]);
+        if (isset(self::$admissionmemo[$memo])) {
+            return self::$admissionmemo[$memo];
+        }
+        $component = 'local_catquizlab';
+        $effective = worker_capacity::effective();
+        $by = $effective['by'] === 'cap' ? get_string('capacity:bysafetycap', $component)
+            : ($effective['by'] === 'loadguard' ? get_string('capacity:byloadguard', $component)
+            : get_string('capacity:byconfigured', $component));
+        // The last claim of the last day, by the index of the load guard's window (timecreated, outcome).
+        $since = time() - DAYSECS;
+        $lastclaim = (int) $DB->get_field_sql(
+            'SELECT MAX(timecreated) FROM {local_catquizlab_attemptlog} WHERE timecreated >= :since AND outcome = :started',
+            ['since' => $since, 'started' => attempt_history::STARTED]
+        );
+        $time = static fn(int $t): string => userdate($t, get_string('strftimedatetimeshort', 'langconfig'));
+
+        self::$admissionmemo = [];
+
+        return self::$admissionmemo[$memo] = get_string('progress:workeradmission', $component, (object) [
+            'limit' => (int) $effective['limit'], 'by' => $by,
+            'lastplanned' => (int) ($workers['lastplanned'] ?? 0) > 0 ? $time((int) $workers['lastplanned'])
+                : get_string('progress:none', $component),
+            'heartbeat' => (int) ($workers['live'] ?? 0) > 0 ? (int) ($workers['heartbeatage'] ?? 0) : '–',
+            'lastclaim' => $lastclaim > 0 ? $time($lastclaim) : get_string('progress:noclaimday', $component),
+        ]);
     }
 }

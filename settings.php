@@ -219,6 +219,13 @@ if ($hassiteconfig) {
         PARAM_INT
     ));
     $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_profile',
+        get_string('setting:dbreadiness_profile', $component),
+        get_string('setting:dbreadiness_profile_desc', $component),
+        '',
+        PARAM_RAW_TRIMMED
+    ));
+    $settings->add(new admin_setting_configtext(
         $component . '/dbreadiness_hostmemory',
         get_string('setting:dbreadiness_hostmemory', $component),
         get_string('setting:dbreadiness_hostmemory_desc', $component),

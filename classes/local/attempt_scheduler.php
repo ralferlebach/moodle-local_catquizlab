@@ -856,6 +856,24 @@ class attempt_scheduler {
     }
 
     /**
+     * How many of a sitting's executions an operator's stop ended while they were played: the stop's line in the
+     * history with the worker that held the sitting (experiment_stop::close_sittings(); a waiting sitting's line has no
+     * worker, and no execution of it was ended).
+     *
+     * @param int $attemptid The sitting.
+     * @return int
+     */
+    public static function stopped_executions(int $attemptid): int {
+        global $DB;
+
+        return $DB->count_records_select(
+            'local_catquizlab_attemptlog',
+            "attemptid = :id AND outcome = :cancelled AND reasoncode = :reason AND workerid IS NOT NULL AND workerid <> ''",
+            ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON]
+        );
+    }
+
+    /**
      * Apply the retry decision to one attempt.
      *
      * @param int $attemptid The attempt.
@@ -869,7 +887,12 @@ class attempt_scheduler {
 
         // A complete, bound engine attempt is collected, not played again or given up (order of 01.12.2026 §3): the
         // host can have finished the sitting while the lab lost its report (CLARA run 128).
-        $next = self::retry_status($tries) === self::STATUS_QUEUED ? 'retry' : 'abandon';
+        // The ceiling counts the executions that failed, not every execution (CI 04.12.2026, twenty sittings of 2502 in
+        // three segments): an execution an operator's stop ended is "a stop, not a failure of theirs" (experiment_stop),
+        // yet each one used one of the three tries, and a sitting in its third segment was given up at its first
+        // transient fault. The try number stays the execution's number in the history.
+        $counted = max(0, $tries - self::stopped_executions($attemptid));
+        $next = self::retry_status($counted) === self::STATUS_QUEUED ? 'retry' : 'abandon';
         $reconciled = host_reconciliation::before_retry($attemptid, $next);
         if ($reconciled === host_reconciliation::DONE) {
             return (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attemptid]);
@@ -879,7 +902,7 @@ class attempt_scheduler {
             // reason; the sweep collects it once the host can be read, or a person puts it back.
             return self::hold($attemptid, 'reconcile_unknown');
         }
-        $status = self::retry_status($tries);
+        $status = self::retry_status($counted);
         $update = (object) [
             'id'           => $attemptid,
             'status'       => $status,
@@ -892,7 +915,7 @@ class attempt_scheduler {
             // the whole cohort started together, and that start overheated the
             // server again — the waves of 02.10. at 09:47 and 10:03.
             $spread = self::retry_spread();
-            $update->nextruntime = $now + self::RETRY_BACKOFF * max(1, $tries) + $spread;
+            $update->nextruntime = $now + self::RETRY_BACKOFF * max(1, $counted) + $spread;
         }
         $DB->update_record('local_catquizlab_attempt', $update);
 
@@ -904,7 +927,7 @@ class attempt_scheduler {
                 'tryno'  => $tries,
                 'detail' => get_string('history:retry', 'local_catquizlab', (object) [
                     'why' => $why, 'after' => (int) $update->nextruntime - $now,
-                    'backoff' => self::RETRY_BACKOFF * max(1, $tries), 'spread' => $spread,
+                    'backoff' => self::RETRY_BACKOFF * max(1, $counted), 'spread' => $spread,
                     'at' => date('c', (int) $update->nextruntime),
                 ]),
             ]);

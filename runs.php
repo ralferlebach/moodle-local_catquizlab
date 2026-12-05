@@ -219,6 +219,17 @@ if ($action === 'continueexperiment') {
         echo $OUTPUT->header();
         echo $OUTPUT->heading(get_string('continue:heading', $component), 3);
         echo \local_catquizlab\output\resume_view::continue_table($preview);
+        // The database's readiness for what the Continue starts (#182 AK06, re-audit 03.12.2026 §3.12): as before a
+        // resume, read-only, a hint before the decision, read again on request.
+        $facts = \local_catquizlab\local\db_readiness::facts(optional_param('dbrefresh', 0, PARAM_BOOL));
+        $plan = \local_catquizlab\local\db_readiness::plan($target);
+        echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
+            $facts,
+            $plan,
+            \local_catquizlab\local\db_readiness::need($plan, 0, $facts)
+        ));
+        echo html_writer::link(new moodle_url('/local/catquizlab/runs.php', ['action' => 'continueexperiment',
+            'experimentid' => $target, 'sesskey' => sesskey(), 'dbrefresh' => 1]), get_string('dbready:refresh', $component));
         echo $OUTPUT->confirm(
             get_string('continue:confirm', $component, (object) $preview['totals']),
             new moodle_url('/local/catquizlab/runs.php', [

@@ -60,6 +60,8 @@ final class question_progress_test extends \advanced_testcase {
         if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
             $this->markTestSkipped('Needs mod_adaptivequiz.');
         }
+        // The processes of these tests all within the limit (#184 AK05: a process above it is no capacity).
+        set_config('worker_concurrency', 50, 'local_catquizlab');
         question_progress::reset_caches();
         /** @var \local_catquizlab_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
@@ -151,12 +153,13 @@ final class question_progress_test extends \advanced_testcase {
             $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                 'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::STARTED,
                 'timecreated' => self::T0 + $started]);
+            // The execution's identity is its start row, as job_claim writes it; the collection carries it (#181 AK01).
+            $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
+            $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
             if ($status === attempt_scheduler::STATUS_RUNNING) {
                 // Bound at its first question, as the worker binds it, with the server's count then (0): the pace
                 // counts from here (#181 AK02). Until 0.7.89 this fixture had no binding, and the forecast took the
                 // unknown baseline for 0 (eta.php:797).
-                $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
-                $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
                 $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                     'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::BOUND,
                     'executionid' => $execution, 'engineattemptid' => $engine,
@@ -167,7 +170,7 @@ final class question_progress_test extends \advanced_testcase {
         if ($status === attempt_scheduler::STATUS_COLLECTED) {
             $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                 'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::COLLECTED,
-                'runtimems' => $runtime * 1000, 'engineattemptid' => $engine,
+                'runtimems' => $runtime * 1000, 'engineattemptid' => $engine, 'executionid' => $execution,
                 'timecreated' => self::T0 + $started + $runtime]);
         }
 
@@ -953,5 +956,93 @@ final class question_progress_test extends \advanced_testcase {
         // The estimate per sitting from the three regular ends (20 each), not from the unclassified 25s.
         $this->assertSame(question_progress::ESTIMATE, $q['kind']);
         $this->assertEquals(20.0, $q['persitting']);
+
+        // What the page says, for the run and for the experiment alike (re-audit 03.12.2026 §3.10, #180 AK05): the
+        // sitting without its question usage apart, in words; what does not add up in words, not as the keys of the
+        // computation. RED with live_progress.php and question_progress.php of 0.7.95: "Does not add up: qubamissing".
+        $words = new \ReflectionMethod(\local_catquizlab\local\live_progress::class, 'question_text');
+        $words->setAccessible(true);
+        foreach (['run' => $q, 'experiment' => question_progress::total([$q])] as $level => $figures) {
+            $page = $words->invoke(null, $figures);
+            $this->assertStringContainsString(
+                get_string('questions:qubamissing', 'local_catquizlab', 1),
+                $page['aparttext'],
+                $level
+            );
+            $this->assertStringContainsString(
+                get_string('questions:diag_qubamissing', 'local_catquizlab'),
+                $page['diagnosticstext'],
+                $level
+            );
+            $this->assertStringNotContainsString(': qubamissing', $page['diagnosticstext'], $level);
+        }
+    }
+
+    /**
+     * The plan is the denominator before the sittings exist (#186 AK05, re-audit 03.12.2026 §3.5): a classic run of a
+     * five-item pool planning four sittings, one of them created and collected — 5 of 20 questions, 25 %, three
+     * sittings still to be built; not 5 of 5 and 100 %. RED with question_progress.php of 0.7.95: the existing sitting
+     * was the whole run.
+     *
+     * @return void
+     */
+    public function test_the_planned_sittings_are_the_denominator_before_they_exist(): void {
+        global $DB;
+        $run = $this->make_run('classic', 5);
+        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $run['runid']]), true);
+        $manifest['config']['definition']['persons']['count'] = 4;
+        $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest), ['id' => $run['runid']]);
+        $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 5, 60);
+
+        $p = $this->project($run);
+
+        $this->assertSame([20, 5, 25, 4, 3], [$p['expected'], $p['done'], $p['percent'], $p['sittings']['total'],
+            $p['sittings']['unbuilt']]);
+    }
+
+    /**
+     * A duration sample is one proven whole execution (#181 AK01, re-audit 03.12.2026 §3.11): one start, one
+     * collection, and the collection of that very execution. A collection without a start (a release that wrote none, a
+     * log cut off), a second collection of the sitting, a retried sitting and a collection of another execution are no
+     * sample; they are counted apart. RED with run_figures.php of 0.7.95: "at most one start" made the first, second and
+     * fourth of these samples.
+     *
+     * @return void
+     */
+    public function test_a_sample_is_one_proven_whole_execution(): void {
+        global $DB;
+        $run = $this->make_run('fastest', 50);
+        $regular = json_encode(['class' => \local_catquizlab\local\completion_contract::REGULAR]);
+        $make = function (array $events) use ($DB, $run, $regular): void {
+            $sitting = $this->sitting($run, attempt_scheduler::STATUS_COLLECTED, 10, 60);
+            $DB->set_field('local_catquizlab_attempt', 'completionjson', $regular, ['id' => $sitting['attemptid']]);
+            // The history is the case's own, not the helper's one start and one collection.
+            $DB->delete_records('local_catquizlab_attemptlog', ['attemptid' => $sitting['attemptid']]);
+            $starts = [];
+            foreach ($events as $i => [$outcome, $execution]) {
+                $id = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting['attemptid'],
+                    'runid' => $run['runid'], 'tryno' => 1, 'outcome' => $outcome,
+                    'runtimems' => $outcome === attempt_history::COLLECTED ? 60000 : null, 'timecreated' => time() + $i]);
+                if ($outcome === attempt_history::STARTED) {
+                    $starts[] = $id;
+                    $DB->set_field('local_catquizlab_attemptlog', 'executionid', $id, ['id' => $id]);
+                } else {
+                    $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution === 'last' ? end($starts)
+                        : ($execution === 'other' ? 999999 : null), ['id' => $id]);
+                }
+            }
+        };
+        $s = attempt_history::STARTED;
+        $c = attempt_history::COLLECTED;
+        $make([[$s, null], [$c, 'last']]);
+        $make([[$c, null]]);
+        $make([[$s, null], [$c, 'last'], [$c, 'last']]);
+        $make([[$s, null], [$s, null], [$c, 'last']]);
+        $make([[$s, null], [$c, 'other']]);
+
+        $figures = \local_catquizlab\local\run_figures::read([$run['runid']], time() + 100)['runs'][$run['runid']];
+
+        $this->assertSame(1, $figures['sample']['n'], 'one whole execution');
+        $this->assertSame(5, $figures['partial'], 'the others apart (one sitting had two collections)');
     }
 }

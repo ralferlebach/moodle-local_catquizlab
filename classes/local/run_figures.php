@@ -83,8 +83,10 @@ class run_figures {
         $all = array_values(array_unique(array_merge($runids, $claimablecandidates, $siblings)));
         sort($all);
 
+        // The workers as they report now (their heartbeats are of the real clock), and the limit in force (#184 AK05,
+        // #181 AK07): the effective capacity is what may take work, not every process that is up.
         $out = ['now' => $now, 'runs' => [], 'claimable' => [], 'groups' => [], 'workers' => worker_registry::summary(),
-            'line' => self::line()];
+            'limit' => (int) worker_capacity::effective($now)['limit'], 'line' => self::line()];
         if ($all === []) {
             return $out;
         }
@@ -229,8 +231,15 @@ class run_figures {
         // Since 0.7.90 (order of 30.11.2026 §7): only a sitting the completion contract judged regular is a sample —
         // positively, not "neither technical nor incomplete": an unknown verdict, or none (a sitting collected before
         // the contract, 0.7.85), is no full sample. Those are counted apart (legacy, unknown) and said as such.
+        // Since 0.7.96 (re-audit 03.12.2026 §3.11): exactly one start, exactly one collection, and the collection of
+        // that very execution (its identity, the start's row). A history without a start (a release that wrote none, a
+        // log cut off) or with a second collection is no proof of one whole execution: counted apart, not a sample.
         $one = "(SELECT COUNT(1) FROM {local_catquizlab_attemptlog} p
-                  WHERE p.attemptid = l.attemptid AND p.outcome = '" . attempt_history::STARTED . "') <= 1";
+                  WHERE p.attemptid = l.attemptid AND p.outcome = '" . attempt_history::STARTED . "') = 1
+                AND (SELECT COUNT(1) FROM {local_catquizlab_attemptlog} c
+                      WHERE c.attemptid = l.attemptid AND c.outcome = '" . attempt_history::COLLECTED . "') = 1
+                AND l.executionid = (SELECT MAX(q.id) FROM {local_catquizlab_attemptlog} q
+                                      WHERE q.attemptid = l.attemptid AND q.outcome = '" . attempt_history::STARTED . "')";
         $collected = "l.outcome = '" . attempt_history::COLLECTED . "' AND COALESCE(l.runtimems, 0) > 0";
         $whole = "{$collected} AND COALESCE(a.completionjson, '') LIKE '%\"class\":\""
             . completion_contract::REGULAR . "\"%' AND {$one}";
@@ -374,7 +383,8 @@ class run_figures {
         // sittings whose baselines and live leases are counted — until 0.7.92 the count of every running sitting,
         // stale leases too, against the baselines of the live ones only.
         $hasengine = $DB->get_manager()->table_exists('adaptivequiz_attempt');
-        $current = $hasengine ? 'aa.questionsattempted AS nowanswered' : 'NULL AS nowanswered';
+        $current = $hasengine ? 'aa.questionsattempted AS nowanswered, aa.uniqueid AS nowquba'
+            : 'NULL AS nowanswered, NULL AS nowquba';
         $engine = $hasengine ? 'LEFT JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid' : '';
         $bound = $DB->get_recordset_sql(
             "SELECT l.id, a.runid, l.diagnosis, l.timecreated, l.engineattemptid AS boundengine,
@@ -396,10 +406,20 @@ class run_figures {
             // The count belongs to the engine attempt the execution bound; a sitting bound to another one since (a new
             // generation) has no baseline from it (order of 30.11.2026 §7: per execution and host attempt).
             $same = (int) ($row->boundengine ?? 0) > 0 && (int) $row->boundengine === (int) ($row->currentengine ?? 0);
+            // And the same question usage (re-audit 03.12.2026 §3.11, #181 AK02): a usage replaced under the same host
+            // attempt is another generation of answers.
+            $same = $same && (!isset($server['qubaid']) || $row->nowquba === null
+                || (int) $server['qubaid'] === (int) $row->nowquba);
             $count = $same && isset($server['questionsattempted']) && ($server['found'] ?? false)
                 ? (int) $server['questionsattempted'] : null;
+            $countnow = $same && $row->nowanswered !== null ? (int) $row->nowanswered : null;
+            // A count below its baseline is no progress of this execution: unknown, never summed away by the others.
+            if ($count !== null && $countnow !== null && $countnow < $count) {
+                $count = null;
+                $countnow = null;
+            }
             $baselines[(int) $row->runid][] = $count;
-            $answered[(int) $row->runid][] = $same && $row->nowanswered !== null ? (int) $row->nowanswered : null;
+            $answered[(int) $row->runid][] = $countnow;
         }
         $bound->close();
         foreach ($out['runs'] as $runid => $run) {

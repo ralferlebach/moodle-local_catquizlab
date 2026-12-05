@@ -368,4 +368,94 @@ final class engine_policy_test extends \advanced_testcase {
         $this->assertSame(3, attempt_scheduler::queue_breakdown()['claimable']);
         $this->assertSame(3, \local_catquizlab\local\worker_launcher::assignable(), 'the front is what the next claim plays');
     }
+
+    /**
+     * The engine's own call, beside the guard (#174 AK04/AK10/DoD06, re-audit 03.12.2026 §3.2): for the policies 0, 25,
+     * 50 and 400 and other persons' admissible abilities at and around each threshold (49/50/51 at 50, 399/400 at
+     * 400), with and without sittings in play, the engine's start value and prior read in the way it reads them
+     * (firstquestionselector::get_mean_ability(), the run's policy in its context) — no engine code changed, no IRT
+     * procedure touched.
+     *
+     * Wherever the guard lets a sitting start, the engine takes nothing from the other persons: no population mean. At
+     * 0 it reads none at all (no artificial limit of 50, nothing held for it). Where the population would reach the
+     * threshold, the engine would use it — and the guard holds: the guard is what keeps the persons of a run apart, and
+     * a positive policy still protects.
+     *
+     * @return void
+     */
+    public function test_the_engine_takes_nothing_from_other_persons_where_the_guard_lets_a_sitting_start(): void {
+        global $DB;
+
+        if (!class_exists('\\local_catquiz\\teststrategy\\preselect_task\\firstquestionselector')) {
+            $this->markTestSkipped('Needs local_catquiz with the first question selector.');
+        }
+        $runid = $this->run_on_context();
+        $user = $this->getDataGenerator()->create_user();
+        $mean = static function () use ($user): ?float {
+            $selector = new \local_catquiz\teststrategy\preselect_task\firstquestionselector();
+            $context = ['contextid' => self::CONTEXT, 'catscaleid' => 1, 'userid' => (int) $user->id,
+                'population_policy' => \local_catquiz\local\population_policy::effective()];
+
+            return \Closure::bind(function (array $context): ?float {
+                $this->context = $context;
+                $value = $this->get_mean_ability();
+
+                return $value === null ? null : (float) $value;
+            }, $selector, get_class($selector))($context);
+        };
+        $admissible = 0;
+        $observed = [];
+        // Each case: policy, admissible others, sittings in play.
+        $cases = [['0', 0, 0], ['0', 60, 0], ['0', 60, 400], ['25', 24, 0], ['25', 25, 0], ['50', 49, 0], ['50', 49, 1],
+            ['50', 50, 0], ['50', 51, 0], ['400', 399, 0], ['400', 400, 0], ['400', 60, 339], ['400', 60, 340]];
+        $playing = 0;
+        foreach ($cases as [$policy, $others, $inplay]) {
+            set_config('population_minimum', $policy, 'local_catquiz');
+            if ($others > $admissible) {
+                $this->abilities($others - $admissible);
+                $admissible = $others;
+            } else if ($others < $admissible) {
+                // Fewer: the newest rows of the surplus persons taken away (a fixture, not the product).
+                $ids = array_keys($DB->get_records(
+                    'local_catquiz_personparams',
+                    ['contextid' => self::CONTEXT],
+                    'id DESC',
+                    'id',
+                    0,
+                    $admissible - $others
+                ));
+                $DB->delete_records_list('local_catquiz_personparams', 'id', $ids);
+                $admissible = $others;
+            }
+            if ($inplay !== $playing) {
+                $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+                $this->playing($runid, $inplay);
+                $playing = $inplay;
+            }
+            $guard = population_guard::state($runid);
+            $engine = $mean();
+            $observed["{$policy}: {$others} + {$inplay}"] = [$guard['blocked'] ? 'held' : 'starts',
+                $engine === null ? 'no population' : 'population'];
+        }
+
+        $this->assertSame([
+            '0: 0 + 0' => ['starts', 'no population'],
+            '0: 60 + 0' => ['starts', 'no population'],
+            '0: 60 + 400' => ['starts', 'no population'],
+            '25: 24 + 0' => ['starts', 'no population'],
+            '25: 25 + 0' => ['held', 'population'],
+            '50: 49 + 0' => ['starts', 'no population'],
+            '50: 49 + 1' => ['held', 'no population'],
+            '50: 50 + 0' => ['held', 'population'],
+            '50: 51 + 0' => ['held', 'population'],
+            '400: 399 + 0' => ['starts', 'no population'],
+            '400: 400 + 0' => ['held', 'population'],
+            '400: 60 + 339' => ['starts', 'no population'],
+            '400: 60 + 340' => ['held', 'no population'],
+        ], $observed);
+        // The invariant itself, over every case: a sitting that starts never gets a population.
+        foreach ($observed as $case => [$guard, $engine]) {
+            $this->assertFalse($guard === 'starts' && $engine === 'population', $case);
+        }
+    }
 }

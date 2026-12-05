@@ -125,8 +125,9 @@ final class db_readiness_test extends \advanced_testcase {
         $this->assertStringContainsString('128 MiB', $coverage['text']);
         $this->assertStringContainsString('not a cache hit rate', $coverage['text']);
         $connections = $this->finding($old, 'connections');
-        // 100 workers and the reserve fit below 151 — but the limit was reached already (most so far 151).
-        $this->assertSame(['warn', '151', '120', 'reached'], [$connections['status'], $connections['value'],
+        // The modelled need — 12 open now, 100 workers to come, reserve 20: 132 — fits below 151, but the limit was reached
+        // already (most so far 151).
+        $this->assertSame(['warn', '151', '132', 'reached'], [$connections['status'], $connections['value'],
             $connections['wanted'], $connections['a']['rule']]);
         $this->assertSame(['warn', 'short'], $this->verdict(
             db_readiness::evaluate($this->mariadb(128 * self::MIB, null, null), ['workers' => 140]),
@@ -220,7 +221,8 @@ final class db_readiness_test extends \advanced_testcase {
             ['innodb_log_waits' => null]
         ), ['workers' => 10]);
         $this->assertSame('unknown', $this->finding($findings, 'redo')['status']);
-        // Connections without the most-so-far counter: the planned slots still compared, the counter said as unknown.
+        // Connections without the most-so-far counter: the planned slots still compared, the counter said as unknown —
+        // and the finding unknown, never an all-clear without it (re-audit 03.12.2026 §3.12, #182 AK05).
         $findings = db_readiness::evaluate($this->mariadb(
             8 * self::GIB,
             16 * self::GIB,
@@ -228,7 +230,7 @@ final class db_readiness_test extends \advanced_testcase {
             [],
             ['max_used_connections' => null]
         ), ['workers' => 10]);
-        $this->assertSame('ok', $this->finding($findings, 'connections')['status']);
+        $this->assertSame('unknown', $this->finding($findings, 'connections')['status']);
         $this->assertStringContainsString('most so far ?', $this->finding($findings, 'connections')['text']);
         // Durability other than 1 warns, nothing changed; performance_schema off is no fault.
         $findings = db_readiness::evaluate($this->mariadb(
@@ -254,7 +256,8 @@ final class db_readiness_test extends \advanced_testcase {
     public function test_counters_are_deltas_between_two_readings(): void {
         $this->resetAfterTest();
         $start = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB, [], ['innodb_log_waits' => '37']);
-        $this->assertSame(['warn', 'start'], $this->verdict(db_readiness::evaluate($start, ['workers' => 10]), 'redo'));
+        // A count since the server started has no time reference: said, not judged (re-audit 03.12.2026 §3.12, AK05).
+        $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($start, ['workers' => 10]), 'redo'));
         $this->assertStringContainsString('37', $this->finding(db_readiness::evaluate($start, ['workers' => 10]), 'redo')['text']);
         $quiet = $start;
         $quiet['previous'] = ['time' => $start['time'] - 600, 'status' => ['innodb_log_waits' => '37']];
@@ -265,10 +268,10 @@ final class db_readiness_test extends \advanced_testcase {
         $redo = $this->finding(db_readiness::evaluate($busy, ['workers' => 10]), 'redo');
         $this->assertSame(['warn', 'snapshot', 3, 600], [$redo['status'], $redo['a']['rule'], $redo['a']['logwaits'],
             $redo['a']['seconds']]);
-        // A counter that went down (a restart in between) is read as since the start.
+        // A counter that went down (a restart in between) is read as since the start: without a time reference, not judged.
         $restart = $busy;
         $restart['previous']['status']['innodb_log_waits'] = '90';
-        $this->assertSame('start', $this->verdict(db_readiness::evaluate($restart, ['workers' => 10]), 'redo')[1]);
+        $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($restart, ['workers' => 10]), 'redo'));
     }
 
     /**
@@ -439,15 +442,30 @@ final class db_readiness_test extends \advanced_testcase {
         foreach ($runs as $runid) {
             $DB->set_field('local_catquizlab_run', 'experimentid', $experiment, ['id' => $runid]);
         }
-        // Twenty CLASSIC sittings resumable with 1200 answers stored in their engine attempts.
+        // Twenty CLASSIC sittings resumable with 1200 answers stored in their engine attempts — of their own persons'
+        // accounts, on their run's activity (the credit is fenced by ownership since 0.7.96, #182 AK04).
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => 1, 'module' => (int) $DB->get_field(
+            'modules',
+            'id',
+            ['name' => 'adaptivequiz']
+        ), 'instance' => 1, 'section' => 0, 'added' => time()]);
+        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runs[0]]);
         $resumable = $DB->get_records('local_catquizlab_attempt', ['runid' => $runs[0]], 'id', 'id', 0, 20);
         foreach (array_keys($resumable) as $id) {
-            $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => 1, 'userid' => 2,
+            $user = 500 + $id;
+            $person = $generator->create_person(['runid' => $runs[0], 'moodleuserid' => $user]);
+            $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => 1, 'userid' => $user,
                 'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 1200,
                 'timecreated' => time(), 'timemodified' => time()]);
             $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'engineattemptid' => $engine,
-                'status' => attempt_scheduler::STATUS_FAILED]);
+                'personid' => $person->id, 'status' => attempt_scheduler::STATUS_FAILED]);
         }
+        // One more engine attempt bound to a sitting but of another account: no credit (it is not the sitting's).
+        $foreign = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => 1, 'userid' => 99999,
+            'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 700,
+            'timecreated' => time(), 'timemodified' => time()]);
+        $other = $DB->get_records('local_catquizlab_attempt', ['runid' => $runs[0], 'personid' => 0], 'id', 'id', 0, 1);
+        $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $foreign, ['id' => array_key_first($other)]);
         $maxclassic = \local_catquizlab\local\results_query::run_maxitems($runs[0]);
         $this->assertGreaterThan(0, $maxclassic);
         foreach ([20, 50, 100] as $slots) {
@@ -486,5 +504,82 @@ final class db_readiness_test extends \advanced_testcase {
         // Nothing stored on the site to measure from: unknown, never a size made up from the item count.
         $empty = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB);
         $this->assertNull(db_readiness::need($plan, 0, $empty)['bytes']);
+    }
+
+    /**
+     * #182 AK01 (re-audit 03.12.2026 §3.12): this site's buffer pool profile is a setting, compared variable by
+     * variable — CLARA's 8/16/4 GiB matches, 8/16/16 differs in its minimum, an unread variable is unknown, no profile
+     * or PostgreSQL is not judged. No general minimum.
+     *
+     * @return void
+     */
+    public function test_the_site_profile_is_compared_variable_by_variable(): void {
+        $this->resetAfterTest();
+        $facts = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB);
+        $this->assertSame('na', $this->finding(db_readiness::evaluate($facts, ['workers' => 20]), 'profile')['status']);
+        set_config('dbreadiness_profile', '8/16/4', 'local_catquizlab');
+        $this->assertSame('ok', $this->finding(db_readiness::evaluate($facts, ['workers' => 20]), 'profile')['status']);
+        $other = db_readiness::evaluate($this->mariadb(8 * self::GIB, 16 * self::GIB, 16 * self::GIB), ['workers' => 20]);
+        $profile = $this->finding($other, 'profile');
+        $this->assertSame('warn', $profile['status']);
+        $this->assertStringContainsString('innodb_buffer_pool_size_auto_min', $profile['text']);
+        $unread = db_readiness::evaluate($this->mariadb(8 * self::GIB, null, null), ['workers' => 20]);
+        $this->assertSame('unknown', $this->finding($unread, 'profile')['status']);
+        // Only the pool compared: what is not compared is not needed.
+        set_config('dbreadiness_profile', '8/-/-', 'local_catquizlab');
+        $this->assertSame('ok', $this->finding(db_readiness::evaluate(
+            $this->mariadb(8 * self::GIB, null, null),
+            ['workers' => 20]
+        ), 'profile')['status']);
+        set_config('dbreadiness_profile', 'eight', 'local_catquizlab');
+        $this->assertNull(db_readiness::profile(), 'unreadable: no profile');
+    }
+
+    /**
+     * #182 AK03/AK05: the coverage is the pool against this site's InnoDB tables, data and indexes apart, other engines
+     * said beside it; a connection counter that cannot be read leaves the connections unknown (never "fine"); log waits
+     * counted only since the server started are not judged.
+     *
+     * @return void
+     */
+    public function test_coverage_connections_and_redo_say_what_they_know(): void {
+        $this->resetAfterTest();
+        $facts = $this->mariadb(4 * self::GIB, 16 * self::GIB, 4 * self::GIB);
+        $facts['sizes']['innodb'] = 8 * self::GIB;
+        $facts['sizes']['innodbdata'] = 6 * self::GIB;
+        $facts['sizes']['innodbindex'] = 2 * self::GIB;
+        $coverage = $this->finding(db_readiness::evaluate($facts, ['workers' => 20]), 'coverage');
+        $this->assertSame(50.0, $coverage['a']['share'], 'against the InnoDB tables, not all of the site\'s');
+        $this->assertStringContainsString('6 GiB', $coverage['text']);
+
+        $nocounters = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB, [], ['threads_connected' => null,
+            'max_used_connections' => null]);
+        $this->assertSame('unknown', $this->finding(
+            db_readiness::evaluate($nocounters, ['workers' => 20]),
+            'connections'
+        )['status']);
+
+        $waits = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB, [], ['innodb_log_waits' => '17']);
+        $this->assertSame(
+            'unknown',
+            $this->finding(db_readiness::evaluate($waits, ['workers' => 20]), 'redo')['status'],
+            'since the start only: no time reference'
+        );
+    }
+
+    /**
+     * #182 AK04: a size estimate on a missing basis (no steps or step data measured) is partial, and says which table
+     * is missing — not an estimate that counted the missing part as 0 bytes.
+     *
+     * @return void
+     */
+    public function test_a_missing_basis_makes_the_estimate_partial(): void {
+        $this->resetAfterTest();
+        $facts = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB);
+        $facts['sizes']['rows'] = ['question_attempts' => ['bytes' => 100 * self::MIB, 'rows' => 100000]];
+        $facts['traces'] = ['bytes' => 10 * self::MIB, 'sittings' => 100];
+        $need = db_readiness::need(['answers' => 1000, 'answersmin' => 500, 'sittings' => 10], 10, $facts);
+        $this->assertSame('partial', $need['basis']);
+        $this->assertSame(['question_attempt_steps', 'question_attempt_step_data'], $need['missingbasis']);
     }
 }

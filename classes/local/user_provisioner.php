@@ -120,18 +120,6 @@ class user_provisioner {
     }
 
     /**
-     * Remove starting person parameters an earlier version wrote for a run.
-     *
-     * Recognisable as what seeding wrote and nothing else writes: status 0, no
-     * standard error, no attempt behind them. A parameter the engine measured
-     * has a standard error and is left alone. Runs prepared before this fix
-     * carry the seeded rows in their context, and every sitting in them fails
-     * until the rows are gone.
-     *
-     * @param int $runid The run.
-     * @return int How many rows were removed.
-     */
-    /**
      * Drop the engine's person parameters for one simulated person of a run.
      *
      * Called once a sitting has been read back, so the numbers are already in
@@ -186,48 +174,102 @@ class user_provisioner {
     }
 
     /**
-     * Clear the engine's person parameters in a run's contexts.
+     * The run's contexts, split by whether another run maps them too (#174 AK01, re-audit 03.12.2026 §3.2): a context
+     * only this run maps holds only what this run's generations wrote; a shared one also holds other runs' persons.
      *
-     * Called when a run is provisioned or provisioned again. Everything in
-     * those contexts belongs to sittings this preparation is discarding, and
-     * leaving it is what made every sitting after a reset fail at once: the
-     * previous round's fifty identical abilities, whose standard deviation the
-     * engine takes as the prior for the next estimate.
+     * @param int $runid The run.
+     * @return array{own: int[], shared: int[]}
+     */
+    public static function run_contexts(int $runid): array {
+        global $DB;
+
+        $contexts = array_map('intval', $DB->get_fieldset_select(
+            'local_catquizlab_scalemap',
+            'DISTINCT contextid',
+            'runid = :runid AND contextid > 0',
+            ['runid' => $runid]
+        ));
+        if ($contexts === []) {
+            return ['own' => [], 'shared' => []];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($contexts, SQL_PARAMS_NAMED, 'ctx');
+        $shared = array_map('intval', $DB->get_fieldset_sql(
+            "SELECT DISTINCT contextid FROM {local_catquizlab_scalemap} WHERE contextid {$insql} AND runid <> :runid",
+            $params + ['runid' => $runid]
+        ));
+
+        return ['own' => array_values(array_diff($contexts, $shared)), 'shared' => $shared];
+    }
+
+    /**
+     * Remove person parameters of a run: in contexts only this run maps, every row matching $extra; in shared ones only
+     * the rows of this run's own persons' accounts. Never another run's person.
+     *
+     * @param int $runid The run.
+     * @param string $extra An additional condition on the rows ('' for none).
+     * @return int Rows removed.
+     */
+    protected static function remove_run_parameters(int $runid, string $extra): int {
+        global $DB;
+
+        if ($runid <= 0 || !environment::engine_available() || !$DB->get_manager()->table_exists('local_catquiz_personparams')) {
+            return 0;
+        }
+        $contexts = self::run_contexts($runid);
+        $removed = 0;
+        $and = $extra === '' ? '' : " AND ({$extra})";
+        if ($contexts['own'] !== []) {
+            [$insql, $params] = $DB->get_in_or_equal($contexts['own'], SQL_PARAMS_NAMED, 'own');
+            $select = 'contextid ' . $insql . $and;
+            $removed += $DB->count_records_select('local_catquiz_personparams', $select, $params);
+            $DB->delete_records_select('local_catquiz_personparams', $select, $params);
+        }
+        if ($contexts['shared'] !== []) {
+            $users = array_map('intval', $DB->get_fieldset_select(
+                'local_catquizlab_person',
+                'DISTINCT moodleuserid',
+                'runid = :runid AND moodleuserid > 0',
+                ['runid' => $runid]
+            ));
+            if ($users !== []) {
+                [$insql, $params] = $DB->get_in_or_equal($contexts['shared'], SQL_PARAMS_NAMED, 'sh');
+                [$usql, $uparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'u');
+                $select = 'contextid ' . $insql . ' AND userid ' . $usql . $and;
+                $removed += $DB->count_records_select('local_catquiz_personparams', $select, $params + $uparams);
+                $DB->delete_records_select('local_catquiz_personparams', $select, $params + $uparams);
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Clear the engine's person parameters of a run whose sittings are being discarded: a new generation (the run
+     * provisioned or provisioned again).
+     *
+     * Everything this run's generations wrote goes — leaving it is what made every sitting after a reset fail at once:
+     * the previous round's fifty identical abilities, whose standard deviation the engine takes as the prior for the
+     * next estimate. What is this run's is exactly assigned (#174 AK01): every row of a context only this run maps, and
+     * in a context another run maps too only the rows of this run's own persons. Not for a resume of the same
+     * generation: that is remove_legacy_seeds().
      *
      * @param int $runid The run.
      * @return int Rows removed.
      */
     public static function remove_seeded_parameters(int $runid): int {
-        global $DB;
+        return self::remove_run_parameters($runid, '');
+    }
 
-        if (!environment::engine_available() || !$DB->get_manager()->table_exists('local_catquiz_personparams')) {
-            return 0;
-        }
-
-        $contextids = $DB->get_fieldset_select(
-            'local_catquizlab_scalemap',
-            'DISTINCT contextid',
-            'runid = :runid AND contextid > 0',
-            ['runid' => $runid]
-        );
-        if ($contextids === []) {
-            return 0;
-        }
-
-        // Everything in this run's contexts. It used to be only what an older
-        // version had seeded (status 0, no standard error), which left the
-        // engine's own rows from a previous round of the same run in place —
-        // fifty identical abilities that made every sitting after a reset fail
-        // immediately.
-        [$insql, $params] = $DB->get_in_or_equal($contextids, SQL_PARAMS_NAMED, 'ctx');
-        $select = 'contextid ' . $insql;
-
-        $removed = $DB->count_records_select('local_catquiz_personparams', $select, $params);
-        if ($removed > 0) {
-            $DB->delete_records_select('local_catquiz_personparams', $select, $params);
-        }
-
-        return $removed;
+    /**
+     * Remove only the starting abilities an earlier version seeded (status 0, no standard error, no attempt): the
+     * resume of the same generation (#174 AK01). They are obsolete by construction — fifty identical 0.0 rows are the
+     * "Division by zero" — and nothing continues from them; every row the engine wrote for a sitting that goes on stays.
+     *
+     * @param int $runid The run.
+     * @return int Rows removed.
+     */
+    public static function remove_legacy_seeds(int $runid): int {
+        return self::remove_run_parameters($runid, 'status = 0 AND standarderror IS NULL AND COALESCE(attemptid, 0) = 0');
     }
 
     /**

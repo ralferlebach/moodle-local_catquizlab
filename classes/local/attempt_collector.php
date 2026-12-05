@@ -275,6 +275,13 @@ class attempt_collector {
             return;
         }
         $closedat = $verdict['host']['timefinished'] ?? null;
+        // Whose end it is, as the lab expects it (the sitting's bound attempt and execution) and as the host shows it:
+        // correlated like the hygiene's decisions (#176 AK06, #178).
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, engineattemptid, executionid');
+        $expected = ['engineattemptid' => (int) ($sitting->engineattemptid ?? 0),
+            'executionid' => (int) ($sitting->executionid ?? 0)];
+        $observed = ['engineattemptid' => $engine,
+            'generation' => isset($verdict['host']['timecreated']) ? (int) $verdict['host']['timecreated'] : null];
         attempt_history::record($attemptid, attempt_history::HOST_CLOSED, [
             'engineattemptid' => $engine,
             'reasoncode' => (string) $verdict['technical'],
@@ -295,6 +302,8 @@ class attempt_collector {
                 'answered' => $verdict['host']['answered'] ?? null,
                 'startedat' => isset($verdict['host']['timecreated']) && $verdict['host']['timecreated'] !== null
                     ? gmdate('Y-m-d\TH:i:s\Z', (int) $verdict['host']['timecreated']) : null,
+                'expected' => $expected,
+                'observed' => $observed,
             ]],
         ]);
     }
@@ -612,7 +621,12 @@ class attempt_collector {
         // the run's record of ends in moodledata (#107). The ends a test was
         // designed to reach are results as much as failures are faults.
         $code = self::outcome_code($attemptid, $trace);
-        self::finalise_artefact($attemptid, $code);
+        // The record is read for a line already there only when this execution was collected before (a collection
+        // again): a first collection's line cannot be there, and the run's whole record is not read for it (#176 AK06).
+        $execution = (int) $DB->get_field('local_catquizlab_attempt', 'executionid', ['id' => $attemptid]);
+        $again = $execution > 0 && $DB->record_exists('local_catquizlab_attemptlog', ['attemptid' => $attemptid,
+            'outcome' => attempt_history::COLLECTED, 'executionid' => $execution]);
+        self::finalise_artefact($attemptid, $code, $again || $execution <= 0);
         if (isset(self::$faults['afterartefact'])) {
             (self::$faults['afterartefact'])($attemptid);
         }
@@ -677,16 +691,25 @@ class attempt_collector {
      *
      * @param int $attemptid The sitting.
      * @param string $code The reason code.
+     * @param bool $check Whether to look for this execution's line in the record first (a collection again, #176 AK06).
      * @return bool Whether it was written now.
      */
-    public static function finalise_artefact(int $attemptid, string $code): bool {
+    public static function finalise_artefact(int $attemptid, string $code, bool $check = true): bool {
         global $DB;
 
         $flag = (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $attemptid]);
         if (!($flag & self::FINALISE_ARTEFACT)) {
             return false;
         }
-        artefact_store::document_once($attemptid, attempt_history::COLLECTED, $code);
+        $result = artefact_store::document_once($attemptid, attempt_history::COLLECTED, $code, $check);
+        if ($result === artefact_store::NOT_WRITTEN) {
+            // Not documented: the bit stays, the sweep tries again (#176 AK06); said once per change, nothing is lost —
+            // the trace and the result are stored already.
+            self::cleanup_decision($attemptid, 'artefact:not-written', ['expected' => ['outcome' => attempt_history::COLLECTED,
+                'reasoncode' => $code]]);
+
+            return false;
+        }
         self::finalised($attemptid, self::FINALISE_ARTEFACT);
 
         return true;
@@ -784,22 +807,7 @@ class attempt_collector {
         }
         try {
             [$ctxsql, $ctxparams] = $DB->get_in_or_equal($contexts, SQL_PARAMS_NAMED, 'ctx');
-            $open = $DB->get_records_sql(
-                "SELECT o.id, o.status, o.runid
-                   FROM {local_catquizlab_attempt} o
-                   JOIN {local_catquizlab_person} op ON op.id = o.personid
-                  WHERE op.moodleuserid = :userid AND o.id <> :id
-                    AND o.status NOT IN (:collected, :validated, :cancelled)
-                    AND (EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sm
-                                  WHERE sm.runid = o.runid AND sm.contextid {$ctxsql})
-                         OR NOT EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sn
-                                         WHERE sn.runid = o.runid AND sn.contextid > 0))",
-                ['userid' => $userid, 'id' => $attemptid, 'collected' => attempt_scheduler::STATUS_COLLECTED,
-                    'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED]
-                    + $ctxparams,
-                0,
-                20
-            );
+            $open = self::open_sittings_of_account($userid, $attemptid, $contexts);
             if ($open !== []) {
                 return $hold('deferred:account-sitting-open', ['open' => array_values(array_map(
                     static fn($o) => ['sitting' => (int) $o->id, 'status' => (int) $o->status, 'runid' => (int) $o->runid],
@@ -823,6 +831,47 @@ class attempt_collector {
         self::cleanup_decision($attemptid, 'done', ['expected' => $expected, 'found' => ['before' => $before, 'after' => 0]]);
 
         return 'done';
+    }
+
+    /**
+     * The account's other sittings that may still continue from its person parameters in these contexts (#174 AK02):
+     * not collected or validated, and not cancelled for good. A cancelled sitting is cancelled for good only when its
+     * experiment is being deleted or its run is no longer cancelled-and-resumable; a sitting an operator's stop closed
+     * (run cancelled) can be resumed (#165) and continues from the same parameters, so it counts as open. Runs without
+     * a mapped context count too (scope unknown).
+     *
+     * @param int $userid The account.
+     * @param int $exclude The sitting asking.
+     * @param int[] $contexts The contexts.
+     * @return array Up to 20 rows: id, status, runid.
+     */
+    public static function open_sittings_of_account(int $userid, int $exclude, array $contexts): array {
+        global $DB;
+
+        if ($contexts === []) {
+            return [];
+        }
+        [$ctxsql, $ctxparams] = $DB->get_in_or_equal($contexts, SQL_PARAMS_NAMED, 'ctx');
+
+        return $DB->get_records_sql(
+            "SELECT o.id, o.status, o.runid
+               FROM {local_catquizlab_attempt} o
+               JOIN {local_catquizlab_person} op ON op.id = o.personid
+               JOIN {local_catquizlab_run} r ON r.id = o.runid
+          LEFT JOIN {local_catquizlab_experiment} e ON e.id = r.experimentid
+              WHERE op.moodleuserid = :userid AND o.id <> :id
+                AND o.status NOT IN (:collected, :validated)
+                AND NOT (o.status = :cancelled AND (COALESCE(e.timedeleting, 0) > 0 OR r.status <> :runcancelled))
+                AND (EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sm
+                              WHERE sm.runid = o.runid AND sm.contextid {$ctxsql})
+                     OR NOT EXISTS (SELECT 1 FROM {local_catquizlab_scalemap} sn
+                                     WHERE sn.runid = o.runid AND sn.contextid > 0))",
+            ['userid' => $userid, 'id' => $exclude, 'collected' => attempt_scheduler::STATUS_COLLECTED,
+                'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED,
+                'runcancelled' => registry::STATUS_CANCELLED] + $ctxparams,
+            0,
+            20
+        );
     }
 
     /**

@@ -266,12 +266,16 @@ if ($state === 'overview') {
                     'completionjson' => $done ? $regular : null,
                     'nextruntime' => $done ? 0 : $now + 30 * DAYSECS, 'timecreated' => $now, 'timemodified' => $now]);
                 if ($done) {
-                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
+                    // One whole execution, with the identity job_claim gives it (#181 AK01: a duration sample is a
+                    // start and the collection of that very start).
+                    $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                         'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::STARTED,
                         'timecreated' => $now - 600 + 30 * $i]);
+                    $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
+                    $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
                     $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                         'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::COLLECTED, 'runtimems' => 20000,
-                        'timecreated' => $now - 580 + 30 * $i]);
+                        'executionid' => $execution, 'timecreated' => $now - 580 + 30 * $i]);
                 }
             }
             if ($label === 'a running' && $r === 3) {
@@ -352,15 +356,19 @@ foreach ($runs as $index => $run) {
             continue;
         }
         $begin = $state === 'calculating' ? $start + $i : $clock + intdiv($i - 1, 2) * $seconds;
-        $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run->id,
-            'tryno' => 1, 'outcome' => attempt_history::STARTED, 'workerid' => 'seed-worker', 'timecreated' => $begin]);
+        // The execution's identity, as job_claim writes it (#181 AK01).
+        $execution = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
+            'runid' => $run->id, 'tryno' => 1, 'outcome' => attempt_history::STARTED, 'workerid' => 'seed-worker',
+            'timecreated' => $begin]);
+        $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
+        $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
         if ($status === attempt_scheduler::STATUS_COLLECTED) {
             // In a running experiment the last ones end just now, so the capacity window sees them.
             $end = in_array($state, ['running', 'blocked', 'parallel'], true) ? min($now - 1, $begin + $seconds)
                 : $begin + $seconds;
             $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run->id,
                 'tryno' => 1, 'outcome' => attempt_history::COLLECTED, 'workerid' => 'seed-worker',
-                'runtimems' => $seconds * 1000, 'timecreated' => $end]);
+                'runtimems' => $seconds * 1000, 'executionid' => $execution, 'timecreated' => $end]);
         }
     }
     if (in_array($state, ['finished', 'technical'], true)) {

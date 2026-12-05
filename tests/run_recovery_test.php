@@ -296,4 +296,63 @@ final class run_recovery_test extends \advanced_testcase {
         $this->assertStringContainsString('data-region="catquizlab-blockcauses"', $html);
         $this->assertStringContainsString(s($causes[$failed]['line']), $html);
     }
+
+    /**
+     * A resume of the same generation keeps what the engine wrote (#174 AK01, re-audit 03.12.2026 §3.2): the breaker's
+     * release removes only the starting abilities an earlier version seeded, not the measured rows of the persons whose
+     * sittings go on, and never another run's persons in a context both runs map. RED with user_provisioner.php and
+     * circuit_breaker.php of 0.7.95: every row of the run's contexts was deleted.
+     *
+     * @return void
+     */
+    public function test_a_resume_keeps_the_engine_state_and_removes_only_old_seeds(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        if (!$DB->get_manager()->table_exists('local_catquiz_personparams')) {
+            $this->markTestSkipped('Needs local_catquiz.');
+        }
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $runid = $this->run_with(2, 1);
+        $own = 7101;
+        $sharedctx = 7102;
+        $generator->create_root_scale($runid, $own);
+        $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $runid, 'level' => 1, 'catscaleid' => 2,
+            'parentcatscaleid' => 1, 'contextid' => $sharedctx, 'nodekey' => 'sub', 'generation' => 1, 'timecreated' => time()]);
+        $other = (int) $generator->create_run()->id;
+        $generator->create_root_scale($other, $sharedctx);
+        $mine = (int) $DB->get_field_sql('SELECT MIN(id) FROM {local_catquizlab_person} WHERE runid = ?', [$runid]);
+        $DB->set_field('local_catquizlab_person', 'moodleuserid', 8001, ['id' => $mine]);
+        $theirs = $generator->create_person(['runid' => $other, 'moodleuserid' => 8002]);
+        $row = static fn(int $user, int $ctx, bool $seed): \stdClass => (object) ['userid' => $user, 'catscaleid' => 1,
+            'contextid' => $ctx, 'attemptid' => $seed ? 0 : 55, 'ability' => $seed ? 0.0 : 0.7,
+            'standarderror' => $seed ? null : 0.4, 'status' => $seed ? 0 : 1, 'timecreated' => time(),
+            'timemodified' => time()];
+        $measured = [$DB->insert_record('local_catquiz_personparams', $row(8001, $own, false)),
+            $DB->insert_record('local_catquiz_personparams', $row(8001, $sharedctx, false)),
+            $DB->insert_record('local_catquiz_personparams', $row(8002, $sharedctx, false)),
+            $DB->insert_record('local_catquiz_personparams', $row(8002, $sharedctx, true))];
+        for ($i = 0; $i < 50; $i++) {
+            $DB->insert_record('local_catquiz_personparams', $row(9000 + $i, $own, true));
+        }
+        $DB->insert_record('local_catquiz_personparams', $row(8001, $sharedctx, true));
+        run_lifecycle::update_run((object) ['id' => $runid, 'status' => registry::STATUS_FAILED,
+            'lasterror' => '[submit:http_5xx] submit answer 3'], 'circuit_breaker_tripped');
+        circuit_breaker::migrate_failed_held();
+
+        $this->assertTrue(circuit_breaker::reset_and_continue($runid)['ok']);
+
+        foreach ($measured as $id) {
+            $this->assertTrue($DB->record_exists('local_catquiz_personparams', ['id' => $id]), "measured or other run's row {$id}");
+        }
+        $this->assertSame(
+            0,
+            $DB->count_records('local_catquiz_personparams', ['contextid' => $own, 'status' => 0]),
+            'the old seeds of the run\'s own context are gone'
+        );
+        $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['contextid' => $sharedctx, 'userid' => 8001,
+            'status' => 0]), 'its own person\'s seed in the shared context too');
+        $this->assertSame(4, $DB->count_records('local_catquiz_personparams'));
+    }
 }

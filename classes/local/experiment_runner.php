@@ -189,6 +189,9 @@ class experiment_runner {
         // Creating them twice is what the sweep's own idempotency prevents.
         if (!$DB->record_exists('local_catquizlab_run', ['experimentid' => $experimentid])) {
             experiment_service::create_sweep($experimentid);
+        } else {
+            // A planned run whose row is missing is created now, once (#186 AK01); the others are left as they are.
+            experiment_service::create_missing_runs($experimentid);
         }
 
         $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC');
@@ -309,7 +312,17 @@ class experiment_runner {
         $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid]);
         $counts = ['total' => count($runs), 'draft' => 0, 'provisioning' => 0, 'ready' => 0, 'running' => 0,
             'finished' => 0, 'failed' => 0, 'cancelled' => 0, 'stoppable' => 0, 'setupmissing' => 0, 'paused' => 0,
-            'held' => 0];
+            'held' => 0, 'missing' => 0];
+        // The plan, not only the rows (#186 AK01/AK05, re-audit 03.12.2026 §3.5): a planned run whose row is missing
+        // counts — as a run that needs a person (Continue creates it), and with its planned sittings in the
+        // denominator. Before the first run exists the line creates them all; nothing is counted missing then.
+        $missingsittings = 0;
+        foreach (experiment_service::missing_runs($experimentid, $runs) as $cell) {
+            $counts['missing']++;
+            $missingsittings += $cell['sittings'];
+        }
+        $counts['total'] += $counts['missing'];
+        $counts['failed'] += $counts['missing'];
         // Sittings per run (#186 AK02): a run said to be ready or running with fewer sittings than its cell plans was
         // never set up (CLARA runs 133–137: FAILED→READY by the circuit breaker). It needs a person as much as a
         // failed one, and is counted as such — not as ready, which closed the line and read "Complete".
@@ -363,7 +376,13 @@ class experiment_runner {
         $attempts = ['planned' => 0, 'collected' => 0];
         if ($runs !== []) {
             [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'r');
-            $attempts['planned'] = $DB->count_records_select('local_catquizlab_attempt', 'runid ' . $insql, $params);
+            // Planned: what each run's cell plans, or what it has where it has more; and the missing runs' plan. Not the
+            // sittings that happen to exist (#186 AK05): a run not set up has none and still plans its sittings.
+            $attempts['planned'] = $missingsittings;
+            foreach ($runs as $run) {
+                $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
+                $attempts['planned'] += max(setup_evidence::planned_sittings($manifest), (int) ($sittings[(int) $run->id] ?? 0));
+            }
             $attempts['collected'] = $DB->count_records_select(
                 'local_catquizlab_attempt',
                 'runid ' . $insql . ' AND status IN (:collected, :validated)',

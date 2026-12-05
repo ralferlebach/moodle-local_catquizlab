@@ -49,6 +49,10 @@ if (!is_array($targets) || $targets === []) {
     cli_error('--targets=FILE: a JSON list of targets.');
 }
 $sitedb = $DB;
+// The settings the check is made with are the site's: read now, from the site's database, so that read() and evaluate()
+// find them in the config cache while $DB is a target's (found on 04.12.2026 with an empty cache: the target was asked
+// for m_config_plugins).
+get_config('local_catquizlab');
 $report = ['time' => gmdate('c'), 'targets' => []];
 $fails = 0;
 foreach ($targets as $t) {
@@ -83,7 +87,8 @@ foreach ($targets as $t) {
     } catch (\Throwable $e) {
         $facts = [];
         $findings = [];
-        $problems[] = 'read failed: ' . get_class($e) . ': ' . $e->getMessage();
+        $problems[] = 'read failed: ' . get_class($e) . ': ' . $e->getMessage()
+            . (empty($e->debuginfo) ? '' : ' (' . trim((string) $e->debuginfo) . ')');
     } finally {
         $DB = $sitedb;
     }

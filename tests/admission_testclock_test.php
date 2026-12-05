@@ -259,5 +259,12 @@ final class admission_testclock_test extends \advanced_testcase {
         ) {
             $this->assertStringContainsString($said, $line);
         }
+        // The forecast's capacity from the same reading (re-audit 03.12.2026 §3.6/§3.11, #184 AK05, #181 AK07): the
+        // workers admitted now — 42 playing less the 8 asked to stop, none ready —, not the 152 waiting, not the 188
+        // stale, at most the limit of 400. Until 0.7.95 the forecast counted the 194 live processes as slots.
+        $capacity = new \ReflectionMethod(\local_catquizlab\local\eta::class, 'capacity');
+        $capacity->setAccessible(true);
+        $slots = $capacity->invoke(null, ['now' => $now, 'runs' => [], 'workers' => $summary, 'limit' => 400]);
+        $this->assertSame([34, 152, 40], [$slots['physical'], $slots['waiting'] ?? null, $slots['nextadmission'] ?? null]);
     }
 }

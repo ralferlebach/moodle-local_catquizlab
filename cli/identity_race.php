@@ -36,7 +36,10 @@
  *               asked to stop, with heartbeats between: refused (notyet with the seconds left, draining), nothing leased,
  *               start and stop unchanged (#184 AK01/AK02, DoD02).
  *   hygiene     four processes run the tick's hygiene at once while a fifth finishes a start in progress: no activity
- *               attempt deleted, each start recorded "kept" at most once (#178 AK04/AK06, R2-P0-2 T4).
+ *               attempt deleted, each start recorded "kept" at most once (#178 AK04/AK06, R2-P0-2 T4). The same ticks
+ *               hand the failed starts to the host: the lab's own idle one is removed exactly once (one history row),
+ *               a failed start of a sitting being played and the account's failed start in an activity of no run stay
+ *               unchanged (#178 AK02/03, DoD02).
  *   reap        one process binds while another reaps the worker (its heartbeat run out): bound and released, or fenced —
  *               never a binding of an execution that no longer holds the lease.
  * Around all cases a fingerprint of everything outside the cases' own sittings (other sittings, activity attempts,
@@ -108,9 +111,11 @@ if (!empty($options['child'])) {
                 break;
             case 'hygiene':
                 // What the pipeline tick does with the engine's attempts without a usage (scheduled or ad hoc).
-                $inventory = \local_catquizlab\local\engine_hygiene::inventory(20);
+                $inventory = \local_catquizlab\local\engine_hygiene::inventory(200);
                 $answer = ['count' => $inventory['count'], 'initialising' => $inventory['initialising'],
-                    'written' => \local_catquizlab\local\engine_hygiene::record_decisions($inventory)];
+                    'written' => \local_catquizlab\local\engine_hygiene::record_decisions($inventory),
+                    // And the failed starts handed to the host as the tick does (#178 AK02/03, DoD02).
+                    'verdicts' => \local_catquizlab\local\engine_hygiene::abort_failed_starts($inventory)['verdicts']];
                 break;
             case 'initdone':
                 // The host finishing a start: its usage saved and linked (cat_session), sitting = the host attempt.
@@ -273,14 +278,24 @@ function identity_race_outside(array $own, array $ownhosts, array $ownusages): a
     [$w, $p] = $not($own, 'id');
     $prints['local_catquizlab_attempt'] = $print('local_catquizlab_attempt', $w, $p, '*');
     [$w, $p] = $not($own, 'attemptid');
+    // The tick's hygiene decides about every run's engine attempts without a usage and keeps each decision in that
+    // sitting's history (#178 AK06): those rows are its job, not a change by the cases. What they decided about is
+    // checked by the activity attempts below.
     $prints['local_catquizlab_attemptlog'] = $print(
         'local_catquizlab_attemptlog',
-        $w,
+        $w . " AND outcome NOT IN ('" . attempt_history::HYGIENE_KEPT . "', '" . attempt_history::HYGIENE_HANDED . "')",
         $p,
         'id, attemptid, outcome, executionid, engineattemptid'
     );
+    // Activity attempts row by row: one the host removed as the lab's own idle failed start (verdict "aborted", the
+    // hand-over of #178) is left out of the comparison, each other one must stay as it was.
     [$w, $p] = $not($ownhosts, 'id');
-    $prints['adaptivequiz_attempt'] = $print('adaptivequiz_attempt', $w, $p, '*');
+    $prints['adaptivequiz_attempt_rows'] = [];
+    $rows = $DB->get_recordset_select('adaptivequiz_attempt', $w, $p, 'id');
+    foreach ($rows as $row) {
+        $prints['adaptivequiz_attempt_rows'][(int) $row->id] = sha1(json_encode($row));
+    }
+    $rows->close();
     [$w, $p] = $not($ownusages, 'id');
     $prints['question_usages'] = $print('question_usages', $w, $p, '*');
     [$w, $p] = $not($ownusages, 'questionusageid');
@@ -524,6 +539,11 @@ for ($slot = 1; count($free) < 2 && $slot < 1000; $slot++) {
 }
 $keptlimit = get_config('local_catquizlab', 'worker_concurrency');
 set_config('worker_concurrency', max((int) $keptlimit, $free[1]), 'local_catquizlab');
+// The load guard's verdict as it stood, and for the case an untripped one checked just now: a guard tripped by what
+// earlier runs on this site reported would lower the limit below the slots and answer "draining" for a reason that is
+// not the case's (#184; seen on the development site 03.12.2026). Put back afterwards.
+$keptguard = get_config('local_catquizlab', 'loadguard');
+set_config('loadguard', json_encode(['checked' => time(), 'throttled' => false]), 'local_catquizlab');
 $claimers = ['race-notyet' => ['slot' => $free[0], 'startsat' => $now + 5000, 'stoprequested' => 0],
     'race-stopped' => ['slot' => $free[1], 'startsat' => $now - 60, 'stoprequested' => $now - 30]];
 foreach ($claimers as $worker => $set) {
@@ -593,12 +613,41 @@ cli_writeln(sprintf(
 ));
 $DB->delete_records_list('local_catquizlab_worker', 'workerid', array_keys($claimers));
 set_config('worker_concurrency', $keptlimit, 'local_catquizlab');
+if ($keptguard === false) {
+    unset_config('loadguard', 'local_catquizlab');
+} else {
+    set_config('loadguard', $keptguard, 'local_catquizlab');
+}
 $report['cases']['claims']['slots'] = $free;
 
 // 6. hygiene (R2-P0-2 T4, #178 AK04/AK06): starts in progress — an activity attempt without its usage yet, its sitting
 // being played — while four processes run the tick's hygiene at once and a fifth finishes one of the starts. Nothing
 // is deleted; each start still without its usage when looked at is recorded "kept" at most once per sitting and attempt.
 $hygiene = [];
+// 7. failed starts (#178 AK02/03/04, DoD02, re-audit 03.12.2026 §3.1), in the same four ticks: the lab's own idle failed
+// start (its sitting queued, the first binding failed two minutes ago) goes to the host and is removed exactly once; a
+// failed start of a sitting being played is kept; the same account's failed start in an activity of no run is never
+// handed over, its row unchanged.
+$failed = [];
+$mark = static function (int $host) use ($DB): void {
+    $DB->update_record('adaptivequiz_attempt', (object) ['id' => $host, 'initfailed' => time() - 120,
+        'timecreated' => time() - 600]);
+};
+$failed['owned'] = ['sitting' => $own[8], 'host' => identity_race_host((int) $cm->instance, $userof($own[8]), 0)];
+$mark($failed['owned']['host']);
+$DB->set_field('local_catquizlab_attempt', 'tries', 1, ['id' => $own[8]]);
+$failed['playing'] = ['sitting' => $own[9], 'host' => identity_race_host((int) $cm->instance, $userof($own[9]), 0)];
+$mark($failed['playing']['host']);
+identity_race_lease($own[9], 'failed-start-holder');
+$foreigninstance = (int) $DB->get_field_sql('SELECT MAX(id) FROM {adaptivequiz}') + 1000;
+$failed['foreign'] = ['sitting' => 0, 'host' => identity_race_host($foreigninstance, $userof($own[10]), 0)];
+$mark($failed['foreign']['host']);
+$failedbefore = [];
+foreach ($failed as $k => $f) {
+    $ownhosts[] = $f['host'];
+    $failedbefore[$k] = json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $f['host']]));
+}
+
 foreach (['open' => 11, 'finished' => 12] as $k => $index) {
     $s = $own[$index];
     $u = identity_race_usage($context);
@@ -636,18 +685,66 @@ foreach ($answers as $a) {
         $fail('hygiene', $a['action'] . ': ' . $a['answer']['error']);
     }
 }
+// The next tick, alone (as cron's next minute): a start every concurrent tick found busy is decided now.
+$answers = array_merge($answers, identity_race_at_once([['hygiene', 0, 0, 'tick-next', 0, 0]]));
+$aborted = 0;
+$removedelsewhere = [];
+foreach ($answers as $a) {
+    foreach ($a['answer']['verdicts'] ?? [] as $host => $verdict) {
+        $aborted += ((int) $host === $failed['owned']['host'] && $verdict === 'aborted') ? 1 : 0;
+        if (in_array((int) $host, [$failed['playing']['host'], $failed['foreign']['host']], true) && $verdict === 'aborted') {
+            $fail('failed starts', "attempt {$host} removed, it is not the lab's own idle failed start");
+        }
+        if (!in_array((int) $host, array_column($failed, 'host'), true) && $verdict === 'aborted') {
+            // Another run's own idle failed start (left by an earlier step): the lab proved it its own and the host
+            // removed it; kept in the report and left out of the outside comparison.
+            $removedelsewhere[] = (int) $host;
+        }
+    }
+}
+$report['cases']['failedstarts'] = ['hosts' => $failed, 'abortedcalls' => $aborted, 'removedelsewhere' => $removedelsewhere];
+if ($DB->record_exists('adaptivequiz_attempt', ['id' => $failed['owned']['host']]) || $aborted !== 1) {
+    $fail('failed starts', "the lab's own idle failed start: removed {$aborted} time(s), row "
+        . ($DB->record_exists('adaptivequiz_attempt', ['id' => $failed['owned']['host']]) ? 'still there' : 'gone'));
+}
+foreach (['playing', 'foreign'] as $k) {
+    $now = json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $failed[$k]['host']]));
+    if ($now !== $failedbefore[$k]) {
+        $fail('failed starts', "the {$k} failed start changed or was removed");
+    }
+}
+$handed = $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $failed['owned']['sitting'],
+    'outcome' => attempt_history::HYGIENE_HANDED, 'engineattemptid' => $failed['owned']['host'],
+    'reasoncode' => 'hygiene_aborted']);
+if ($handed !== 1) {
+    $fail('failed starts', "{$handed} hand-over rows for the removed start, not one");
+}
+cli_writeln(sprintf(
+    'failed starts: own idle %s (%d removal, %d history row), playing %s, foreign %s.',
+    $DB->record_exists('adaptivequiz_attempt', ['id' => $failed['owned']['host']]) ? 'KEPT' : 'removed by the host',
+    $aborted,
+    $handed,
+    json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $failed['playing']['host']])) === $failedbefore['playing']
+        ? 'unchanged' : 'CHANGED',
+    json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $failed['foreign']['host']])) === $failedbefore['foreign']
+    ? 'unchanged' : 'CHANGED'
+));
 
 // Nothing outside the cases' own sittings, attempts and usages changed.
 $outsideafter = identity_race_outside($own, $ownhosts, $ownusages);
-$report['outside'] = ['before' => $outsidebefore, 'after' => $outsideafter];
-foreach (['local_catquizlab_attempt', 'local_catquizlab_attemptlog'] as $table) {
+foreach (['local_catquizlab_attempt', 'local_catquizlab_attemptlog', 'question_usages', 'question_attempts'] as $table) {
     if ($outsidebefore[$table] !== $outsideafter[$table]) {
         $fail('outside', $table . ' changed outside the cases');
     }
 }
-$same = $outsidebefore['local_catquizlab_attempt'] === $outsideafter['local_catquizlab_attempt']
-    && $outsidebefore['local_catquizlab_attemptlog'] === $outsideafter['local_catquizlab_attemptlog'];
-cli_writeln('outside: other sittings and histories ' . ($same ? 'unchanged' : 'CHANGED') . '.');
+$hostsbefore = array_diff_key($outsidebefore['adaptivequiz_attempt_rows'], array_flip($removedelsewhere));
+if ($hostsbefore !== $outsideafter['adaptivequiz_attempt_rows']) {
+    $fail('outside', 'adaptivequiz_attempt changed outside the cases');
+}
+$outsidebefore['adaptivequiz_attempt_rows'] = $hostsbefore;
+$report['outside'] = ['before' => count($hostsbefore), 'after' => count($outsideafter['adaptivequiz_attempt_rows'])];
+$same = $outsidebefore === $outsideafter;
+cli_writeln('outside: other sittings, histories, activity attempts and usages ' . ($same ? 'unchanged' : 'CHANGED') . '.');
 
 // What the cases took is not for a real worker to play.
 attempt_scheduler::abort($runid);

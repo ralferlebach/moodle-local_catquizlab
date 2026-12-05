@@ -171,6 +171,34 @@ $summary['counts'] = array_count_values(array_map(static fn(array $s): int => $s
 $failed = array_filter($after, static fn(array $s): bool => $s['status'] === attempt_scheduler::STATUS_FAILED);
 if ($failed !== []) {
     $summary['problems'][] = count($failed) . ' sitting(s) failed';
+    // Why, in the log itself (CI 04.12.2026: "2 sitting(s) failed" and nothing more without the artefacts): each failed
+    // sitting's tries, answers and the last lines of its history.
+    foreach (array_keys($failed) as $sittingid) {
+        $lines = $DB->get_records(
+            'local_catquizlab_attemptlog',
+            ['attemptid' => $sittingid],
+            'id DESC',
+            'id, tryno, outcome, reasoncode, detail, timecreated',
+            0,
+            4
+        );
+        $why = array_map(static fn($l): string => sprintf(
+            '%s try %d %s%s',
+            userdate((int) $l->timecreated, '%H:%M:%S'),
+            (int) $l->tryno,
+            $l->outcome,
+            ($l->reasoncode ? ' ' . $l->reasoncode : '') . ($l->detail ? ': '
+            . core_text::substr(preg_replace('/\s+/', ' ', (string) $l->detail), 0, 160) : '')
+        ), array_reverse($lines));
+        $summary['failedwhy'][$sittingid] = $why;
+        $say(sprintf(
+            'failed sitting %d (%d tries, %s answered): %s',
+            $sittingid,
+            $failed[$sittingid]['tries'],
+            $failed[$sittingid]['answered'] ?? '-',
+            implode(' | ', $why)
+        ));
+    }
 }
 $movedbefore = array_sum(array_map(static fn(array $s): int => (int) $s['answered'], $before));
 $movedafter = array_sum(array_map(static fn(array $s): int => (int) $s['answered'], $after));

@@ -237,6 +237,9 @@ class question_progress {
             'foreign' => $b['foreign']['n'],
             'missing' => $b['missing']['n'],
         ];
+        // Planned and not created yet (#186 AK05, re-audit 03.12.2026 §3.5): the run's plan, not the sittings that happen
+        // to exist, is the denominator — before its setup a run has none and still plans its questions.
+        $sittings['unbuilt'] = max(0, (int) ($limits['planned'] ?? 0) - array_sum($sittings));
         $total = array_sum($sittings);
 
         if ($fixed) {
@@ -284,7 +287,7 @@ class question_progress {
                 // until it is collected, and 100 % before that would be a completion that has not happened (#141).
                 $remaining += $kind === self::EXACT ? max(0.0, $ahead) : max($ahead, (float) $bucket['n']);
             }
-            $remaining += $b['unboundopen']['n'] * $persitting;
+            $remaining += ($b['unboundopen']['n'] + $sittings['unbuilt']) * $persitting;
             $remaining = (int) round($remaining);
             if ($kind === self::EXACT) {
                 $expected = (int) round($total * $persitting);
@@ -352,8 +355,13 @@ class question_progress {
         $notahead = 0;
         $exact = $perrun !== [];
         $diagnostics = [];
+        $sittings = [];
         foreach ($perrun as $run) {
             $done += (int) $run['done'];
+            // The sittings by state too (re-audit 03.12.2026 §3.10, #180 AK05): one definition for run and experiment.
+            foreach ($run['sittings'] ?? [] as $state => $n) {
+                $sittings[$state] = ($sittings[$state] ?? 0) + (int) $n;
+            }
             $discarded += (int) ($run['discarded'] ?? 0);
             foreach (array_keys($sums) as $key) {
                 $sums[$key] += (int) ($run[$key] ?? 0);
@@ -384,6 +392,7 @@ class question_progress {
             'discarded' => $discarded,
             'notahead' => $exact ? $notahead : null,
             'diagnostics' => array_values(array_unique($diagnostics)),
+            'sittings' => $sittings,
         ] + $sums;
     }
 
@@ -423,7 +432,10 @@ class question_progress {
             'id, configjson'
         );
         foreach ($missing as $runid) {
-            $out = ['fixedform' => false, 'poolsize' => (int) ($pools[$runid] ?? 0), 'maxquestions' => 0];
+            $out = ['fixedform' => false, 'poolsize' => (int) ($pools[$runid] ?? 0), 'maxquestions' => 0,
+                'planned' => isset($records[$runid]) ? setup_evidence::planned_sittings(
+                    json_decode((string) $records[$runid]->manifestjson, true) ?: []
+                ) : 0];
             try {
                 $definition = [];
                 if (isset($records[$runid])) {
@@ -449,7 +461,7 @@ class question_progress {
      * A run's limits: fixed form or not, its pool, its global maximum.
      *
      * @param int $runid The run.
-     * @return array{fixedform: bool, poolsize: int, maxquestions: int}
+     * @return array{fixedform: bool, poolsize: int, maxquestions: int, planned: int}
      */
     public static function limits(int $runid): array {
         self::preload([$runid]);
@@ -497,6 +509,7 @@ class question_progress {
      * @return void
      */
     public static function reset_caches(): void {
+        live_progress::reset_caches();
         self::$limits = [];
     }
 }

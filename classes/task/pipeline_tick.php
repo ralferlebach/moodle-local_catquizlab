@@ -147,7 +147,7 @@ class pipeline_tick extends \core\task\scheduled_task {
 
         // Engine attempts without a question usage: counted, never deleted (#178). Until 0.7.84 this deleted every one
         // of them — also a start in progress, between the host's attempt and its question usage (CLARA run 120).
-        $empty = \local_catquizlab\local\engine_hygiene::inventory(20);
+        $empty = \local_catquizlab\local\engine_hygiene::inventory(200);
         if ($empty['count'] > 0) {
             mtrace("local_catquizlab: {$empty['count']} engine attempt(s) without a question usage, kept "
                 . "({$empty['initialising']} of a sitting being played, {$empty['notplayed']} of none).");
@@ -156,8 +156,10 @@ class pipeline_tick extends \core\task\scheduled_task {
             // A failed start, judged by the host's own lifecycle API (mod_adaptivequiz #27): removed only there.
             $aborted = \local_catquizlab\local\engine_hygiene::abort_failed_starts($empty);
             if ($aborted['verdicts']) {
-                mtrace("local_catquizlab: the host removed {$aborted['aborted']} failed start(s) of "
-                    . count($aborted['verdicts']) . ' handed over; the others it kept.');
+                $handed = count(array_filter($aborted['decisions'], static fn(array $d): bool => $d['handedover']));
+                mtrace("local_catquizlab: {$handed} failed start(s) of the lab's own idle sittings handed to the host, "
+                    . "which removed {$aborted['aborted']}; " . (count($aborted['verdicts']) - $handed)
+                    . ' not handed over (foreign, ambiguous, active or changed).');
                 \local_catquizlab\local\debug_trace::record('task', 'engine_failed_starts', $aborted);
             }
         }

@@ -438,8 +438,10 @@ jobs:
         run: |
           set -euo pipefail
           cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
-          docker exec "$cid" pg_dump -U postgres -Fc -f /tmp/moodle.dump moodle
-          docker cp "$cid:/tmp/moodle.dump" state/moodle.dump
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
           sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
             --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
           sudo chown "$(id -u)" state/moodledata.tgz
@@ -536,6 +538,9 @@ jobs:
           cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
           docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
           docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
           sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
           sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
@@ -582,8 +587,10 @@ jobs:
         run: |
           set -euo pipefail
           cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
-          docker exec "$cid" pg_dump -U postgres -Fc -f /tmp/moodle.dump moodle
-          docker cp "$cid:/tmp/moodle.dump" state/moodle.dump
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
           sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
             --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
           sudo chown "$(id -u)" state/moodledata.tgz
@@ -680,6 +687,9 @@ jobs:
           cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
           docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
           docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
           sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
           sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
           sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
@@ -875,6 +885,83 @@ jobs:
         if: always()
         with:
           name: manifest-long-run-retry-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  worker-admission:
+    name: "Issue 184 — the worker admission with real workers: plan, interval, outage, intruder (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
+          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # Twenty-four sittings of 100 answers for four workers: work is left after the outage, so that the launch has
+      # sittings to start workers for (with eight sittings the queue was empty by then and nothing was launched at all).
+      # #184 DoD02/DoD03 (re-audit 03.12.2026 §3.6): four real workers five seconds apart — a load this runner and a
+      # 2-CPU machine carry. Every start planned by the server, the interval kept, no sitting before its planned start;
+      # an intruder refused and written down once; every process killed, nothing planned on slots still held, after the
+      # heartbeat timeout the slots planned again from then, the interval apart: no window made up, no burst. 400/500
+      # slots stay simulated (worker_admission_test, admission_testclock_test).
+      - name: Issue 184 — planned starts, the interval, an outage and an intruder, with four real workers
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/admission"
+          mkdir -p "$out"
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=24 --concurrency=4 --minanswers=100 \
+            --prepare-only --keep --summary="$out/prepared.json" | tee "$out/prepared.txt"
+          e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/prepared.json")
+          php local/catquizlab/cli/admission_check.php --experimentid="$e" --workers=4 --stagger=5 \
+            --json="$out/admission.json" | tee "$out/admission.txt"
+
+      - name: The requests of this job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/admission"
+          mkdir -p "$out"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 3600 )) --json > "$out/requests.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "worker-admission ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-admission-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: catquizlab-acceptance-worker-admission-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: manifest-worker-admission-${{ matrix.line }}
           path: manifest
           retention-days: 30
 
@@ -1161,7 +1248,8 @@ jobs:
         include:
           - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
           - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
-    timeout-minutes: 150
+    # 150 minutes and 40 for the step added on 04.12.2026 (the Continue that dies).
+    timeout-minutes: 190
     services:
       postgres:
         image: ${{ matrix.pg }}
@@ -1215,9 +1303,38 @@ jobs:
           experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed.txt" | cut -d= -f2)
           finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed.txt" | cut -d= -f2)
           test -n "$experiment" && test -n "$finished"
+          # Re-audit 03.12.2026 §3.5 (DoD02): before the one Continue, three of the five failed runs get what else a
+          # site can be left with — a planned run whose row is gone (deleted with all it had), a run with its sittings
+          # whose activity is gone, a run with its sittings one of whose people is gone. The same one Continue must
+          # create the first, rebuild the other two and bring all six to the end.
+          php local/catquizlab/cli/recovery_cases.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --cases=missingcell,noactivity,noperson --json="$out/cases.json" | tee "$out/cases.txt"
           php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" --runners=5 \
             --minutes=70 --every=20 --json="$out/continue.json" | tee "$out/continue.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/lifecycle.ndjson" || true
+
+      # #186 DoD02/AK03 (re-audit 03.12.2026 §3.5): a Continue whose process dies right after the reset of a failed
+      # setup — killed (SIGKILL) at experiment_continue's fault point, which only a site marked as a test site allows
+      # ($CFG->local_catquizlab_testfaults). The intent was written before the reset and the experiment put in the line
+      # before anything was changed: the installation alone (cron, no second Continue) must set the reset run up, the
+      # finished run and the four the dead Continue never reached unchanged.
+      - name: Issue 186 — a Continue that dies after the reset, the line alone sets the run up
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --name=local_catquizlab_testfaults --set=1)
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=3 \
+            | tee "$out/seed-crash.txt"
+          experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed-crash.txt" | cut -d= -f2)
+          finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed-crash.txt" | cut -d= -f2)
+          test -n "$experiment" && test -n "$finished"
+          php local/catquizlab/cli/recovery_cases.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --cases=crash --minutes=20 --every=20 --json="$out/crash.json" | tee "$out/crash.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/crash-lifecycle.ndjson" || true
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --name=local_catquizlab_testfaults --unset)
 
       - name: Release manifest of this job
         if: always()

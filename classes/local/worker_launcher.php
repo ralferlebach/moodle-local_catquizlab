@@ -614,7 +614,17 @@ class worker_launcher {
         // worker — those above it too, which are draining but still playing.
         // Counting the slots up to the limit alone is how 250 lowered to 50
         // became 248: the 198 above it were invisible to the count (#124).
-        $free = self::slots_to_start((int) ($config['concurrency'] ?? 1), $concurrency);
+        $planning = self::plan_launch((int) ($config['concurrency'] ?? 1), $concurrency, $prefix);
+        if ($planning === null) {
+            return [
+                'launched' => 0,
+                'skipped'  => $concurrency,
+                'reason'   => 'planner-busy',
+                'exitcode' => 0,
+                'output'   => '',
+            ];
+        }
+        ['free' => $free, 'planned' => $planned] = $planning;
         if ($free === []) {
             return [
                 'launched' => 0,
@@ -627,29 +637,8 @@ class worker_launcher {
 
         $launched = 0;
         $failures = [];
-        // One after another (#120): every worker gets its own start time, the
-        // interval apart, after any worker still waiting for its own. All of
-        // them at once took the load from nothing to thousands of requests a
-        // minute, and the server reached its thermal limit within minutes.
-        $stagger = self::start_stagger();
-        // In the free windows between the starts still planned (order of 01.12.2026 §2.2, #184): a worker that died
-        // before its start leaves its window to the next one, instead of every new start going behind the last.
-        $starts = self::plan_starts_around(count($free), $stagger, time(), worker_registry::planned_starts());
         $plan = [];
-        foreach ($free as $slot) {
-            $workerid = $prefix . '-' . $slot;
-
-            // The slot is taken before the process starts, not after. Starting
-            // first would leave a window in which a second dispatch sees the
-            // slot free and starts a second worker for it.
-            if (worker_registry::acquire_slot($slot, $workerid) === null) {
-                continue;
-            }
-
-            // The next start time not yet given out: a slot lost to another
-            // start leaves no gap in the sequence.
-            $startsat = max(time(), (int) array_shift($starts));
-            worker_registry::plan_start($workerid, $startsat);
+        foreach ($planned as ['workerid' => $workerid, 'startsat' => $startsat]) {
             $command = self::command_with_environment(
                 $config,
                 self::build_command(['workerid' => $workerid, 'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
@@ -709,6 +698,68 @@ class worker_launcher {
             'exitcode' => 0,
             'output'   => $failures === [] ? '' : (string) ($failures[0]['output'] ?? ''),
         ];
+    }
+
+    /**
+     * Free slots, their start windows and the slots taken — one planner at a time (re-audit 03.12.2026 §3.6, #184 AK03).
+     *
+     * Two dispatches at once — the tick and a person's button — each read the starts still planned before either wrote
+     * its own, and gave the same windows twice: a burst. The lock covers the reading and the planning only, not the
+     * processes' start and handshake, which take seconds each. One after another (#120): every worker gets its own start
+     * time, the interval apart, after any worker still waiting for its own — all of them at once took the load from
+     * nothing to thousands of requests a minute. In the free windows between the starts still planned (order of
+     * 01.12.2026 §2.2): a worker that died before its start leaves its window to the next one, instead of every new
+     * start going behind the last; a window in the past is not made up for (no burst after an outage).
+     *
+     * @param int $configured The configured concurrency.
+     * @param int $concurrency How many may be started now.
+     * @param string $prefix The worker id prefix.
+     * @return array|null free (slots), planned (workerid, startsat each); null while another planner plans.
+     */
+    public static function plan_launch(int $configured, int $concurrency, string $prefix): ?array {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_launch')->get_lock('plan', 10);
+        if (!$lock) {
+            return null;
+        }
+        try {
+            $free = self::slots_to_start($configured, $concurrency);
+            $now = time();
+            $stagger = self::start_stagger();
+            // The windows taken: every live worker's start within the interval before now or ahead — one that began a
+            // moment ago keeps its window as well as one still waiting (a start at the same second is a burst too).
+            // A worker asked to stop before it began will not begin: its window is free (R2, #184 AK03).
+            $taken = [];
+            foreach (worker_registry::live() as $worker) {
+                $at = (int) ($worker->startsat ?? 0);
+                $notbegun = $at > $now && (int) ($worker->currentattempt ?? 0) === 0;
+                if ($at > $now - $stagger && !($notbegun && (int) ($worker->stoprequested ?? 0) > 0)) {
+                    $taken[] = $at;
+                }
+            }
+            $starts = self::plan_starts_around(count($free), $stagger, $now, $taken);
+            $planned = [];
+            foreach ($free as $slot) {
+                $workerid = $prefix . '-' . $slot;
+                // The slot is taken before the process starts, not after. Starting first would leave a window in
+                // which a second dispatch sees the slot free and starts a second worker for it.
+                if (worker_registry::acquire_slot($slot, $workerid) === null) {
+                    continue;
+                }
+                // The next start time not yet given out: a slot lost to another start leaves no gap in the sequence.
+                $startsat = max($now, (int) array_shift($starts));
+                worker_registry::plan_start($workerid, $startsat);
+                $planned[] = ['workerid' => $workerid, 'slot' => $slot, 'startsat' => $startsat];
+            }
+            if ($planned !== []) {
+                // Plan apart from what happens (#184 AK06): the windows given out, the ones taken, the interval, the clock.
+                run_log::record(0, run_log::WORKER_PLANNED, ['now' => $now, 'stagger' => $stagger, 'taken' => $taken,
+                    'planned' => $planned]);
+            }
+        } finally {
+            $lock->release();
+        }
+
+        return ['free' => $free, 'planned' => $planned];
     }
 
     /**
@@ -868,7 +919,7 @@ class worker_launcher {
     }
 
     /** @var string[] Launch outcomes that are a normal state, not a failure: nothing to do, or no room. */
-    public const IDLE_REASONS = ['no-claimable-work', 'all-slots-busy', 'no-slot-acquired'];
+    public const IDLE_REASONS = ['no-claimable-work', 'all-slots-busy', 'no-slot-acquired', 'planner-busy'];
 
     /**
      * Why nothing is claimable, as codes and counts a log line can be built from (incident 2026-11-09).
@@ -995,7 +1046,7 @@ class worker_launcher {
                 'message' => get_string('workers:notconfigured', $component, implode(', ', $labels))];
         }
         // No slot left: all busy, or taken by another start a moment earlier.
-        if ($reason === 'all-slots-busy' || $reason === 'no-slot-acquired') {
+        if ($reason === 'all-slots-busy' || $reason === 'no-slot-acquired' || $reason === 'planner-busy') {
             $message = get_string('workers:allbusy', $component, (object) [
                 'live' => (int) $workers['live'], 'claimable' => (int) $breakdown['claimable'],
             ]);

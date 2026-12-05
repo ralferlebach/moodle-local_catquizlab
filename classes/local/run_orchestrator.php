@@ -274,8 +274,12 @@ class run_orchestrator {
             // The engine could not say which items it sees (#186 AK03/AK04): transient, retried a bounded number of
             // times by the setup task itself, the run staying scheduled meanwhile; the pool written so far is checked
             // again, not built again (materialiser::existing_pool()). Then, or for anything else, the setup failed.
+            // Transient only when the engine said so (re-audit 03.12.2026 §3.5, #186 AK03): every scale it could not
+            // answer for failed with a transient code (pool changed while read, lock busy). A refusal (no such scale, a
+            // deterministic error) blocks at once — retrying it would only repeat it, a retry storm with one outcome.
             $transient = $failedstage === self::STAGE_MATERIALISE && is_array($stages[$failedstage])
-                && (string) ($stages[$failedstage]['reason'] ?? '') === cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE;
+                && (string) ($stages[$failedstage]['reason'] ?? '') === cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE
+                && self::only_transient((array) ($stages[$failedstage]['diagnostics'] ?? []));
             if ($transient) {
                 $tries = self::count_setup_retry($runid);
                 if ($tries <= self::TRANSIENT_SETUP_RETRIES) {
@@ -311,6 +315,26 @@ class run_orchestrator {
         ])->trigger();
 
         return ['ok' => true, 'stages' => $stages];
+    }
+
+    /**
+     * Whether the engine's unanswered scales of a materialisation all failed transiently (#186 AK03).
+     *
+     * @param array[] $diagnostics The stage's diagnostics (materialiser).
+     * @return bool False when any scale was refused for good, or nothing says why.
+     */
+    public static function only_transient(array $diagnostics): bool {
+        $unanswered = array_filter($diagnostics, static fn(array $d): bool => empty($d['ok']));
+        if ($unanswered === []) {
+            return false;
+        }
+        foreach ($unanswered as $d) {
+            if (empty($d['transient'])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @var int Setups retried by themselves after a transient engine answer (#186 AK03): bounded, then failed. */

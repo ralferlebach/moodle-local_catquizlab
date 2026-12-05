@@ -561,6 +561,101 @@ final class host_reconciliation_test extends \advanced_testcase {
     }
 
     /**
+     * Mixed ends through every results path (re-audit 03.12.2026 §3.9, #179 AK03/DoD04): two regular ends (the whole
+     * form), two technical (closed by the host's time limit), one incomplete (the engine's "no more questions" after 3 of
+     * the form) and one end nobody knows. The selection of all: six observations, each with its class in its reasons;
+     * of the valid: the two regular ones; of the invalid: the three technical and incomplete; of the unknown: the one.
+     * The export counts six of all and two of the valid, and the CSV of the valid has their two rows. The aggregate:
+     * its figures from the two, the share 2 of 6 with the four excluded by reason — the denominator said, not changed.
+     * Nothing of the models touched. Written as a golden: the paths were right; no defect found here.
+     *
+     * @return void
+     */
+    public function test_mixed_ends_are_counted_alike_in_selection_export_and_aggregate(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $ends = ['form', 'form', 'timelimit', 'timelimit', 'incomplete', 'unknown'];
+        foreach ($ends as $end) {
+            [$id, $engine] = $this->failed_sitting($end);
+            $this->assertTrue(host_reconciliation::apply($id, $engine, 'mixed golden', 2)['changed'], $end);
+        }
+        $classes = array_count_values(array_map(
+            static fn($r): string => (string) (json_decode((string) $r->completionjson, true)['class'] ?? 'none'),
+            $DB->get_records('local_catquizlab_attempt', ['runid' => $this->runid], 'id', 'id, completionjson')
+        ));
+        ksort($classes);
+        $this->assertSame([\local_catquizlab\local\completion_contract::INCOMPLETE => 1,
+            \local_catquizlab\local\completion_contract::REGULAR => 2, \local_catquizlab\local\completion_contract::TECHNICAL => 2,
+            \local_catquizlab\local\completion_contract::UNKNOWN => 1], $classes);
+
+        \local_catquizlab\local\results_query::reset_caches();
+        \local_catquizlab\local\results_export::reset_caches();
+        $runid = $this->runid;
+        $query = static fn(string $validity) => new \local_catquizlab\local\results_query(['runid' => $runid,
+            'validity' => $validity]);
+        $rows = iterator_to_array($query(\local_catquizlab\local\result_validity::ALL)->each_observation(), false);
+        $this->assertCount(6, $rows);
+        $why = [];
+        foreach ($rows as $row) {
+            if (!empty($row['valid'])) {
+                $why[] = 'valid';
+                continue;
+            }
+            // The reason is a list (validity reasons joined by commas): the end's class is one of them.
+            $reasons = array_merge(explode(',', (string) $row['validityreason']), (array) ($row['validityreasons'] ?? []));
+            foreach (
+                [\local_catquizlab\local\result_validity::COMPLETION_TECHNICAL,
+                    \local_catquizlab\local\result_validity::COMPLETION_INCOMPLETE,
+                    \local_catquizlab\local\result_validity::COMPLETION_UNKNOWN] as $reason
+            ) {
+                if (in_array($reason, $reasons, true)) {
+                    $why[] = $reason;
+                    continue 2;
+                }
+            }
+            $why[] = 'other: ' . implode(',', $reasons);
+        }
+        sort($why);
+        $this->assertSame(['completion_incomplete', 'completion_technical', 'completion_technical', 'completion_unknown',
+            'valid', 'valid'], $why);
+        $this->assertCount(2, iterator_to_array(
+            $query(\local_catquizlab\local\result_validity::VALID)->each_observation(),
+            false
+        ));
+        // Invalid: the technical and the incomplete ends; the end nobody knows is data missing — unknown, its own
+        // selection. Valid, invalid and unknown add up to all: no observation lost, none counted twice.
+        $this->assertCount(3, iterator_to_array(
+            $query(\local_catquizlab\local\result_validity::INVALID)->each_observation(),
+            false
+        ));
+        $this->assertCount(1, iterator_to_array(
+            $query(\local_catquizlab\local\result_validity::UNKNOWN)->each_observation(),
+            false
+        ));
+
+        // The export: the same counts at the level of the sittings, and the CSV of the valid has their two rows.
+        $level = \local_catquizlab\local\results_export::LEVEL_ATTEMPT;
+        $this->assertSame(6, \local_catquizlab\local\results_export::row_count($query('all'), $level));
+        $this->assertSame(2, \local_catquizlab\local\results_export::row_count($query('valid'), $level));
+        $csv = \local_catquizlab\local\results_export::to_csv(
+            \local_catquizlab\local\results_export::dataset($query('valid'), $level)
+        );
+        $lines = array_values(array_filter(explode("\n", trim($csv)), static fn(string $l): bool => $l !== ''
+            && $l[0] !== '#'));
+        $this->assertCount(1 + 2, $lines, 'the header and the two valid sittings');
+
+        // The aggregate: figures from the two, the share of all six with the four excluded by their reasons.
+        \local_catquizlab\local\result_aggregator::aggregate($this->runid);
+        $share = $DB->get_record('local_catquizlab_result', ['runid' => $this->runid, 'metric' => 'validshare',
+            'scope' => 'run']);
+        $this->assertNotFalse($share);
+        $detail = json_decode((string) $share->detailjson, true);
+        $this->assertSame([2, 6], [$detail['valid'], $detail['total']]);
+        $this->assertSame(4, array_sum(array_map('intval', (array) $detail['excluded'])), json_encode($detail['excluded']));
+    }
+
+    /**
      * The dry run is purely read (order of 01.12.2026 §3.1): no database write, no event, no history, for every kind
      * of sitting the inventory looks at.
      *
@@ -803,6 +898,121 @@ final class host_reconciliation_test extends \advanced_testcase {
                 $fault . ': idempotent'
             );
         }
+    }
+
+    /**
+     * The record of ends is not written — a full disk, a write cut off halfway (#176 AK06/DoD04, re-audit 03.12.2026
+     * §3.4): the collection is not finished as documented. Its bit stays, the decision "artefact:not-written" is in the
+     * history once, the trace and the result are kept; the sweep writes it once the write works again, and a partial
+     * line from the failed write does not count as the line. RED with artefact_store.php and attempt_collector.php of
+     * 0.7.95: the bit was cleared whatever the write did.
+     *
+     * @return void
+     */
+    public function test_a_failed_write_of_the_record_of_ends_stays_pending_until_it_is_written(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $this->arm();
+        [$id, $engine] = $this->failed_sitting('form');
+        $store = \local_catquizlab\local\artefact_store::class;
+        // The write is cut off: half a line reaches the file, then the process sees the error.
+        $store::simulate('write', static function (string $file, string $line): void {
+            check_dir_exists(dirname($file), true, true);
+            file_put_contents($file, substr($line, 0, 20), FILE_APPEND);
+            throw new \moodle_exception('disk full');
+        });
+        try {
+            host_reconciliation::apply($id, $engine, 'record of ends not written', 2);
+        } finally {
+            $store::simulate('write', null);
+        }
+        $this->assertDebuggingCalled();
+        $this->assertSame(
+            2,
+            (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]) & 2,
+            'the record of ends still pending'
+        );
+        $this->assertSame(0, $this->ends_recorded($id), 'no complete line');
+        $this->assertSame(attempt_scheduler::STATUS_COLLECTED, (int) $DB->get_field(
+            'local_catquizlab_attempt',
+            'status',
+            ['id' => $id]
+        ), 'the result is kept');
+        $this->assertNotEmpty($DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $id]));
+        $this->assertSame(1, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $id,
+            'reasoncode' => 'artefact:not-written']));
+
+        $DB->set_field('local_catquizlab_attempt', 'timemodified', time() - 120, ['id' => $id]);
+        host_reconciliation::sweep();
+        $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]));
+        $this->assertSame(1, $this->ends_recorded($id), 'one complete line');
+        $DB->set_field('local_catquizlab_attempt', 'timemodified', time() - 120, ['id' => $id]);
+        host_reconciliation::sweep();
+        $this->assertSame(1, $this->ends_recorded($id), 'once');
+    }
+
+    /**
+     * One line per execution, not per try counter (#176 AK06): a breaker release sets the counter back, and the next
+     * execution of the sitting has the counter of an earlier one; its end is still recorded. RED with
+     * artefact_store.php of 0.7.95: the line of the earlier execution with the same counter was taken for it.
+     *
+     * @return void
+     */
+    public function test_the_record_of_ends_is_kept_per_execution_not_per_try_counter(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        [$id] = $this->failed_sitting('form');
+        $store = \local_catquizlab\local\artefact_store::class;
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'tries' => 1, 'executionid' => 501]);
+        $store::document_once($id, attempt_history::COLLECTED, 'stop:test');
+        $store::document_once($id, attempt_history::COLLECTED, 'stop:test');
+        $this->assertSame(1, $this->ends_recorded($id), 'once for the execution');
+        // Released, the counter back at 0, played again: its first try is 1 again, its execution a new one.
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'tries' => 1, 'executionid' => 777]);
+        $store::document_once($id, attempt_history::COLLECTED, 'stop:test');
+        $this->assertSame(2, $this->ends_recorded($id), 'the new execution\'s end recorded too');
+        $this->assertSame($store::PRESENT, $store::document_once($id, attempt_history::COLLECTED, 'stop:test'));
+    }
+
+    /**
+     * A cancelled sitting of the same account can be resumed (#165) and continue from the same person parameters: the
+     * cleanup waits for it as long as its run is cancelled and resumable (#174 AK02, re-audit 03.12.2026 §3.2), and only
+     * once its experiment is being deleted is it given up for good. RED with attempt_collector.php of 0.7.95: CANCELLED
+     * was left out of the open sittings, the parameters went at once.
+     *
+     * @return void
+     */
+    public function test_the_cleanup_waits_for_a_cancelled_sitting_that_can_still_be_resumed(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->make_run();
+        $collector = \local_catquizlab\local\attempt_collector::class;
+        [$id, , $userid] = $this->failed_sitting('form');
+        $personid = (int) $DB->get_field('local_catquizlab_attempt', 'personid', ['id' => $id]);
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'status' => attempt_scheduler::STATUS_COLLECTED,
+            'tracejson' => '{"items":[]}', 'paramcleanup' => 1]);
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $experiment = $generator->create_experiment();
+        // The account's other sitting: in a run an operator stopped, of the same contexts.
+        $stopped = (int) $generator->create_run(['status' => registry::STATUS_CANCELLED,
+            'experimentid' => (int) $experiment->id])->id;
+        $contextid = (int) $DB->get_field('local_catquizlab_scalemap', 'contextid', ['runid' => $this->runid], IGNORE_MULTIPLE);
+        $generator->create_root_scale($stopped, $contextid);
+        $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $stopped, 'personid' => $personid,
+            'status' => attempt_scheduler::STATUS_CANCELLED, 'tries' => 1, 'timecreated' => time(), 'timemodified' => time()]);
+        $before = $DB->count_records('local_catquiz_personparams', ['userid' => $userid]);
+        $this->assertGreaterThan(0, $before);
+
+        $this->assertSame('deferred:account-sitting-open', $collector::cleanup_params($id), 'resumable: wait');
+        $this->assertSame($before, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
+
+        // Its experiment is being deleted: given up for good, the cleanup goes on.
+        $DB->set_field('local_catquizlab_experiment', 'timedeleting', time(), ['id' => $experiment->id]);
+        $this->assertSame('done', $collector::cleanup_params($id));
+        $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
     }
 
     /**

@@ -68,6 +68,8 @@ class progress_overview {
         $figures = run_figures::read($runids, $now);
         $forecast = eta::forecast($runids, $now, $figures);
         $queue = self::queue_positions();
+        // The planned runs whose rows are missing, for all at once (each snapshot asks for its own; #186 AK01).
+        experiment_service::missing_sittings(array_keys($experiments));
 
         $snapshots = [];
         foreach ($experiments as $id => $experiment) {
@@ -191,8 +193,10 @@ class progress_overview {
                 // Stopped (#166): nothing of it is played until it is resumed, and it has no end.
                 continue;
             }
-            if ($time['reliability'] === eta::NONE || isset($queue[$id]) && $time['started'] === null) {
-                // Planned and never started, or waiting in line: counted below, or not at all.
+            if ($time['reliability'] === eta::NONE || isset($queue[$id])) {
+                // Planned and never started, or waiting in line — never started or resumed after it played before
+                // (re-audit 03.12.2026 §3.11, #181 AK11: the forecast follows the order of the line): counted below,
+                // or not at all.
                 continue;
             }
             $open++;
@@ -211,7 +215,8 @@ class progress_overview {
         $slots = (float) $forecast['capacity']['slots'];
         asort($queue);
         foreach (array_keys($queue) as $id) {
-            if (!isset($snapshots[$id]) || $snapshots[$id]['time']['started'] !== null) {
+            $ended = [eta::NONE, eta::FINAL, eta::STOPPED];
+            if (!isset($snapshots[$id]) || in_array($snapshots[$id]['time']['reliability'], $ended, true)) {
                 continue;
             }
             $open++;

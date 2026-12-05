@@ -123,9 +123,41 @@ class setup_evidence {
         $cmids = array_values(array_filter(array_map(static fn(\stdClass $run): int => (int) ($run->testcmid ?? 0), $runs)));
         $present = [];
         if ($cmids !== []) {
+            // The activity bound: a course module of an adaptive quiz whose instance is there (re-audit 03.12.2026 §3.5).
             [$cmsql, $cmparams] = $DB->get_in_or_equal($cmids, SQL_PARAMS_NAMED, 'cm');
-            $present = array_flip(array_map('intval', $DB->get_fieldset_select('course_modules', 'id', "id {$cmsql}", $cmparams)));
+            $present = array_flip(array_map('intval', $DB->get_fieldset_sql(
+                "SELECT cm.id FROM {course_modules} cm
+                   JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+                   JOIN {adaptivequiz} q ON q.id = cm.instance
+                  WHERE cm.id {$cmsql}",
+                $cmparams
+            )));
         }
+        // Person and sitting paired one to one: sittings of a person not of the run, persons without exactly one
+        // sitting (#186 AK02).
+        $unpaired = $DB->get_records_sql_menu(
+            "SELECT a.runid, COUNT(1) FROM {local_catquizlab_attempt} a
+          LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid AND p.runid = a.runid
+              WHERE a.runid {$insql} AND p.id IS NULL GROUP BY a.runid",
+            $params
+        );
+        $unsat = $DB->get_records_sql_menu(
+            "SELECT p.runid, COUNT(1) FROM {local_catquizlab_person} p
+              WHERE p.runid {$insql}
+                AND (SELECT COUNT(1) FROM {local_catquizlab_attempt} a WHERE a.personid = p.id AND a.runid = p.runid) <> 1
+           GROUP BY p.runid",
+            $params
+        );
+        // The materialised pool: its engine-visible count, written at the end of the materialisation, and the lab's item
+        // records of the run, as many.
+        $pools = $DB->get_records_sql_menu(
+            "SELECT runid, SUM(itemcount) FROM {local_catquizlab_pool} WHERE runid {$insql} GROUP BY runid",
+            $params
+        );
+        $items = $DB->get_records_sql_menu(
+            "SELECT runid, COUNT(1) FROM {local_catquizlab_item} WHERE runid {$insql} GROUP BY runid",
+            $params
+        );
         foreach ($runs as $run) {
             $runid = (int) $run->id;
             $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
@@ -138,12 +170,30 @@ class setup_evidence {
             $expected = $planned > 0 ? $planned : max(1, $n);
             // Planned and not created: what the progress counts as still to come (light; no persons, no activity).
             $unbuilt = max(0, $planned - $n);
-            // The evidence that decides is the sittings: the attempts stage, the setup's last, creates them only after a
-            // complete materialisation, the activity and the people, and checks their number against the plan
-            // (run_orchestrator::stage_attempts()). People and activity are reported beside it, not required again:
-            // a run whose activity was deleted later is a matter of its readiness check, not of a setup that never ran.
-            if ($n < $expected) {
+            // Until 0.7.95 the sittings alone decided (the attempts stage, the setup's last, creates them only after
+            // the rest). Since 0.7.96 a run with a plan of its own is set up only with all of it there: the sittings as
+            // planned, the persons as planned, each paired with exactly one sitting, the activity bound (an adaptive quiz
+            // that exists) and the materialised pool (re-audit 03.12.2026 §3.5).
+            // Exactly as many as planned (re-audit 03.12.2026 §3.5: a count alone is no proof, too many is as wrong as
+            // too few); without a plan of its own, at least one.
+            if ($planned > 0 ? $n !== $planned : $n < $expected) {
                 $missing[] = 'sittings';
+            }
+            if ($planned > 0) {
+                // A plan of its own: the rest of the setup is checked too, not only its last product (#186 AK02).
+                if ($p !== $planned) {
+                    $missing[] = 'persons';
+                }
+                if ((int) ($unpaired[$runid] ?? 0) > 0 || (int) ($unsat[$runid] ?? 0) > 0) {
+                    $missing[] = 'pairing';
+                }
+                if (!$activity) {
+                    $missing[] = 'activity';
+                }
+                $pooled = (int) ($pools[$runid] ?? 0);
+                if ($pooled <= 0 || (int) ($items[$runid] ?? 0) < $pooled) {
+                    $missing[] = 'pool';
+                }
             }
             $out[$runid] = [
                 'state' => self::classify((int) $run->status, $missing),

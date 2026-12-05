@@ -347,6 +347,9 @@ class worker_registry {
 
         for ($slot = 1; $slot <= $concurrency; $slot++) {
             if (self::acquire_slot($slot, $workerid) !== null) {
+                // Admitted now, and said so (#184 AK01): its planned start is this moment, not "none".
+                global $DB;
+                $DB->set_field('local_catquizlab_worker', 'startsat', time(), ['workerid' => $workerid]);
                 self::report($workerid, 0, 'starting');
                 return true;
             }
@@ -771,7 +774,7 @@ class worker_registry {
      *
      * @param int|null $now The clock (default: now).
      * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: ?string,
-     *     playing: int, ready: int, draining: int, stale: int, nextadmission: int, heartbeatage: int}
+     *     playing: int, ready: int, draining: int, stale: int, nextadmission: int, heartbeatage: int, lastplanned: int}
      */
     public static function summary(?int $now = null): array {
         global $DB;
@@ -799,6 +802,8 @@ class worker_registry {
             // Seconds until the next waiting worker may claim (0: none waiting); the oldest live heartbeat's age.
             'nextadmission' => 0,
             'heartbeatage' => 0,
+            // The last planned start of a waiting worker (Unix time, 0: none) (#184 AK05).
+            'lastplanned' => 0,
             // Overlaps said as such (R2, #184 AK03): of the playing, those asked to stop (they finish their sitting
             // first) and those that began before their planned start (a worker of before 0.7.93, CLARA 30.11.2026).
             'playingdraining' => 0,
@@ -832,6 +837,7 @@ class worker_registry {
                 } else if ($wait > 0) {
                     $summary['waiting']++;
                     $summary['nextadmission'] = $summary['nextadmission'] === 0 ? $wait : min($summary['nextadmission'], $wait);
+                    $summary['lastplanned'] = max($summary['lastplanned'], (int) ($row->startsat ?? 0));
                 } else {
                     $summary['ready']++;
                 }

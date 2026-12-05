@@ -44,9 +44,31 @@ trait engine_world {
             $this->markTestSkipped('Needs mod_adaptivequiz.');
         }
         $course = $this->getDataGenerator()->create_course();
-        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
-            'instance' => $instance, 'section' => 0, 'added' => time()]);
+        // An adaptive quiz the run is bound to (#186 AK02: the setup evidence asks for one), with the instance id the
+        // engine world's attempts use.
+        if (!$DB->record_exists('adaptivequiz', ['id' => $instance])) {
+            $row = ['id' => $instance, 'course' => $course->id, 'name' => 'world', 'intro' => '', 'timecreated' => time(),
+                'timemodified' => time()];
+            // Every other column not null without a default gets an empty value of its type.
+            foreach ($DB->get_columns('adaptivequiz') as $name => $column) {
+                if (!array_key_exists($name, $row) && $column->not_null && !$column->has_default) {
+                    $row[$name] = in_array($column->meta_type, ['I', 'N', 'F', 'R'], true) ? 0 : '';
+                }
+            }
+            $DB->insert_record_raw('adaptivequiz', $row, false, false, true);
+        }
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
+            'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']), 'instance' => $instance,
+            'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+        // Its materialised pool, as a setup leaves it: one item, counted.
+        if (!$DB->record_exists('local_catquizlab_pool', ['runid' => $runid])) {
+            $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+            $poolid = (int) $DB->insert_record('local_catquizlab_pool', (object) ['experimentid' => $experimentid,
+                'runid' => $runid, 'itemcount' => 1, 'variant' => 'ideal', 'timecreated' => time(), 'timemodified' => time()]);
+            $DB->insert_record('local_catquizlab_item', (object) ['runid' => $runid, 'poolid' => $poolid, 'questionid' => 0,
+                'itemname' => 'world', 'model' => '2pl', 'truedifficulty' => 0, 'timecreated' => time()]);
+        }
         // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context
         // the population guard could read, and a context it cannot establish is held (#174 AK04, 0.7.89).
         if (!$DB->record_exists('local_catquizlab_scalemap', ['runid' => $runid, 'level' => 0])) {

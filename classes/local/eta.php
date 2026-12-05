@@ -171,11 +171,14 @@ class eta {
         $held = array_sum(array_map(static fn(array $run): int => (int) ($run['held'] ?? 0), $out['runs']));
         // And failed for good where they can be discarded and started again (order of 01.12.2026 §4.2).
         $restartable = array_sum(array_map(static fn(array $run): int => (int) ($run['restartable'] ?? 0), $out['runs']));
-        if ($pending === 0 && $held + $restartable > 0) {
+        // And planned sittings whose setup failed or was stopped: they wait for a Continue (re-audit 03.12.2026 §3.11).
+        $stalled = array_sum(array_map(static fn(array $run): int => (int) ($run['stalled'] ?? 0), $out['runs']));
+        if ($pending === 0 && $held + $restartable + $stalled > 0) {
             $out['reliability'] = self::RECOVERABLE;
             $out['reason'] = 'eta:whyrecoverable';
             $out['held'] = $held;
             $out['restartable'] = $restartable;
+            $out['stalled'] = $stalled;
 
             return self::labelled($out);
         }
@@ -445,6 +448,9 @@ class eta {
             'cancelled' => (int) ($row['cancelled'] ?? 0),
             // On hold, resumable by a decision (#180 projection): not work a worker will do, not done either.
             'held' => (int) ($q['sittings']['held'] ?? 0),
+            // Planned sittings whose setup failed or was stopped (#186 AK05): work left that waits for a Continue, not
+            // work a worker will do — and not "nothing left" (re-audit 03.12.2026 §3.11, AK03).
+            'stalled' => self::stalled_unbuilt((int) ($row['status'] ?? 0), (int) ($row['unbuilt'] ?? 0)),
             'failed' => (int) ($row['failed'] ?? 0),
             'inflight' => $inflight,
             'questions' => $q['remaining'] ?? null,
@@ -469,9 +475,14 @@ class eta {
     protected static function recoverable_text(array $times): string {
         $held = (int) ($times['held'] ?? 0);
         $restartable = (int) ($times['restartable'] ?? 0);
-
-        return $restartable === 0 ? get_string('eta:heldleft', 'local_catquizlab', $held)
+        $stalled = (int) ($times['stalled'] ?? 0);
+        $text = $restartable === 0 ? get_string('eta:heldleft', 'local_catquizlab', $held)
             : get_string('eta:recoverableleft', 'local_catquizlab', (object) ['held' => $held, 'restartable' => $restartable]);
+        if ($stalled > 0) {
+            $text = ($held + $restartable > 0 ? $text . ' ' : '') . get_string('eta:stalledleft', 'local_catquizlab', $stalled);
+        }
+
+        return $text;
     }
 
     /**
@@ -507,13 +518,15 @@ class eta {
             // again by a decision (#181 AK06) — as recoverable as one on hold (order of 01.12.2026 §4.2, 0.7.93; until
             // 0.7.92 the forecast called it final with nothing left, while the experiment said "Incomplete").
             $restartable = !empty($f['restartable']) ? (int) ($own['failed'] ?? 0) : 0;
-            if ($held > 0 || $restartable > 0) {
+            $stalled = (int) ($own['stalled'] ?? 0);
+            if ($held > 0 || $restartable > 0 || $stalled > 0) {
                 // Nothing to play, but sittings on hold that a decision can resume (#181 AK06): not "nothing left", and
                 // no end yet. No forecast either: what is left waits for a person.
                 $out['reliability'] = self::RECOVERABLE;
                 $out['reason'] = 'eta:whyrecoverable';
                 $out['held'] = $held;
                 $out['restartable'] = $restartable;
+                $out['stalled'] = $stalled;
                 $out['elapsed'] = $started !== null && ($f['lastend'] ?? null) !== null
                     ? max(0, (int) $f['lastend'] - $started) : null;
 
@@ -981,11 +994,18 @@ class eta {
                 $from = min($from ?? PHP_INT_MAX, (int) $run['busyfrom']);
             }
         }
-        // Slots that exist: workers up, or at least the sittings being played right now.
-        // The workers up (live includes the starting ones: up, and taking work once their staggered start has
-        // passed). Only where none reports, the sittings held under a lease: a lease nobody renews is not a slot.
-        $live = (int) $figures['workers']['live'];
-        $physical = $live > 0 ? $live : $inflight;
+        // Slots that take work (re-audit 03.12.2026 §3.6/§3.11, #184 AK03/AK05, #181 AK07): the workers admitted now —
+        // playing and not asked to stop, or ready —, at most the limit in force. A process waiting for its planned
+        // start, a draining one, one above the limit or one without a heartbeat is no capacity; the waiting ones are
+        // said apart. Until 0.7.95 every live process counted. Only where no worker is admitted, the sittings held
+        // under a lease: a lease nobody renews is not a slot.
+        $workers = $figures['workers'];
+        $admitted = max(0, (int) ($workers['playing'] ?? 0) - (int) ($workers['playingdraining'] ?? 0)
+            + (int) ($workers['ready'] ?? 0));
+        if (isset($figures['limit'])) {
+            $admitted = min($admitted, max(0, (int) $figures['limit']));
+        }
+        $physical = $admitted > 0 ? $admitted : $inflight;
         // Over the part of the window there was work in: five minutes into a start, five minutes, not ten.
         $span = $from !== null ? max(1, min($window, (int) $figures['now'] - $from)) : $window;
         $measured = $span > 0 ? $busy / $span : 0.0;
@@ -995,7 +1015,8 @@ class eta {
         $basis = $measured >= $inflight ? 'window' : 'inflight';
 
         return ['slots' => round($slots, 3), 'measured' => round($measured, 3), 'physical' => $physical,
-            'window' => $span, 'inflight' => $inflight, 'basis' => $basis];
+            'window' => $span, 'inflight' => $inflight, 'basis' => $basis, 'waiting' => (int) ($workers['waiting'] ?? 0),
+            'nextadmission' => (int) ($workers['nextadmission'] ?? 0)];
     }
 
     /**

@@ -122,6 +122,25 @@ class run_log {
      */
     public const WORKER_REAPED = 'worker_reaped';
 
+    /**
+     * @var string A launch planned its workers' starts (runid 0, re-audit 03.12.2026 §3.6, #184 AK06): each worker's
+     *     identity, slot and planned start, the windows already taken, the interval, the clock.
+     */
+    public const WORKER_PLANNED = 'worker_planned';
+
+    /**
+     * @var string A worker generation's first claim (runid 0, #184 AK06): its identity, slot and process generation, the
+     *     start planned for it and the actual admission, and the difference — plan and actual apart.
+     */
+    public const WORKER_ADMITTED = 'worker_admitted';
+
+    /**
+     * @var string A claim refused to an unknown worker past the limit or to a stale generation (runid 0, #184 AK06): the
+     *     identity, the state, the slot and process generation as the registry has them. Once per worker and state in ten
+     *     minutes.
+     */
+    public const WORKER_REFUSED = 'worker_refused';
+
     /** @var string The load guard reduced the claims (runid 0, #124). */
     public const LOAD_THROTTLED = 'load_throttled';
 

@@ -923,7 +923,13 @@ class run_lifecycle {
         // definition is what makes this run this run, the failure reason
         // describes an attempt at it that no longer exists.
         $manifest = json_decode((string) $run->manifestjson, true) ?: [];
+        // A Continue's mark survives the reset it asked for (#186 AK03): set before the reset, it says "start this draft"
+        // even when the process dies between the reset and the start.
+        $continued = $manifest['lifecycle'][experiment_continue::MARK] ?? null;
         unset($manifest['lifecycle']);
+        if ($continued !== null) {
+            $manifest['lifecycle'][experiment_continue::MARK] = $continued;
+        }
 
         self::update_run((object) [
             'id'           => $runid,

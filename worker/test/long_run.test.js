@@ -95,11 +95,30 @@ function progress(report) {
     return (JSON.parse(report.diagnostics || '{}').progress) || {};
 }
 
+/**
+ * Why a long sitting did not finish, for the assertion's message: the report's message, how far the stand-in's attempt
+ * got and when, and the end of the worker's output (0.7.95 CI, job 144601512826: the 2236-answer retry ended after
+ * 294 s with "Input.dispatchMouseEvent timed out", and the log said nothing of how far it had got).
+ *
+ * @param {object} report The job_complete parameters.
+ * @param {object} moodle The stand-in.
+ * @param {string} out The worker's output.
+ * @param {number} started When the sitting began (ms).
+ * @returns {string}
+ */
+function why(report, moodle, out, started) {
+    const attempt = moodle.state.attempts[0] || {};
+    const seconds = Math.round((Date.now() - started) / 1000);
+    return `${report.message} — the attempt had ${attempt.answered} answers after ${seconds} s;`
+        + ` the worker's last output:\n${String(out || '').slice(-2000)}`;
+}
+
 for (const length of LONG ? [999, 1000, 1001, 2500] : [1001]) {
     test(`a classical sitting of ${length} items is played to its end, not stopped at 1000 (#172)`, {timeout: 900000},
         async() => {
-            const {report, moodle} = await sit({length, budget: length}, 900000);
-            assert.strictEqual(report.status, 'finished', report.message);
+            const started = Date.now();
+            const {report, moodle, out} = await sit({length, budget: length}, 900000);
+            assert.strictEqual(report.status, 'finished', why(report, moodle, out, started));
             assert.strictEqual(Number(report.engineattemptid), 900);
             assert.strictEqual(moodle.state.attempts.length, 1, 'one engine attempt, never a second');
             assert.strictEqual(moodle.state.attempts[0].answered, length);
@@ -112,8 +131,9 @@ for (const length of LONG ? [999, 1000, 1001, 2500] : [1001]) {
 test('a retry continuing at 264 answers 1000 and more and ends the same attempt (#172, #173)', {timeout: 900000},
     async() => {
         const length = LONG ? 2500 : 1300;
-        const {report, moodle} = await sit({length, budget: length, baseline: 264}, 900000);
-        assert.strictEqual(report.status, 'finished', report.message);
+        const started = Date.now();
+        const {report, moodle, out} = await sit({length, budget: length, baseline: 264}, 900000);
+        assert.strictEqual(report.status, 'finished', why(report, moodle, out, started));
         assert.strictEqual(moodle.state.attempts.length, 1, 'continued, not started again');
         assert.strictEqual(Number(report.engineattemptid), 900);
         assert.strictEqual(moodle.state.attempts[0].answered, length);

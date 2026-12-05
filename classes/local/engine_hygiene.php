@@ -86,7 +86,9 @@ class engine_hygiene {
             return $out;
         }
         // One statement for all of them, with whether a sitting of the account on that activity is being played; the
-        // sittings themselves only for those listed (no query per attempt beyond the limit).
+        // sittings themselves only for those listed (no query per attempt beyond the limit). Listed first: the starts
+        // being played, then the newest — rows left long ago (foreign, kept) must not keep a new start out of the
+        // limit, which is what an oldest-first list did once twenty such rows lay about (#178, 03.12.2026).
         $rows = $DB->get_recordset_sql(
             "SELECT aa.id, aa.userid, aa.instance, aa.timecreated,
                     CASE WHEN EXISTS (SELECT 1
@@ -100,7 +102,7 @@ class engine_hygiene {
                FROM {adaptivequiz_attempt} aa
               WHERE aa.uniqueid = 0 AND aa.attemptstate = 'inprogress'
                     AND EXISTS (SELECT 1 FROM {local_catquizlab_person} p WHERE p.moodleuserid = aa.userid)
-           ORDER BY aa.id ASC",
+           ORDER BY playing DESC, aa.id DESC",
             ['running' => attempt_scheduler::STATUS_RUNNING]
         );
         foreach ($rows as $row) {
@@ -121,10 +123,14 @@ class engine_hygiene {
                 ['userid' => (int) $row->userid, 'instance' => (int) $row->instance]
             );
             $playing = array_filter($sittings, static fn($s): bool => (int) $s->status === attempt_scheduler::STATUS_RUNNING);
+            $owner = self::owner((int) $row->userid, (int) $row->instance);
             $out['rows'][] = [
                 'attemptid' => (int) $row->id,
                 'userid' => (int) $row->userid,
                 'instance' => (int) $row->instance,
+                // The generation read here: handed over as it is, never read again in its place (#178 AK02/03).
+                'timecreated' => (int) $row->timecreated,
+                'owner' => $owner,
                 'sittings' => array_map('intval', array_keys($sittings)),
                 'playing' => array_map('intval', array_keys($playing)),
                 'runs' => array_values(array_unique(array_map(static fn($s): int => (int) $s->runid, $sittings))),
@@ -157,7 +163,7 @@ class engine_hygiene {
         if ($inventory['rows'] === []) {
             return 0;
         }
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_hygiene')->get_lock('decisions', 5);
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_hygiene')->get_lock('decisions', 30);
         if (!$lock) {
             return 0;
         }
@@ -203,52 +209,312 @@ class engine_hygiene {
     /** @var string Decision: removed by the host's own lifecycle API (mod_adaptivequiz #27, #178). */
     public const ABORTED = 'aborted';
 
+    /** @var string Not handed over: no lab person of a run on this activity has the attempt's account. */
+    public const SKIP_FOREIGN = 'foreign';
+
+    /** @var string Not handed over: more than one lab person or run could own the attempt. */
+    public const SKIP_AMBIGUOUS = 'ambiguous';
+
+    /** @var string Not handed over: the owning person has no sitting in its run. */
+    public const SKIP_NO_SITTING = 'nositting';
+
+    /** @var string Not handed over: a sitting of the owner is being played, claimed, leased or bound to the attempt. */
+    public const SKIP_ACTIVE = 'active';
+
+    /** @var string Not handed over: a sitting of the owner changed since the inventory (a claim, an execution, a resume). */
+    public const SKIP_CHANGED = 'changed';
+
+    /** @var string Not handed over: a sitting's lock or the claim lock was held by somebody else. */
+    public const SKIP_BUSY = 'labbusy';
+
+    /** @var string Not handed over: the host has no lifecycle contract (fail closed). */
+    public const SKIP_NO_CONTRACT = 'nocontract';
+
     /**
-     * Hand the attempts of no sitting being played to the host's lifecycle API (mod_adaptivequiz #27,
-     * `lifecycle::abort_initialization()`, from 2026120200) — the one way to remove a start that failed.
+     * Whose an engine attempt is, as far as the lab can prove it (#178 AK02): the lab persons with the attempt's account
+     * whose run plays this very activity (its course module is this adaptivequiz instance), and their sittings in that
+     * run with what each was doing. Exactly one person (so one run) owns it; none is foreign, more than one ambiguous.
      *
-     * The host decides, under its locks, with a positive criterion: only a start whose first question usage could not
-     * be bound for a technical reason at least 60 s ago, with no request on it and no question; owner and generation
-     * are the ones of the row read here. Everything else it keeps, and says why (young, notfailed, busy, generation,
-     * ...). An attempt of a sitting being played is never handed over. A host without that API (fewer than four
-     * parameters, or none): nothing is removed, as before.
-     *
-     * @param array $inventory From inventory().
-     * @return array{aborted: int, verdicts: array<int, string>} Attempt id => the host's verdict.
+     * @param int $userid The attempt's account.
+     * @param int $instance The attempt's adaptivequiz instance.
+     * @return array{verdict: string, runid: int, personid: int, sittings: array<int, array>}
      */
-    public static function abort_failed_starts(array $inventory): array {
+    public static function owner(int $userid, int $instance): array {
         global $DB;
 
-        $out = ['aborted' => 0, 'verdicts' => []];
+        $persons = $DB->get_records_sql(
+            "SELECT p.id, p.runid
+               FROM {local_catquizlab_person} p
+               JOIN {local_catquizlab_run} r ON r.id = p.runid
+               JOIN {course_modules} cm ON cm.id = r.testcmid
+               JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+              WHERE p.moodleuserid = :userid AND cm.instance = :instance",
+            ['userid' => $userid, 'instance' => $instance]
+        );
+        $out = ['verdict' => 'owned', 'runid' => 0, 'personid' => 0, 'sittings' => []];
+        if ($persons === []) {
+            $out['verdict'] = self::SKIP_FOREIGN;
+            return $out;
+        }
+        if (count($persons) > 1) {
+            $out['verdict'] = self::SKIP_AMBIGUOUS;
+            return $out;
+        }
+        $person = reset($persons);
+        $out['runid'] = (int) $person->runid;
+        $out['personid'] = (int) $person->id;
+        $out['sittings'] = self::sittings_state((int) $person->id, (int) $person->runid);
+        if ($out['sittings'] === []) {
+            $out['verdict'] = self::SKIP_NO_SITTING;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The owner's sittings in its run, as the claim, the execution and a resume leave their marks on them.
+     *
+     * @param int $personid The person.
+     * @param int $runid Its run.
+     * @return array<int, array> Sitting id => status, tries, executionid, leaseowner, leaseexpires, engineattemptid.
+     */
+    protected static function sittings_state(int $personid, int $runid): array {
+        global $DB;
+
+        $out = [];
+        foreach (
+            $DB->get_records(
+                'local_catquizlab_attempt',
+                ['personid' => $personid, 'runid' => $runid],
+                'id ASC',
+                'id, status, tries, executionid, leaseowner, leaseexpires, engineattemptid, timemodified'
+            ) as $s
+        ) {
+            $out[(int) $s->id] = ['status' => (int) $s->status, 'tries' => (int) $s->tries,
+                'executionid' => (int) $s->executionid, 'leaseowner' => (string) $s->leaseowner,
+                'leaseexpires' => (int) $s->leaseexpires, 'engineattemptid' => (int) $s->engineattemptid,
+                'timemodified' => (int) $s->timemodified];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether a sitting may be doing something with the engine attempt now: played, claimed, still leased, or bound to
+     * this very attempt and not finished.
+     *
+     * @param array $sitting From sittings_state().
+     * @param int $engineattemptid The attempt.
+     * @param int $now The clock.
+     * @return bool
+     */
+    protected static function active(array $sitting, int $engineattemptid, int $now): bool {
+        return $sitting['status'] === attempt_scheduler::STATUS_RUNNING
+            || $sitting['leaseexpires'] > $now
+            || ($sitting['engineattemptid'] === $engineattemptid
+                && !in_array($sitting['status'], attempt_scheduler::TERMINAL, true));
+    }
+
+    /**
+     * Hand the failed starts the lab can prove are its own and idle to the host's lifecycle API (mod_adaptivequiz #27,
+     * `lifecycle::abort_initialization()`, from 2026120200) — the one way to remove a start that failed.
+     *
+     * Handed over is only an attempt of no sitting being played (#178 AK02/03, re-audit 03.12.2026 §3.1) whose owner the
+     * inventory proved: exactly one lab person of exactly one run on this very activity, with sittings in that run.
+     * Foreign, ambiguous or unowned attempts are not touched. Then, with every sitting of the owner locked (no wait) and
+     * the claim lock held (no wait, the documented order: sitting before claim), the sittings are read again: none
+     * may be played, leased or bound to the attempt, and none may have changed since the inventory (a claim, a new
+     * execution, a resume). Only then the host gets the attempt with the owner and the generation (`timecreated`) the
+     * inventory read — not read again — and decides under its own locks (initfailed, age, no request, no question).
+     * A host without that API: nothing is handed over (fail closed).
+     *
+     * Every decision is kept (AK06): for an owned attempt in the history of each of the owner's sittings, once per
+     * attempt, verdict and generation; for any other in the task's debug trace. The returned rows say the same.
+     *
+     * @param array $inventory From inventory().
+     * @param int|null $now The clock.
+     * @return array{aborted: int, verdicts: array<int, string>, decisions: array[]} Attempt id => verdict; the decisions.
+     */
+    public static function abort_failed_starts(array $inventory, ?int $now = null): array {
+        global $DB;
+
+        $now = $now ?? time();
+        $out = ['aborted' => 0, 'verdicts' => [], 'decisions' => []];
         $lifecycle = '\\mod_adaptivequiz\\local\\attempt\\lifecycle';
         $available = class_exists($lifecycle) && method_exists($lifecycle, 'abort_initialization')
             && (new \ReflectionMethod($lifecycle, 'abort_initialization'))->getNumberOfParameters() >= 4;
-        if (!$available) {
-            return $out;
-        }
         foreach ($inventory['rows'] as $row) {
             if ($row['state'] !== self::NOT_PLAYED) {
                 continue;
             }
-            $attempt = $DB->get_record('adaptivequiz_attempt', ['id' => $row['attemptid']], 'id, instance, userid, timecreated');
-            $activity = $attempt ? $DB->get_record('adaptivequiz', ['id' => $attempt->instance]) : false;
-            if (!$attempt || !$activity) {
-                $out['verdicts'][(int) $row['attemptid']] = 'gone';
-                continue;
+            $owner = $row['owner'] ?? ['verdict' => self::SKIP_FOREIGN, 'runid' => 0, 'personid' => 0, 'sittings' => []];
+            // What the row says right before the decision (for the record only; the host gets the inventory's).
+            $observed = $DB->get_record('adaptivequiz_attempt', ['id' => $row['attemptid']], 'id, userid, timecreated');
+            if (!$available) {
+                $verdict = self::SKIP_NO_CONTRACT;
+            } else if ($owner['verdict'] !== 'owned') {
+                $verdict = $owner['verdict'];
+            } else {
+                $verdict = self::hand_over($lifecycle, $row, $owner, $now);
             }
-            $verdict = (string) $lifecycle::abort_initialization(
-                $activity,
-                (int) $attempt->id,
-                (int) $attempt->userid,
-                (int) $attempt->timecreated
-            );
-            $out['verdicts'][(int) $attempt->id] = $verdict;
+            $out['verdicts'][(int) $row['attemptid']] = $verdict;
             if ($verdict === self::ABORTED) {
                 $out['aborted']++;
             }
+            $out['decisions'][] = self::decision($row, $owner, $verdict, $observed ?: null, $now);
         }
+        self::record_handovers($out['decisions']);
 
         return $out;
+    }
+
+    /**
+     * The hand-over of one owned attempt, under the owner's sitting locks and the claim lock.
+     *
+     * @param string $lifecycle The host's lifecycle class.
+     * @param array $row The inventory's row.
+     * @param array $owner Its owner, as the inventory saw it.
+     * @param int $now The clock.
+     * @return string The host's verdict, or why the lab did not hand it over.
+     */
+    protected static function hand_over(string $lifecycle, array $row, array $owner, int $now): string {
+        global $DB;
+
+        $locks = [];
+        try {
+            foreach (array_keys($owner['sittings']) as $sittingid) {
+                $lock = sitting_lock::acquire($sittingid, 0);
+                if (!$lock) {
+                    return self::SKIP_BUSY;
+                }
+                $locks[] = $lock;
+            }
+            $claim = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 0);
+            if (!$claim) {
+                return self::SKIP_BUSY;
+            }
+            $locks[] = $claim;
+            $current = self::sittings_state($owner['personid'], $owner['runid']);
+            foreach ($current as $sitting) {
+                if (self::active($sitting, (int) $row['attemptid'], $now)) {
+                    return self::SKIP_ACTIVE;
+                }
+            }
+            if ($current != $owner['sittings']) {
+                return self::SKIP_CHANGED;
+            }
+            $activity = $DB->get_record('adaptivequiz', ['id' => $row['instance']]);
+            if (!$activity) {
+                return 'gone';
+            }
+
+            // The host's own clock argument (for tests) gets the lab's: one clock for the whole decision.
+            $args = [$activity, (int) $row['attemptid'], (int) $row['userid'], (int) $row['timecreated']];
+            if ((new \ReflectionMethod($lifecycle, 'abort_initialization'))->getNumberOfParameters() >= 5) {
+                $args[] = $now;
+            }
+
+            return (string) $lifecycle::abort_initialization(...$args);
+        } finally {
+            foreach (array_reverse($locks) as $lock) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * One hand-over decision (#178 AK06): ids, generation expected and observed, verdict. No token, no answer.
+     *
+     * @param array $row The inventory's row.
+     * @param array $owner Its owner.
+     * @param string $verdict What happened.
+     * @param \stdClass|null $observed The host's row right before the decision.
+     * @param int $now The clock.
+     * @return array The decision.
+     */
+    protected static function decision(
+        array $row,
+        array $owner,
+        string $verdict,
+        ?\stdClass $observed,
+        int $now
+    ): array {
+        return [
+            'engineattemptid' => (int) $row['attemptid'],
+            'instance' => (int) $row['instance'],
+            'runid' => (int) $owner['runid'],
+            'personid' => (int) $owner['personid'],
+            'sittings' => array_map('intval', array_keys($owner['sittings'])),
+            'expected' => ['userid' => (int) $row['userid'], 'timecreated' => (int) ($row['timecreated'] ?? 0)],
+            'observed' => $observed ? ['userid' => (int) $observed->userid, 'timecreated' => (int) $observed->timecreated]
+                : null,
+            'verdict' => $verdict,
+            'handedover' => !in_array($verdict, [self::SKIP_FOREIGN, self::SKIP_AMBIGUOUS, self::SKIP_NO_SITTING,
+                self::SKIP_ACTIVE, self::SKIP_CHANGED, self::SKIP_BUSY, self::SKIP_NO_CONTRACT], true),
+            'time' => $now,
+        ];
+    }
+
+    /**
+     * Keep a tick's hand-over decisions (#178 AK06): each in the history of each of the owner's sittings, once per
+     * engine attempt and verdict; one without an owner in the debug trace. All of a tick's under one hold of the lock
+     * record_decisions() uses, so that ticks at once write each decision once and do not wait on each other per row.
+     *
+     * @param array $decisions From decision().
+     * @return void
+     */
+    protected static function record_handovers(array $decisions): void {
+        $owned = [];
+        foreach ($decisions as $decision) {
+            if ($decision['sittings'] === []) {
+                debug_trace::record('task', 'engine_failed_start_decision', $decision);
+            } else {
+                $owned[] = $decision;
+            }
+        }
+        if ($owned === []) {
+            return;
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_hygiene')->get_lock('decisions', 30);
+        if (!$lock) {
+            return;
+        }
+        try {
+            foreach ($owned as $decision) {
+                self::record_handover_locked($decision);
+            }
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * One decision, with the lock of record_handovers() held.
+     *
+     * @param array $decision The decision.
+     * @return void
+     */
+    protected static function record_handover_locked(array $decision): void {
+        global $DB;
+
+        $verdict = $decision['verdict'];
+        foreach ($decision['sittings'] as $sittingid) {
+            if (
+                $DB->record_exists('local_catquizlab_attemptlog', ['attemptid' => $sittingid,
+                    'outcome' => attempt_history::HYGIENE_HANDED, 'engineattemptid' => $decision['engineattemptid'],
+                    'reasoncode' => 'hygiene_' . $verdict])
+            ) {
+                continue;
+            }
+            attempt_history::record($sittingid, attempt_history::HYGIENE_HANDED, [
+                'engineattemptid' => $decision['engineattemptid'],
+                'reasoncode' => 'hygiene_' . $verdict,
+                'detail' => "engine attempt {$decision['engineattemptid']} without a question usage, of no sitting being "
+                    . "played: " . ($decision['handedover'] ? "handed to the host, its verdict: {$verdict}"
+                    : "not handed to the host ({$verdict})"),
+                'extra' => ['hygiene' => $decision],
+            ]);
+        }
     }
 
     /**

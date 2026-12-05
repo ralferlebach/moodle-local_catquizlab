@@ -16,6 +16,11 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/execution_identity.php');
+
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\eta;
@@ -48,6 +53,8 @@ use local_catquizlab\local\worker_registry;
  * @covers     \local_catquizlab\local\population_guard
  */
 final class eta_schedule_test extends \advanced_testcase {
+    use \local_catquizlab\tests\execution_identity;
+
     /** @var int The fake clock. */
     protected const NOW = 1800000000;
 
@@ -166,6 +173,7 @@ final class eta_schedule_test extends \advanced_testcase {
                 'timecreated' => $end];
         }
         $DB->insert_records('local_catquizlab_attemptlog', $logs);
+        $this->give_executions();
     }
 
     /**
@@ -225,6 +233,8 @@ final class eta_schedule_test extends \advanced_testcase {
     protected function workers(int $n): void {
         global $DB;
 
+        // As many as the limit lets take work (#184 AK05: a process above the limit is no capacity).
+        set_config('worker_concurrency', max(1, $n), 'local_catquizlab');
         $rows = [];
         for ($i = 1; $i <= $n; $i++) {
             $rows[] = (object) ['workerid' => 'w' . $i, 'slot' => $i, 'status' => worker_registry::STATUS_RUNNING,

@@ -51,10 +51,11 @@ class resume_view {
                 // Goes on, but stays paused as before the stop (#133): said here, not discovered later.
                 $action .= '. ' . get_string('resume:held', $component, $run['held']);
             }
-            $cell = new \html_table_cell(\html_writer::link(
+            // A planned run without its row (#186 AK01) has no page yet: its cell only.
+            $cell = new \html_table_cell(($run['runid'] > 0 ? \html_writer::link(
                 new \moodle_url('/local/catquizlab/runs.php', ['runid' => $run['runid']]),
                 '#' . $run['runid']
-            ) . ' ' . s($run['cellkey']));
+            ) . ' ' : '') . s($run['cellkey']));
             $cell->header = true;
             $cell->scope = 'row';
             $row = new \html_table_row([$cell, s($action), $run['planned'], $run['collected'], $run['validated'],
@@ -108,10 +109,11 @@ class resume_view {
                     \local_catquizlab\local\setup_evidence::missing_text($run['missing'])
                 ) . ')';
             }
-            $cell = new \html_table_cell(\html_writer::link(
+            // A planned run without its row (#186 AK01) has no page yet: its cell only.
+            $cell = new \html_table_cell(($run['runid'] > 0 ? \html_writer::link(
                 new \moodle_url('/local/catquizlab/runs.php', ['runid' => $run['runid']]),
                 '#' . $run['runid']
-            ) . ' ' . s($run['cellkey']));
+            ) . ' ' : '') . s($run['cellkey']));
             $cell->header = true;
             $cell->scope = 'row';
             $row = new \html_table_row([$cell, s($run['statuslabel']), s($setup),

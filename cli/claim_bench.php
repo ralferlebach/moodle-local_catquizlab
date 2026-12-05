@@ -98,6 +98,7 @@ register_shutdown_function(static function () use (&$created, $options): void {
     if (empty($options['keep'])) {
         claim_bench_cleanup($created);
     }
+    claim_bench_restore_config($created);
 });
 
 $old = max(1, (int) $options['old']);
@@ -184,6 +185,21 @@ $step(sprintf(
     $ofholder,
     1000 * (microtime(true) - $t)
 ));
+
+// The claimers are workers like any other (#184 AK01, 0.7.96): one the server does not know is admitted only into a
+// free slot within the limit in force, else it gets nothing. The measurement therefore sets a limit with room for its
+// own claimers — the one after another and every claimer of every round, all registered until the end — above the
+// slots live workers hold, and an untripped load guard checked now, as identity_race does; both are put back afterwards.
+$rounds = array_filter(array_map('intval', explode(',', (string) $options['processes'])));
+$busy = 0;
+for ($slot = 1; $slot <= 1000; $slot++) {
+    $busy += \local_catquizlab\local\worker_registry::slot_is_busy($slot) ? 1 : 0;
+}
+$created['config'] = ['worker_concurrency' => get_config('local_catquizlab', 'worker_concurrency'),
+    'loadguard' => get_config('local_catquizlab', 'loadguard')];
+$room = max((int) $created['config']['worker_concurrency'], $busy + 1 + array_sum($rounds));
+set_config('worker_concurrency', $room, 'local_catquizlab');
+set_config('loadguard', json_encode(['checked' => time(), 'throttled' => false]), 'local_catquizlab');
 
 // 3. Claims one after another.
 $times = [];
@@ -432,4 +448,20 @@ function claim_bench_cleanup(array $created): void {
         $DB->delete_records_select('local_catquizlab_experiment', "id {$in}", $params);
     }
     $DB->delete_records_select('local_catquizlab_worker', $DB->sql_like('workerid', '?'), ['claim-bench-%']);
+}
+
+/**
+ * Put back the limit and the load guard as they were before the measurement (with --keep too).
+ *
+ * @param array $created What was created, with the settings as they were.
+ * @return void
+ */
+function claim_bench_restore_config(array $created): void {
+    foreach ($created['config'] ?? [] as $name => $value) {
+        if ($value === false) {
+            unset_config($name, 'local_catquizlab');
+        } else {
+            set_config($name, $value, 'local_catquizlab');
+        }
+    }
 }

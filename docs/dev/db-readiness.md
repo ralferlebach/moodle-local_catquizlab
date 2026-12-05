@@ -63,9 +63,12 @@ geworden ist (sonst Neustart): `since = snapshot`. Ohne passenden Schnappschuss 
 | poolrelation | auto_min > aktuell | `warn` (`autominabovecurrent`) |
 | poolrelation | sonst | `ok` (`ordered`) |
 | durability | innodb_flush_log_at_trx_commit ≠ 1 | `warn`, 1 empfohlen, nichts geändert |
-| redo | Innodb_log_waits (Delta bzw. seit Start) > 0 | `warn`, Bezug `snapshot` oder `start` mit Sekunden; Zähler oder Log-Größe fehlt → `unknown` |
-| connections | Worker-Plätze + Reserve > max_connections (`short`) oder Max_used_connections ≥ max_connections (`reached`, nur MariaDB/MySQL) | `warn` |
-| connections | — | Annahme: höchstens eine laufende Anfrage je Worker; dazu `live` (Worker mit frischem Heartbeat) und `now` (Verbindungen jetzt) |
+| redo | Innodb_log_waits zwischen zwei Messungen bekannten Abstands > 0 | `warn` (`snapshot`, mit Sekunden); 0 → `ok` (`snapshot` bzw. `start`) |
+| redo | Innodb_log_waits > 0 nur seit dem Serverstart gezählt (eine Messung, oder der Zähler fiel durch einen Neustart) | `unknown`: ohne Zeitbezug zu diesem Experiment keine Beurteilung, keine Rate aus einer Messung (0.7.96, Re-Audit 03.12.2026 §3.12) |
+| redo | Zähler oder Log-Größe fehlt | `unknown` |
+| connections | Modell (0.7.96): jetzt offene Verbindungen + noch kommende Worker (geplant − aktive) + Reserve > max_connections (`short`); Max_used_connections ≥ max_connections (`reached`, nur MariaDB/MySQL) | `warn` |
+| connections | Threads_connected (bzw. PostgreSQL: offene Backends) oder Max_used_connections (MariaDB/MySQL) fehlt | `unknown`, nie `ok` ohne Zähler |
+| connections | — | Ein Modell, keine Messung: Die aktiven Worker stecken in den jetzt offenen Verbindungen schon drin, es wird kein Worker mit einer Verbindung gleichgesetzt, die er schon hält. `wanted` ist der modellierte Bedarf |
 | lockwait, perfschema, threads | berichtet | nie ein Fehlerkriterium; fehlend → `unknown` |
 | noninnodb | Tabellen der Website ohne InnoDB | `warn`; nicht gelesen → `unknown` |
 | hostmemory | Pool bzw. shared_buffers / Speicher des DB-Hosts > 80 % | `warn`; nur wenn der Betreiber den Speicher angibt (`dbreadiness_hostmemory`), sonst `unknown` |
@@ -81,9 +84,14 @@ Ordnung“.
 | `dbreadiness_coverage` | Schwelle für coverage in Prozent | 25 |
 | `dbreadiness_reserve` | Verbindungen über die Worker-Plätze hinaus (Cron, Oberfläche, andere Clients) | 20 |
 | `dbreadiness_hostmemory` | Speicher des DB-Hosts in Byte (der Webserver ist nicht der DB-Server) | leer → `unknown` |
+| `dbreadiness_profile` | Referenzprofil dieser Installation, „Pool/Maximum/auto_min“ in GiB (z. B. `8/16/4`; `-` für eine Variable, die nicht verglichen wird) | leer → Befund `profile` = `na` (nicht beurteilt) |
 
-Das CLARA-Profil vom 29.11.2026 (8 GiB Pool, 16 GiB Maximum, 4 GiB auto_min) ist ein Referenzprofil der Tests, kein
-Mindestwert.
+Referenzprofil (#182 AK01, 0.7.96): Was der Betreiber für diese Installation festgelegt hat, wird Variable für Variable
+mit den gelesenen Laufzeitwerten verglichen. Zugeordnet werden Pool → `innodb_buffer_pool_size`, Maximum →
+`innodb_buffer_pool_size_max`, auto_min → `innodb_buffer_pool_size_auto_min`. Abweichungen und nicht gelesene Variablen
+werden einzeln genannt. Es gibt keine allgemeine Mindestanforderung, und ohne Profil wird nichts beurteilt. Das
+CLARA-Profil vom 29.11.2026 (8 GiB Pool, 16 GiB Maximum, 4 GiB auto_min) ist ein Beispiel und das Testprofil, kein
+Mindestwert. Unter PostgreSQL ist der Befund `na`.
 
 ### Plan und Bedarf (#182 AK04)
 

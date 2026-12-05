@@ -388,10 +388,22 @@ class sitting_recovery {
         $forgotten = 0;
         $open = array_filter($state['candidates'], static fn(array $c): bool => !$c['retired'] && $c['state'] === 'inprogress');
         if ($changed && ($decision === self::NEW_GENERATION || ($decision === self::KEEP && $open === []))) {
-            $forgotten = user_provisioner::forget_engine_person_params(
-                (int) $state['sitting']['runid'],
-                (int) $state['owner']['userid']
-            );
+            // Not while another sitting of the account may still continue from them in these contexts: a queued, held,
+            // running or resumable cancelled one (#174 AK02). Under the claim lock (no wait, the documented order:
+            // sitting before claim), so none is handed out between the look and the delete; busy means not now.
+            $runid = (int) $state['sitting']['runid'];
+            $userid = (int) $state['owner']['userid'];
+            $contexts = array_merge(...array_values(user_provisioner::run_contexts($runid)));
+            $claim = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 0);
+            if ($claim) {
+                try {
+                    if (attempt_collector::open_sittings_of_account($userid, $sittingid, $contexts) === []) {
+                        $forgotten = user_provisioner::forget_engine_person_params($runid, $userid);
+                    }
+                } finally {
+                    $claim->release();
+                }
+            }
         }
         if ($changed) {
             attempt_history::record($sittingid, attempt_history::DECIDED, [

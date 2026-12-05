@@ -93,8 +93,29 @@ $front = \local_catquizlab\local\execution_queue::take_front($experimentid, 'cli
 if (empty($front['ok'])) {
     cli_error('The execution line could not be taken for the race (' . $front['reason'] . ').');
 }
-register_shutdown_function(static function () use ($experimentid): void {
+// The claimers are workers like any other (#184 AK01, 0.7.96): one the server does not know is admitted only into a
+// free slot within the limit in force, else it gets nothing — not a refusal of the guard, and not what this race is
+// about. For the race the limit has room for every claimer above the slots live workers hold, and the load guard is an
+// untripped one checked now (as identity_race does); both are put back, and the claimers' registrations removed.
+$busy = 0;
+for ($slot = 1; $slot <= 1000; $slot++) {
+    $busy += \local_catquizlab\local\worker_registry::slot_is_busy($slot) ? 1 : 0;
+}
+$kept = ['worker_concurrency' => get_config('local_catquizlab', 'worker_concurrency'),
+    'loadguard' => get_config('local_catquizlab', 'loadguard')];
+set_config('worker_concurrency', max((int) $kept['worker_concurrency'], $busy + $processes), 'local_catquizlab');
+set_config('loadguard', json_encode(['checked' => time(), 'throttled' => false]), 'local_catquizlab');
+register_shutdown_function(static function () use ($experimentid, $kept): void {
+    global $DB;
     \local_catquizlab\local\execution_queue::release_front($experimentid, 'cli/claim_race.php ended');
+    $DB->delete_records_select('local_catquizlab_worker', $DB->sql_like('workerid', '?'), ['claimrace-%']);
+    foreach ($kept as $name => $value) {
+        if ($value === false) {
+            unset_config($name, 'local_catquizlab');
+        } else {
+            set_config($name, $value, 'local_catquizlab');
+        }
+    }
 });
 
 // Simulated persons stay independent (#174 AK04): a run hands out no more sittings at once than keep the admissible

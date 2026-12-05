@@ -378,8 +378,10 @@ class circuit_breaker {
         // Starting abilities an earlier version seeded, if this run still has
         // them: they are the cause behind every "Division by zero" that tripped
         // this breaker on a run with fifty people, and retrying without
-        // removing them repeats it exactly.
-        user_provisioner::remove_seeded_parameters($runid);
+        // removing them repeats it exactly. Only those: this is a resume of the
+        // same generation, and every row the engine wrote for a sitting that
+        // goes on is what it continues from (#174 AK01, re-audit 03.12.2026).
+        user_provisioner::remove_legacy_seeds($runid);
 
         // The failed sittings go back in the queue with their counters cleared;
         // the ones that were held were never touched and need nothing. Each

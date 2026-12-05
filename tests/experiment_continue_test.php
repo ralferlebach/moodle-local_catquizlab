@@ -379,6 +379,80 @@ final class experiment_continue_test extends \advanced_testcase {
     }
 
     /**
+     * What CLARA's operator saw after 0.7.93's breaker, asserted directly (#186 DoD01, re-audit 03.12.2026 §3.5): the
+     * experiment in the line, one run finished, five whose setup failed; the breaker's "reset and continue" on each;
+     * the line's next tick. Then the experiment must not be complete and its place in the line must not be closed as
+     * through ("sittings-done"): it is blocked, the line released it as blocked, and one Continue brings it back. With
+     * the finished run's fingerprint unchanged through all of it.
+     *
+     * RED with circuit_breaker.php, experiment_runner.php, experiment_status.php, live_progress.php and
+     * execution_queue.php of 0.7.93: complete at 3 of 3, the line's entry closed as done. Only API that 0.7.93 has.
+     *
+     * @return void
+     */
+    public function test_the_false_complete_and_the_lost_line_of_0_7_93_are_gone(): void {
+        global $DB;
+
+        $runs = $this->experiment();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runs[0]]);
+        $finished = array_pop($runs);
+        // The experiment holds the line, as it did on CLARA.
+        $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $experimentid,
+            'state' => execution_queue::RUNNING, 'position' => 1, 'reason' => '', 'userid' => 0,
+            'timecreated' => time(), 'timestarted' => time(), 'timefinished' => 0]);
+        $this->assertTrue($this->set_up_run($finished)['ok']);
+        $this->play($finished);
+        $before = $this->fingerprint($finished);
+        $this->unstable_pools();
+        foreach ($runs as $runid) {
+            $this->assertFalse($this->set_up_run($runid)['ok']);
+        }
+        \local_catquiz\catscale::$beforeload = null;
+
+        // The operator's reset on each, whatever it answers; then the line's tick.
+        foreach ($runs as $runid) {
+            circuit_breaker::reset_and_continue($runid);
+        }
+        execution_queue::advance();
+
+        // What the operator sees, all of it in one assertion so a red run shows every part: the experiment's phase,
+        // done and total; the line's entry, state and reason; the runs it calls ready.
+        experiment_status::reset();
+        $status = experiment_status::snapshot($experimentid, true);
+        $entry = $DB->get_record('local_catquizlab_execqueue', ['experimentid' => $experimentid]);
+        [$inlist, $params] = $DB->get_in_or_equal($runs);
+        $observed = [
+            'phase' => [$status['phase'], $status['done'], $status['total']],
+            'line' => [(string) $entry->state, (string) $entry->reason],
+            'ready' => $DB->count_records_select(
+                'local_catquizlab_run',
+                "id {$inlist} AND status = ?",
+                array_merge($params, [registry::STATUS_READY])
+            ),
+        ];
+        // Not complete; the line released it as blocked (the line behind it goes on), not closed it as through
+        // ("sittings-done"); none of the five ready without its setup.
+        $this->assertSame([
+            'phase' => ['blocked', self::PERSONS, 6 * self::PERSONS],
+            'line' => [execution_queue::FINISHED, 'blocked'],
+            'ready' => 0,
+        ], $observed, 'false Complete, lost line or false READY');
+        $this->assertSame($before, $this->fingerprint($finished));
+
+        // One Continue: back in the line, the five set up for real, the finished run untouched.
+        $this->assertSame(5, experiment_continue::continue($experimentid)['setup']);
+        $this->assertNotNull(execution_queue::state_of($experimentid), 'back in the line');
+        $this->expectOutputRegex('/setup ok/');
+        $this->runAdhocTasks('\\local_catquizlab\\task\\orchestrate_run');
+        foreach ($runs as $runid) {
+            $this->assertSame(registry::STATUS_READY, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+            $this->assertSame([], setup_evidence::of_run($runid)['missing']);
+            $this->assertSame(self::ITEMS, $this->questions_of($runid), 'run ' . $runid . ': no question twice');
+        }
+        $this->assertSame($before, $this->fingerprint($finished), 'the finished run is untouched');
+    }
+
+    /**
      * An answer the engine could not give is said as such, with its exception, after a bounded number of tries; the
      * setup retries a bounded number of times, the run staying scheduled; then it fails (AK03, AK04).
      *
@@ -491,8 +565,9 @@ final class experiment_continue_test extends \advanced_testcase {
         $this->assertSame(registry::STATUS_FAILED, $status());
 
         $reset = circuit_breaker::reset_and_continue($runid);
-        $this->assertSame([false, setup_evidence::REASON_INCOMPLETE, ['sittings']], [$reset['ok'], $reset['reason'],
-            $reset['missing']]);
+        $this->assertSame([false, setup_evidence::REASON_INCOMPLETE], [$reset['ok'], $reset['reason']]);
+        // What the failed materialisation left: no sittings, no persons, no activity, no pool (#186 AK02).
+        $this->assertSame(['sittings', 'persons', 'activity', 'pool'], $reset['missing']);
         $this->assertSame(registry::STATUS_FAILED, $status());
         $recheck = run_lifecycle::recheck($runid);
         $this->assertFalse($recheck['ok']);
@@ -533,5 +608,147 @@ final class experiment_continue_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FINISHED, ['id' => $runs[0]]);
         $this->assertSame(1, experiment_continue::marked_drafts($experimentid));
         $this->assertFalse(execution_queue::sittings_done($experimentid), 'its setup is still to come');
+    }
+
+    /**
+     * A planned run whose row is missing (#186 AK01/AK05, re-audit 03.12.2026 §3.5): the plan, not the rows, decides.
+     * Five of six rows, one of them finished: the state counts six runs and the missing run's sittings in the planned
+     * denominator, nothing reads finished; the preview names the missing cell; one Continue creates it once (a second
+     * creates nothing), with the cell's seed, as a draft that is then started; the finished run is unchanged. RED with
+     * experiment_continue.php, experiment_runner.php and experiment_service.php of 0.7.95: five runs, nothing created.
+     *
+     * @return void
+     */
+    public function test_a_planned_run_whose_row_is_missing_is_created_once(): void {
+        global $DB;
+        $runs = $this->experiment();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runs[0]]);
+        $this->set_up_run($runs[0]);
+        $this->play($runs[0]);
+        $finished = $this->fingerprint($runs[0]);
+        $lost = $DB->get_record('local_catquizlab_run', ['id' => $runs[5]], 'id, cellkey, replication, seed');
+        $DB->delete_records('local_catquizlab_run', ['id' => $runs[5]]);
+
+        $state = experiment_runner::state($experimentid);
+        $this->assertSame(6, $state['runs']['total'], 'the plan has six runs');
+        $this->assertSame(1, $state['runs']['missing']);
+        $this->assertSame(6 * self::PERSONS, $state['attempts']['planned'], 'the planned sittings of all six');
+        $this->assertNotSame(experiment_runner::STATE_FINISHED, $state['state']);
+        // The status and the progress page say the same denominator (found by the setup-recovery E2E on 04.12.2026:
+        // "2 of 10" for a plan of 12): the missing run's sittings are planned and missing in the setup.
+        experiment_status::reset();
+        $status = experiment_status::snapshot($experimentid, true);
+        $progress = live_progress::snapshot($experimentid);
+        $this->assertSame(
+            [6 * self::PERSONS, 6 * self::PERSONS, self::PERSONS],
+            [$status['total'], $progress['total'], $progress['now']['setupfailed']],
+            'status total, progress total, sittings whose setup is missing'
+        );
+
+        $preview = experiment_continue::preview($experimentid);
+        $missing = array_values(array_filter($preview['runs'], static fn(array $r): bool => $r['runid'] === 0));
+        $this->assertCount(1, $missing);
+        $this->assertSame([$lost->cellkey, experiment_continue::CREATE, self::PERSONS], [$missing[0]['cellkey'],
+            $missing[0]['action'], $missing[0]['planned']]);
+
+        $done = experiment_continue::continue($experimentid);
+        $this->assertTrue($done['ok']);
+        $this->assertSame(1, $done['created']);
+        $again = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid, 'cellkey' => $lost->cellkey]);
+        $this->assertCount(1, $again);
+        $new = reset($again);
+        $this->assertSame([(int) $lost->replication, (int) $lost->seed], [(int) $new->replication, (int) $new->seed]);
+        $this->assertNotSame(registry::STATUS_DRAFT, (int) $new->status, 'started by the same Continue');
+        $this->assertSame(0, experiment_service::create_missing_runs($experimentid)['created'] === [] ? 0 : 1, 'once');
+        $this->assertSame(6, $DB->count_records('local_catquizlab_run', ['experimentid' => $experimentid]));
+        $this->assertSame($finished, $this->fingerprint($runs[0]), 'the finished run unchanged');
+        $this->assertSame(0, experiment_runner::state($experimentid)['runs']['missing']);
+    }
+
+    /**
+     * A Continue's process dies between the reset of a failed setup and its start, and before it put the experiment
+     * in the line (#186 AK03, re-audit 03.12.2026 §3.5): the intent was written first and survives the reset — the run
+     * is a marked draft — and the experiment is in the line, which starts the setup again. RED with
+     * experiment_continue.php and run_lifecycle.php of 0.7.95: an unmarked draft, the experiment out of the line,
+     * nobody to start it.
+     *
+     * @return void
+     */
+    public function test_a_continue_that_dies_after_the_reset_leaves_a_draft_the_line_starts(): void {
+        global $DB;
+        $runs = $this->experiment();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runs[0]]);
+        // One run whose setup failed: the Continue resets it and sets it up again.
+        run_lifecycle::start($runs[0]);
+        $this->drop_setup_tasks();
+        run_lifecycle::set_status($runs[0], registry::STATUS_FAILED, 'setup_failed');
+        execution_queue::cancel($experimentid);
+        experiment_continue::simulate('afterreset', static function (): void {
+            throw new \moodle_exception('process died');
+        });
+        try {
+            experiment_continue::continue($experimentid);
+            $this->fail('the fault did not fire');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('process died', $e->errorcode);
+        } finally {
+            experiment_continue::simulate('afterreset', null);
+        }
+
+        $this->assertSame(registry::STATUS_DRAFT, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runs[0]]));
+        $this->assertSame(1, experiment_continue::marked_drafts($experimentid), 'the intent survived the reset');
+        $this->assertNotNull(execution_queue::state_of($experimentid), 'in the line');
+        $this->assertFalse(execution_queue::sittings_done($experimentid), 'not done while its setup is to come');
+    }
+
+    /**
+     * A setup that failed because the engine refused a scale for good is not retried (#186 AK03): only an answer the
+     * engine marks transient is. RED with run_orchestrator.php of 0.7.95: any "visibility unavailable" was retried.
+     *
+     * @return void
+     */
+    public function test_only_a_transient_engine_answer_is_retried(): void {
+        $this->resetAfterTest();
+        $this->assertTrue(run_orchestrator::only_transient([['ok' => false, 'transient' => true],
+            ['ok' => true, 'transient' => false]]));
+        $this->assertFalse(run_orchestrator::only_transient([['ok' => false, 'transient' => true],
+            ['ok' => false, 'transient' => false]]), 'one refusal for good: no retry');
+        $this->assertFalse(run_orchestrator::only_transient([]), 'nothing says why: no retry');
+    }
+
+    /**
+     * A materialisation died after its questions and before their item records (re-audit 03.12.2026 §3.5): the next
+     * setup does not build the pool a second time on top of them — it fails the stage, the questions not doubled — and
+     * the Continue's reset removes exactly those questions, after which the setup builds the pool once. RED with
+     * materialiser.php of 0.7.95: no item recorded counted as no pool, and the second setup created every question again.
+     *
+     * @return void
+     */
+    public function test_questions_without_their_items_are_not_built_twice(): void {
+        global $DB;
+        $runs = $this->experiment();
+        $runid = $runs[0];
+        $this->assertTrue($this->set_up_run($runid)['ok']);
+        $questions = $this->questions_of($runid);
+        $this->assertGreaterThan(0, $questions);
+        // The crash: the pool row and the questions are there (the pool is recorded first, with its category), their
+        // items are not; the run back to its setup.
+        $DB->delete_records('local_catquizlab_item', ['runid' => $runid]);
+        $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+        $DB->delete_records('local_catquizlab_person', ['runid' => $runid]);
+        run_lifecycle::set_status($runid, registry::STATUS_SCHEDULED, 'test');
+
+        $result = run_orchestrator::setup($runid);
+        $this->assertFalse($result['ok']);
+        $this->assertSame('materialise', $result['failedstage']);
+        $this->assertSame($questions, $this->questions_of($runid), 'not built a second time');
+
+        run_lifecycle::provisioned($runid, false, (string) $result['reason']);
+        $done = experiment_continue::continue((int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]));
+        $this->assertSame(1, $done['setup'], json_encode($done));
+        $this->drop_setup_tasks();
+        $this->assertSame(0, $this->questions_of($runid), 'the reset removed exactly them');
+        $this->assertTrue($this->set_up_run($runid)['ok']);
+        $this->assertSame($questions, $this->questions_of($runid), 'built once');
     }
 }

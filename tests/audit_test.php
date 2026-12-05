@@ -814,6 +814,8 @@ final class audit_test extends \advanced_testcase {
     public function test_two_workers_never_get_the_same_person(): void {
         global $DB;
         $this->resetAfterTest();
+        // Room for its three workers (#184: an unknown worker gets a slot within the limit, or nothing).
+        set_config('worker_concurrency', 5, 'local_catquizlab');
         $this->setAdminUser();
 
         /** @var \local_catquizlab_generator $generator */

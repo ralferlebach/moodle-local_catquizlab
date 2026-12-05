@@ -126,6 +126,8 @@ final class lifecycle_export_test extends \advanced_testcase {
     public function test_the_lifecycle_of_a_sitting_through_a_reset_a_timeout_and_a_new_generation(): void {
         global $DB;
         $this->resetAfterTest();
+        // Two workers take the sitting in turn (#184: an unknown worker past the limit gets nothing).
+        set_config('worker_concurrency', 4, 'local_catquizlab');
         $this->setAdminUser();
         /** @var \local_catquizlab_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
@@ -208,6 +210,8 @@ final class lifecycle_export_test extends \advanced_testcase {
         $this->assertArrayHasKey('closedat', $hostend[0]['hostend'], 'null where the host keeps no time, never made up');
         $decided = array_values(array_filter($lines, static fn($l) => $l['action'] === 'attempt_' . attempt_history::DECIDED));
         $this->assertSame([0], array_column($decided, 'executionid'));
+        // No secret in any line.
+        $this->assertDoesNotMatchRegularExpression('/wstoken|sesskey|password/i', json_encode($lines));
         // Every row of an execution carries it; filtered by it, the export holds that execution alone.
         $only = [];
         log_view::stream_lifecycle(

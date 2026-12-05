@@ -67,8 +67,6 @@ class sitting_bind extends external_api {
      * @return array
      */
     public static function execute(int $attemptid, int $qubaid, string $workerid, int $execution = 0): array {
-        global $DB;
-
         $params = self::validate_parameters(self::execute_parameters(), [
             'attemptid' => $attemptid,
             'qubaid' => $qubaid,
@@ -79,15 +77,22 @@ class sitting_bind extends external_api {
         self::validate_context($context);
         require_capability('local/catquizlab:worker', $context);
 
+        // The binding and its history rows under the sitting's lock (#173 DoD03): the check "is the row there" and its
+        // write in one holder, so that six callers at once leave one "bound" row, not one each.
         [$had, $answer] = \local_catquizlab\local\sitting_lock::run(
             (int) $params['attemptid'],
             \local_catquizlab\local\sitting_lock::REPORT_WAIT,
-            static fn(): array => \local_catquizlab\local\engine_identity::bind(
-                (int) $params['attemptid'],
-                (int) $params['qubaid'],
-                (string) $params['workerid'],
-                (int) $params['executionid']
-            )
+            static function () use ($params): array {
+                $answer = \local_catquizlab\local\engine_identity::bind(
+                    (int) $params['attemptid'],
+                    (int) $params['qubaid'],
+                    (string) $params['workerid'],
+                    (int) $params['executionid']
+                );
+                self::record_answer($params, $answer);
+
+                return $answer;
+            }
         );
         if (!$had) {
             // Busy is not an answer about the identity: the worker asks again, a bounded number of times.
@@ -95,6 +100,21 @@ class sitting_bind extends external_api {
                 'state' => '', 'questionsattempted' => 0, 'slots' => 0, 'timemodified' => 0, 'newly' => false,
                 'fence' => ''];
         }
+
+        return $answer;
+    }
+
+    /**
+     * The history rows of a bind call, written with the sitting's lock held: a fence, a refusal once per execution and
+     * reason, the baseline once per execution.
+     *
+     * @param array $params The validated parameters.
+     * @param array $answer engine_identity::bind()'s answer.
+     * @return void
+     */
+    protected static function record_answer(array $params, array $answer): void {
+        global $DB;
+
         if ((string) $answer['fence'] !== '') {
             // A call of an execution that does not hold the lease (#173): said in the history, nothing bound.
             $history = \local_catquizlab\local\attempt_history::class;
@@ -156,8 +176,6 @@ class sitting_bind extends external_api {
                 ]);
             }
         }
-
-        return $answer;
     }
 
     /**

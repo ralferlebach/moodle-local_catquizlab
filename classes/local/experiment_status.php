@@ -239,6 +239,14 @@ class experiment_status {
         // The plan as the denominator (#186 AK05), as live_progress counts it: each run's planned sittings that no setup
         // created, by why — still to come, the setup failed or is missing (blocked), or cancelled by a stop.
         $unbuilt = self::unbuilt($experimentids);
+        // And the planned runs whose rows are missing (#186 AK01): their sittings are planned, blocked until Continue
+        // creates them — as the experiment's state counts them.
+        foreach (experiment_service::missing_sittings($experimentids) as $id => $n) {
+            if ($n > 0) {
+                $unbuilt[$id] = $unbuilt[$id] ?? ['pending' => 0, 'failed' => 0, 'missing' => 0, 'cancelled' => 0];
+                $unbuilt[$id]['missing'] += $n;
+            }
+        }
 
         foreach ($experimentids as $id) {
             $run = $runs[$id] ?? null;
@@ -335,6 +343,7 @@ class experiment_status {
      */
     public static function reset(): void {
         self::$memo = [];
+        experiment_service::reset_caches();
     }
 
     /**

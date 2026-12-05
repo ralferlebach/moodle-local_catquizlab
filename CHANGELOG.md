@@ -6,6 +6,126 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.96] — 2026-12-04 — Version 2026120400. Re-audit of 0.7.95 (03.12.2026): the remaining code criteria of #172–#186
+
+No new table, no new column. One new setting (`dbreadiness_profile`). The engine's numerical core is not touched;
+nothing outside the lab is changed. Engine pins: see the end of this entry (moved at delivery to the heads of then).
+
+### #178 — engine hygiene
+- A failed start goes to the host only with proven ownership: exactly one lab person of exactly one run on exactly this
+  activity, with sittings. Otherwise it is `foreign`, `ambiguous` or `nositting`, and nothing is touched.
+- The hand-over runs under the sitting locks and the claim lock (try 0, the documented order). The sittings are read
+  again under the locks (`active`, `changed`). The host gets the inventory's generation, not one read afterwards.
+- Every decision is in the sitting's history once (`hygienehanded`), with expected and observed generation. The
+  inventory reads playing starts first, then the newest, up to 200.
+
+### #174 — person parameters
+- A breaker release is a resume: it removes only proven legacy seeds. A new generation removes everything in the run's
+  own contexts and only its own persons' rows in shared ones.
+- A cancelled sitting of a stopped, resumable run counts as open for the cleanup.
+
+### #173 / #176 — identity and lifecycle
+- The bind history is written under the sitting lock: one "bound" row for six concurrent binds.
+- The record of ends: success only when the line is written in full. Lines are deduplicated per execution, not per try
+  counter. A cut-off line is ended before the next one. A failed write stays pending and is diagnosed once
+  (`artefact:not-written`).
+
+### #186 — complete start, recovery, planned denominator
+- Planned runs whose rows are missing are created once by Continue, under a lock.
+- The setup counts as complete only with the planned sittings, persons, pairing, activity and a materialised pool.
+- The recovery intent is written before the reset. Continue enqueues first. Only a transient engine answer is retried.
+- The question denominator includes the planned sittings not built yet.
+
+### #184 — worker admission
+- One server-side admission: `unknown` (adopted within the limit, otherwise nothing), `stale`, `draining`, `notyet`
+  (even beyond an hour) and `guard` (wait, not drain).
+- Starts are planned by one planner at a time. A start in the same second counts as a window taken. Nothing is made
+  up for after an outage.
+- Lifecycle rows: `worker_planned`, `worker_admitted` (plan and actual), `worker_refused` (once per 10 min).
+- The progress page shows the admission: limit and what set it, last planned start, heartbeat age, last claim.
+
+### #181 / #180 — ETA and progress
+- A duration sample is one proven execution: one start, one collection of that very execution. Deltas count only
+  within the same question usage.
+- Capacity is the workers admitted now, at most the limit in force. Waiting, draining, stale and above-limit
+  processes are said apart.
+- Experiments waiting in the line are projected in its order, even when they played before.
+- A stalled setup is recoverable, not final.
+- Sittings without their question usage and planned sittings not built yet are said apart. What does not add up is
+  said in words.
+
+### #182 — database readiness
+- Optional reference profile (pool/max/auto_min), compared variable by variable.
+- Coverage is measured against the site's InnoDB tables.
+- The plan covers all runs, including unbuilt sittings. Credit is fenced by owner and activity. No N+1.
+- Connections are modelled as open now + workers still to come + reserve. Missing counters give `unknown`.
+- Log waits counted only since the server started give `unknown`.
+- Shown on the Continue page and on the progress page.
+
+### #179 — research data
+- Golden over selection, export and aggregate with mixed ends: valid, invalid and unknown are 2/3/1 of 6, and the
+  denominator is said. No code change was needed.
+
+### Found by the end-to-end runs before delivery
+- `cli/claim_bench.php` and `cli/claim_race.php` (Worker CI): their claimers are workers like any other since the #184
+  admission — one the server does not know is admitted only into a free slot within the limit in force. Both now set a
+  limit with room for their own claimers and an untripped load guard for the measurement and put both back;
+  `claim_race` removes its claimers' registrations. The product's refusal was the intended one. RED/GREEN:
+  `red-green/claim-bench-e2e.txt`.
+- `cli/readiness_adapters.php` (#182 DoD03): the site's settings are read before `$DB` is swapped for a target's; with
+  an empty config cache the targets were asked for the site's config table and every adapter failed. The message of a
+  failed read now carries the database's own words.
+- The setup-recovery E2E found that the experiment's status and the progress page left the sittings of a planned run
+  whose row is missing out of the denominator ("2 of 10" for a plan of 12). They count them now, as the experiment's
+  state does (`experiment_service::missing_sittings()`, two queries for a list). RED/GREEN:
+  `red-green/186-fehlender-run-nenner.txt`.
+
+### Found by the acceptance CI of 0.7.95 (GitHub, 04.12.2026) — #172/#173
+- The retry ceiling counts failed executions, not every execution. An execution an operator's stop ended is "a stop,
+  not a failure" (`experiment_stop`), yet it used one of the three tries: a long run played in segments (each segment
+  ends with a stop) gave a sitting up at its first transient fault in the third segment ("1 sitting(s) failed",
+  "2 sitting(s) failed" in the twenty). `attempt_scheduler::stopped_executions()`; the try number stays the
+  execution's number. RED/GREEN: `red-green/172-retry-decke.txt`.
+- `cli/long_run_segment.php` says why a sitting failed: its tries, answers and the last lines of its history, in the log.
+- acceptance.yml, the twenty: a segment's database is dumped through stdout (segment 2 could not write over the dump
+  the restore had copied in as root: "Permission denied", its state lost); after a restore the planner statistics are
+  gathered once (`vacuumdb --analyze-only`), as after any restore.
+- The release manifest was red for two reasons, and both were reasons, not faults of the check:
+  - The Worker CI of the same commit failed in its unit tests (job 144601512826), so its end-to-end jobs were skipped
+    and left no manifest. The failing test was "a retry continuing at 264 answers 1000 and more": after 294 s, a click
+    on the page ran into the 180 s protocol timeout. The worker did what it should with a page that no longer answers:
+    it ended the execution as failed, for the server to retry.
+  - Locally the test passed twice (232 s and 228 s). The renderer's memory over the 2236 answers rose from 117 MB to
+    about 300–400 MB and stayed there. With the back-forward cache off it was the same. No leak was found and the
+    cause is unknown.
+  - The test now says, when such a sitting does not finish, how many answers the attempt had after how many seconds,
+    and gives the end of the worker's output (`worker/test/long_run.test.js`). Nothing in the worker is changed.
+  - The load job `allsubs` failed; its log was not among the logs read here.
+
+### #184 DoD02/DoD03 — the admission with real workers
+- `cli/admission_check.php` and the acceptance job `worker-admission` (both engine lines): four real workers five
+  seconds apart — every start planned by the server, the interval kept, no sitting before its planned start; an
+  intruder refused and written down once; every process killed, nothing planned on slots still held, after the
+  heartbeat timeout the slots planned again from then: no window made up, no burst.
+
+### #186 DoD02 — the recovery cases on a real site
+- `cli/recovery_cases.php`: before the one Continue of the setup-recovery job, a planned run whose row is gone, a run
+  with its sittings whose activity is gone and one whose person is gone; and, on an experiment of its own, a Continue
+  whose process dies right after the reset (SIGKILL at experiment_continue's fault point), after which the
+  installation alone must set the run up. The fault point is open to a CLI process only on a site configured as a test
+  site (`$CFG->local_catquizlab_testfaults`).
+
+### Engine pins
+Moved on 04.12.2026 (git ls-remote, 23:52 CET) to the heads of then:
+- local_catquiz legacy b59e40da / Moodle 5 df008129 (2026120401);
+- mod_adaptivequiz legacy d4139530 / v-3.0 06b68d6f ("fix CI");
+- adaptivequizcatmodel_catquiz legacy 4b23376d / v-3.0 bdb34b5b (2026120402);
+- local_wunderbyte_table unchanged (4f17efd3).
+Tested before on the same day: the pins of 00:29 (local_catquiz 2e9fe5fc / 8b53c47f, mod_adaptivequiz eba224fe /
+21281161, catmodel bbd255d0 / 2006f5fb) and of 10:30 (803040b6 / 8897b146, ca7a25a2 / 2af7b37d, catmodel unchanged).
+The gate and the end-to-end runs of the delivery were made again on the new set; which run used which set is in the
+delivery's comments.
+
 ## [0.7.95] — 2026-12-02 — Version 2026120201. #186: an experiment goes on with one Continue; "ready" only with its setup, never "Complete" over the sittings that happen to exist; parallel materialisation no longer invalidates every pool of the installation
 
 No database change, no new setting. The engine's numerical core is not touched; nothing outside the lab is changed.

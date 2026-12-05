@@ -88,6 +88,8 @@ final class attempt_recovery_test extends \advanced_testcase {
     public function test_a_failed_sitting_is_diagnosed_retried_and_completed(): void {
         global $DB;
         $this->resetAfterTest();
+        // Two workers (#184: an unknown worker past the limit gets nothing).
+        set_config('worker_concurrency', 4, 'local_catquizlab');
         $this->setAdminUser();
 
         [$runid, $ids] = $this->run_of_three();

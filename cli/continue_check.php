@@ -79,13 +79,60 @@ $cron = static function () use ($core, $cronlog): void {
 $fingerprint = static function (int $runid): string {
     global $DB;
 
+    // What a finished run is (re-audit 03.12.2026 §3.5, #186 AK06): its sittings with the hashes of their traces and
+    // digests and their engine attempts, its result rows, people, items, activity and engine items; the host attempts
+    // its sittings are bound to, their question usages and the CAT model's attempts of them; the people's parameters.
+    $sittings = $DB->get_records(
+        'local_catquizlab_attempt',
+        ['runid' => $runid],
+        'id',
+        'id, personid, status, completionjson, engineattemptid, tracejson, digestjson'
+    );
+    foreach ($sittings as $s) {
+        $s->tracejson = $s->tracejson === null ? null : sha1((string) $s->tracejson);
+        $s->digestjson = $s->digestjson === null ? null : sha1((string) $s->digestjson);
+    }
+    $hosts = array_filter(array_map(static fn($s): int => (int) $s->engineattemptid, $sittings));
+    $hostrows = $hosts === [] ? [] : $DB->get_records_list(
+        'adaptivequiz_attempt',
+        'id',
+        array_values($hosts),
+        'id',
+        'id, userid, instance, uniqueid, attemptstate, questionsattempted, measure, standarderror, timecreated'
+    );
+    $usages = array_filter(array_map(static fn($h): int => (int) $h->uniqueid, $hostrows));
+    $users = $DB->get_fieldset_select('local_catquizlab_person', 'moodleuserid', 'runid = ?', [$runid]);
+
     return sha1(json_encode([
-        $DB->get_records('local_catquizlab_attempt', ['runid' => $runid], 'id', 'id, personid, status, completionjson'),
+        $sittings,
+        $DB->get_records('local_catquizlab_result', ['runid' => $runid], 'id'),
         $DB->get_records('local_catquizlab_person', ['runid' => $runid], 'id', 'id, moodleuserid'),
         $DB->get_records('local_catquizlab_item', ['runid' => $runid], 'id', 'id, questionid, itemkey'),
         $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, status, testcmid, seed, cellkey'),
         $DB->get_records_sql('SELECT i.id, i.componentid, i.activeparamid FROM {local_catquiz_items} i
             JOIN {local_catquizlab_scalemap} m ON m.catscaleid = i.catscaleid WHERE m.runid = ? ORDER BY i.id', [$runid]),
+        $hostrows,
+        $usages === [] ? [] : $DB->get_records_list(
+            'question_attempts',
+            'questionusageid',
+            array_values($usages),
+            'id',
+            'id, questionusageid, slot, questionid, responsesummary'
+        ),
+        $hosts === [] ? [] : $DB->get_records_list(
+            'local_catquiz_attempts',
+            'attemptid',
+            array_values($hosts),
+            'id',
+            'id, attemptid, userid, status, number_of_testitems_used, personability_after_attempt'
+        ),
+        $users === [] ? [] : $DB->get_records_list(
+            'local_catquiz_personparams',
+            'userid',
+            $users,
+            'id',
+            'id, userid, catscaleid, contextid, ability, standarderror'
+        ),
     ]));
 };
 $problems = [];

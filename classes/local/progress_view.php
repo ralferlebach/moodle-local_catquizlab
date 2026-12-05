@@ -41,6 +41,32 @@ namespace local_catquizlab\local;
  */
 class progress_view {
     /**
+     * The database readiness for an experiment someone may start or continue now, as HTML, or null (#182 AK06): the facts
+     * as kept (db_readiness::facts() without a forced refresh: read again only after their time to live), for its plan;
+     * only for a person who may start it.
+     *
+     * @param int $experimentid The experiment.
+     * @param array|null $status Its status snapshot.
+     * @return string|null
+     */
+    protected static function readiness_before_start(int $experimentid, ?array $status): ?string {
+        if ($experimentid <= 0 || $status === null || !has_capability('local/catquizlab:execute', \context_system::instance())) {
+            return null;
+        }
+        $kind = (string) ($status['next']['kind'] ?? '');
+        if (!in_array($kind, ['start', 'continue', 'resume'], true)) {
+            return null;
+        }
+        $facts = db_readiness::facts(false);
+        $plan = db_readiness::plan($experimentid);
+
+        return \local_catquizlab\output\db_readiness_view::render(
+            $facts,
+            db_readiness::evaluate($facts, $plan, db_readiness::need($plan, 0, $facts))
+        );
+    }
+
+    /**
      * Everything step 3 shows.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for all.
@@ -211,6 +237,10 @@ class progress_view {
                     'cancontinue' => !empty($status['runner']['cancontinue'])
                         && has_capability('local/catquizlab:execute', \context_system::instance()),
                 ] + $status['runner'] + [
+                    // The database's readiness before a start or a Continue (#182 AK06, re-audit 03.12.2026 §3.12): the
+                    // facts as kept (read again only once their time to live ran out), folded; the Continue's page and the
+                    // resume's can read again on request.
+                    'dbreadiness' => self::readiness_before_start($experimentid, $status),
                     'experimentid' => $experimentid,
                     'queued'       => execution_queue::state_of($experimentid),
                     'formurl'      => (new \moodle_url('/local/catquizlab/runs.php'))->out(false),

@@ -376,6 +376,66 @@ class worker_capacity {
         return count($asked);
     }
 
+    /** @var string Admitted: it may claim now. */
+    public const ADMITTED = 'admitted';
+
+    /**
+     * The server's admission of a worker to claim now (#184 AK01/AK02, re-audit 03.12.2026 §3.6), in one place for the
+     * claim, the progress page and the forecast:
+     * - unknown: the registry has no such worker — no slot, no plan; a worker registers with its first heartbeat
+     *   (worker_registry::adopt()), a direct call without one gets nothing;
+     * - stale: its row is no live generation (crashed, stopped, or no heartbeat within the timeout) — a process the
+     *   reaper took, or its successor's slot, cannot claim with it;
+     * - draining: asked to stop, or in a slot above the configured limit or the safety cap — it finishes and goes;
+     * - notyet: its planned start, as the server holds it, is ahead ("wait" seconds), however far, whatever its clock;
+     * - guard: the load guard lowered the limit below its slot for now — it waits ("wait" seconds), it is not drained;
+     * - admitted.
+     * Waiting is an admission state of its own: no try is spent and the queue is not "empty" for it.
+     *
+     * @param string $workerid The worker.
+     * @param int|null $now The clock.
+     * @return array{state: string, wait: int, slot: int, startsat: int, process: int}
+     */
+    public static function admission(string $workerid, ?int $now = null): array {
+        global $DB;
+
+        $now = $now ?? time();
+        $worker = $DB->get_record(
+            'local_catquizlab_worker',
+            ['workerid' => $workerid],
+            'id, slot, status, stoprequested, heartbeat, startsat, timestarted'
+        );
+        if (!$worker) {
+            return ['state' => 'unknown', 'wait' => 0, 'slot' => 0, 'startsat' => 0, 'process' => 0];
+        }
+        // The process generation (its registration's start time, #184 AK06) with every answer.
+        $out = ['wait' => 0, 'slot' => (int) $worker->slot, 'startsat' => (int) $worker->startsat,
+            'process' => (int) ($worker->timestarted ?? 0)];
+        $live = in_array((int) $worker->status, [worker_registry::STATUS_STARTING, worker_registry::STATUS_RUNNING], true)
+            && (int) $worker->heartbeat >= $now - worker_registry::HEARTBEAT_TIMEOUT;
+        if (!$live) {
+            return ['state' => 'stale'] + $out;
+        }
+        if ((int) $worker->stoprequested > 0) {
+            return ['state' => 'draining'] + $out;
+        }
+        $effective = self::effective($now);
+        $static = $effective['cap'] > 0 ? min($effective['configured'], $effective['cap']) : $effective['configured'];
+        if ((int) $worker->slot > $static) {
+            return ['state' => 'draining'] + $out;
+        }
+        if ((int) $worker->startsat > $now) {
+            return ['state' => 'notyet', 'wait' => (int) $worker->startsat - $now] + $out;
+        }
+        if ((int) $worker->slot > $effective['limit']) {
+            $until = (int) ($effective['guard']['until'] ?? 0);
+
+            return ['state' => 'guard', 'wait' => max(1, min(300, $until - $now))] + $out;
+        }
+
+        return ['state' => self::ADMITTED] + $out;
+    }
+
     /**
      * Whether a worker may claim a sitting now: not asked to stop, and in a slot within the limit.
      *

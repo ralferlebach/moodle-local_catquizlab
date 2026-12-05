@@ -83,6 +83,9 @@ final class worker_registry_test extends \advanced_testcase {
             'subscale' => ['minitems' => 1, 'maxitems' => 10],
         ];
         $manifest['config']['definition']['strategy'] = 'fastest';
+        // No planned population of its own (a run before manifested cells): its setup is judged by what it has, a
+        // sitting — this stand-in has no people, activity or pool for the full evidence of #186 AK02.
+        $manifest['config']['definition']['persons']['count'] = 0;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest), ['id' => $runid]);
 
         $scaleid = 900000 + $runid;

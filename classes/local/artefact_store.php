@@ -38,6 +38,30 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class artefact_store {
+    /**
+     * @var array<string, callable> Faults a test injects (#176 DoD04): 'write' runs right before the line is appended to
+     *     the run's reasons.jsonl, with the file and the line — a full disk or a write cut off.
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'write'.
+     * @param callable|null $fn What happens there (it may throw); null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+
     /** @var string A download of one sitting. */
     public const SCOPE_ATTEMPT = 'attempt';
 
@@ -82,44 +106,87 @@ class artefact_store {
         return self::run_dir($experimentid, $runid) . '/attempt-' . $attemptid . '/execution-' . $execution;
     }
 
+    /** @var string The line is in the record now, written and read back complete. */
+    public const WRITTEN = 'written';
+
+    /** @var string A complete line of this execution and outcome was there already. */
+    public const PRESENT = 'present';
+
+    /** @var string Not written, or not complete: the record is not documented. */
+    public const NOT_WRITTEN = 'notwritten';
+
     /**
-     * document(), once per sitting, execution and outcome (R2-P0-2): a collection finished by the sweep after a crash,
-     * or collected again, does not add a second line to the run's record of ends.
+     * document(), once per sitting, execution and outcome (R2-P0-2, #176 AK06): a collection finished by the sweep
+     * after a crash, or collected again, does not add a second line to the run's record of ends.
+     *
+     * The execution is the sitting's STARTED row (`executionid`), unique and never reused — not the try counter, which a
+     * reset or a breaker release sets back. A line counts only when it is complete (its newline, valid JSON); a
+     * partial line from a write cut off counts as not there. The record is read only when $check: the sweep finishing
+     * a collection a crash cut off, the one case in which the line may be there already. A collection's first write
+     * reads nothing.
      *
      * @param int $attemptid The sitting.
      * @param string $outcome The outcome.
      * @param string $reasoncode The reason code.
-     * @return bool Whether a line was written now.
+     * @param bool $check Read the record for a line already there first.
+     * @return string WRITTEN, PRESENT or NOT_WRITTEN.
      */
-    public static function document_once(int $attemptid, string $outcome, string $reasoncode): bool {
+    public static function document_once(int $attemptid, string $outcome, string $reasoncode, bool $check = true): string {
         global $DB;
 
-        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, tries');
+        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, tries, executionid');
         $run = $attempt ? $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid], 'id, experimentid') : false;
         if (!$run) {
-            return false;
+            return self::NOT_WRITTEN;
         }
         $file = self::run_dir((int) $run->experimentid, (int) $run->id) . '/reasons.jsonl';
-        if (is_readable($file)) {
-            $handle = fopen($file, 'r');
-            while ($handle && ($line = fgets($handle)) !== false) {
-                $row = json_decode($line, true);
-                if (
-                    is_array($row) && (int) ($row['attemptid'] ?? 0) === $attemptid
-                        && (int) ($row['execution'] ?? 0) === (int) $attempt->tries && ($row['outcome'] ?? '') === $outcome
-                ) {
-                    fclose($handle);
+        if ($check && self::has_line($file, $attemptid, (int) $attempt->executionid, (int) $attempt->tries, $outcome)) {
+            return self::PRESENT;
+        }
 
-                    return false;
+        return self::document($attemptid, $outcome, $reasoncode) ? self::WRITTEN : self::NOT_WRITTEN;
+    }
+
+    /**
+     * Whether the record holds a complete line of this sitting, execution and outcome. Lines from before 0.7.96 carry
+     * no execution id; for them the try counter is compared, as then.
+     *
+     * @param string $file The run's reasons.jsonl.
+     * @param int $attemptid The sitting.
+     * @param int $executionid Its execution.
+     * @param int $tries Its try counter.
+     * @param string $outcome The outcome.
+     * @return bool
+     */
+    protected static function has_line(string $file, int $attemptid, int $executionid, int $tries, string $outcome): bool {
+        if (!is_readable($file)) {
+            return false;
+        }
+        $handle = fopen($file, 'r');
+        if (!$handle) {
+            return false;
+        }
+        try {
+            while (($line = fgets($handle)) !== false) {
+                if (substr($line, -1) !== "\n") {
+                    continue;
+                }
+                $row = json_decode($line, true);
+                if (!is_array($row) || (int) ($row['attemptid'] ?? 0) !== $attemptid || ($row['outcome'] ?? '') !== $outcome) {
+                    continue;
+                }
+                $same = array_key_exists('executionid', $row) && $executionid > 0
+                    ? (int) $row['executionid'] === $executionid
+                    : (int) ($row['execution'] ?? 0) === $tries;
+                if ($same) {
+                    return true;
                 }
             }
-            if ($handle) {
-                fclose($handle);
-            }
+        } finally {
+            fclose($handle);
         }
-        self::document($attemptid, $outcome, $reasoncode);
 
-        return true;
+        return false;
     }
 
     /**
@@ -134,18 +201,18 @@ class artefact_store {
      * @param string $outcome attempt_history::FAILED or ::COLLECTED.
      * @param string $reasoncode The normalised reason.
      * @param string $message The raw message, if any.
-     * @return void
+     * @return bool Whether everything was written, in full (#176 AK06): a write cut off or refused is no success.
      */
-    public static function document(int $attemptid, string $outcome, string $reasoncode, string $message = ''): void {
+    public static function document(int $attemptid, string $outcome, string $reasoncode, string $message = ''): bool {
         global $DB;
 
         $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
         if (!$attempt) {
-            return;
+            return false;
         }
         $run = $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid]);
         if (!$run) {
-            return;
+            return false;
         }
         $experimentid = (int) $run->experimentid;
         $execution = (int) $attempt->tries;
@@ -153,6 +220,7 @@ class artefact_store {
             'time'          => time(),
             'attemptid'     => $attemptid,
             'execution'     => $execution,
+            'executionid'   => (int) ($attempt->executionid ?? 0),
             'outcome'       => $outcome,
             'reason_code'   => $reasoncode,
             'reason_label'  => reason_catalog::label($reasoncode),
@@ -163,13 +231,31 @@ class artefact_store {
             $rundir = self::run_dir($experimentid, (int) $run->id);
             check_dir_exists($rundir, true, true);
             $jsonline = json_encode($line, JSON_UNESCAPED_SLASHES) . "\n";
-            file_put_contents($rundir . '/reasons.jsonl', $jsonline, FILE_APPEND | LOCK_EX);
+            if (isset(self::$faults['write'])) {
+                (self::$faults['write'])($rundir . '/reasons.jsonl', $jsonline);
+            }
+            // A line an earlier write left cut off ends here, so that this one stays a line of its own.
+            $file = $rundir . '/reasons.jsonl';
+            if (is_file($file) && filesize($file) > 0) {
+                $handle = fopen($file, 'r');
+                if ($handle && fseek($handle, -1, SEEK_END) === 0 && fread($handle, 1) !== "\n") {
+                    $jsonline = "\n" . $jsonline;
+                }
+                if ($handle) {
+                    fclose($handle);
+                }
+            }
+            if (file_put_contents($file, $jsonline, FILE_APPEND | LOCK_EX) !== strlen($jsonline)) {
+                debugging('Artefact documentation: reasons.jsonl not written in full.', DEBUG_DEVELOPER);
+
+                return false;
+            }
 
             if ($outcome === attempt_history::FAILED) {
                 $dir = self::execution_dir($experimentid, (int) $run->id, $attemptid, $execution);
                 check_dir_exists($dir, true, true);
                 $definition = run_registry::definition_for($run);
-                file_put_contents($dir . '/reason.json', json_encode([
+                $written = file_put_contents($dir . '/reason.json', json_encode([
                     'attempt' => [
                         'id' => $attemptid, 'personid' => (int) $attempt->personid, 'tries' => (int) $attempt->tries,
                         'engineattemptid' => (int) ($attempt->engineattemptid ?? 0),
@@ -187,11 +273,20 @@ class artefact_store {
                     'correlationid' => debug_trace::correlation_id(),
                     'log_excerpt'   => self::log_excerpt((int) $run->id),
                 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+                if ($written === false) {
+                    debugging('Artefact documentation: reason.json not written.', DEBUG_DEVELOPER);
+
+                    return false;
+                }
             }
         } catch (\Throwable $e) {
-            // Documentation must not make an execution fail.
+            // Documentation must not make an execution fail; it is not a success either.
             debugging('Artefact documentation failed: ' . $e->getMessage(), DEBUG_DEVELOPER);
+
+            return false;
         }
+
+        return true;
     }
 
     /**

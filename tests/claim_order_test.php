@@ -55,6 +55,9 @@ final class claim_order_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
         $this->generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        // Room for the eleven claimers (#184: a worker the registry does not know gets a slot within the limit, or
+        // nothing; until 0.7.95 it was let past the limit).
+        set_config('worker_concurrency', 20, 'local_catquizlab');
     }
 
     /**

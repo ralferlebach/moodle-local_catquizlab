@@ -16,6 +16,11 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/execution_identity.php');
+
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\eta;
@@ -39,6 +44,8 @@ use local_catquizlab\local\worker_registry;
  * @covers     \local_catquizlab\local\live_progress
  */
 final class progress_overview_test extends \advanced_testcase {
+    use \local_catquizlab\tests\execution_identity;
+
     /**
      * A clean database.
      *
@@ -49,6 +56,8 @@ final class progress_overview_test extends \advanced_testcase {
         $this->resetAfterTest();
         question_progress::reset_caches();
         $this->setAdminUser();
+        // The processes of these tests all within the limit (#184 AK05: a process above it is no capacity).
+        set_config('worker_concurrency', 20, 'local_catquizlab');
     }
 
     /**
@@ -94,6 +103,8 @@ final class progress_overview_test extends \advanced_testcase {
                 }
             }
         }
+
+        $this->give_executions();
 
         return ['id' => $id, 'runs' => $runids];
     }
@@ -216,11 +227,16 @@ final class progress_overview_test extends \advanced_testcase {
                     'personid' => 0, 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
                     'completionjson' => json_encode(['class' => 'regular']), 'runtimems' => 30000,
                     'timecreated' => time() - DAYSECS, 'timemodified' => time() - DAYSECS]);
+                // One whole execution: its start and its collection (#181 AK01).
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $played,
+                    'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::STARTED,
+                    'timecreated' => time() - DAYSECS - 30]);
                 $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $played,
                     'runid' => $runid, 'tryno' => 1, 'outcome' => attempt_history::COLLECTED, 'runtimems' => 30000,
                     'timecreated' => time() - DAYSECS]);
             }
         }
+        $this->give_executions();
         $time = progress_overview::build(0, 50)['time'];
         $this->assertContains($time['reliability'], [eta::ESTIMATE, eta::PROVISIONAL]);
         $this->assertGreaterThan($alone['remaining'], $time['remaining'], 'the queued experiment comes after');

@@ -57,6 +57,9 @@ class experiment_continue {
     /** @var string Being set up: left to it; a lost setup task is queued again. */
     public const SETTINGUP = 'settingup';
 
+    /** @var string Planned by the definition, its row missing: created and started (#186 AK01). */
+    public const CREATE = 'create';
+
     /** @var string Its setup failed or never happened: the setup's objects reset, the setup run again. */
     public const SETUP = 'setup';
 
@@ -75,6 +78,35 @@ class experiment_continue {
     /** @var string Why, in the run's log and history. */
     public const REASON = 'continued_by_operator';
 
+    /**
+     * @var array<string, callable> Faults a test injects (#186 AK03/DoD02): 'beforereset' runs with the mark written and
+     *     before the reset, 'afterreset' after the reset and before the start — a process that dies there.
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat, and outside a CLI process of a site whose
+     * configuration says it is a test site ($CFG->local_catquizlab_testfaults, in config.php or set with
+     * admin/cli/cfg.php; the acceptance jobs' sites, for a process that really dies at the fault, #186 DoD02).
+     *
+     * @param string $fault 'beforereset' or 'afterreset'.
+     * @param callable|null $fn What happens there (it may throw); null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        global $CFG;
+
+        $testsite = defined('CLI_SCRIPT') && CLI_SCRIPT && !empty($CFG->local_catquizlab_testfaults);
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING) && !$testsite) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+
     /** @var string The manifest's mark on a run reset to a draft by a Continue: still to be started (AK03). */
     public const MARK = 'continued';
 
@@ -90,7 +122,8 @@ class experiment_continue {
         global $DB;
 
         $out = ['ok' => false, 'reason' => '', 'runs' => [], 'totals' => ['runs' => 0, 'act' => 0, 'blocked' => 0,
-            'done' => 0, 'planned' => 0, 'collected' => 0, 'setup' => 0, 'start' => 0, 'release' => 0, 'resume' => 0]];
+            'done' => 0, 'planned' => 0, 'collected' => 0, 'setup' => 0, 'start' => 0, 'release' => 0, 'resume' => 0,
+            'create' => 0]];
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, timedeleting');
         if (!$experiment) {
             $out['reason'] = 'noexperiment';
@@ -106,7 +139,7 @@ class experiment_continue {
             'local_catquizlab_run',
             ['experimentid' => $experimentid],
             'id ASC',
-            'id, cellkey, status, testcmid, manifestjson'
+            'id, cellkey, replication, status, testcmid, manifestjson'
         );
         if ($runs === []) {
             // Nothing created yet: the line creates and prepares them at the experiment's turn (#151).
@@ -114,6 +147,18 @@ class experiment_continue {
             $out['reason'] = 'norunsyet';
 
             return $out;
+        }
+        // The plan, not the rows (#186 AK01, re-audit 03.12.2026 §3.5): a planned run whose row is missing is a run to
+        // create and start, shown as such; a run nobody planned is still listed, as it is.
+        foreach (experiment_service::missing_runs($experimentid, $runs) as $cell) {
+            $out['runs'][] = ['runid' => 0, 'cellkey' => $cell['cellkey'], 'status' => -1,
+                'statuslabel' => get_string('continue:missingrun', 'local_catquizlab'), 'setup' => 'norun',
+                'planned' => $cell['sittings'], 'sittings' => 0, 'collected' => 0, 'missing' => [],
+                'action' => self::CREATE, 'blocker' => '', 'removes' => []];
+            $out['totals']['runs']++;
+            $out['totals']['planned'] += $cell['sittings'];
+            $out['totals']['act']++;
+            $out['totals']['create']++;
         }
         $evidence = setup_evidence::of_runs($runs);
         $cancelled = array_filter($runs, static fn(\stdClass $r): bool => (int) $r->status === registry::STATUS_CANCELLED);
@@ -212,7 +257,7 @@ class experiment_continue {
      */
     public static function continue(int $experimentid): array {
         $none = ['started' => 0, 'setup' => 0, 'settingup' => 0, 'requeuedtasks' => 0, 'released' => 0, 'unpaused' => 0,
-            'resumed' => 0, 'blocked' => 0, 'failed' => [], 'queue' => []];
+            'resumed' => 0, 'blocked' => 0, 'created' => 0, 'failed' => [], 'queue' => []];
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_continue')->get_lock('e' . $experimentid, 10);
         if (!$lock) {
             return ['ok' => false, 'reason' => 'busy'] + $none;
@@ -223,6 +268,21 @@ class experiment_continue {
                 return ['ok' => false, 'reason' => $preview['reason']] + $none;
             }
             $done = $none;
+            // In the line before anything is changed (#186 AK03): a process dying in the middle of the runs leaves an
+            // experiment the line holds — with its marked drafts, which the line starts — not one nobody comes back to.
+            // One still in it keeps its place.
+            $state = execution_queue::state_of($experimentid);
+            $done['queue'] = $state !== null ? ['ok' => true, 'position' => 0, 'reason' => 'already-queued']
+                : execution_queue::enqueue($experimentid, true);
+            if ($preview['totals']['create'] > 0) {
+                // The planned runs whose rows are missing, created once (AK01); then they are drafts like any other.
+                $created = experiment_service::create_missing_runs($experimentid);
+                $done['created'] = count($created['created']);
+                if (!$created['ok']) {
+                    $done['failed'][] = ['runid' => 0, 'reason' => 'create: ' . $created['reason']];
+                }
+                $preview = self::preview($experimentid);
+            }
             $resume = false;
             foreach ($preview['runs'] as $run) {
                 $runid = (int) $run['runid'];
@@ -277,10 +337,7 @@ class experiment_continue {
             }
             run_lifecycle::refresh_experiment_by_id($experimentid);
 
-            // In the line like any started experiment (#163); one still in it keeps its place.
-            $state = execution_queue::state_of($experimentid);
-            $done['queue'] = $state !== null ? ['ok' => true, 'position' => 0, 'reason' => 'already-queued']
-                : execution_queue::enqueue($experimentid);
+            // In the line like any started experiment (#163): put there above, before the runs were touched.
             \local_catquizlab\task\kick_pipeline::queue('experiment-continued');
             debug_trace::record(debug_trace::LIFECYCLE, 'experiment_continued', ['experimentid' => $experimentid] + $done);
 
@@ -304,13 +361,22 @@ class experiment_continue {
     protected static function rebuild_setup(int $runid): array {
         global $DB;
 
+        // The intent first, then the destructive part (re-audit 03.12.2026 §3.5): the mark is written before the reset
+        // and the reset keeps it, so a process dying in between leaves a marked draft the line starts — not a draft
+        // nobody knows should be set up.
+        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
+        $manifest['lifecycle'][self::MARK] = time();
+        $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        if (isset(self::$faults['beforereset'])) {
+            (self::$faults['beforereset'])($runid);
+        }
         $reset = run_lifecycle::reset($runid);
         if (empty($reset['ok'])) {
             return ['ok' => false, 'reason' => 'reset: ' . (string) $reset['reason']];
         }
-        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
-        $manifest['lifecycle'][self::MARK] = time();
-        $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        if (isset(self::$faults['afterreset'])) {
+            (self::$faults['afterreset'])($runid);
+        }
         run_log::record($runid, run_log::RUN_RESUMED, ['why' => self::REASON, 'reset' => $reset['removed']]);
         $start = run_lifecycle::start($runid);
 
