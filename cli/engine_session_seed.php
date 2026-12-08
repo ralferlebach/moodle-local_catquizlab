@@ -281,7 +281,7 @@ function local_catquizlab_engine_session_report(array $session, int $userid): ar
     global $DB;
 
     $out = ['userid' => $userid, 'activities' => []];
-    $engine = $DB->get_manager()->table_exists('local_catquiz_attempts');
+    $engine = (bool) $DB->get_manager()->table_exists('local_catquiz_attempts');
     foreach ($session['activities'] as $key => $activity) {
         $attempts = [];
         $mine = $DB->get_records('adaptivequiz_attempt', ['instance' => $activity['instance'], 'userid' => $userid], 'id ASC');
@@ -305,7 +305,7 @@ function local_catquizlab_engine_session_report(array $session, int $userid): ar
             $record = [];
             if ($engine) {
                 $row = $DB->get_record('local_catquiz_attempts', ['attemptid' => $attempt->id], '*', IGNORE_MULTIPLE);
-                if ($row) {
+                if ($row !== false) {
                     $kept = ['status', 'teststrategy', 'total_number_of_testitems', 'number_of_testitems_used',
                         'personability_before_attempt', 'personability_after_attempt', 'endtime'];
                     foreach ($kept as $field) {

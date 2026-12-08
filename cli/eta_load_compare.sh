@@ -44,6 +44,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 cfg() { php "$CORE_ROOT/admin/cli/cfg.php" "$@"; }
 mkdir -p "$OUT"
+
+# The web server the workers talk to must answer before anything is changed or played (#188 AK04): on 08.12.2026 a
+# run started on a container whose web server was gone, and its workers ended at once (no-handshake).
+WWWROOT=$(cd "$MOODLE_ROOT" && php -r 'define("CLI_SCRIPT", true); require "config.php"; echo $CFG->wwwroot;' 2>/dev/null)
+if [ -z "$WWWROOT" ] || ! curl -fsS -L --max-time 10 -o /dev/null "$WWWROOT/login/index.php" 2>/dev/null; then
+    echo "eta_load_compare: the web server does not answer at ${WWWROOT:-?}/login/index.php - not started" >&2
+    exit 3
+fi
 rm -f -- "$OUT"/eta-probe.jsonl* "$OUT"/watch-page.jsonl* "$OUT"/caps.log "$OUT"/smoke.log "$OUT"/smoke-summary.json \
     "$OUT"/report.*
 

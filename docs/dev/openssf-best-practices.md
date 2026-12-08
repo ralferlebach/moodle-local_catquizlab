@@ -3,10 +3,10 @@
 Stand: 08.12.2026, 0.7.99. Dieses Dokument bereitet die Selbstauskunft auf <https://www.bestpractices.dev> vor. Jedes
 Passing-Kriterium steht einzeln darin, mit Evidenz und der Antwort, die einzutragen ist.
 
-**Es ist keine Zertifizierung.** Das Projekt ist auf bestpractices.dev noch nicht registriert; eine Projekt-ID gibt es
-nicht. Registrierung und Eintragung macht der Betreiber (`betreiberaufgaben-190.md`). Der Status entsteht erst dort,
-durch die Selbstauskunft. Er wird nicht bei jedem Push auf `main` neu vergeben. Ein Badge kommt erst nach der
-Registrierung ins README, mit der echten ID.
+**Es ist keine Zertifizierung.** Das Projekt ist auf bestpractices.dev registriert, ID 17731, am 08.12.2026 mit Stand
+`in_progress` und 0 % (0.8.0, nur lesend geprüft). Die Eintragung macht der Betreiber (`betreiberaufgaben-190.md`). Der
+Status entsteht erst dort, durch die Selbstauskunft. Er wird nicht bei jedem Push auf `main` neu vergeben. Das Badge im
+README trägt die echte ID und zeigt den Stand, den bestpractices.dev meldet.
 
 **Quelle der Kriterien:** `criteria/criteria.yml` und `config/locales/en.yml` des offiziellen Repositorys
 `coreinfrastructure/best-practices-badge`, Commit `8749e9c3bb0c239f5f6d6f1b80ffdbb9bec70efb` (main am 08.12.2026),

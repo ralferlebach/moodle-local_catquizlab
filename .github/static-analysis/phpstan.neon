@@ -18,6 +18,10 @@ parameters:
             - %env.PLUGIN_DIR%/node_modules/*
             - %env.PLUGIN_DIR%/amd/*
             - %env.PLUGIN_DIR%/.github/*
+            # Test files of Composer packages are never loaded by Moodle; scanning them declares their global helpers,
+            # and one of them (laravel/serializable-closure tests/Pest.php: s(Closure)) shadowed Moodle's s() under
+            # Moodle 5.3 (0.8.0). Their sources stay scanned.
+            - %env.MOODLE_ROOT%/vendor/*/*/tests/*
     # Constants whose value depends on how the code runs (web, CLI, test), not fixed for the analysis.
     dynamicConstantNames:
         - CLI_SCRIPT
@@ -52,20 +56,38 @@ parameters:
                 - %env.PLUGIN_DIR%/classes/local/population_guard.php
                 - %env.PLUGIN_DIR%/cli/timeout_recovery_check.php
                 - %env.PLUGIN_DIR%/cli/engine_session_seed.php
-        # Moodle 5.0's question bank transfer (question_bank_helper), which Moodle 4.5, the version analysed, does not
-        # have: there nothing is pending.
+        # Core API guards: the analysis runs in two API contexts, Moodle 4.5 (the oldest) and Moodle 5.3 (the newest).
+        # A guard for an API of the newer Moodle is "impossible" or "undefined" under 4.5 and "always true" under 5.3; each
+        # entry names one guard in one file and is matched in only one of the two contexts (reportUnmatched: false).
+        # Moodle 5.0's question bank transfer (question_bank_helper): under 4.5 nothing is pending.
         -
             message: '#^Call to function method_exists\(\) with ''core_question\\\\#'
             identifier: function.impossibleType
             path: %env.PLUGIN_DIR%/classes/local/environment.php
             count: 1
-        # Moodle 5.0's way to delete a course module (core_courseformat cmactions::delete()), which Moodle 4.5, the
-        # version analysed, does not have: there core_compat::delete_module() takes course_delete_module().
+            reportUnmatched: false
+        -
+            message: '#^Call to function method_exists\(\) with ''core_question\\\\local…'' and ''has_bank_migration…'' will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/environment.php
+            count: 1
+            reportUnmatched: false
+        # Moodle 5.2's way to delete a course module (core_courseformat cmactions::delete()): under 4.5
+        # core_compat::delete_module() takes course_delete_module().
         -
             message: '#^Call to an undefined method core_courseformat\\local\\cmactions::delete\(\)\.$#'
             identifier: method.notFound
             path: %env.PLUGIN_DIR%/classes/local/core_compat.php
             count: 1
+            reportUnmatched: false
+        # Moodle 5.2/5.3 core API (cmactions::delete(), core\user::create_user(), core\user::get_users_by_id()): under
+        # 5.3 the guard is always true, under 4.5 the older function is taken.
+        -
+            message: '#^Call to function method_exists\(\) with ''(core_courseformat\\\\local\\\\cmactions'' and ''delete''|core\\\\user'' and ''(create_user|get_users_by_id)'') will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/core_compat.php
+            count: 3
+            reportUnmatched: false
         # The engine's own reader of a progress (local_catquiz #177, 2026112700), which an older engine does not have:
         # there the progress's JSON is read as before.
         -

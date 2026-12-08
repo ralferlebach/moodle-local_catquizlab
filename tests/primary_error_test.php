@@ -161,25 +161,87 @@ final class primary_error_test extends \externallib_advanced_testcase {
      */
     public function test_the_first_failed_request_of_an_execution_is_kept(): void {
         $this->resetAfterTest();
+        $this->setAdminUser();
+        [, [$sitting]] = $this->run_with_sittings(1);
+        $user = $this->person_user($sitting);
+        $page = '/mod/adaptivequiz/view.php?id=7';
 
-        $this->assertFalse(request_trace::note_primary($this->line(41, 200)), 'a success is no failure');
+        $this->assertFalse(request_trace::note_primary($this->line($sitting, 200, null, $page, $user)), 'a success is no failure');
         $this->assertFalse(
-            request_trace::note_primary($this->line(41, 404, null, '/theme/image.php/boost/core/1/i/x')),
+            request_trace::note_primary($this->line($sitting, 404, null, '/theme/image.php/boost/core/1/i/x', $user)),
             'a 404 of an image the page loads is not the sitting failing'
         );
-        $this->assertNull(request_trace::primary(41, 1, 1));
+        $this->assertNull(request_trace::primary($sitting, 1, 1));
 
         $exception = ['class' => 'dml_read_exception', 'errorcode' => 'dmlreadexception', 'message' => 'Error reading',
             'file' => 'lib/dml/moodle_database.php', 'line' => 1, 'trace' => ['x'], 'debuginfo' => 'SELECT ...'];
-        $this->assertTrue(request_trace::note_primary($this->line(41, 500, $exception)));
-        $this->assertFalse(request_trace::note_primary($this->line(41, 503)), 'only the first');
-        $this->assertSame(500, request_trace::first_failure(41, 1, 1)['status'], 'the first, for the record');
-        $primary = request_trace::primary(41, 1, 1);
+        $this->assertTrue(request_trace::note_primary($this->line($sitting, 500, $exception, $page, $user)));
+        $this->assertFalse(request_trace::note_primary($this->line($sitting, 503, null, $page, $user)), 'only the first');
+        $this->assertSame(500, request_trace::first_failure($sitting, 1, 1)['status'], 'the first, for the record');
+        $primary = request_trace::primary($sitting, 1, 1);
         $this->assertSame([500, 'dml_read_exception', 'dmlreadexception'], [$primary['status'],
             $primary['exception']['class'], $primary['exception']['errorcode']]);
         $this->assertArrayNotHasKey('trace', $primary['exception'], 'no stack, no query: the class, code and message');
         $this->assertArrayNotHasKey('debuginfo', $primary['exception']);
-        $this->assertNull(request_trace::primary(41, 2, 2), 'another execution has its own');
+        $this->assertNull(request_trace::primary($sitting, 2, 2), 'another execution has its own');
+    }
+
+    /**
+     * Bound when written (0.8.0, #187 AK02/AK04, re-audit 0.7.99): a failed request carrying the execution's headers but
+     * made by another account, or by none, is kept apart. It does not take the first writer's place — the person's
+     * failure after it is the execution's first and its primary error —, and it is shown in the diagnosis as unbound,
+     * deciding nothing. RED with request_trace.php of 0.7.99: the stranger's 500 was the execution's first failure, its
+     * open one, and the person's real 503 after it was dropped by the first-writer rule.
+     *
+     * @return void
+     */
+    public function test_an_unbound_failure_does_not_take_the_place_of_a_bound_one(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [, [$sitting]] = $this->run_with_sittings(1);
+        $stranger = (int) $this->getDataGenerator()->create_user()->id;
+        $page = '/mod/adaptivequiz/view.php?id=7';
+        request_trace::note_primary($this->line($sitting, 500, null, $page, 0));
+        request_trace::note_primary($this->line($sitting, 500, null, $page, $stranger));
+        $this->assertNull(request_trace::primary($sitting, 1, 1), 'nothing bound is open');
+        $this->assertNull(request_trace::first_failure($sitting, 1, 1), 'nothing bound is first');
+
+        $exception = ['class' => 'moodle_exception', 'errorcode' => 'servicebusy', 'message' => 'x'];
+        request_trace::note_primary($this->line($sitting, 503, $exception, $page, $this->person_user($sitting)));
+        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'the person\'s failure is the open one');
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, 1)['status']);
+
+        $this->report_no_continue($sitting);
+        $failed = $this->failed_entry($sitting);
+        $this->assertSame(503, $failed['diagnosis']['primary']['status'], 'the primary error is the bound one');
+        $this->assertSame(500, $failed['diagnosis']['primaryunbound']['status'], 'the unbound one is shown, apart');
+        $this->assertArrayNotHasKey('userid', $failed['diagnosis']['primaryunbound']);
+        $this->assertArrayNotHasKey('earlierfailure', $failed['diagnosis'], 'the unbound failure is not an earlier one');
+    }
+
+    /**
+     * Only a bound account recovers an open failure (0.8.0, #187 AK02, re-audit 0.7.99): a page served to another
+     * account or to nobody, with the execution's headers, closes nothing; the person's page does. RED with
+     * request_trace.php of 0.7.99: any served page deleted the open failure.
+     *
+     * @return void
+     */
+    public function test_only_a_bound_page_recovers_an_open_failure(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [, [$sitting]] = $this->run_with_sittings(1);
+        $user = $this->person_user($sitting);
+        $stranger = (int) $this->getDataGenerator()->create_user()->id;
+        $page = '/mod/adaptivequiz/attempt.php?attempt=1';
+        request_trace::note_primary($this->line($sitting, 503, null, '/mod/adaptivequiz/view.php?id=7', $user));
+
+        request_trace::note_primary($this->line($sitting, 200, null, $page, 0));
+        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'a page of nobody recovers nothing');
+        request_trace::note_primary($this->line($sitting, 200, null, $page, $stranger));
+        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'a page of another account recovers nothing');
+        request_trace::note_primary($this->line($sitting, 200, null, $page, $user));
+        $this->assertNull(request_trace::primary($sitting, 1, 1), 'the person\'s page: recovered');
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, 1)['status'], 'kept for the record');
     }
 
     /**

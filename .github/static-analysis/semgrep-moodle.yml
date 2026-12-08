@@ -102,13 +102,11 @@ rules:
       - pattern: $_GET
       - pattern: $_POST
       - pattern: $_REQUEST
+    # Function calls end the trace here (taint_assume_safe_functions), so a function named as a sanitizer would be
+    # redundant: format_text() with 'noclean' or 'trusted' and json_encode() without JSON_HEX_TAG put HTML out as it is,
+    # and each has a rule of its own below (0.8.0, #190 AK03), not a pass as a sanitizer.
     pattern-sanitizers:
-      - pattern: s($X)
-      - pattern: format_string($X, ...)
-      - pattern: format_text($X, ...)
-      - pattern: htmlspecialchars($X, ...)
       - pattern: (int) $X
-      - pattern: json_encode($X, ...)
     pattern-sinks:
       - pattern: echo $X;
       - pattern: print($X)
@@ -118,6 +116,48 @@ rules:
       - pattern: \html_writer::div($X, ...)
       - pattern: html_writer::span($X, ...)
       - pattern: \html_writer::span($X, ...)
+
+  # 0.8.0 (#190 AK03): format_text() cleans the HTML with HTML Purifier, unless 'noclean' or 'trusted' is set: then
+  # the text is put out as it is, and only text the site itself controls may go there. Every such site is listed with
+  # where its text comes from in semgrep-exceptions.json.
+  - id: moodle-format-text-noclean
+    message: >-
+      format_text() with 'noclean' or 'trusted' set puts the HTML out uncleaned. Only for text the site itself
+      wrote (a language string, the plugin's own markup); a site is listed with where its text comes from.
+    severity: ERROR
+    languages: [php]
+    pattern-either:
+      - pattern: format_text($X, $F, [..., 'noclean' => true, ...], ...)
+      - pattern: format_text($X, $F, [..., 'trusted' => true, ...], ...)
+
+  # 0.8.0 (#190 AK03): json_encode() is no HTML escaping: a "</script>" or "<!--" in a string comes out as it is and
+  # ends the script block. In a page, JSON goes through js_call_amd(), an attribute escaped with s(), or json_encode()
+  # with JSON_HEX_TAG. Output that is the response itself (an AJAX or download endpoint that sends JSON) is listed with
+  # that reason.
+  - id: moodle-json-into-html
+    message: >-
+      json_encode() output written out without JSON_HEX_TAG: in an HTML page a "</script>" in a value ends the
+      script block. Use $PAGE->requires->js_call_amd(), an attribute (html_writer escapes it), s(), or
+      JSON_HEX_TAG | JSON_HEX_AMP; a JSON response (its own Content-Type) is listed with that reason.
+    severity: ERROR
+    languages: [php]
+    # Command-line scripts write to a terminal or a file, never into a page.
+    paths:
+      exclude:
+        - "cli/"
+    patterns:
+      - pattern: json_encode(...)
+      - pattern-either:
+          - pattern-inside: echo ...;
+          - pattern-inside: html_writer::$M(...)
+          - pattern-inside: \html_writer::$M(...)
+      - pattern-not: json_encode($X, <... JSON_HEX_TAG ...>, ...)
+      # Escaped after all, or not HTML: s()/htmlspecialchars(), base64 in a data: URI, an attribute value of
+      # html_writer (html_writer::attribute() escapes it).
+      - pattern-not-inside: s(...)
+      - pattern-not-inside: htmlspecialchars(...)
+      - pattern-not-inside: base64_encode(...)
+      - pattern-not-inside: "[..., $KEY => json_encode(...), ...]"
 
   - id: mustache-unescaped-output
     message: >-

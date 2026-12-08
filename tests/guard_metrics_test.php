@@ -147,8 +147,56 @@ final class guard_metrics_test extends \advanced_testcase {
         $this->assertStringContainsString('not the host', $view['cost']);
         $this->assertStringContainsString('1 capacity event', $view['events']);
         $this->assertStringContainsString('not used by the guard', $view['executions']);
+        $this->assertStringContainsString('at most once a minute', $view['counted'], 'when, how and how often it is taken');
 
         $this->setUser($this->getDataGenerator()->create_user());
         $this->assertNull(worker_capacity::snapshot($now)['guardview']['native'], 'not for a viewer without the capability');
+    }
+
+    /**
+     * The count for the view is taken centrally (0.8.0, #189 AK04, re-audit 0.7.99): once per TTL for everybody, kept
+     * with its time, cost and age; a second view within the TTL reads the history not at all. One reader at a time: one
+     * that finds another taking it gets the last count, none if there is none yet, and waits for nothing. A failure is
+     * said and keeps the count before it. RED with worker_capacity.php of 0.7.99: every view counted the window itself.
+     *
+     * @covers \local_catquizlab\local\guard_metrics::cached
+     * @return void
+     */
+    public function test_the_count_is_taken_centrally_once_per_ttl_by_one_reader(): void {
+        global $CFG, $DB;
+        $this->resetAfterTest();
+        $now = time();
+        $this->log(1, 1, attempt_history::FAILED, 'submit_http_5xx', $now - 10);
+
+        // Another reader holds the count: nothing kept yet, so none, at once.
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_telemetry')->get_lock('guardmetrics', 0);
+        $this->assertNotFalse($lock);
+        try {
+            $busy = guard_metrics::cached(300, 5, 0, $now);
+        } finally {
+            $lock->release();
+        }
+        $this->assertSame([0, -1, null], [$busy['measured'], $busy['age'], $busy['metrics']], 'none, not waited for');
+
+        $first = guard_metrics::cached(300, 5, 0, $now);
+        $this->assertSame([$now, 0, 1], [$first['measured'], $first['age'], $first['metrics']['events']['capacity']]);
+        $this->assertGreaterThan(0, $first['queries'], 'its cost is said');
+        $this->assertNotNull($first['ms']);
+
+        // Within the TTL: the kept count, its age, and no query of the history.
+        $this->log(2, 1, attempt_history::FAILED, 'submit_http_5xx', $now + 5);
+        $reads = $DB->perf_get_reads();
+        $again = guard_metrics::cached(300, 5, 0, $now + 30);
+        $this->assertSame([$now, 30, 1], [$again['measured'], $again['age'], $again['metrics']['events']['capacity']]);
+        $this->assertSame(0, $DB->perf_get_reads() - $reads - 1, 'only the kept count is read (one config read)');
+
+        // After the TTL: taken again, by this reader, with the new failure.
+        $later = guard_metrics::cached(300, 5, 0, $now + 61);
+        $this->assertSame([$now + 61, 2], [$later['measured'], $later['metrics']['events']['capacity']]);
+
+        // A release of the throttle inside the window is counted from, as the guard does: another count.
+        $released = guard_metrics::cached(300, 5, $now + 1, $now + 62);
+        $this->assertSame([$now + 62, 1], [$released['measured'], $released['metrics']['events']['capacity']]);
     }
 }

@@ -132,7 +132,12 @@ $resume = \local_catquizlab\local\experiment_resume::resume((int) $seed['experim
 cli_writeln('      resume: ' . json_encode(array_intersect_key($resume, array_flip(['ok', 'reason', 'ambiguous', 'requeued',
     'collecting', 'runs']))));
 foreach ($seed['run103'] as $s) {
-    $row = $DB->get_record('local_catquizlab_attempt', ['id' => (int) $s['sitting']], 'id, status, engineattemptid, lasterror');
+    $row = $DB->get_record(
+        'local_catquizlab_attempt',
+        ['id' => (int) $s['sitting']],
+        'id, status, engineattemptid, lasterror',
+        MUST_EXIST
+    );
     // The queued sitting is examined by the resume and held with the identity reason; the failed one is not requeued by
     // a resume and keeps its own error.
     $queued = (int) ($s['status'] ?? 0) !== \local_catquizlab\local\attempt_scheduler::STATUS_FAILED;

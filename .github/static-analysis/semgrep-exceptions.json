@@ -426,6 +426,42 @@
             "file": "worker/run_attempt.js",
             "match": "fs.",
             "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "enginediagnosis.php",
+            "match": "echo json_encode($out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);",
+            "reason": "The page's whole response is this JSON (Content-Type: application/json, line 48), never HTML; both of its two exits (engine absent, diagnosis) write it. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "logs.php",
+            "match": "echo json_encode(['lines' => $new]);",
+            "reason": "The poll endpoint of the log page answers with JSON only (Content-Type: application/json set just before), then dies; no HTML page around it. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "logs.php",
+            "match": "['meta' => ['generated' => gmdate('Y-m-d\\TH:i:s\\Z')",
+            "reason": "Lifecycle export: an NDJSON download (Content-Type: application/x-ndjson, Content-Disposition: attachment), its header line. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "logs.php",
+            "match": "echo json_encode(['time' => log_view::utc_ms((int) $line['ms'])",
+            "reason": "Lifecycle export: an NDJSON download (Content-Type: application/x-ndjson, Content-Disposition: attachment), one line per entry. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "logs.php",
+            "match": "echo json_encode(['end' => $end + ['complete' => $end['nextcursor'] === null]]",
+            "reason": "Lifecycle export: an NDJSON download (Content-Type: application/x-ndjson, Content-Disposition: attachment), its closing line. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "results.php",
+            "match": "results_export::metadata($query, $level, true, $written),",
+            "reason": "The metadata download of an export: a JSON file (Content-Type: application/json, Content-Disposition: attachment), then die; no HTML page around it. (0.8.0, #190 AK03)"
         }
     ],
     "replaced": [

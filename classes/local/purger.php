@@ -758,8 +758,11 @@ class purger {
      * - instance-not-exclusive: a row of the cleanup belongs to another account;
      * - adapter-without-instance-cleanup: the adapter has no instance cleanup.
      *
-     * Check and deletion hold one lock per instance, so that two deletions or resets of the lab do not interleave. The
-     * engine itself creates no row for an activity that is gone: its attempts start from the activity.
+     * The caller holds the instance's lock (delete_engine_objects(), 0.8.0): deep deletion, reset and the cleanup of a run
+     * whose activity is gone take the same lock per instance, so that none of them interleaves with another. The engine
+     * itself creates no row for an activity that is gone: its attempts start from the activity. The deletion runs in one
+     * transaction with the scope read again right before it, and it is undone when a row of another account is in it or
+     * a row of the instance is left after it (0.8.0, re-audit 0.7.99: what was checked is what goes).
      *
      * @param int $runid The run.
      * @return array<string, int>
@@ -793,17 +796,17 @@ class purger {
         if ($scope['total'] === 0) {
             return [];
         }
+        if ($scope['foreign'] !== []) {
+            throw new purge_blocked($runid, 'instance-not-exclusive', [$own]);
+        }
         $cleanup = \adaptivequizcatmodel_catquiz\local\attempt_cleanup::class;
         if (!class_exists($cleanup) || !method_exists($cleanup, 'delete_for_instance')) {
             throw new purge_blocked($runid, 'adapter-without-instance-cleanup', [$own]);
         }
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_purge')->get_lock('instance' . $own, 30);
-        if (!$lock) {
-            throw new purge_incomplete($runid, ['left' => ['local_catquiz_attempts' => $scope['cat']], 'lost' => [],
-                'ok' => false], 'instance ' . $own . ' is being cleaned by another deletion');
-        }
+        $transaction = $DB->start_delegated_transaction();
         try {
-            // Read again under the lock: what was checked is what goes.
+            // Read again inside the transaction, right before the adapter (the instance's lock is held): what was
+            // checked is what goes.
             $scope = self::orphaned_scope($own, $users);
             if ($scope['foreign'] !== []) {
                 throw new purge_blocked($runid, 'instance-not-exclusive', [$own]);
@@ -812,8 +815,16 @@ class purger {
                 (self::$faults['orphaned'])($own);
             }
             $cleanup::delete_for_instance($own);
-        } finally {
-            $lock->release();
+            // Nothing of the instance left — the adapter's scope is the one orphaned_scope() reads, in every pinned
+            // adapter (nachweise 161-adapter-pins) —, or the whole deletion is undone and retried.
+            $after = self::orphaned_scope($own, $users);
+            if ($after['total'] !== 0) {
+                throw new purge_incomplete($runid, ['left' => ['local_catquiz_attempts' => $after['cat']], 'lost' => [],
+                    'ok' => false], 'instance ' . $own . ': the cleanup left ' . $after['total'] . ' row(s)');
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
         }
 
         return ['orphanedcat' => count($scope['cat'])];
@@ -910,52 +921,71 @@ class purger {
         // with it, which is what makes this the deep option.
         if ($run && (int) $run->testcmid > 0) {
             $cm = get_coursemodule_from_id('adaptivequiz', (int) $run->testcmid, 0, false, IGNORE_MISSING);
-            if ($cm) {
-                // The question usages of the activity's attempts: the run's own, read before the activity goes.
-                $usages = array_values(array_filter(array_map('intval', $DB->get_fieldset_select(
-                    'adaptivequiz_attempt',
-                    'uniqueid',
-                    'instance = ?',
-                    [(int) $cm->instance]
-                ))));
-                try {
-                    if (isset(self::$faults['activity'])) {
-                        (self::$faults['activity'])($cm);
-                    } else {
-                        core_compat::delete_module((int) $cm->id);
-                    }
-                    $removed['activity'] = 1;
-                    // Moodle's question engine deletes a usage on MySQL and MariaDB only together with its question
-                    // attempts (question_engine_data_mapper::delete_usage_records_for_mysql(), an inner join): the
-                    // usage of an attempt that never got its first question stays. These are the run's own, of its
-                    // activity's attempts, and empty; they go here (#161, seen on the MariaDB mirror).
-                    $empty = [];
-                    foreach (array_chunk($usages, 500) as $chunk) {
-                        [$usql, $uparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'qu');
-                        $empty = array_merge($empty, $DB->get_fieldset_select(
-                            'question_usages',
-                            'id',
-                            "id {$usql} AND NOT EXISTS (SELECT 1 FROM {question_attempts} qa WHERE qa.questionusageid = "
-                                . "{question_usages}.id)",
-                            $uparams
-                        ));
-                    }
-                    if ($empty !== []) {
-                        $DB->delete_records_list('question_usages', 'id', array_map('intval', $empty));
-                        $removed['usages'] = count($empty);
-                    }
-                } catch (\Throwable $e) {
-                    // Nothing else goes (#161 AK2): the questions, scales and lab rows are what leads to the activity's
-                    // attempts and to whatever its deletion left. Deleting them anyway counted an "adaptive quiz that
-                    // could not be deleted" and reported the rest deleted. The run stays as it is; a retry starts over.
-                    throw new purge_incomplete($runid, ['left' => ['course_modules' => [(int) $cm->id]], 'lost' => [],
-                        'ok' => false], $e->getMessage());
+            // One lock per adaptive quiz instance for every deletion of the lab that reaches it — deep deletion, reset,
+            // the cleanup of a run whose activity is gone (0.8.0, #161 AK3, re-audit 0.7.99): none of them reads the
+            // activity's rows while another deletes them. Taken from the activity, or from the instance the run was bound
+            // to (run_registry::bind_activity()) when the activity is gone.
+            $instance = $cm ? (int) $cm->instance : (int) ($run->testinstance ?? 0);
+            $lock = null;
+            if ($instance > 0) {
+                $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_purge')->get_lock('instance' . $instance, 30);
+                if (!$lock) {
+                    throw new purge_incomplete($runid, ['left' => ['course_modules' => $cm ? [(int) $cm->id] : []],
+                        'lost' => [], 'ok' => false], 'instance ' . $instance . ' is being cleaned by another deletion');
                 }
-            } else {
-                // The activity is gone already, its CAT rows are not (#161, CLARA 05.12.2026: five experiments "being
-                // deleted" for days). The host's delete callback never ran for them, and every retry ended in the same
-                // check. They go through the adapter's own contract, only where they are this run's beyond doubt.
-                $removed += self::delete_orphaned_cat_rows($runid);
+            }
+            try {
+                if ($cm) {
+                    // The question usages of the activity's attempts: the run's own, read before the activity goes.
+                    $usages = array_values(array_filter(array_map('intval', $DB->get_fieldset_select(
+                        'adaptivequiz_attempt',
+                        'uniqueid',
+                        'instance = ?',
+                        [(int) $cm->instance]
+                    ))));
+                    try {
+                        if (isset(self::$faults['activity'])) {
+                            (self::$faults['activity'])($cm);
+                        } else {
+                            core_compat::delete_module((int) $cm->id);
+                        }
+                        $removed['activity'] = 1;
+                        // Moodle's question engine deletes a usage on MySQL and MariaDB only together with its question
+                        // attempts (question_engine_data_mapper::delete_usage_records_for_mysql(), an inner join): the
+                        // usage of an attempt that never got its first question stays. These are the run's own, of its
+                        // activity's attempts, and empty; they go here (#161, seen on the MariaDB mirror).
+                        $empty = [];
+                        foreach (array_chunk($usages, 500) as $chunk) {
+                            [$usql, $uparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'qu');
+                            $empty = array_merge($empty, $DB->get_fieldset_select(
+                                'question_usages',
+                                'id',
+                                "id {$usql} AND NOT EXISTS (SELECT 1 FROM {question_attempts} qa WHERE qa.questionusageid = "
+                                . "{question_usages}.id)",
+                                $uparams
+                            ));
+                        }
+                        if ($empty !== []) {
+                            $DB->delete_records_list('question_usages', 'id', array_map('intval', $empty));
+                            $removed['usages'] = count($empty);
+                        }
+                    } catch (\Throwable $e) {
+                        // Nothing else goes (#161 AK2): the questions, scales and lab rows are what leads to the activity's
+                        // attempts and to whatever its deletion left. Deleting them anyway counted an "adaptive quiz that
+                        // could not be deleted" and reported the rest deleted. The run stays as it is; a retry starts over.
+                        throw new purge_incomplete($runid, ['left' => ['course_modules' => [(int) $cm->id]], 'lost' => [],
+                        'ok' => false], $e->getMessage());
+                    }
+                } else {
+                    // The activity is gone already, its CAT rows are not (#161, CLARA 05.12.2026: five experiments "being
+                    // deleted" for days). The host's delete callback never ran for them, and every retry ended in the same
+                    // check. They go through the adapter's own contract, only where they are this run's beyond doubt.
+                    $removed += self::delete_orphaned_cat_rows($runid);
+                }
+            } finally {
+                if ($lock) {
+                    $lock->release();
+                }
             }
         }
 

@@ -306,7 +306,9 @@ final class lifecycle_export_test extends \advanced_testcase {
             ['class' => 'dml_read_exception', 'errorcode' => 'dmlreadexception',
             'message' => 'password=hunter2'],
             null
-        ) + ['userid' => (int) get_admin()->id]); // The worker's account (#187 AK02: bound to the sitting).
+        ) + ['userid' => (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $person->id])]);
+        // The person's account: a page of the sitting is requested by it, and only a bound account's failure is the
+        // primary error (#187 AK02; since 0.8.0 bound when written).
         job_complete::execute(
             $sitting,
             'failed',

@@ -668,13 +668,21 @@ class worker_capacity {
      * @param array<mixed> $thresholds guard_thresholds().
      * @param int $now The clock.
      * @return array{load: string, cost: string, db: string, age: string, events: string, executions: string,
-     *     open: string, small: string, answers: string}
+     *     open: string, small: string, answers: string, counted: string}
      */
     public static function native_view(array $guard, array $thresholds, int $now): array {
         $component = 'local_catquizlab';
         $start = native_telemetry::start();
-        $since = (int) ($guard['since'] ?? 0) > 0 ? (int) $guard['since'] : $now - (int) $thresholds['window'];
-        $metrics = guard_metrics::window($since, $now, (int) $thresholds['minfailures']);
+        // Taken centrally, at most every guard_metrics::TTL seconds (0.8.0, #189 AK04): not per view.
+        $counted = guard_metrics::cached(
+            (int) $thresholds['window'],
+            (int) $thresholds['minfailures'],
+            (int) ($guard['since'] ?? 0),
+            $now
+        );
+        $metrics = $counted['metrics'] ?? ['events' => ['capacity' => 0, 'failedcapacity' => 0, 'recoveredcapacity' => 0,
+            'ended' => 0, 'share' => 0.0], 'executions' => ['ended' => 0, 'withcapacity' => 0, 'failedcapacity' => 0,
+            'recoveredonly' => 0, 'share' => null], 'open' => 0, 'small' => false];
         $snapshot = native_telemetry::snapshot($now);
         $cost = native_telemetry::since($start);
         $state = static fn(string $status): string => get_string('native:status' . $status, $component);
@@ -713,6 +721,18 @@ class worker_capacity {
             'open' => $metrics['open'] > 0 ? get_string('loadguard:open', $component, $metrics['open']) : '',
             'small' => $metrics['small'] ? get_string('loadguard:small', $component) : '',
             'answers' => get_string('loadguard:answers', $component),
+            'counted' => $counted['metrics'] === null
+                ? get_string('loadguard:notcounted', $component, $counted['error'] !== '' ? $counted['error'] : '–')
+                : get_string('loadguard:countcentral', $component, (object) [
+                    'measured' => gmdate('H:i:s', $counted['measured']) . ' UTC', 'age' => $counted['age'],
+                    'minutes' => (int) round($counted['window'] / 60), 'ms' => $number($counted['ms']),
+                    'queries' => $counted['queries'] ?? '?',
+                    'error' => $counted['error'] !== '' ? ' ' . get_string(
+                        'loadguard:countfailed',
+                        $component,
+                        $counted['error']
+                    ) : '',
+                ]),
         ];
     }
 

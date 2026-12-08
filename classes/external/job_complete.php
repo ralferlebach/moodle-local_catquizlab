@@ -423,8 +423,9 @@ class job_complete extends external_api {
      *
      * - primary: the open failure — the first failed request since the last page served to the execution, made by the
      *   sitting's person or by the worker reporting now. It decides the class of a navigation failure.
-     * - primaryunbound: an open failure made by another account or by none (the correlation headers are the client's
-     *   own; anybody can send them): kept for the diagnosis, deciding nothing.
+     * - primaryunbound: a failure made by another account or by none (the correlation headers are the client's own;
+     *   anybody can send them): kept apart when it is written (request_trace::UNBOUND, 0.8.0), shown in the diagnosis,
+     *   deciding nothing. It neither takes the place of the execution's first failure nor closes an open one.
      * - earlierfailure: the execution's first failed request where the worker went on after it (recovered): it did not
      *   cause what is reported now.
      *
@@ -454,6 +455,13 @@ class job_complete extends external_api {
             if ($open === null || $first != $open) {
                 $out['earlierfailure'] = $first + ['recovered' => true];
             }
+        }
+        // A failure of an account the sitting is not bound to (0.8.0): kept apart when it was written, shown, never the
+        // primary error (circuit_breaker reads only 'primary').
+        $unbound = \local_catquizlab\local\request_trace::unbound($attemptid, $tries, $execution);
+        if ($unbound !== null && !isset($out['primaryunbound'])) {
+            unset($unbound['userid']);
+            $out['primaryunbound'] = $unbound;
         }
 
         return $out;

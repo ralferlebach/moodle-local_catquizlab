@@ -33,6 +33,7 @@ expect() { # expected-rc(0|nonzero) description command...
 plugin="$work/moodle/local/catquizlab"
 mkdir -p "$plugin/classes" "$work/moodle/lib"
 echo '<?php' > "$plugin/classes/x.php"
+echo '<?php' > "$work/moodle/lib/setup.php"
 
 # --- psalm-report.php ------------------------------------------------------------------------------------------
 echo '[]' > "$work/psalm-clean.json"
@@ -50,6 +51,33 @@ expect 0 "psalm-report: a clean report" php "$sa/psalm-report.php" "$work/psalm-
 expect 0 "psalm-report: a finding in a Moodle core file only (listed, not the plugin's)" \
     php "$sa/psalm-report.php" "$work/psalm-core.json" "$plugin"
 expect 0 "psalm-report: an info-level note only" php "$sa/psalm-report.php" "$work/psalm-info.json" "$plugin"
+# 0.8.0 (#190 AK04): the report's schema, its scope and Psalm's exit status.
+printf '{"0":{"severity":"error","type":"T","file_path":"%s/classes/x.php","line_from":1,"message":"m"}}' "$plugin" \
+    > "$work/psalm-object.json"
+printf '[{"severity":"error","type":"InvalidArgument","line_from":1,"message":"m"}]' > "$work/psalm-nofile.json"
+printf '[{"severity":"critical","type":"T","file_path":"%s/classes/x.php","line_from":1,"message":"m"}]' "$plugin" \
+    > "$work/psalm-severity.json"
+printf '[{"severity":"error","type":"T","file_path":"%s/classes/gone.php","line_from":1,"message":"m"}]' "$plugin" \
+    > "$work/psalm-gone.json"
+printf '[{"severity":"error","type":"T","file_path":"classes/x.php","line_from":1,"message":"m"}]' > "$work/psalm-relative.json"
+expect nonzero "psalm-report: not a list of issues (an object)" php "$sa/psalm-report.php" "$work/psalm-object.json" "$plugin"
+expect nonzero "psalm-report: an issue without its file (it would leave the plugin's scope)" \
+    php "$sa/psalm-report.php" "$work/psalm-nofile.json" "$plugin"
+expect nonzero "psalm-report: an issue of unknown severity" php "$sa/psalm-report.php" "$work/psalm-severity.json" "$plugin"
+expect nonzero "psalm-report: an issue in a file that does not exist" php "$sa/psalm-report.php" "$work/psalm-gone.json" "$plugin"
+expect nonzero "psalm-report: a plugin finding with a relative path is the plugin's" \
+    php "$sa/psalm-report.php" "$work/psalm-relative.json" "$plugin"
+expect nonzero "psalm-report: exit status 1 (crash) with a clean report" \
+    php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=1
+expect nonzero "psalm-report: exit status 255 (fatal error) with a clean report" \
+    php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=255
+expect nonzero "psalm-report: exit status 2 (issues found) but an empty report" \
+    php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=2
+expect nonzero "psalm-report: exit status 0 with an error-level issue in the report" \
+    php "$sa/psalm-report.php" "$work/psalm-core.json" "$plugin" --rc=0
+expect 0 "psalm-report: exit status 0 and a clean report" php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=0
+expect 0 "psalm-report: exit status 2 and a Moodle core finding only" \
+    php "$sa/psalm-report.php" "$work/psalm-core.json" "$plugin" --rc=2
 
 # --- fixture-check.php ---------------------------------------------------------------------------------------------
 fx="$work/fx"
@@ -113,6 +141,23 @@ expect nonzero "run.sh phpstan: the analyser exits 0 but writes no report" env "
 printf '<?php\nif (in_array("--error-format=json", $argv, true)) { echo json_encode(["totals" => ["errors" => 0, "file_errors" => 0], "files" => [], "errors" => []]); }\nexit(0);\n' \
     > "$tools/phpstan.phar"
 expect 0 "run.sh phpstan: a clean report" env "${env_ok[@]}" bash "$sa/run.sh" phpstan
+# shellcheck disable=SC2016 # PHP code, written as it is
+printf '<?php\nif (in_array("--error-format=json", $argv, true)) { echo json_encode(["totals" => ["errors" => 0, "file_errors" => 0], "files" => [], "errors" => []]); }\nexit(255);\n' \
+    > "$tools/phpstan.phar"
+expect nonzero "run.sh phpstan: a clean report but exit status 255 (crash)" env "${env_ok[@]}" bash "$sa/run.sh" phpstan
+# shellcheck disable=SC2016 # PHP code, written as it is
+printf '<?php\nif (in_array("--error-format=json", $argv, true)) { echo json_encode(["totals" => ["errors" => 0, "file_errors" => 0], "files" => [], "errors" => []]); }\nexit(1);\n' \
+    > "$tools/phpstan.phar"
+expect nonzero "run.sh phpstan: exit status 1 (findings) but a clean report" env "${env_ok[@]}" bash "$sa/run.sh" phpstan
+# shellcheck disable=SC2016 # PHP code, written as it is
+printf '<?php\nif (in_array("--error-format=json", $argv, true)) { echo json_encode(["totals" => ["errors" => 0, "file_errors" => 0]]); }\nexit(0);\n' \
+    > "$tools/phpstan.phar"
+expect nonzero "run.sh phpstan: a report without its files and errors" env "${env_ok[@]}" bash "$sa/run.sh" phpstan
+# A clean report left from an earlier run, then a run that writes nothing: the old report does not count.
+printf '<?php\nexit(0);\n' > "$tools/phpstan.phar"
+mkdir -p "$work/out"
+echo '{"totals":{"errors":0,"file_errors":0},"files":[],"errors":[]}' > "$work/out/phpstan.json"
+expect nonzero "run.sh phpstan: an old clean report, the new run wrote none" env "${env_ok[@]}" bash "$sa/run.sh" phpstan
 cat > "$tools/semgrep" <<'SH'
 #!/usr/bin/env bash
 # Stand-in: a scan that ends 0 but reports an error (a rule timed out) in its SARIF, as semgrep does without --strict.
@@ -128,6 +173,87 @@ mkdir -p "$work/rules/php" "$work/rules/javascript" "$work/rules/generic/secrets
 expect nonzero "run.sh semgrep: the scan exits 0 with an error (timeout) in its report" \
     env "${env_ok[@]}" SEMGREP="$tools/semgrep" SEMGREP_RULES="$work/rules" bash "$sa/run.sh" semgrep
 expect nonzero "run.sh semgrep: SEMGREP not set" env "${env_ok[@]}" SEMGREP_RULES="$work/rules" bash "$sa/run.sh" semgrep
+mkdir -p "$plugin/lang/en"
+echo '<?php $string["pluginname"] = "x";' > "$plugin/lang/en/local_catquizlab.php"
+cat > "$tools/semgrep" <<'SH'
+#!/usr/bin/env bash
+# Stand-in: a complete, clean report of every file it was given, then the exit status in $SEMGREP_STANDIN_RC.
+out='' target=''
+while [ "$#" -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; -*) ;; *) target="$1" ;; esac; shift; done
+files=$(find "$target" -name '*.php' -printf '"%p",' | sed 's/,$//')
+echo "{\"results\":[],\"errors\":[],\"paths\":{\"scanned\":[$files]}}" > "$out"
+exit "${SEMGREP_STANDIN_RC:-0}"
+SH
+chmod +x "$tools/semgrep"
+expect nonzero "run.sh semgrep: a complete clean report but exit status 2 (scan error under --strict)" \
+    env "${env_ok[@]}" SEMGREP="$tools/semgrep" SEMGREP_RULES="$work/rules" SEMGREP_STANDIN_RC=2 bash "$sa/run.sh" semgrep
+
+# run.sh psalm and taint with a stand-in Psalm and a stand-in of phpstan-moodle's Moodle bootstrap (no Moodle here).
+mkdir -p "$work/pm/src"
+cat > "$work/pm/src/MoodleRootManager.php" <<'PHP'
+<?php
+namespace PhpstanMoodle;
+// Stand-in: an empty class map and $CFG pointing at the synthetic Moodle root.
+class MoodleRootManager {
+    private string $root;
+    public function __construct(string $root, bool $common) {
+        $this->root = $root;
+    }
+    public function initialise(): void {
+        if (!class_exists('\core_component', false)) {
+            eval('class core_component { private static $classmap = []; private static $classmaprenames = []; }');
+        }
+        $GLOBALS['CFG'] = (object) ['dirroot' => $this->root, 'libdir' => $this->root . '/lib'];
+    }
+}
+PHP
+: > "$work/moodle/lib/accesslib.php"
+cat > "$tools/psalm.phar" <<'PHP'
+<?php
+// Stand-in: writes $PSALM_STANDIN_REPORT (unless "none") to every --report=, then exits with $PSALM_STANDIN_RC.
+$report = getenv('PSALM_STANDIN_REPORT') ?: 'none';
+foreach ($argv as $arg) {
+    if (strncmp($arg, '--report=', 9) === 0 && $report !== 'none' && substr($arg, -5) === '.json') {
+        file_put_contents(substr($arg, 9), $report);
+    }
+}
+exit((int) getenv('PSALM_STANDIN_RC'));
+PHP
+echo '[]' > "$work/out/psalm.json"
+expect nonzero "run.sh psalm: an old clean report, the new run crashed and wrote none" \
+    env "${env_ok[@]}" PSALM_STANDIN_REPORT=none PSALM_STANDIN_RC=0 bash "$sa/run.sh" psalm
+expect nonzero "run.sh psalm: a clean report but exit status 1 (crash, configuration error)" \
+    env "${env_ok[@]}" PSALM_STANDIN_REPORT='[]' PSALM_STANDIN_RC=1 bash "$sa/run.sh" psalm
+expect nonzero "run.sh taint: exit status 2 (issues found) but an empty report" \
+    env "${env_ok[@]}" PSALM_STANDIN_REPORT='[]' PSALM_STANDIN_RC=2 bash "$sa/run.sh" taint
+expect 0 "run.sh psalm: a clean report and exit status 0" \
+    env "${env_ok[@]}" PSALM_STANDIN_REPORT='[]' PSALM_STANDIN_RC=0 bash "$sa/run.sh" psalm
+
+# --- semgrep-report.php -------------------------------------------------------------------------------------------
+echo '{"exceptions":[]}' > "$work/no-exceptions.json"
+printf '{"results":[],"errors":[],"paths":{"scanned":["%s/classes/x.php"]}}' "$plugin" > "$work/sg-complete.json"
+printf '{"results":[],"errors":[],"paths":{"scanned":["%s/lang/en/local_catquizlab.php"]}}' "$plugin" > "$work/sg-lang.json"
+printf '{"results":[],"errors":[]}' > "$work/sg-nopaths.json"
+printf '{"results":[],"paths":{"scanned":["%s/classes/x.php"]}}' "$plugin" > "$work/sg-noerrors.json"
+printf '{"results":[{"check_id":"r","path":"%s/classes/x.php","extra":{"lines":"x"}}],"errors":[],"paths":{"scanned":["%s/classes/x.php"]}}' \
+    "$plugin" "$plugin" > "$work/sg-noline.json"
+mkdir -p "$plugin/templates"
+expect 0 "semgrep-report: complete, clean, every production file scanned" \
+    php "$sa/semgrep-report.php" "$work/sg-complete.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
+echo '<div>{{x}}</div>' > "$plugin/templates/t.mustache"
+expect nonzero "semgrep-report: a production file the scan did not read (a template)" \
+    php "$sa/semgrep-report.php" "$work/sg-complete.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
+rm -f -- "$plugin/templates/t.mustache"
+expect nonzero "semgrep-report: a report without its scanned paths" \
+    php "$sa/semgrep-report.php" "$work/sg-nopaths.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
+expect nonzero "semgrep-report: a report without its errors list" \
+    php "$sa/semgrep-report.php" "$work/sg-noerrors.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
+expect nonzero "semgrep-report: a result without its line" \
+    php "$sa/semgrep-report.php" "$work/sg-noline.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
+mkdir -p "$plugin/tests"
+echo '<?php' > "$plugin/tests/t_test.php"
+expect 0 "semgrep-report: test code is left out on purpose, not missing" \
+    php "$sa/semgrep-report.php" "$work/sg-complete.json,$work/sg-lang.json" "$plugin" "$work/no-exceptions.json"
 
 echo "static analysis gate self-test: $cases cases, $failed wrong"
 [ "$failed" -eq 0 ]

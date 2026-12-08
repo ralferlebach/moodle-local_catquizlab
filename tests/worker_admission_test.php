@@ -374,6 +374,8 @@ final class worker_admission_test extends \advanced_testcase {
      */
     protected function tearDown(): void {
         job_claim::$beforelock = null;
+        job_claim::$afterrecheck = null;
+        worker_registry::simulate('registerwait', null);
         parent::tearDown();
     }
 
@@ -468,6 +470,65 @@ final class worker_admission_test extends \advanced_testcase {
         $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $generation);
         $this->assertFalse($claim['hasjob']);
         $this->assertSame('stale', $claim['refusal']);
+    }
+
+    /**
+     * The window that was left (0.8.0, #184 AK01/AK02/DoD02, re-audit 0.7.99): a new process registers under the worker
+     * id after the old process's claim asked its admission again under the claim lock and before the claim is committed.
+     * The registration now waits for the claim lock: it does not get it while the claim runs (two holders in one
+     * process need the file lock factory), so it is refused and asked again; registered after the claim, it voids the
+     * old process's sitting. The old process's report is refused, the new process claims under its own generation, and
+     * no sitting stays leased under the worker id for a process that never claimed it. RED with worker_registry.php of
+     * 0.7.99: the registration went through in that window, the old process's claim was committed under the new
+     * generation and its sitting stayed running, renewed by the new process's heartbeat.
+     *
+     * @covers \local_catquizlab\local\worker_registry::acquire_slot
+     * @covers \local_catquizlab\external\job_claim::execute
+     * @return void
+     */
+    public function test_a_registration_between_recheck_and_claim_leaves_no_foreign_lease(): void {
+        global $CFG, $DB;
+        $this->work();
+        $this->worker('w-1', 1, time() - 10);
+        $old = worker_registry::generation_of('w-1');
+        $CFG->lock_factory = '\core\lock\file_lock_factory';
+        worker_registry::simulate('registerwait', static fn(): int => 1);
+        $during = null;
+        job_claim::$afterrecheck = static function (string $workerid) use (&$during): void {
+            job_claim::$afterrecheck = null;
+            $during = worker_registry::acquire_slot(1, $workerid);
+        };
+        $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old);
+        $this->assertTrue($claim['hasjob'], 'the old process was admitted before the registration');
+        $this->assertNull($during, 'no registration while the claim holds the claim lock');
+        $this->assertSame($old, worker_registry::generation_of('w-1'), 'the claim was committed under its own generation');
+
+        // The new process asks again, now that the claim lock is free: registered, and the old process's sitting voided.
+        $this->assertNotNull(worker_registry::acquire_slot(1, 'w-1'));
+        $new = worker_registry::generation_of('w-1');
+        $this->assertNotSame($old, $new);
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $claim['attemptid']]);
+        $this->assertNotSame(attempt_scheduler::STATUS_RUNNING, (int) $sitting->status, 'the old lease is not kept');
+        $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING,
+            'leaseowner' => 'w-1']), 'nothing leased under the worker id that the new process did not claim');
+        $done = \local_catquizlab\external\job_complete::execute(
+            (int) $claim['attemptid'],
+            'finished',
+            0,
+            0,
+            '',
+            '',
+            'w-1',
+            '',
+            (int) $claim['executionid'],
+            $old
+        );
+        $this->assertFalse($done['acknowledged'], 'the old process reports nothing');
+
+        // The new process claims under its generation; the old one is stale.
+        worker_registry::heartbeat('w-1', 0, $new);
+        $this->assertSame('stale', job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old)['refusal']);
+        $this->assertTrue(job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $new)['hasjob']);
     }
 
     /**

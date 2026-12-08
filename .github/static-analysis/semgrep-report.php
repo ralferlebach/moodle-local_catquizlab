@@ -2,18 +2,62 @@
 // Semgrep's findings for local_catquizlab (#190 AK03): every finding is fixed, or listed in semgrep-exceptions.json
 // with its reason - one site each (rule, file, and a piece of the matched line), no nosemgrep comments in the code.
 // Exit 1 on a finding no exception covers, on an exception that matches no finding (it is stale: the code changed,
-// the reason must be looked at again), on any scan error (timeout, parse error), or when the report is missing.
+// the reason must be looked at again), on any scan error (timeout, parse error), when the report is missing or not
+// Semgrep's report (#190 AK04: results, errors and the scanned paths, each result with its rule, file and line), and
+// when the scan left out a production file of the plugin (a PHP, JavaScript or Mustache file outside the directories
+// excluded on purpose: test code, amd/build, node_modules, vendor, .github).
 // Usage: php semgrep-report.php <semgrep json report>[,<another>...] <plugin dir> <exceptions json>
 [, $reports, $plugin, $exceptionsfile] = $argv + [1 => '', 2 => '', 3 => ''];
 $json = ['results' => [], 'errors' => []];
+$scanned = [];
 foreach (explode(',', $reports) as $report) {
     $one = is_file($report) ? json_decode((string) file_get_contents($report), true) : null;
     if (!is_array($one) || !isset($one['results'])) {
         echo "semgrep: no report at $report - Semgrep did not finish\n";
         exit(1);
     }
+    if (!is_array($one['results']) || !array_is_list($one['results']) || !isset($one['errors'])
+            || !is_array($one['errors']) || !is_array($one['paths']['scanned'] ?? null) || $one['paths']['scanned'] === []) {
+        echo "semgrep: $report is not a complete Semgrep report (results, errors, paths.scanned)\n";
+        exit(1);
+    }
+    foreach ($one['results'] as $result) {
+        if (!is_array($result) || !is_string($result['check_id'] ?? null) || !is_string($result['path'] ?? null)
+                || !is_int($result['start']['line'] ?? null) || !is_string($result['extra']['lines'] ?? null)) {
+            echo "semgrep: $report has a result without rule, file, line or matched text\n";
+            exit(1);
+        }
+    }
+    foreach ($one['paths']['scanned'] as $path) {
+        $scanned[(string) (realpath((string) $path) ?: $path)] = true;
+    }
     $json['results'] = array_merge($json['results'], $one['results']);
-    $json['errors'] = array_merge($json['errors'], (array) ($one['errors'] ?? []));
+    $json['errors'] = array_merge($json['errors'], $one['errors']);
+}
+// Every production file the scan should have read (run.sh excludes the rest on purpose; Semgrep's default ignore
+// leaves out test code: tests/, worker/test/).
+$pluginreal = rtrim((string) (realpath($plugin) ?: $plugin), '/');
+$skipdirs = ['node_modules', 'vendor', '.github', '.git', 'tests', 'test'];
+$missing = [];
+if (is_dir($pluginreal)) {
+    $files = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
+        new \RecursiveDirectoryIterator($pluginreal, \FilesystemIterator::SKIP_DOTS),
+        static fn (\SplFileInfo $f): bool => !$f->isDir() || (!in_array($f->getFilename(), $skipdirs, true)
+            && $f->getPathname() !== $pluginreal . '/amd/build')
+    ));
+    foreach ($files as $f) {
+        if (preg_match('/\.(php|js|mustache)$/', $f->getFilename()) && !isset($scanned[$f->getPathname()])) {
+            $missing[] = substr($f->getPathname(), strlen($pluginreal) + 1);
+        }
+    }
+} else {
+    echo "semgrep: plugin directory $plugin not found\n";
+    exit(1);
+}
+if ($missing !== []) {
+    sort($missing);
+    printf("semgrep: %d production file(s) not scanned, e.g. %s\n", count($missing), implode(', ', array_slice($missing, 0, 5)));
+    exit(1);
 }
 $exceptions = is_file($exceptionsfile) ? json_decode((string) file_get_contents($exceptionsfile), true) : null;
 if (!is_array($exceptions) || !isset($exceptions['exceptions']) || !is_array($exceptions['exceptions'])) {
@@ -22,7 +66,7 @@ if (!is_array($exceptions) || !isset($exceptions['exceptions']) || !is_array($ex
 }
 $plugin = rtrim((string) (realpath($plugin) ?: $plugin), '/') . '/';
 $failed = 0;
-foreach ((array) ($json['errors'] ?? []) as $error) {
+foreach ($json['errors'] as $error) {
     printf("ERROR %s: %s\n", (string) ($error['path'] ?? '-'), substr((string) ($error['message'] ?? json_encode($error)), 0, 300));
     $failed++;
 }
@@ -78,7 +122,7 @@ foreach ($used as $i => $count) {
     }
 }
 printf("semgrep: %d findings, %d covered by exceptions, %d open, %d scan errors\n", count($json['results']),
-    count($json['results']) - count($open), count($open), count((array) ($json['errors'] ?? [])));
+    count($json['results']) - count($open), count($open), count($json['errors']));
 foreach ($open as $line) {
     echo "OPEN $line\n";
 }

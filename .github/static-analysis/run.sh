@@ -14,20 +14,42 @@ mkdir -p "$tmp"
 export MOODLE_ROOT PLUGIN_DIR PHPSTAN_MOODLE_DIR
 export PHPSTAN_TMP="$tmp/phpstan"
 
-# Fails on any finding, and when PHPStan did not finish (no valid report): an aborted run is no pass.
+# #190 AK04: every report is written fresh by this run (an old one left from an earlier run is removed first), and
+# every tool's exit status is kept and checked against its report: a crash, a timeout or a configuration error is no
+# pass, whatever report lies there. tool_rc <name> <command...>: runs it, keeps its status in $SA_OUT/<name>.rc.
+fresh() {
+    rm -f -- "$@"
+}
+tool_rc() {
+    local name="$1" rc=0
+    shift
+    "$@" || rc=$?
+    echo "$rc" > "$SA_OUT/$name.rc"
+    return 0
+}
+
+# Fails on any finding, and when PHPStan did not finish: exit status 0 with a clean report, 1 with findings in it;
+# any other status (a crash, memory, a configuration error), no report or one that does not fit is no pass.
 run_phpstan() {
-    php -d memory_limit=4G "$SA_TOOLS/phpstan.phar" analyse --no-progress --configuration="$here/phpstan.neon" \
-        --autoload-file="$here/autoload-phpstan-moodle.php" \
-        --error-format=json > "$SA_OUT/phpstan.json" 2> "$SA_OUT/phpstan.stderr" || true
+    fresh "$SA_OUT/phpstan.json" "$SA_OUT/phpstan.txt" "$SA_OUT/phpstan.stderr" "$SA_OUT/phpstan.rc"
+    tool_rc phpstan php -d memory_limit=4G "$SA_TOOLS/phpstan.phar" analyse --no-progress \
+        --configuration="$here/phpstan.neon" --autoload-file="$here/autoload-phpstan-moodle.php" \
+        --error-format=json > "$SA_OUT/phpstan.json" 2> "$SA_OUT/phpstan.stderr"
+    # The same result for people, from PHPStan's result cache.
     php -d memory_limit=4G "$SA_TOOLS/phpstan.phar" analyse --no-progress --configuration="$here/phpstan.neon" \
         --autoload-file="$here/autoload-phpstan-moodle.php" \
         --error-format=table > "$SA_OUT/phpstan.txt" 2>&1 || true
-    php -r '$r = json_decode((string) @file_get_contents($argv[1]), true);
-        if (!is_array($r) || !isset($r["totals"]["errors"], $r["totals"]["file_errors"])) {
-            fwrite(STDERR, "phpstan: no valid report - PHPStan did not finish\n"); exit(1);
+    php -r '$r = json_decode((string) @file_get_contents($argv[1]), true); $rc = trim((string) @file_get_contents($argv[2]));
+        if (!is_array($r) || !is_int($r["totals"]["errors"] ?? null) || !is_int($r["totals"]["file_errors"] ?? null)
+                || !is_array($r["files"] ?? null) || !is_array($r["errors"] ?? null)) {
+            fwrite(STDERR, "phpstan: no valid report - PHPStan did not finish (exit status $rc)\n"); exit(1);
         }
-        printf("phpstan: %d findings, %d errors\n", $r["totals"]["file_errors"], $r["totals"]["errors"]);
-        exit($r["totals"]["file_errors"] + $r["totals"]["errors"] === 0 ? 0 : 1);' "$SA_OUT/phpstan.json"
+        $n = $r["totals"]["file_errors"] + $r["totals"]["errors"];
+        printf("phpstan: %d findings, %d errors (exit status %s)\n", $r["totals"]["file_errors"], $r["totals"]["errors"], $rc);
+        if (!in_array($rc, ["0", "1"], true) || ($rc === "0") !== ($n === 0)) {
+            fwrite(STDERR, "phpstan: exit status $rc does not fit a report with $n finding(s)\n"); exit(1);
+        }
+        exit($n === 0 ? 0 : 1);' "$SA_OUT/phpstan.json" "$SA_OUT/phpstan.rc"
 }
 
 # psalm_config normal|taint: psalm.xml with its paths; the taint run adds the taint model of Moodle's APIs
@@ -51,18 +73,23 @@ psalm_config() {
 # when Psalm did not finish.
 run_psalm() {
     psalm_config normal
-    (cd "$PLUGIN_DIR" && php -d memory_limit=4G "$SA_TOOLS/psalm.phar" --config="$tmp/psalm-normal.xml" --root="$PLUGIN_DIR" \
-        --threads=2 --no-progress --no-cache --show-info=false --report="$SA_OUT/psalm.json" --output-format=text) \
-        > "$SA_OUT/psalm.txt" 2>&1 || true
-    php "$here/psalm-report.php" "$SA_OUT/psalm.json" "$PLUGIN_DIR" > "$SA_OUT/psalm-summary.txt"
+    fresh "$SA_OUT/psalm.json" "$SA_OUT/psalm.txt" "$SA_OUT/psalm.rc"
+    (cd "$PLUGIN_DIR" && tool_rc psalm php -d memory_limit=4G "$SA_TOOLS/psalm.phar" --config="$tmp/psalm-normal.xml" \
+        --root="$PLUGIN_DIR" --threads=2 --no-progress --no-cache --show-info=false --report="$SA_OUT/psalm.json" \
+        --output-format=text) > "$SA_OUT/psalm.txt" 2>&1
+    php "$here/psalm-report.php" "$SA_OUT/psalm.json" "$PLUGIN_DIR" --rc="$(cat "$SA_OUT/psalm.rc")" \
+        > "$SA_OUT/psalm-summary.txt"
 }
 
 run_taint() {
     psalm_config taint
-    (cd "$PLUGIN_DIR" && php -d memory_limit=4G "$SA_TOOLS/psalm.phar" --config="$tmp/psalm-taint.xml" --root="$PLUGIN_DIR" \
-        --taint-analysis --threads=1 --no-progress --no-cache --report="$SA_OUT/psalm-taint.json" \
-        --report="$SA_OUT/psalm-taint.sarif" --output-format=text) > "$SA_OUT/psalm-taint.txt" 2>&1 || true
-    php "$here/psalm-report.php" "$SA_OUT/psalm-taint.json" "$PLUGIN_DIR" > "$SA_OUT/psalm-taint-summary.txt"
+    fresh "$SA_OUT/psalm-taint.json" "$SA_OUT/psalm-taint.sarif" "$SA_OUT/psalm-taint.txt" "$SA_OUT/psalm-taint.rc"
+    (cd "$PLUGIN_DIR" && tool_rc psalm-taint php -d memory_limit=4G "$SA_TOOLS/psalm.phar" \
+        --config="$tmp/psalm-taint.xml" --root="$PLUGIN_DIR" --taint-analysis --threads=1 --no-progress --no-cache \
+        --report="$SA_OUT/psalm-taint.json" --report="$SA_OUT/psalm-taint.sarif" --output-format=text) \
+        > "$SA_OUT/psalm-taint.txt" 2>&1
+    php "$here/psalm-report.php" "$SA_OUT/psalm-taint.json" "$PLUGIN_DIR" --rc="$(cat "$SA_OUT/psalm-taint.rc")" \
+        > "$SA_OUT/psalm-taint-summary.txt"
 }
 
 # Fails on a finding not listed in semgrep-exceptions.json, on a listed exception that no longer matches, and on any
@@ -71,18 +98,30 @@ run_taint() {
 # assignments (checked here first), on which the registry's PHP data-flow rules time out without anything to find.
 run_semgrep() {
     : "${SEMGREP:?}" "${SEMGREP_RULES:?}"
+    fresh "$SA_OUT/semgrep-code.json" "$SA_OUT/semgrep-lang.json" "$SA_OUT/semgrep-code.rc" "$SA_OUT/semgrep-lang.rc"
     if ! php "$here/lang-check.php" "$PLUGIN_DIR/lang" > "$SA_OUT/semgrep-langcheck.txt"; then
         cat "$SA_OUT/semgrep-langcheck.txt" >&2
         return 1
     fi
-    "$SEMGREP" scan --metrics=off --disable-version-check --quiet --strict --timeout 120 --timeout-threshold 0 \
+    # Without --error a scan ends 0 with findings in its report; --strict makes a scan error a nonzero status.
+    tool_rc semgrep-code "$SEMGREP" scan --metrics=off --disable-version-check --quiet --strict --timeout 120 \
+        --timeout-threshold 0 \
         --config "$SEMGREP_RULES/php" --config "$SEMGREP_RULES/javascript" --config "$SEMGREP_RULES/python" \
         --config "$SEMGREP_RULES/generic/secrets" --config "$here/semgrep-moodle.yml" \
         --exclude node_modules --exclude 'amd/build' --exclude vendor --exclude .github --exclude lang \
-        --json --output "$SA_OUT/semgrep-code.json" "$PLUGIN_DIR" || true
-    "$SEMGREP" scan --metrics=off --disable-version-check --quiet --strict --timeout 120 --timeout-threshold 0 \
+        --json --output "$SA_OUT/semgrep-code.json" "$PLUGIN_DIR"
+    tool_rc semgrep-lang "$SEMGREP" scan --metrics=off --disable-version-check --quiet --strict --timeout 120 \
+        --timeout-threshold 0 \
         --config "$SEMGREP_RULES/generic/secrets" --config "$here/semgrep-moodle.yml" \
-        --json --output "$SA_OUT/semgrep-lang.json" "$PLUGIN_DIR/lang" || true
+        --json --output "$SA_OUT/semgrep-lang.json" "$PLUGIN_DIR/lang"
+    local src
+    for src in code lang; do
+        if [ "$(cat "$SA_OUT/semgrep-$src.rc")" != 0 ]; then
+            echo "semgrep: the $src scan ended with exit status $(cat "$SA_OUT/semgrep-$src.rc")" \
+                | tee "$SA_OUT/semgrep-summary.txt" >&2
+            return 1
+        fi
+    done
     php "$here/semgrep-report.php" "$SA_OUT/semgrep-code.json,$SA_OUT/semgrep-lang.json" "$PLUGIN_DIR" \
         "$here/semgrep-exceptions.json" > "$SA_OUT/semgrep-summary.txt"
 }

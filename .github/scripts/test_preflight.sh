@@ -38,6 +38,14 @@ check 73 "one CPU (simulated)" env PREFLIGHT_FAKE_MEM_MIB=8000 PREFLIGHT_FAKE_DI
     bash "$here/preflight.sh" --dir "$work"
 check 74 "browser missing" env PREFLIGHT_FAKE_MEM_MIB=8000 PREFLIGHT_FAKE_DISK_MIB=20000 \
     bash "$here/preflight.sh" --dir "$work" --browser "$work/no-chrome"
+# 0.8.0 (#188 AK04): the test web server is checked before a real test runs against it.
+check 76 "web server not answering" env PREFLIGHT_FAKE_MEM_MIB=8000 PREFLIGHT_FAKE_DISK_MIB=20000 \
+    bash "$here/preflight.sh" --dir "$work" --web "http://127.0.0.1:9/login/index.php"
+grep -q '"code": 76' "$PREFLIGHT_REPORT" && echo "ok   the web server's absence is in the report" \
+    || { echo "FAIL no report of the web server"; fails=$((fails + 1)); }
+echo '<html></html>' > "$work/login.html"
+check 0 "web server answering" env PREFLIGHT_FAKE_MEM_MIB=8000 PREFLIGHT_FAKE_DISK_MIB=20000 \
+    bash "$here/preflight.sh" --dir "$work" --web "file://$work/login.html"
 
 # The owned cleanup: two processes of this job recorded, one of them gone and its pid "reused" by an unrelated one
 # (simulated with a wrong start time); the evidence copied first.

@@ -4,15 +4,17 @@
 [![Moodle Plugin Release CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml?query=branch%3Amain)
 [![Worker CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml?query=branch%3Amain)
 [![Interface end-to-end](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml?query=branch%3Amain)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17731/badge)](https://www.bestpractices.dev/projects/17731)
 <!--
-  Badges that exist only once the repository owner has done one step each (docs/dev/betreiberaufgaben-190.md, #190).
-  They are left out until then rather than shown as a placeholder:
-  - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main:
+  The Best Practices badge shows the project's real state on bestpractices.dev (project 17731, registered; the
+  self-assessment is the owner's, see docs/dev/betreiberaufgaben-190.md). It is not a passing certification by itself.
+  Badges that exist only after a first successful publication (#190) are left out until then rather than shown as a
+  placeholder:
+  - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main
+    (api.scorecard.dev answered 404 on 08.12.2026):
     [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ralferlebach/moodle-local_catquizlab/badge)](https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab)
-  - Coveralls, after the repository was added on coveralls.io and the first upload of coverage-publish.yml:
+  - Coveralls, after the first upload of coverage-publish.yml:
     [![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-local_catquizlab/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-local_catquizlab?branch=main)
-  - OpenSSF Best Practices, after the project was registered on bestpractices.dev (its ID replaces PROJECT_ID):
-    [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/PROJECT_ID/badge)](https://www.bestpractices.dev/projects/PROJECT_ID)
 -->
 
 The **CAT experiment suite** (`local_catquizlab`) is a Moodle local plugin
@@ -59,7 +61,7 @@ tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
 
 ## Status
 
-**0.7.99** (`MATURITY_BETA`, version 2026120801). The whole chain — definition, sweep expansion,
+**0.8.0** (`MATURITY_BETA`, version 2026120802). The whole chain — definition, sweep expansion,
 provisioning, engine materialisation, played attempt, trace collection,
 evaluation and export — has been exercised end to end **against a real CAT
 engine**, not only against guard paths: a simulated person sits an adaptive

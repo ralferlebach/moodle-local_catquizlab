@@ -595,8 +595,12 @@ class run_registry {
               WHERE cm.id = ?",
             [$cmid]
         );
-        // Field by field: a run's status is written in one place only (run_status_log_test), not here.
-        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
-        $DB->set_field('local_catquizlab_run', 'testinstance', $instance === false ? null : (int) $instance, ['id' => $runid]);
+        // Both in one statement (0.8.0, #161 AK3, re-audit 0.7.99): no reader sees the activity without its instance or
+        // the instance of the activity before. Only these two columns: a run's status is written in one place only
+        // (run_status_log_test), not here.
+        $DB->execute(
+            'UPDATE {local_catquizlab_run} SET testcmid = :cmid, testinstance = :instance WHERE id = :id',
+            ['cmid' => $cmid, 'instance' => $instance === false ? null : (int) $instance, 'id' => $runid]
+        );
     }
 }

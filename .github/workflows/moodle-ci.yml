@@ -393,6 +393,15 @@ jobs:
       # #190 AK03: all of moodle-plugin-ci's Grunt tasks, not only the Gherkin lint — amd (ESLint over amd/src and the
       # check that amd/build is the build of amd/src), yui, gherkinlint, stylelint (styles.css). Until 0.7.98 only
       # gherkinlint ran here, from a time without AMD modules.
+      # moodle-plugin-ci grunt backs the plugin up and copies it back afterwards, .git included; git keeps its pack
+      # files read-only (0444), so the copy back failed with "Permission denied" (CI 7351aca, 08.12.2026). Only the
+      # plugin's own checkout is made writable for its owner; nothing else changes.
+      - name: Plugin checkout writable for grunt's backup
+        run: |
+          for dir in "$GITHUB_WORKSPACE/moodle/local/catquizlab/.git" "$GITHUB_WORKSPACE/moodle/public/local/catquizlab/.git"; do
+            if [ -d "$dir" ]; then chmod -R u+w -- "$dir"; fi
+          done
+
       - name: Grunt – ESLint and AMD build, Gherkin lint, stylelint
         run: moodle-plugin-ci grunt --max-lint-warnings 0
 

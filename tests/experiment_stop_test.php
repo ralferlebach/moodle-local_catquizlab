@@ -214,7 +214,7 @@ final class experiment_stop_test extends \advanced_testcase {
 
         // The worker that held a sitting is asked to exit, and its sitting's history says it was a stop.
         $this->assertTrue(worker_registry::stop_requested('w1'));
-        $history = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sitting]);
+        $history = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sitting], 'id ASC');
         $this->assertSame(attempt_history::CANCELLED, end($history)->outcome);
         $this->assertSame('w1', end($history)->workerid);
 

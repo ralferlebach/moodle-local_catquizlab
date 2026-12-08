@@ -45,14 +45,15 @@ class worker_registry {
     /**
      * @var array<string, callable> Faults a test injects (order of 01.12.2026 §2.2): 'afterread' runs in reap() after
      *     a dead worker's row was read and before it is marked (a process that registers again in between);
-     *     'deadafterread' the same in reap_dead_processes() (#184, re-audit 08.12.2026).
+     *     'deadafterread' the same in reap_dead_processes() (#184, re-audit 08.12.2026); 'registerwait' returns the
+     *     seconds a restart waits for the claim lock instead of REGISTER_LOCK_WAIT (0.8.0).
      */
     protected static array $faults = [];
 
     /**
      * Inject a fault, for a test. Refused outside PHPUnit and Behat.
      *
-     * @param string $fault 'afterread' or 'deadafterread'.
+     * @param string $fault 'afterread', 'deadafterread' or 'registerwait'.
      * @param callable|null $fn What happens there; null takes the fault away.
      * @return void
      */
@@ -66,6 +67,12 @@ class worker_registry {
             self::$faults[$fault] = $fn;
         }
     }
+
+    /**
+     * @var int Seconds a restart under a known worker id waits for the claim lock (0.8.0, #184 AK01/AK02): as long as a
+     *     claim may wait for it (job_claim::LOCK_TIMEOUT).
+     */
+    public const REGISTER_LOCK_WAIT = 10;
 
     /** @var int The worker has registered but not yet reported working. */
     public const STATUS_STARTING = 0;
@@ -177,9 +184,24 @@ class worker_registry {
             ]);
         };
         if ($existing) {
-            // The same identity restarting. Reuse the row rather than failing,
-            // so a restarted worker does not need a different name each time.
-            $DB->update_record('local_catquizlab_worker', (object) [
+            // The new generation is written under the claim lock (0.8.0, #184 AK01/AK02, re-audit 0.7.99): a claim of the
+            // process before it checks its generation under that lock and commits the lease before it lets go, so the
+            // lease is either refused (the new generation is in) or already written when the release below runs. Never in
+            // between, where the old process's lease would stay under the worker id for the new process to renew (0.7.99).
+            // Only a restart of a known id takes the lock: a new id holds no lease. No sitting lock under it
+            // (docs/dev/sperren-reihenfolge.md): the leases are released after the claim lock is let go.
+            $wait = isset(self::$faults['registerwait']) ? (int) (self::$faults['registerwait'])() : self::REGISTER_LOCK_WAIT;
+            $claimlock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', $wait);
+            if (!$claimlock) {
+                run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => 'claim-lock-busy',
+                    'slot' => $slot]);
+
+                return null;
+            }
+            try {
+                // The same identity restarting. Reuse the row rather than failing,
+                // so a restarted worker does not need a different name each time.
+                $DB->update_record('local_catquizlab_worker', (object) [
                 'id'           => $existing->id,
                 'slot'         => $slot,
                 'status'        => self::STATUS_STARTING,
@@ -201,7 +223,10 @@ class worker_registry {
                 // And its own generation (#184): every call of the process before it is refused from now on.
                 'generation'    => $generation,
                 'timemodified'  => $now,
-            ]);
+                ]);
+            } finally {
+                $claimlock->release();
+            }
             $registered((int) $existing->id, true);
             // What the process before held under this identity is not this process's (#184): a sitting it was playing
             // goes back to the queue now, its execution void, rather than being renewed by the new process's

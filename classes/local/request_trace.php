@@ -390,6 +390,13 @@ class request_trace {
     public const OPEN = 'open-';
 
     /**
+     * @var string The name prefix, in PRIMARY, of a failed request carrying the execution's headers but made by an account
+     *     that is neither the sitting's person nor a worker (0.8.0, re-audit 0.7.99): kept to be read, never the primary
+     *     error and never a recovery.
+     */
+    public const UNBOUND = 'unbound-';
+
+    /**
      * Keep an execution's failed requests apart from the day's file (#187 AK02/AK05): an HTTP error, an exception behind
      * the page or a fatal error. Its worker reports what it saw after it — a missing control, a page that was not the one
      * it asked for —, the follow-up error; the primary one is read when the failure is reported, by the sitting and its
@@ -399,8 +406,12 @@ class request_trace {
      * the first failed request since the execution's last page that was served. A page served after a failure means the
      * worker went on: that failure was recovered and caused nothing that follows, its open file goes; a failure after it
      * opens the next. What failed after the open one follows from it. No token, no answer, no person: the line is
-     * redacted as the day's file is; the account that made the request is kept as its number only, to bind the request
-     * to the sitting (job_complete).
+     * redacted as the day's file is; the account that made the request is kept as its number only.
+     *
+     * Bound when written, not only when read (0.8.0, re-audit 0.7.99): the correlation headers are the client's to set,
+     * so only a request of the sitting's person, or a web service call of an account with the worker capability, opens a
+     * failure, writes the first one or recovers the open one. A request of any other account, or of none, is kept apart
+     * (UNBOUND) and decides nothing: it cannot take the first writer's place, and a page served to it closes nothing.
      *
      * @param array<mixed> $line A line as record() made it, with the requesting account's userid.
      * @return bool Whether a failure was kept (the first, or an open one).
@@ -419,12 +430,17 @@ class request_trace {
         }
         $dir = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY;
         $name = self::primary_name($attemptid, (int) ($line['execution'] ?? 0), (int) ($line['executionid'] ?? 0));
+        $userid = (int) ($line['userid'] ?? 0);
         if (!$failed) {
             // A page served — not a file it loads, not a web service or AJAX call, which are no navigation — recovers
-            // the open failure: the worker went on after it.
+            // the open failure: the worker went on after it. Only a page of a bound account (the database is read only
+            // when there is an open failure to close).
             $navigation = $page && $status > 0 && $status < 400 && (string) ($line['wsfunction'] ?? '') === ''
                 && !preg_match('#^/(webservice/|lib/ajax/)#', $path);
-            if ($navigation && file_exists($dir . '/' . self::OPEN . $name)) {
+            if (
+                $navigation && file_exists($dir . '/' . self::OPEN . $name)
+                && self::bound($attemptid, $userid, (string) ($line['wsfunction'] ?? ''))
+            ) {
                 @unlink($dir . '/' . self::OPEN . $name);
             }
 
@@ -441,10 +457,58 @@ class request_trace {
             'message', 'file', 'line', 'previous']));
         $kept['fatal'] = $line['fatal'] ?? null;
         $json = (string) json_encode($kept, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!self::bound($attemptid, $userid, (string) ($line['wsfunction'] ?? ''))) {
+            return self::write_once($dir . '/' . self::UNBOUND . $name, $json);
+        }
         $open = self::write_once($dir . '/' . self::OPEN . $name, $json);
         $first = self::write_once($dir . '/' . $name, $json);
 
         return $open || $first;
+    }
+
+    /**
+     * Whether a request was made by an account the sitting's failure may be bound to (0.8.0, #187 AK02/AK04): the
+     * sitting's person, or — for a web service call — an account holding the worker capability. Unknown is not bound:
+     * no account, a sitting or person that cannot be read, a database that is gone at shutdown.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $userid The requesting account.
+     * @param string $wsfunction The web service function called, if any.
+     * @return bool
+     */
+    protected static function bound(int $attemptid, int $userid, string $wsfunction): bool {
+        global $DB;
+
+        if ($userid <= 0 || !($DB instanceof \moodle_database)) {
+            return false;
+        }
+        try {
+            $person = (int) $DB->get_field_sql(
+                'SELECT p.moodleuserid FROM {local_catquizlab_attempt} a
+                   JOIN {local_catquizlab_person} p ON p.id = a.personid
+                  WHERE a.id = :id',
+                ['id' => $attemptid]
+            );
+            if ($person > 0 && $person === $userid) {
+                return true;
+            }
+
+            return $wsfunction !== '' && has_capability('local/catquizlab:worker', \context_system::instance(), $userid);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * A failed request carrying the execution's headers made by an account it is not bound to (0.8.0): informative only.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $execution Its try number.
+     * @param int $executionid The execution's identity.
+     * @return array<mixed>|null
+     */
+    public static function unbound(int $attemptid, int $execution, int $executionid): ?array {
+        return self::read_primary(self::UNBOUND . self::primary_name($attemptid, $execution, $executionid));
     }
 
     /**

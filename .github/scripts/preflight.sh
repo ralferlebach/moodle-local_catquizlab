@@ -5,7 +5,10 @@
 # repeats. The findings are written to $PREFLIGHT_REPORT (JSON) before the job ends, failed or not.
 #
 #   preflight.sh [--min-mem-mib N] [--min-disk-mib N] [--min-inodes N] [--min-cpus N] [--dir D] [--browser PATH]
-#                [--db pgsql|mariadb|none] [--ledger DIR] [--owner PID]
+#                [--db pgsql|mariadb|none] [--web URL] [--ledger DIR] [--owner PID]
+#
+# --web URL: the test web server must answer that URL (HTTP 2xx/3xx within 10 s) before a real test starts against it;
+# a measurement of 100 minutes started on a web server that is not there measures nothing (#181 DoD06, 08.12.2026).
 #
 # Parallel jobs on one machine (the local mirror of the gate; a self-hosted runner): with --ledger (or
 # $PREFLIGHT_LEDGER) every job that passed records its claim (memory, disk) under its owner's pid and start time, and
@@ -18,7 +21,7 @@
 # installed, so a re-run installs nothing twice.
 #
 # Exit codes: 0 fine; 70 too little memory (OOM ahead); 71 too little disk (ENOSPC ahead); 72 too few inodes;
-# 73 too few CPUs; 74 browser missing; 75 database missing. For the smoke test the measured values can be replaced:
+# 73 too few CPUs; 74 browser missing; 75 database missing; 76 web server not answering. For the smoke test the measured values can be replaced:
 # PREFLIGHT_FAKE_MEM_MIB, PREFLIGHT_FAKE_DISK_MIB, PREFLIGHT_FAKE_INODES, PREFLIGHT_FAKE_CPUS.
 set -uo pipefail
 
@@ -29,6 +32,7 @@ min_cpus=2
 dir="${GITHUB_WORKSPACE:-$PWD}"
 browser=""
 db=none
+web=""
 ledger="${PREFLIGHT_LEDGER:-}"
 owner="${PPID}"
 while [ $# -gt 0 ]; do
@@ -40,6 +44,7 @@ while [ $# -gt 0 ]; do
         --dir) dir="$2"; shift 2 ;;
         --browser) browser="$2"; shift 2 ;;
         --db) db="$2"; shift 2 ;;
+        --web) web="$2"; shift 2 ;;
         --ledger) ledger="$2"; shift 2 ;;
         --owner) owner="$2"; shift 2 ;;
         *) echo "preflight: unknown argument $1" >&2; exit 2 ;;
@@ -115,10 +120,13 @@ case "$db" in
     pgsql) command -v psql >/dev/null 2>&1 || command -v pg_isready >/dev/null 2>&1 || fail 75 "PostgreSQL client missing" ;;
     mariadb) command -v mariadb >/dev/null 2>&1 || command -v mysql >/dev/null 2>&1 || fail 75 "MariaDB client missing" ;;
 esac
+if [ -n "$web" ] && ! curl -fsS -L --max-time 10 -o /dev/null "$web" 2>/dev/null; then
+    fail 76 "web server not answering at ${web}: the test would run into nothing, not started"
+fi
 
-line=$(printf '{"time": "%s", "memmib": %s, "cgrouplimitmib": %s, "diskmib": %s, "inodes": %s, "cpus": %s, "othersmemmib": %s, "othersdiskmib": %s, "dir": "%s", "browser": "%s", "db": "%s", "code": %s, "reason": "%s"}' \
+line=$(printf '{"time": "%s", "memmib": %s, "cgrouplimitmib": %s, "diskmib": %s, "inodes": %s, "cpus": %s, "othersmemmib": %s, "othersdiskmib": %s, "dir": "%s", "browser": "%s", "db": "%s", "web": "%s", "code": %s, "reason": "%s"}' \
     "$(date -u +%FT%TZ)" "$mem" "${cg_limit:-null}" "$disk" "$inodes" "$cpus" "$others_mem" "$others_disk" "$dir" "$browser" \
-    "$db" "$code" "$reason")
+    "$db" "$web" "$code" "$reason")
 echo "$line" > "$report"
 echo "$line" >> "${PREFLIGHT_HISTORY:-${report%.json}-history.jsonl}"
 if [ "$code" -eq 0 ] && [ -n "$ledger" ] && [ -r "/proc/$owner/stat" ]; then

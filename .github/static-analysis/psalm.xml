@@ -54,6 +54,17 @@
              guard would trust an unverified annotation. A cast or check that a native type makes redundant is still
              reported (RedundantCast, RedundantCondition) and fixed. -->
         <RedundantCastGivenDocblockType errorLevel="suppress" />
+        <!-- core_compat is the one place that calls Moodle's older core functions, and only where the newer API is
+             missing (method_exists guards): Moodle 5.2/5.3 deprecated them for the API it takes first. Analysed under
+             5.3 (0.8.0) the fallbacks read as deprecated calls. Only these three functions; Psalm cannot limit the
+             suppression to one file, so they are called nowhere else in the plugin (code review, 0.8.0). -->
+        <DeprecatedFunction>
+            <errorLevel type="suppress">
+                <referencedFunction name="user_create_user" />
+                <referencedFunction name="user_get_users_by_id" />
+                <referencedFunction name="course_delete_module" />
+            </errorLevel>
+        </DeprecatedFunction>
         <RedundantConditionGivenDocblockType errorLevel="suppress" />
         <!-- settings.php is included by Moodle's admin tree (admin_get_root()) inside a function that defines
              $hassiteconfig and where "global" is needed; Psalm reads the file as if it ran in the global scope. -->

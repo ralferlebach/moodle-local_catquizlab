@@ -65,6 +65,9 @@ class job_claim extends external_api {
     /** @var \Closure|null Test seam: called after the admission was read and before the claim lock is taken. */
     public static ?\Closure $beforelock = null;
 
+    /** @var \Closure|null Test seam (0.8.0): called under the claim lock, after the admission was read again. */
+    public static ?\Closure $afterrecheck = null;
+
     /** @var int Seconds a worker is asked to wait while the holder's last sittings are in play (#163). */
     public const IN_PLAY_WAIT = 20;
 
@@ -182,6 +185,9 @@ class job_claim extends external_api {
             $refused = self::refusal($workerid, $generation, $none, $admission);
             if ($refused !== null) {
                 return $refused;
+            }
+            if (self::$afterrecheck !== null) {
+                (self::$afterrecheck)($workerid);
             }
 
             return ['generation' => $generation] + self::claim_next($params, $none, $admission);

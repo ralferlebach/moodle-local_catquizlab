@@ -183,7 +183,7 @@ foreach ($DB->get_records('local_catquizlab_scalemap', ['runid' => $runid], 'lev
         (int) $map->level,
         (int) $map->catscaleid,
         $scale ? (int) $scale->parentid : '',
-        '"' . str_replace('"', '""', (string) ($scale->name ?? '')) . '"',
+        '"' . str_replace('"', '""', $scale ? (string) $scale->name : '') . '"',
         $map->categoryindex ?? '',
         $map->subscaleindex ?? '',
         $DB->count_records('local_catquiz_items', ['catscaleid' => (int) $map->catscaleid]),

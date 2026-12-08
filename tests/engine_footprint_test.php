@@ -834,6 +834,39 @@ final class engine_footprint_test extends \advanced_testcase {
     }
 
     /**
+     * The regular deletion of the activity takes the same lock per instance as the cleanup of a gone one (0.8.0, #161 AK3,
+     * re-audit 0.7.99): deep deletion, reset and that cleanup share one contract, so none of them deletes the activity's
+     * rows while another reads or deletes them. A deletion that finds the instance being cleaned changes nothing and is
+     * retried. RED with purger.php of 0.7.99: the activity was deleted under the other deletion's lock.
+     *
+     * @covers \local_catquizlab\local\purger::delete_engine_objects
+     * @return void
+     */
+    public function test_the_activity_is_not_deleted_while_another_deletion_holds_it(): void {
+        global $DB, $CFG;
+        $this->resetAfterTest();
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $this->setAdminUser();
+        $x = $this->two_with_crossing_ids();
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_purge')->get_lock('instance' . $x['a']['instance'], 0);
+        $this->assertNotFalse($lock);
+        try {
+            purger::delete_experiment($x['experimentid'], true, true);
+            $this->fail('The deletion did not wait for the instance.');
+        } catch (purge_incomplete $e) {
+            $this->assertStringContainsString('being cleaned', $e->getMessage() . ' ' . ($e->debuginfo ?? ''));
+        } finally {
+            $lock->release();
+        }
+        $this->assertTrue($DB->record_exists('course_modules', ['id' => $x['a']['cm']->id]), 'the activity is still there');
+        $this->assertTrue($DB->record_exists('local_catquiz_attempts', ['id' => $x['a']['cat']]));
+
+        $this->assertTrue(purger::delete_experiment($x['experimentid'], true, true)['ok'], 'the retry completes');
+        $this->assertFalse($DB->record_exists('course_modules', ['id' => $x['a']['cm']->id]));
+        $this->assertEquals($x['bow'], $this->rows_of_b($x['b']));
+    }
+
+    /**
      * The activity and its host attempts gone the way CLARA's were, without the host's delete callback: the course
      * module, the instance and its attempts removed, the CAT rows left.
      *

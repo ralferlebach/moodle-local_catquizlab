@@ -6,6 +6,64 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.8.0] — 2026-12-08 — Version 2026120802. Re-audit of 0.7.99 (08.12.2026): the remaining code criteria of #161, #184, #187, #188, #189, #190, and the three red CI cells of 7351aca
+
+### Fixed
+- **CI of 7351aca.**
+  - PHPUnit (Moodle 4.5, PHP 8.3, PostgreSQL): `host_reconciliation_test` read the cleanup decisions without an order.
+    It reads them by id now. Two more tests that read a history's last or first row are fixed the same way.
+  - Grunt (Structure/PHPDoc Lint): moodle-plugin-ci could not copy its backup back over the plugin's read-only git pack
+    files. A step makes only the plugin's `.git` writable for its owner first.
+  - Static analysis under Moodle 5.3:
+    - The core API guards are now marked per API context.
+    - A Composer package's test file is no longer scanned (it declared a global `s()`).
+    - `admin_root`, an alias under 5.3, is declared for Psalm.
+    - The parts of `lib/ddllib.php` are given to Psalm as stubs.
+    - Four places in `cli/` that could fetch a property of `false` or compare a mixed value loosely are fixed.
+
+    PHPStan, Psalm and the taint run are at 0 on Moodle 4.5 and 5.3.
+- **#184 AK01/AK02 — a restart cannot slip between the admission check and the claim.** A new process under a known
+  worker id now writes its generation under the claim lock (`worker_registry::REGISTER_LOCK_WAIT`). Before, the old
+  process's claim could be committed under the new generation after its admission was checked again. Its sitting then
+  stayed leased under the worker id, renewed by the new process. Now the lease is refused, or it is committed first and
+  released by the registration. A new worker id takes no lock. The lock order is in `docs/dev/sperren-reihenfolge.md`.
+- **#187 AK02/AK04 — the primary error is bound when it is written.**
+  - Only a request of the sitting's person, or a web service call of an account with the worker capability, opens a
+    failure, writes the execution's first failure, or recovers an open one by a served page.
+  - A failure of any other account, or of none, is kept apart (`request_trace::UNBOUND`) and shown as unbound. It no
+    longer takes the first writer's place.
+  - The AK03 closing document is delivered with the comments.
+- **#161 AK3 — one lock per adaptive quiz instance for every deletion of the lab.** Deep deletion, reset and the
+  cleanup of a run whose activity is gone take the same lock. Before, only the last of them did.
+  - `run.testcmid` and `run.testinstance` are written in one statement.
+  - The cleanup of a gone activity runs in one transaction. It reads its scope again right before the adapter and is
+    undone when a row of the instance is left.
+- **#189 AK04 — the guard's count for the view is taken centrally.** `guard_metrics::cached()` counts at most once a
+  minute, for everybody, through one reader at a time (single flight). The view says when the count was taken, how
+  long it took, how many queries it cost and whether it failed. Before, every operator view counted the window itself.
+- **#190 AK03 — two HTML outputs no rule saw.**
+  - `json_encode()` without `JSON_HEX_TAG` written into a page: rule `moodle-json-into-html`.
+  - `format_text()` with `noclean` or `trusted`: rule `moodle-format-text-noclean`.
+
+  Both had counted as sanitizers, but under `taint_assume_safe_functions` a function call ended the trace anyway. Each
+  rule has fixtures. The 7 JSON responses found are listed with their reason, and all 77 exceptions were reviewed in
+  context (`analyse/190-ak03-ausnahmen-review.md`).
+- **#190 AK04 — the analysis gate fails closed on the tool's exit status, not only on its report.**
+  - Every report is written fresh.
+  - Each tool's exit status is kept and checked against its report: PHPStan 0/1, Psalm 0/2, Semgrep 0.
+  - `psalm-report.php` checks Psalm's schema and refuses a finding of unknown location.
+  - `semgrep-report.php` checks the report's completeness and that every production file was scanned.
+  - The synthetic self-test now has 48 cases.
+- **#188 AK04 — the test web server is checked before a real test runs against it.** `preflight.sh --web` and
+  `cli/eta_load_compare.sh` end before they change anything when it does not answer.
+
+### Changed
+- **#190 AK07:** README shows the Best Practices badge of project 17731 with its real state. The operator tasks no
+  longer ask for what is done: private reporting, the registration, the ruleset. Coveralls becomes an operator task
+  only after a refused upload.
+- **Documentation corrected:** Semgrep does not scan test code (its default ignore). Its Python rules have been in use
+  since 0.7.99.
+
 ## [0.7.99] — 2026-12-08 — Version 2026120801. Re-audit of 0.7.98 (08.12.2026): the remaining code criteria of #161, #176–#190, static analysis at zero
 
 ### Fixed

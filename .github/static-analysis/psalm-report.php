@@ -1,26 +1,74 @@
 <?php
 // Psalm's findings for local_catquizlab (#190 AK01): counts by type, the plugin's own findings in full, the findings
 // in Moodle core files (which Psalm analyses where a CLI script includes them) apart. Exit 1 when the plugin has a
-// finding of error severity, or when the report is missing (Psalm did not finish).
-// Usage: php psalm-report.php <psalm json report> <plugin dir>
-[, $report, $plugin] = $argv + [1 => '', 2 => ''];
+// finding of error severity, or when the run cannot be trusted (#190 AK04):
+// - no report, or not Psalm's: a JSON list of issues, each with severity (error|info), type, file_path, line_from and
+//   message;
+// - an issue whose file is neither in the plugin nor a file that exists (it would drop out of the plugin's scope);
+// - Psalm's exit status (--rc=N, run.sh passes it) other than 0 (no error-level issue) or 2 (error-level issues
+//   found), or one that does not fit the report: 0 with an error-level issue in it, 2 without one. A crash, a
+//   configuration error or a timeout ends with another status, or leaves a report that does not fit.
+// Usage: php psalm-report.php <psalm json report> <plugin dir> [--rc=N]
+$args = array_slice($argv, 1);
+$rc = null;
+foreach ($args as $i => $arg) {
+    if (strncmp($arg, '--rc=', 5) === 0) {
+        $rc = substr($arg, 5);
+        unset($args[$i]);
+    }
+}
+[$report, $plugin] = array_values($args) + [0 => '', 1 => ''];
+$fail = static function (string $why): void {
+    echo "psalm: $why\n";
+    exit(1);
+};
 $json = is_file($report) ? json_decode((string) file_get_contents($report), true) : null;
 if (!is_array($json)) {
-    echo "psalm: no report at $report - Psalm did not finish\n";
-    exit(1);
+    $fail("no report at $report - Psalm did not finish");
 }
-$plugin = rtrim(realpath($plugin) ?: $plugin, '/') . '/';
+if (!array_is_list($json)) {
+    $fail("$report is not Psalm's report (a list of issues)");
+}
+if ($rc !== null && !in_array($rc, ['0', '2'], true)) {
+    $fail("Psalm ended with exit status $rc (0: clean, 2: issues found; anything else: it did not finish properly)");
+}
+$pluginreal = realpath($plugin);
+if ($pluginreal === false || !is_dir($pluginreal)) {
+    $fail("plugin directory $plugin not found");
+}
+$pluginreal = rtrim($pluginreal, '/') . '/';
 $own = [];
 $core = [];
-foreach ($json as $issue) {
-    if (($issue['severity'] ?? '') !== 'error') {
+$errors = 0;
+foreach ($json as $n => $issue) {
+    if (!is_array($issue) || !in_array($issue['severity'] ?? null, ['error', 'info'], true)
+            || !is_string($issue['type'] ?? null) || $issue['type'] === ''
+            || !is_string($issue['file_path'] ?? null) || $issue['file_path'] === ''
+            || !is_int($issue['line_from'] ?? null) || !is_string($issue['message'] ?? null)) {
+        $fail("issue $n of $report lacks its severity, type, file, line or message");
+    }
+    // Absolute, or relative to the plugin (Psalm runs from there).
+    $path = $issue['file_path'][0] === '/' ? $issue['file_path'] : $pluginreal . $issue['file_path'];
+    $real = realpath($path);
+    if ($real === false) {
+        $fail("issue $n of $report names a file that does not exist: {$issue['file_path']}");
+    }
+    if ($issue['severity'] !== 'error') {
         continue;
     }
-    if (strpos((string) $issue['file_path'], $plugin) === 0) {
+    $errors++;
+    if (strpos($real, $pluginreal) === 0) {
+        $issue['relpath'] = substr($real, strlen($pluginreal));
         $own[] = $issue;
     } else {
         $core[] = $issue;
     }
+}
+if ($rc === '0' && $errors > 0) {
+    $fail("exit status 0, but the report holds $errors error-level issue(s)");
+}
+if ($rc === '2' && $errors === 0) {
+    $fail('exit status 2 (issues found), but the report holds none: an incomplete report');
 }
 $bytype = static function (array $issues): array {
     $count = [];
@@ -41,7 +89,6 @@ foreach ($bytype($core) as $type => $n) {
 }
 echo "\n";
 foreach ($own as $issue) {
-    printf("%s:%d %s: %s\n", substr($issue['file_path'], strlen($plugin)), $issue['line_from'], $issue['type'],
-        $issue['message']);
+    printf("%s:%d %s: %s\n", $issue['relpath'], $issue['line_from'], $issue['type'], $issue['message']);
 }
 exit($own === [] ? 0 : 1);
