@@ -192,7 +192,7 @@ class response_oracle {
      * their true theta implies. Pure.
      *
      * @param float $ability The subscale ability from the profile.
-     * @param array|null $deviance The deviance spec, or null/empty for none.
+     * @param array<mixed>|null $deviance The deviance spec, or null/empty for none.
      * @param int|null $categoryindex The category being answered.
      * @param int|null $subscaleindex The subscale being answered.
      * @return float The effective ability.
@@ -203,7 +203,7 @@ class response_oracle {
         ?int $categoryindex,
         ?int $subscaleindex
     ): float {
-        if (empty($deviance) || !isset($deviance['magnitude'])) {
+        if ($deviance === null || $deviance === [] || !isset($deviance['magnitude'])) {
             return $ability;
         }
         $magnitude = (float) $deviance['magnitude'];
@@ -230,13 +230,33 @@ class response_oracle {
      * right/wrong via {@see self::respond()}. Pure and seed-deterministic.
      *
      * @param float $ability The person's ability on the item's scale.
-     * @param array $item The item parameters (model, difficulty, discrimination,
+     * @param array<mixed> $item The item parameters (model, difficulty, discrimination,
      *                    guessing, and for polytomous items polytomous + steps).
      * @param int $seed Deterministic seed for this presentation.
      * @return array{fraction: float, choice: int} Score fraction in [0,1] and the
      *         chosen polytomous category (or -1 for dichotomous items).
      */
     public static function respond_item(float $ability, array $item, int $seed): array {
+        $explained = self::explain_item($ability, $item, $seed);
+
+        return ['fraction' => $explained['fraction'], 'choice' => $explained['choice']];
+    }
+
+    /**
+     * The answer to a presented item and everything it was drawn from (#155 AK5).
+     *
+     * The same draw as {@see self::respond_item()}, with what makes it checkable by somebody else: the common random
+     * number u in [0, 1), the true category probabilities and the category drawn. The rule, by family:
+     * dichotomous — correct (category 1) when u < P(1), probabilities listed as [P(0), P(1)];
+     * polytomous — the smallest category k with u < p0 + … + pk.
+     *
+     * @param float $ability The person's ability on the item's scale.
+     * @param array<mixed> $item The item parameters, as for respond_item().
+     * @param int $seed Deterministic seed for this presentation.
+     * @return array{fraction: float, choice: int, category: int, probabilities: float[], uniform: float,
+     *     polytomous: bool}
+     */
+    public static function explain_item(float $ability, array $item, int $seed): array {
         $steps = array_values(array_map('floatval', $item['steps'] ?? []));
         $discrimination = (float) ($item['discrimination'] ?? 1.0);
 
@@ -255,18 +275,33 @@ class response_oracle {
             $model = $family === 'grm' ? 'grm' : 'gpcm';
             $category = self::respond_polytomous($ability, $model, $discrimination, $steps, $seed);
             $maxcategory = count($steps);
-            $fraction = $maxcategory > 0 ? $category / $maxcategory : 0.0;
-            return ['fraction' => round($fraction, 6), 'choice' => $category];
+            // At least one step above: never a division by zero.
+            $fraction = $category / $maxcategory;
+            return ['fraction' => round($fraction, 6), 'choice' => $category, 'category' => $category,
+                'probabilities' => array_values($model === 'grm'
+                    ? self::grm_probabilities($ability, $discrimination, $steps)
+                    : self::gpcm_probabilities($ability, $discrimination, $steps)),
+                'uniform' => self::uniform($seed), 'polytomous' => true];
         }
 
-        $correct = self::respond(
-            $ability,
-            (float) ($item['difficulty'] ?? 0.0),
-            $seed,
-            $discrimination,
-            (float) ($item['guessing'] ?? 0.0)
-        );
-        return ['fraction' => $correct ? 1.0 : 0.0, 'choice' => -1];
+        $difficulty = (float) ($item['difficulty'] ?? 0.0);
+        $guessing = (float) ($item['guessing'] ?? 0.0);
+        $correct = self::respond($ability, $difficulty, $seed, $discrimination, $guessing);
+        $p = self::probability($ability, $difficulty, $discrimination, $guessing);
+        return ['fraction' => $correct ? 1.0 : 0.0, 'choice' => -1, 'category' => $correct ? 1 : 0,
+            'probabilities' => [1.0 - $p, $p], 'uniform' => self::uniform($seed), 'polytomous' => false];
+    }
+
+    /**
+     * The uniform random number a seed gives, as respond() and respond_polytomous() draw it.
+     *
+     * @param int $seed The seed.
+     * @return float In [0, 1).
+     */
+    public static function uniform(int $seed): float {
+        mt_srand($seed);
+
+        return mt_rand() / (mt_getrandmax() + 1.0);
     }
 
     /**
@@ -276,7 +311,7 @@ class response_oracle {
      * category ability when only a category is given, and the global ability
      * otherwise; missing levels fall back to the next higher level.
      *
-     * @param array $profile The ground-truth profile (global + categories tree).
+     * @param array<mixed> $profile The ground-truth profile (global + categories tree).
      * @param int|null $category The 1-based category index, or null for global.
      * @param int|null $subscale The 1-based subscale index, or null for category level.
      * @return float The resolved ability.
@@ -303,7 +338,7 @@ class response_oracle {
     /**
      * Resolve a subscale ability within a category, falling back when absent.
      *
-     * @param array $category The category node.
+     * @param array<mixed> $category The category node.
      * @param int $subscale The 1-based subscale index.
      * @param float $fallback The value to use when the subscale is not present.
      * @return float

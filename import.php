@@ -60,7 +60,7 @@ if ($data = $form->get_data()) {
         'ok'
     );
     $json = $form->get_file_content('definitionfile');
-    if ($json === false || $json === '') {
+    if (!is_string($json) || $json === '') {
         \core\notification::error(get_string('import:nofile', $component));
     } else {
         $inspection = experiment_io::inspect($json);
@@ -125,7 +125,7 @@ if ($inspection !== null) {
         ];
 
         echo $OUTPUT->heading(get_string('heading:importpreview', $component), 3);
-        echo html_writer::table($table);
+        echo \local_catquizlab\output\accessible_table::render($table);
 
         if ($inspection['conflict'] !== null) {
             $conflict = $inspection['conflict'];

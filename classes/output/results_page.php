@@ -48,7 +48,7 @@ class results_page {
     /** @var int The most points a scatter chart draws. */
     public const MAX_POINTS = 2000;
 
-    /** @var array|null Exposure already computed from a streamed pass. */
+    /** @var array<mixed>|null Exposure already computed from a streamed pass. */
     protected ?array $exposureoverride = null;
     /** @var results_query The data source. */
     protected results_query $query;
@@ -56,7 +56,7 @@ class results_page {
     /** @var string The active tab. */
     protected string $tab;
 
-    /** @var array The active filter. */
+    /** @var array<mixed> The active filter. */
     protected array $filter;
 
     /**
@@ -64,7 +64,7 @@ class results_page {
      *
      * @param results_query $query The data source.
      * @param string $tab The active tab.
-     * @param array $filter The active filter.
+     * @param array<mixed> $filter The active filter.
      */
     public function __construct(results_query $query, string $tab, array $filter) {
         $this->query = $query;
@@ -93,20 +93,6 @@ class results_page {
     }
 
     /**
-     * The tab label for the detection tab, which depends on the strategy.
-     *
-     * @return string|null The label, or null when no single strategy is selected.
-     */
-    protected function detection_tab_label(): ?string {
-        $strategies = array_keys($this->query->available('strategy'));
-        if (count($strategies) !== 1) {
-            return null;
-        }
-
-        return local_analysis::detection_labels($strategies[0])['title'];
-    }
-
-    /**
      * Whether a tab key is known.
      *
      * @param string $tab The tab key.
@@ -132,6 +118,11 @@ class results_page {
             'method' => 'get',
             'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
             'class'  => 'form-inline mb-3 p-3 bg-light border rounded',
+            // Back and forward show the selection of the address, not the menu
+            // as it was last touched: the browser restored a changed menu over
+            // the page it went back to, and the two disagreed (#122).
+            'autocomplete' => 'off',
+            'data-region' => 'catquizlab-filter-bar',
         ]);
         $out .= \html_writer::empty_tag('input', [
             'type' => 'hidden', 'name' => 'tab', 'value' => $this->tab,
@@ -146,9 +137,23 @@ class results_page {
             'name'  => 'experimentid',
             'value' => (int) ($this->filter['experimentid'] ?? 0),
         ]);
+        // The choices made elsewhere on the page stay as they are when a factor
+        // changes (#122 AK 5): applying a strategy used to put the validity
+        // selection back to its default without a word.
+        foreach (['validity', 'validityrule', 'replication'] as $kept) {
+            if (!empty($this->filter[$kept])) {
+                $out .= \html_writer::empty_tag('input', [
+                    'type' => 'hidden', 'name' => $kept, 'value' => (string) $this->filter[$kept],
+                ]);
+            }
+        }
 
         // The remaining menus describe the experimental coordinates. Every one
         // of them is a factor the design varies, so all of them are filterable.
+        // Every value of the experiment, whatever else is selected (#122): the
+        // menus used to offer only what the current selection left, so a
+        // chosen strategy was the only one left in its own menu. The number
+        // beside a value is its runs under the other factors as selected.
         foreach (
             [
             'tier'     => 'form:tier',
@@ -159,9 +164,9 @@ class results_page {
             'severity' => 'form:severity',
             ] as $field => $labelkey
         ) {
-            $values = $this->query->available($field);
-            if ($field === 'tier') {
-                $values = $this->tier_values();
+            $values = [];
+            foreach ($this->query->factor_options($field) as $value => $option) {
+                $values[$value] = get_string('filter:optionruns', $component, (object) $option);
             }
             if ($values === []) {
                 continue;
@@ -178,14 +183,30 @@ class results_page {
             'class' => 'btn btn-primary',
             'value' => get_string('filter:apply', $component),
         ]);
+        // Reset clears the factors, not the experiment (#122 AK 5): it used to
+        // drop the experiment as well and land on every run of the site.
         $out .= \html_writer::link(
-            new \moodle_url('/local/catquizlab/results.php', ['tab' => $this->tab]),
+            new \moodle_url('/local/catquizlab/results.php', array_filter([
+                'experimentid' => (int) ($this->filter['experimentid'] ?? 0),
+                'tab' => $this->tab,
+            ])),
             get_string('filter:reset', $component),
-            ['class' => 'btn btn-link']
+            ['class' => 'btn btn-link', 'data-action' => 'catquizlab-filter-reset']
         );
+        $out .= \html_writer::div(get_string('filter:runshint', $component), 'w-100 small text-muted');
         $out .= \html_writer::end_tag('form');
 
         return $out;
+    }
+
+    /**
+     * Which sittings a tab shows when nobody chose: the valid ones, the raw data all of them.
+     *
+     * @param string $tab The tab.
+     * @return string
+     */
+    public static function default_validity(string $tab): string {
+        return $tab === 'rawdata' ? 'all' : 'valid';
     }
 
     /**
@@ -195,14 +216,17 @@ class results_page {
      */
     public function render_tabs(): string {
         $items = '';
-        $detection = $this->detection_tab_label();
+        // The detection tab has one name whatever is selected (#114): what it
+        // shows is said mode by mode inside it.
+        // Validity travels between tabs only where somebody chose it (#112, #122): each tab has its own
+        // default — aggregated views the valid sittings, the raw data all of them — and a link that carried
+        // the current tab's default turned Raw data → Overview into "all" and Overview → Raw data into "valid".
+        $params = $this->filter;
+        if (($params['validity'] ?? '') === self::default_validity($this->tab)) {
+            unset($params['validity']);
+        }
         foreach (self::tabs() as $key => $label) {
-            if ($key === 'deficits' && $detection !== null) {
-                // Naming the tab "deficit detection" for a strategy that hunts
-                // strengths would misdescribe what is measured there.
-                $label = $detection;
-            }
-            $url = new \moodle_url('/local/catquizlab/results.php', $this->filter + ['tab' => $key]);
+            $url = new \moodle_url('/local/catquizlab/results.php', $params + ['tab' => $key]);
             $active = $key === $this->tab;
             $items .= \html_writer::tag(
                 'li',
@@ -214,11 +238,13 @@ class results_page {
             );
         }
 
-        return \html_writer::tag('ul', $items, [
-            'class' => 'nav nav-tabs mb-3',
-            'role'  => 'navigation',
-            'aria-label' => get_string('results:tabs', 'local_catquizlab'),
-        ]);
+        // A list inside a navigation landmark: role="navigation" on the list itself took its list semantics away,
+        // and its items were list items of nothing (axe listitem).
+        return \html_writer::tag(
+            'nav',
+            \html_writer::tag('ul', $items, ['class' => 'nav nav-tabs mb-3']),
+            ['aria-label' => get_string('results:tabs', 'local_catquizlab'), 'data-region' => 'catquizlab-results-tabs']
+        );
     }
 
     /**
@@ -234,6 +260,10 @@ class results_page {
         global $DB;
 
         $component = 'local_catquizlab';
+        $mismatch = $this->factor_mismatch();
+        if ($mismatch !== '') {
+            return $mismatch;
+        }
 
         // Scoped to the experiment when one is filtered for, otherwise across
         // every run: the unfiltered view is exactly where a first-time user
@@ -254,7 +284,7 @@ class results_page {
             return get_string('results:noobservations', $component);
         }
 
-        $counts = ['total' => 0, 'draft' => 0, 'running' => 0, 'finished' => 0, 'failed' => 0];
+        $counts = ['total' => 0, 'draft' => 0, 'running' => 0, 'finished' => 0, 'failed' => 0, 'cancelled' => 0];
         foreach ($rows as $row) {
             $n = (int) $row->n;
             $counts['total'] += $n;
@@ -266,8 +296,11 @@ class results_page {
                     $counts['finished'] += $n;
                     break;
                 case \local_catquizlab\local\registry::STATUS_FAILED:
-                case \local_catquizlab\local\registry::STATUS_CANCELLED:
                     $counts['failed'] += $n;
+                    break;
+                case \local_catquizlab\local\registry::STATUS_CANCELLED:
+                    // Stopped by an operator (#166): not failed.
+                    $counts['cancelled'] += $n;
                     break;
                 default:
                     $counts['running'] += $n;
@@ -283,6 +316,43 @@ class results_page {
         }
 
         return get_string('results:noobservations', $component) . ' ' . $summary;
+    }
+
+    /**
+     * When the chosen factors match no run of the experiment: which ones, and the way back (#122 AK 4).
+     *
+     * Said as what it is — the combination was not run — rather than as
+     * "no results yet", which sent people to wait for runs that would never come.
+     *
+     * @return string The message with a reset link, or '' when the factors are not the reason.
+     */
+    protected function factor_mismatch(): string {
+        $component = 'local_catquizlab';
+        $chosen = [];
+        foreach (\local_catquizlab\local\results_query::FACTORS as $factor) {
+            $value = (string) ($this->filter[$factor] ?? '');
+            if ($value === '') {
+                continue;
+            }
+            $options = $this->query->factor_options($factor);
+            // As text (#190 AK02): the filter is taken as given, and an unknown value is named as it is.
+            $chosen[] = get_string('form:' . $factor, $component) . ': '
+                . s(isset($options[$value]) ? $options[$value]['label'] : $value);
+        }
+        if ($chosen === [] || $this->query->runs() !== []) {
+            return '';
+        }
+        $reset = new \moodle_url('/local/catquizlab/results.php', array_filter([
+            'experimentid' => (int) ($this->filter['experimentid'] ?? 0),
+            'tab' => $this->tab,
+        ]));
+
+        return \html_writer::span(
+            get_string('results:nomatch', $component, implode(', ', $chosen)),
+            '',
+            ['data-region' => 'catquizlab-nomatch']
+        )
+            . ' ' . \html_writer::link($reset, get_string('filter:reset', $component));
     }
 
     /**
@@ -318,46 +388,102 @@ class results_page {
     /**
      * A statement of what the figures on this page rest on.
      *
+     * Compact on top (#130): the problems, a short warning where the design is
+     * incomplete or a verdict is missing, the basis in one line and the
+     * validity choice; everything needed to reproduce the figures — population,
+     * the funnel from plan to valid, abilities, stop rules, completeness and
+     * the reproducibility package — under "Analysis basis".
+     *
+     * @param int $experimentid The experiment, for completeness and the package; 0 for none.
      * @return string
      */
-    public function render_provenance(): string {
+    public function render_provenance(int $experimentid = 0): string {
         $component = 'local_catquizlab';
+        // Each part of the basis is a step of its own in the request profile and the fatal-error line (#147, AK3).
+        \local_catquizlab\local\resource_guard::step('provenance');
         $provenance = $this->query->provenance();
 
         // The population first, results or not: a plan the stored people do not
         // match is to be seen before there is anything to read (#117).
+        \local_catquizlab\local\resource_guard::step('population');
         [$problems, $population] = $this->render_population();
+        \local_catquizlab\local\resource_guard::step('funnel');
+        [$losses, $funnel] = $this->analysis_population_parts();
+        \local_catquizlab\local\resource_guard::step('warnings');
+        $warnings = $this->basis_warnings($experimentid);
+
         if ($provenance['attempts'] === 0) {
+            // Collected, but nothing of it in this view (#112, #115): not
+            // "nothing has been played". Forty sittings of which none is valid
+            // read as an experiment that had not run — when the reasons, and
+            // the way to see them, were one line further down.
+            $counts = $this->query->validity_counts();
+            if ($counts['total'] > 0) {
+                $mode = (string) ($this->filter['validity'] ?? 'valid');
+                $rule = (string) ($this->filter['validityrule'] ?? 'uniform');
+                // No engine verdict is not "invalid" (#130 AK 2): said apart,
+                // with the way to judge by the uniform rule.
+                $noverdict = $rule === 'engine' && $mode === 'valid' && $counts['enginevalid'] === 0
+                    && $counts['engineunknown'] > 0;
+                $message = $noverdict
+                    ? \html_writer::div(
+                        get_string('results:noverdict', $component, (object) [
+                        'total' => $counts['total'], 'unknown' => $counts['engineunknown'],
+                        ]) . ' ' . \html_writer::link(
+                            $this->with_filter(['validityrule' => 'uniform']),
+                            get_string('validity:switch_uniform', $component)
+                        ),
+                        'alert alert-warning',
+                        ['data-region' => 'catquizlab-noverdict', 'data-empty' => 'noverdict']
+                    )
+                    : \html_writer::div(
+                        get_string(
+                            ['invalid' => 'results:noneinvalid', 'unknown' => 'results:noneunknown'][$mode] ?? 'results:nonevalid',
+                            $component,
+                            (object) ['total' => $counts['total']]
+                        ),
+                        'alert alert-warning',
+                        ['data-region' => 'catquizlab-nonevalid',
+                            'data-empty' => ['invalid' => 'noinvalid', 'unknown' => 'nounknown'][$mode] ?? 'allexcluded']
+                    );
+
+                return $problems . $warnings . $losses . $message . $this->render_coverage()
+                    . $this->basis_details($experimentid, $population . $funnel);
+            }
             // The two cases -- "nothing matches this filter" and "nothing has been run" -- look the
             // same from here and mean entirely different things. Saying which
             // one it is turns a dead end into a next step.
-            return $problems . \html_writer::div(
+            return $problems . $warnings . $losses . \html_writer::div(
                 $this->explain_absence(),
-                'alert alert-info'
-            ) . $population;
+                'alert alert-info',
+                ['data-region' => 'catquizlab-absence', 'data-empty' => $this->empty_kind()]
+            ) . $this->basis_details($experimentid, $population . $funnel);
         }
 
-        $out = \html_writer::div(
+        $line = \html_writer::div(
             get_string('results:provenance', $component, (object) [
                 'runs'         => $provenance['runs'],
                 'attempts'     => $provenance['attempts'],
                 'replications' => $provenance['replications'],
+                'people'       => $provenance['people'],
+                'cells'        => $provenance['cells'],
                 'dispersion'   => get_string('dispersion:ci95', $component),
                 'computed'     => userdate($provenance['computed'], get_string('strftimedatetimeshort')),
             ]),
-            'small text-muted mb-1'
+            'small text-muted mb-1',
+            ['data-region' => 'catquizlab-basis-line']
         );
-
-        $out = $problems . $out . $population . $this->render_coverage();
 
         // What the ground truth was drawn from, named (#105): mean and
         // standard deviation, distribution and range of the selected runs.
+        \local_catquizlab\local\resource_guard::step('abilities');
+        $more = $population . $funnel;
         $abilities = [];
         foreach ($this->query->ability_distributions() as $text => $runs) {
             $abilities[] = s($text) . ' (' . get_string('results:stoprulesruns', $component, $runs) . ')';
         }
         if ($abilities !== []) {
-            $out .= \html_writer::div(
+            $more .= \html_writer::div(
                 get_string('results:abilities', $component) . ': ' . implode('; ', $abilities),
                 'small text-muted mb-1',
                 ['data-region' => 'catquizlab-abilities']
@@ -374,16 +500,333 @@ class results_page {
                 . ' (' . get_string('results:stoprulesruns', $component, $group['runs']) . ')', ['data-strategy' => $group['key']]);
         }
         if ($items !== '') {
-            $out .= \html_writer::div(
+            $more .= \html_writer::div(
                 \html_writer::tag('span', get_string('results:stoprules', $component), [
                     'title' => get_string('results:stoprulesexplain', $component),
                 ]) . \html_writer::tag('ul', $items, ['class' => 'mb-0']),
-                'small text-muted mb-3',
+                'small text-muted mb-2',
                 ['data-region' => 'catquizlab-stoprules']
             );
         }
 
+        return $problems . $warnings . $losses . $line . $this->render_coverage() . $this->basis_details($experimentid, $more);
+    }
+
+    /**
+     * Short warnings above the figures: an incomplete design, a missing verdict (#130 AK 2).
+     *
+     * @param int $experimentid The experiment, or 0.
+     * @return string
+     */
+    protected function basis_warnings(int $experimentid): string {
+        $component = 'local_catquizlab';
+        $out = '';
+        if ($experimentid > 0) {
+            $completeness = \local_catquizlab\local\reproducibility::completeness($experimentid);
+            if (!$completeness['complete'] && (int) $completeness['attempts']['planned'] > 0) {
+                $out .= \html_writer::div(
+                    get_string('basis:incomplete', $component, (object) [
+                        'collected' => (int) $completeness['attempts']['collected'],
+                        'planned' => (int) $completeness['attempts']['planned'],
+                        'failed' => (int) $completeness['attempts']['failed'],
+                        'cancelled' => (int) ($completeness['attempts']['cancelled'] ?? 0),
+                    ]) . ((int) ($completeness['runs']['notcreated'] ?? 0) > 0 ? ' ' . get_string(
+                        'repro:notcreated',
+                        $component,
+                        (object) ['runs' => (int) $completeness['runs']['notcreated'],
+                            'sittings' => (int) $completeness['attempts']['notcreated']]
+                    ) : '') . ($completeness['hasunfinished'] ? ' ' . \html_writer::link(
+                        $completeness['progressurl'],
+                        get_string('repro:openprogress', $component)
+                    ) : ''),
+                    'alert alert-warning py-2 small mb-1',
+                    ['data-region' => 'catquizlab-basis-incomplete', 'role' => 'status']
+                );
+            }
+        }
+        // Runs that must share their item pool and do not (#154 AK4): said where the figures are, not only in the
+        // package, because every paired comparison below would stand on it.
+        if ($experimentid > 0) {
+            $identity = \local_catquizlab\local\item_identity::compare($experimentid);
+            if (!$identity['ok']) {
+                $out .= \html_writer::div(
+                    \html_writer::tag('strong', get_string('identity:problems', $component))
+                        . \html_writer::alist(array_map('s', $identity['problems']), ['class' => 'mb-0']),
+                    'alert alert-danger py-2 small mb-1',
+                    ['data-region' => 'catquizlab-basis-identity', 'role' => 'alert']
+                );
+            }
+        }
+        $rule = (string) ($this->filter['validityrule'] ?? 'uniform');
+        $counts = $this->query->validity_counts();
+        if ($rule === 'engine' && $counts['engineunknown'] > 0 && $counts['total'] > 0) {
+            $out .= \html_writer::div(
+                get_string('basis:verdictmissing', $component, (object) [
+                    'unknown' => $counts['engineunknown'], 'total' => $counts['total'],
+                ]),
+                'alert alert-secondary py-2 small mb-1',
+                ['data-region' => 'catquizlab-basis-verdict', 'role' => 'status']
+            );
+        }
+
         return $out;
+    }
+
+    /**
+     * "Analysis basis ▸": everything needed to reproduce the figures, folded.
+     *
+     * @param int $experimentid The experiment, or 0.
+     * @param string $content The population, funnel, abilities and stop rules.
+     * @return string
+     */
+    protected function basis_details(int $experimentid, string $content): string {
+        global $OUTPUT;
+
+        $component = 'local_catquizlab';
+        if ($experimentid > 0) {
+            $completeness = \local_catquizlab\local\reproducibility::completeness($experimentid);
+            $content .= \html_writer::div(
+                s(strip_tags($completeness['summary'])),
+                'small text-muted mb-2',
+                ['data-region' => 'catquizlab-completeness']
+            );
+            // The item pools (#154): which runs share theirs, and whether they really do.
+            $identity = \local_catquizlab\local\item_identity::compare($experimentid);
+            $groups = array_filter($identity['groups'], static fn(array $g): bool => count($g['runs']) > 1);
+            $line = get_string('identity:summary', $component, (object) [
+                'groups' => count($groups),
+                'identical' => count(array_filter($groups, static fn(array $g): bool => $g['identical'])),
+            ]);
+            if ($identity['legacy'] !== []) {
+                $line .= ' ' . get_string('identity:legacy', $component, count($identity['legacy']));
+            }
+            $content .= \html_writer::div(s($line), 'small text-muted mb-2', ['data-region' => 'catquizlab-identity']);
+            $content .= $OUTPUT->single_button(
+                new \moodle_url('/local/catquizlab/results.php', [
+                    'experimentid' => $experimentid, 'action' => 'package', 'sesskey' => sesskey(),
+                ]),
+                get_string('repro:download', $component),
+                'post'
+            );
+        }
+        if (trim($content) === '') {
+            return '';
+        }
+
+        return \html_writer::tag(
+            'details',
+            \html_writer::tag('summary', get_string('basis:heading', $component), ['class' => 'small'])
+                . \html_writer::div($content, 'mt-2'),
+            ['class' => 'mb-3', 'data-region' => 'catquizlab-analysis-basis']
+        );
+    }
+
+    /**
+     * Which empty state this view is in, where it has no sittings (#130).
+     *
+     * @return string nomatch, noruns, notstarted, nocollected, allexcluded, noverdict, noinvalid, nounknown or ''
+     *     (not empty).
+     */
+    public function empty_kind(): string {
+        if ($this->factor_mismatch() !== '') {
+            return 'nomatch';
+        }
+        if ($this->query->runs() === []) {
+            return 'noruns';
+        }
+        $counts = $this->query->validity_counts();
+        if ($counts['total'] === 0) {
+            $experimentid = (int) ($this->filter['experimentid'] ?? 0);
+            $status = $experimentid > 0 ? \local_catquizlab\local\experiment_status::snapshot($experimentid) : null;
+
+            return $status !== null && in_array($status['phase'], ['planned', 'created', 'preparing', 'ready', 'queued'], true)
+                ? 'notstarted' : 'nocollected';
+        }
+        if ($this->query->provenance()['attempts'] > 0) {
+            return '';
+        }
+        $mode = (string) ($this->filter['validity'] ?? 'valid');
+        if ($mode === 'invalid') {
+            return 'noinvalid';
+        }
+        if ($mode === 'unknown') {
+            return 'nounknown';
+        }
+        $rule = (string) ($this->filter['validityrule'] ?? 'uniform');
+
+        return $rule === 'engine' && $counts['enginevalid'] === 0 && $counts['engineunknown'] > 0 ? 'noverdict' : 'allexcluded';
+    }
+
+    /**
+     * This page with some filter values changed.
+     *
+     * @param array<mixed> $changes Parameter => value.
+     * @return \moodle_url
+     */
+    protected function with_filter(array $changes): \moodle_url {
+        return new \moodle_url('/local/catquizlab/results.php', array_merge(
+            array_filter($this->filter, static fn($v): bool => is_scalar($v) && (string) $v !== ''),
+            ['tab' => $this->tab],
+            $changes
+        ));
+    }
+
+    /** @var string[] The tabs whose figures are made of scale results as well. */
+    protected const SCALE_TABS = ['subscales', 'robustness'];
+
+    /**
+     * What the figures of this view are made of, from the plan down — and where the design lost something (#115).
+     *
+     * @return string
+     */
+    protected function render_analysis_population(): string {
+        return implode('', $this->analysis_population_parts());
+    }
+
+    /**
+     * The analysis population as two parts: the design-loss warning, and the funnel table, folded (#130).
+     *
+     * @return array{0: string, 1: string}
+     */
+    protected function analysis_population_parts(): array {
+        $component = 'local_catquizlab';
+        $population = \local_catquizlab\local\analysis_population::class;
+        $funnel = $population::funnel($this->query);
+        if ($funnel['scheduled'] === 0 && $funnel['planned'] === 0) {
+            return ['', ''];
+        }
+        $scales = in_array($this->tab, self::SCALE_TABS, true) ? $this->query->scale_coverage() : null;
+        $percent = static fn(int $n, int $of): string => $of > 0 ? format_float(100 * $n / $of, 1) : '–';
+        $share = static fn(string $key, int $n, int $of): string => get_string($key, $component, (object) [
+            'valid' => $n, 'of' => $of, 'percent' => $percent($n, $of),
+        ]);
+
+        // Above the figures, by name: what is missing from the design.
+        $out = '';
+        $losses = $population::design_loss($funnel, $scales);
+        if ($losses !== []) {
+            $out .= \html_writer::div(
+                \html_writer::tag('strong', get_string('population:lossheading', $component))
+                    . \html_writer::alist(array_map([$population, 'message'], $losses)),
+                'alert alert-warning py-2 small mb-1',
+                ['data-region' => 'catquizlab-designloss']
+            );
+        }
+        $losseshtml = $out;
+        $out = '';
+
+        $rows = [
+            [get_string('population:planned', $component), $funnel['planned']],
+            [get_string('population:scheduled', $component), $funnel['scheduled']],
+            [get_string('population:started', $component), $funnel['started']],
+            [get_string('population:failed', $component), $funnel['failed']],
+            // Closed by an operator (#166): neither a technical failure nor a result.
+            [get_string('population:cancelled', $component), (int) ($funnel['cancelled'] ?? 0)],
+            [get_string('population:collected', $component), $funnel['collected']],
+            // Finished without a trace: not a result, and not hidden (#138).
+            [get_string('population:withouttrace', $component), (int) ($funnel['tracepending'] ?? 0)
+                + (int) ($funnel['withouttrace'] ?? 0)],
+        ];
+        // Planned runs whose rows are missing (#186 AK05): in the planned count, said apart where there are any.
+        if ((int) ($funnel['notcreated'] ?? 0) > 0) {
+            array_splice($rows, 1, 0, [[get_string('population:notcreated', $component), get_string(
+                'population:notcreatedvalue',
+                $component,
+                (object) ['sittings' => (int) $funnel['notcreated'], 'runs' => (int) ($funnel['notcreatedruns'] ?? 0)]
+            )]]);
+        }
+        // Left out for their provenance (#168): said where there are any.
+        if ((int) ($funnel['excluded'] ?? 0) > 0) {
+            $rows[] = [get_string('population:excluded', $component), (int) $funnel['excluded']];
+        }
+        $rows = [...$rows,
+            [get_string('population:valid', $component), $funnel['valid'] . ' — '
+                . $share('population:validofstarted', $funnel['valid'], $funnel['started']) . '; '
+                . $share('population:validoffinished', $funnel['valid'], $funnel['collected'])],
+        ];
+        $reasons = [];
+        foreach ($funnel['invalidreasons'] as $code => $n) {
+            $label = in_array($code, reason_catalog::OUTCOMES, true) ? reason_catalog::label($code)
+                : \local_catquizlab\local\engine_validity::label($code);
+            $reasons[] = s($label) . ' [' . s($code) . ']: ' . (int) $n;
+        }
+        $rows[] = [get_string('population:invalid', $component), $funnel['invalid'] . ($reasons === [] ? ''
+            : ' — ' . implode('; ', $reasons))];
+        // Not judgeable, apart from not valid (AK 7).
+        $why = [];
+        foreach ((array) ($funnel['unknownreasons'] ?? []) as $code => $n) {
+            $label = \local_catquizlab\local\engine_validity::label((string) $code);
+            $why[] = s($label) . ' [' . s((string) $code) . ']: ' . (int) $n;
+        }
+        // The reasons belong to the engine's "no verdict"; under the uniform rule those sittings are still
+        // judged, so the state "unknown" can be 0 while the engine had nothing to say about some of them.
+        $unknown = (int) ($funnel['unknown'] ?? 0);
+        $rows[] = [get_string('population:unknown', $component), $unknown . ($why === [] || $unknown === 0 ? ''
+            : ' — ' . implode('; ', $why))];
+        $engine = (array) ($funnel['engine'] ?? []);
+        if ($engine !== []) {
+            $rows[] = [get_string('population:engineverdicts', $component), get_string(
+                'population:engineverdictcounts',
+                $component,
+                (object) [
+                    'valid' => (int) $engine['valid'], 'invalid' => (int) $engine['invalid'],
+                    'unknown' => (int) $engine['unknown'], 'of' => (int) ($funnel['evaluated'] ?? 0),
+                ]
+            ) . ($why === [] ? '' : ' — ' . implode('; ', $why))];
+        }
+
+        if ($scales !== null) {
+            $measured = (int) $scales['measured'];
+            $chain = $scales['chain'];
+            $of = static fn(int $n): string => $n . ' (' . $percent($n, $measured) . ' %)';
+            $rows[] = [get_string('population:scaleswithitems', $component), $measured];
+            $rows[] = [get_string('population:scalesfromvalid', $component), $of((int) $chain['fromvalid'])];
+            $rows[] = [get_string('population:scalespaired', $component), $of((int) $chain['paired'])];
+            $rows[] = [get_string('population:scalesvalid', $component), $of((int) $chain['valid'])];
+            $rows[] = [get_string('population:scaleswithse', $component), $of((int) $chain['withse'])];
+        } else if ($this->tab !== 'deficits') {
+            $rows[] = [get_string('population:scaleswithitems', $component), get_string('population:scalesnone', $component)];
+        }
+
+        $filters = [];
+        foreach ($funnel['filter'] as $key => $value) {
+            if (is_scalar($value) && (string) $value !== '') {
+                $filters[] = s($key) . ' = ' . s((string) $value);
+            }
+        }
+        $rows[] = [get_string('population:filters', $component), $filters === []
+            ? get_string('population:nofilter', $component) : implode(', ', $filters)];
+        $strategies = [];
+        foreach ($funnel['strategies'] as $strategy => $counts) {
+            $strategies[] = get_string('population:strategyline', $component, (object) ([
+                'label' => \local_catquizlab\local\strategy_catalog::has($strategy)
+                    ? \local_catquizlab\local\strategy_catalog::label($strategy) : $strategy,
+            ] + $counts));
+        }
+        $rows[] = [get_string('population:strategies', $component), \html_writer::alist(array_map('s', $strategies), [
+            'class' => 'mb-0 pl-3',
+        ])];
+        if ($funnel['pairs']['strategies'] > 1 && $funnel['pairs']['twins'] > 0) {
+            $rows[] = ['', get_string('population:twins', $component, (object) ($funnel['pairs'] + [
+                'percent' => $percent($funnel['pairs']['complete'], $funnel['pairs']['twins']),
+            ]))];
+        }
+        $rows[] = [get_string('population:runids', $component), implode(', ', $funnel['runids'])];
+
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm w-auto mb-2';
+        $table->data = $rows;
+
+        return [$losseshtml, \html_writer::tag(
+            'details',
+            \html_writer::tag('summary', get_string('population:summary', $component, (object) [
+                'valid' => $funnel['valid'], 'planned' => $funnel['planned'],
+                'percent' => $percent($funnel['valid'], $funnel['planned']),
+            ]), ['class' => 'small', 'style' => 'cursor: pointer;'])
+            . \html_writer::tag('p', get_string('population:heading', $component), ['class' => 'small text-muted mb-1 mt-2'])
+            . \local_catquizlab\output\accessible_table::render($table),
+            ['class' => 'mb-2', 'data-region' => 'catquizlab-analysis-population', 'open' => 'open']
+        )];
     }
 
     /**
@@ -428,10 +871,12 @@ class results_page {
         // One streamed pass into per-group summaries: the sittings, their
         // item lists and their rows are never held, whatever the selection's
         // size (#99). The figures are the ones the row-based tables gave.
+        \local_catquizlab\local\resource_guard::step('overviewpass');
         $overview = $this->query->overview(self::MAX_POINTS);
         if ($overview['n'] === 0) {
             return $this->render_no_data();
         }
+        \local_catquizlab\local\resource_guard::step('overviewrender');
 
         $all = $overview['all'];
         $exposure = metrics::exposure_from_counts($overview['itemcounts'], $overview['n'], $this->query->pool_size());
@@ -444,7 +889,7 @@ class results_page {
             get_string('axis:testlength', $component),
             get_string('axis:finalse', $component)
         );
-        $chart->set_axes(axis_scale::INTEGER, axis_scale::LINEAR, ['yfromzero' => true, 'jitter' => 0.15]);
+        $chart->set_axes(axis_scale::INTEGER, axis_scale::LINEAR, ['yfromzero' => true, 'xlocal' => true]);
         $chart->set_basis($this->plot_basis());
         $this->configure_chart($chart, 'lengthprecision');
         // What the plot leaves out (#118): a short test that ended before the
@@ -456,8 +901,15 @@ class results_page {
                 'percent' => format_float(100 * $counts['invalid'] / $counts['total'], 1),
             ]));
         }
+        if ((int) ($counts['unknown'] ?? 0) > 0 && ($this->filter['validity'] ?? 'valid') === 'valid') {
+            $chart->add_note(get_string('chart:excludedunknown', 'local_catquizlab', (object) [
+                'n' => $counts['unknown'], 'total' => $counts['total'],
+                'percent' => format_float(100 * $counts['unknown'] / $counts['total'], 1),
+            ]));
+        }
         $chart->set_points($overview['points'])
-            ->set_description(get_string('chart:pointisattempt', $component));
+            ->set_description(get_string('chart:pointisattempt', $component))
+            ->add_note(get_string('chart:densitymarkers', $component));
         $semin = $this->target_se();
         if ($semin !== null) {
             $chart->add_horizontal_line($semin, get_string('chart:setarget', $component, format_float($semin, 2)));
@@ -476,7 +928,8 @@ class results_page {
         $out .= $this->render_summary_cell_table($overview['cell']);
 
         // The simulated people behind the numbers (#109, section 4).
-        $out .= $this->render_people();
+        \local_catquizlab\local\resource_guard::step('people');
+        $out .= $this->render_people($overview['people'] ?? null);
 
         return $out;
     }
@@ -485,7 +938,7 @@ class results_page {
      * The overview's key figures from a streamed summary.
      *
      * @param stream_summary $all The whole selection.
-     * @param array $exposure Exposure statistics.
+     * @param array<mixed> $exposure Exposure statistics.
      * @return string
      */
     protected function render_summary_cards(stream_summary $all, array $exposure): string {
@@ -528,9 +981,13 @@ class results_page {
         $component = 'local_catquizlab';
         $table = new \html_table();
         $table->attributes['class'] = 'generaltable table-sm';
+        // Runs, sittings and people apart (#127): one run of 250 sittings used
+        // to read "250 runs".
         $table->head = [
             get_string('form:' . $groupby, $component),
             get_string('report:runs', $component),
+            get_string('report:sittings', $component),
+            get_string('report:people', $component),
             get_string('metric:testlength', $component),
             get_string('metric:se', $component),
             get_string('metric:bias', $component),
@@ -540,7 +997,9 @@ class results_page {
         foreach ($groups as $key => $summary) {
             $table->data[] = [
                 s(run_registry::group_label($groupby, (string) $key)),
+                $summary->runs(),
                 $summary->count(),
+                $summary->people(),
                 $this->format_stat($summary->describe('nitems')),
                 $this->format_stat($summary->describe('se')),
                 $this->format_stat($summary->describe('error')),
@@ -551,7 +1010,7 @@ class results_page {
             ];
         }
 
-        return \html_writer::table($table);
+        return \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -571,7 +1030,7 @@ class results_page {
             get_string('form:variant', $component),
             get_string('form:stratum', $component),
             get_string('form:severity', $component),
-            'n',
+            get_string('report:sittings', $component),
             get_string('metric:testlength', $component),
             get_string('metric:se', $component),
             get_string('metric:bias', $component),
@@ -600,7 +1059,7 @@ class results_page {
             ];
         }
 
-        return \html_writer::table($table);
+        return \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -612,10 +1071,24 @@ class results_page {
         global $OUTPUT;
 
         $component = 'local_catquizlab';
+        // A combination that was never run is not "no results yet" (#122 AK 4);
+        // the provenance block above every tab already says what it is.
+        if ($this->factor_mismatch() !== '') {
+            return '';
+        }
+
+        // Collected, but none in this view: the basis above already says so,
+        // with the reasons and the way to see them. "No results yet — nothing
+        // has been collected" under "250 collected, none valid" was the
+        // contradiction (#130 AK 1).
+        $kind = $this->empty_kind();
+        if (!in_array($kind, ['noruns', 'notstarted', 'nocollected'], true)) {
+            return '';
+        }
 
         $out = $OUTPUT->notification(
-            \html_writer::tag('strong', get_string('results:nodata', $component))
-                . \html_writer::tag('p', get_string('results:nodataexplain', $component), ['class' => 'mb-0']),
+            \html_writer::tag('strong', get_string('results:empty' . $kind, $component))
+                . \html_writer::tag('p', get_string('results:empty' . $kind . 'explain', $component), ['class' => 'mb-0']),
             \core\output\notification::NOTIFY_INFO
         );
 
@@ -786,7 +1259,7 @@ class results_page {
             get_string('results:rawcount', $component, (object) ['shown' => count($slice), 'total' => $total]),
             'small text-muted mb-2'
         );
-        $out .= \html_writer::table($table);
+        $out .= \local_catquizlab\output\accessible_table::render($table);
 
         $baseurl = new \moodle_url('/local/catquizlab/results.php', $this->filter + [
             'tab' => 'rawdata', 'level' => $level,
@@ -823,14 +1296,13 @@ class results_page {
             get_string('manage:col_actions', $component),
         ];
 
+        // The sizes, not the contents, and all of them in one pass with the cost of TI@n (#147): building four
+        // full datasets to print four numbers is how opening this tab cost as much as four downloads, and counting
+        // them one by one still read the selection five times.
+        $allcounts = results_export::all_row_counts($this->query);
         foreach (results_export::levels() as $level => $stringkey) {
-            // The size, not the contents. Building four full datasets to print
-            // four numbers is how opening this tab cost as much as four
-            // downloads.
-            // The step level counts its rows in the same pass that estimates
-            // what TI@n would cost: one pass over the traces, not two.
-            $stepcost = $level === results_export::LEVEL_STEP ? results_export::engine_info_cost($this->query) : null;
-            $rowcount = $stepcost !== null ? $stepcost['steps'] : results_export::row_count($this->query, $level);
+            $stepcost = $level === results_export::LEVEL_STEP ? $allcounts['cost'] : null;
+            $rowcount = $allcounts['counts'][$level];
             $links = \html_writer::link(
                 new \moodle_url('/local/catquizlab/results.php', $this->filter + [
                     'tab' => 'export', 'level' => $level, 'action' => 'csv',
@@ -843,7 +1315,15 @@ class results_page {
                     'tab' => 'export', 'level' => $level, 'action' => 'json',
                 ]),
                 get_string('export:json', $component),
-                ['class' => 'btn btn-sm btn-outline-secondary']
+                ['class' => 'btn btn-sm btn-outline-secondary mr-2']
+            );
+            // What a CSV cannot say about itself: its population, filters and losses (#115).
+            $links .= \html_writer::link(
+                new \moodle_url('/local/catquizlab/results.php', $this->filter + [
+                    'tab' => 'export', 'level' => $level, 'action' => 'meta',
+                ]),
+                get_string('export:metadatadownload', $component),
+                ['class' => 'btn btn-sm btn-outline-secondary', 'data-region' => 'catquizlab-export-metadata']
             );
 
             // The step level: what TI@n would cost, said before it is asked for (#99).
@@ -864,7 +1344,7 @@ class results_page {
                         ]), get_string('export:' . $format, $component), ['class' => 'btn btn-sm btn-outline-secondary mr-2']);
                     }
                     $links .= \html_writer::div(
-                        get_string('export:tiatnslow', $component, $minutes) . ' ' . $with,
+                        get_string('export:tiatnslow', $component, (object) ['minutes' => $minutes, 'links' => $with]),
                         'small text-muted mt-1',
                         ['data-region' => 'catquizlab-tiatn-cost']
                     );
@@ -878,20 +1358,127 @@ class results_page {
                 $links,
             ];
         }
-        $out .= \html_writer::table($table);
+        $out .= \local_catquizlab\output\accessible_table::render($table);
+        $out .= $this->render_research_package();
 
         // What the file will say about itself, shown before it is written.
-        $metadata = results_export::metadata($this->query, results_export::LEVEL_ATTEMPT);
+        // With the row count of the pass above: counting the rows again was a pass of its own (#147).
+        $metadata = results_export::metadata(
+            $this->query,
+            results_export::LEVEL_ATTEMPT,
+            false,
+            $allcounts['counts'][results_export::LEVEL_ATTEMPT]
+        );
         $out .= \html_writer::tag('h3', get_string('export:metadata', $component), ['class' => 'h5 mt-4']);
         $out .= \html_writer::tag('p', get_string('export:metadataexplain', $component), ['class' => 'text-muted']);
+        $out .= \html_writer::tag('p', get_string('export:idsnote', $component), ['class' => 'text-muted small']);
         $out .= \html_writer::tag(
             'pre',
-            s(json_encode(
+            s((string) json_encode(
                 array_diff_key($metadata, ['columns' => true]),
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
             )),
-            ['class' => 'bg-light p-3 small', 'style' => 'max-height:20em;overflow:auto']
+            // In the tab order and named: a scrolling box the keyboard cannot reach is a box half of it never sees.
+            ['class' => 'bg-light p-3 small', 'style' => 'max-height:20em;overflow:auto', 'tabindex' => '0',
+                'role' => 'region', 'aria-label' => get_string('export:metadata', $component)]
         );
+
+        return $out;
+    }
+
+    /**
+     * The research data package of the experiment (#156): what it holds and how large it will be, a download where it
+     * fits a request, a build in the background, and the packages built before.
+     *
+     * @return string
+     */
+    protected function render_research_package(): string {
+        global $OUTPUT;
+
+        $component = 'local_catquizlab';
+        $experimentid = (int) ($this->filter['experimentid'] ?? 0);
+        $out = \html_writer::tag(
+            'h3',
+            get_string('package:heading', $component),
+            ['class' => 'h5 mt-4', 'id' => 'catquizlab-research-package']
+        );
+        $out .= \html_writer::tag('p', get_string('package:explain', $component), ['class' => 'text-muted']);
+        if ($experimentid <= 0) {
+            return $out . \html_writer::div(get_string('package:noexperiment', $component), 'alert alert-info');
+        }
+
+        $forecast = \local_catquizlab\local\research_package::forecast($this->filter);
+        $language = current_language() === 'de' || str_starts_with(current_language(), 'de_') ? 'de' : 'en';
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm';
+        $table->attributes['data-region'] = 'catquizlab-package-forecast';
+        $table->head = [get_string('package:table', $component), get_string('export:rowmeaning', $component),
+            get_string('package:rowsforecast', $component)];
+        foreach (\local_catquizlab\local\research_codebook::tables() as $name => $meta) {
+            // An upper bound is said to be one: steps and subscale estimates are bounded, not counted (#156 AK6).
+            $table->data[] = [\html_writer::tag('code', 'data/' . $name . '.csv'), s($meta[$language]),
+                ($forecast['exact'][$name] ? '' : get_string('package:atmost', $component) . ' ')
+                    . format_float($forecast['tables'][$name] ?? 0, 0, true)];
+        }
+        $table->data[] = [get_string('package:total', $component), '', get_string('package:atmost', $component) . ' '
+            . format_float($forecast['rows'], 0, true)];
+        $out .= \local_catquizlab\output\accessible_table::render($table);
+
+        $post = fn(string $action): \moodle_url => new \moodle_url(
+            '/local/catquizlab/results.php',
+            $this->filter + ['tab' => 'export', 'action' => $action]
+        );
+        $buttons = '';
+        if ($forecast['direct']) {
+            $buttons .= $OUTPUT->render(new \core\output\single_button(
+                $post('researchpackage'),
+                get_string('package:download', $component),
+                'post',
+                \core\output\single_button::BUTTON_PRIMARY
+            ));
+        } else {
+            $out .= \html_writer::div(
+                get_string('package:toolarge', $component),
+                'alert alert-warning',
+                ['data-region' => 'catquizlab-package-toolarge']
+            );
+        }
+        $buttons .= $OUTPUT->single_button($post('researchpackagelater'), get_string('package:background', $component), 'post');
+        $out .= \html_writer::div($buttons, 'd-flex flex-wrap gap-2 mb-2', ['data-region' => 'catquizlab-package-actions']);
+
+        // Each entry says its state in data-state — queued, building, failed or ready — so a reader (and a test) does
+        // not have to guess it from the wording: the package may be ready before the page is shown (#169).
+        $items = [];
+        foreach (\local_catquizlab\task\build_research_package::pending($experimentid) as $pending) {
+            $state = $pending['running'] ? 'building' : (!empty($pending['failed']) ? 'failed' : 'queued');
+            $string = ['building' => 'package:running', 'failed' => 'package:failed', 'queued' => 'package:waiting'][$state];
+            $items[] = \html_writer::tag(
+                'li',
+                get_string($string, $component, userdate($pending['since'], get_string('strftimedatetimeshort', 'langconfig'))),
+                ['data-state' => $state]
+            );
+        }
+        foreach (\local_catquizlab\task\build_research_package::stored($experimentid) as $file) {
+            $url = \moodle_url::make_pluginfile_url(
+                \context_system::instance()->id,
+                'local_catquizlab',
+                'export',
+                0,
+                '/',
+                $file->get_filename(),
+                true
+            );
+            $items[] = \html_writer::tag(
+                'li',
+                \html_writer::link($url, s($file->get_filename())) . ' · ' . display_size($file->get_filesize()) . ' · '
+                    . userdate($file->get_timemodified(), get_string('strftimedatetimeshort', 'langconfig')),
+                ['data-state' => 'ready', 'data-file' => $file->get_filename()]
+            );
+        }
+        if ($items !== []) {
+            $out .= \html_writer::tag('h4', get_string('package:built', $component), ['class' => 'h6']);
+            $out .= \html_writer::tag('ul', implode('', $items), ['class' => 'small', 'data-region' => 'catquizlab-package-files']);
+        }
 
         return $out;
     }
@@ -934,7 +1521,7 @@ class results_page {
         ]);
         $out .= \html_writer::empty_tag('input', [
             'type' => 'submit', 'class' => 'btn btn-secondary',
-            'value' => get_string('flow:show', $component),
+            'value' => get_string('export:showlevel', $component),
         ]);
         $out .= \html_writer::end_tag('form');
 
@@ -967,10 +1554,10 @@ class results_page {
         $families = [];
         $runids = [];
         foreach ($this->query->each_observation() as $observation) {
-            // The trace and the profile for this one row; see
-            // results_query::detail() for why they are not in the row.
+            // The row is enough: the verdict reads its SE, its stop and its length. It used to read the whole
+            // trace and the profile of every sitting first, one query each, for nothing (#147).
             $verdict = test_flow::feasibility(
-                $observation + results_query::detail($observation),
+                $observation,
                 $this->cat_parameters($observation['runid'])
             );
             $key = $verdict['verdict'] ?? 'unknown';
@@ -1019,8 +1606,8 @@ class results_page {
     /**
      * The feasibility summary across the filtered attempts.
      *
-     * @param array $counts Verdict => count, and n, as test_flow::summarise_feasibility() counts.
-     * @param array $targets SE target => the number of items it requires.
+     * @param array<mixed> $counts Verdict => count, and n, as test_flow::summarise_feasibility() counts.
+     * @param array<mixed> $targets SE target => the number of items it requires.
      * @return string
      */
     protected function render_feasibility(array $counts, array $targets): string {
@@ -1031,7 +1618,7 @@ class results_page {
         $table->attributes['class'] = 'generaltable table-sm w-auto';
         $table->head = [
             get_string('flow:verdict', $component),
-            get_string('report:runs', $component),
+            get_string('report:sittings', $component),
             get_string('flow:share', $component),
         ];
         foreach (['reached', 'stoppedearly', 'budgetexhausted', 'missed', 'unknown'] as $key) {
@@ -1051,14 +1638,14 @@ class results_page {
             ]));
         }
 
-        return \html_writer::table($table)
+        return \local_catquizlab\output\accessible_table::render($table)
             . ($explain === '' ? '' : \html_writer::tag('ul', $explain, ['class' => 'small text-muted']));
     }
 
     /**
      * A picker for the attempt shown in detail.
      *
-     * @param array $observations The filtered observations.
+     * @param array<mixed> $observations The filtered observations.
      * @param int $selected The currently selected attempt.
      * @return string
      */
@@ -1090,13 +1677,13 @@ class results_page {
             'for'   => 'catlabattempt',
             'class' => 'mr-2',
         ]);
-        $out .= \html_writer::select($options, 'attemptid', $selected, false, [
+        $out .= \html_writer::select($options, 'attemptid', (string) $selected, false, [
             'class' => 'custom-select mr-2',
             'id'    => 'catlabattempt',
         ]);
         $out .= \html_writer::empty_tag('input', [
             'type' => 'submit', 'class' => 'btn btn-secondary',
-            'value' => get_string('flow:show', $component),
+            'value' => get_string('flow:showsitting', $component),
         ]);
         $out .= \html_writer::end_tag('form');
 
@@ -1111,7 +1698,9 @@ class results_page {
      */
     /** @var string[] Every plot type on the results pages, for keeping their axis settings. */
     public const PLOT_TYPES = ['lengthprecision', 'recovery', 'error', 'singletest', 'strength', 'localdeviation',
-        'exposure', 'comparison'];
+        'exposure', 'comparison', 'localerroritems', 'localseitems',
+        'moderelevantallsubs', 'moderelevantclassic', 'modedeficitallsubs', 'modedeficitclassic',
+        'modestrengthallsubs', 'modestrengthclassic'];
 
     /**
      * A plot's axes and export, from its settings (#108).
@@ -1128,7 +1717,7 @@ class results_page {
             if (!empty($request['savename'])) {
                 \local_catquizlab\local\axis_profiles::save((string) $request['savename'], $request);
             }
-            if (!empty($request['saveshared'])) {
+            if ((bool) ($request['saveshared'] ?? false)) {
                 \local_catquizlab\local\axis_profiles::save(\local_catquizlab\local\axis_profiles::SHARED_NAME, $request);
             }
             if (
@@ -1172,7 +1761,7 @@ class results_page {
      * The axis settings form beneath a plot.
      *
      * @param string $type The plot type.
-     * @param array $settings The settings in force.
+     * @param array<mixed> $settings The settings in force.
      * @param string $profile The profile loaded, if any.
      * @return string
      */
@@ -1210,7 +1799,7 @@ class results_page {
             \html_writer::tag('label', $label, ['for' => $id($field), 'class' => 'mr-1 small']) . $html,
             'mr-3 mb-2'
         );
-        $number = static fn(string $field) => \html_writer::empty_tag('input', [
+        $number = static fn(string $field): string => \html_writer::empty_tag('input', [
             'type' => 'text', 'size' => 4, 'class' => 'form-control form-control-sm', 'name' => $name($field),
             'id' => $id($field), 'value' => $settings[$field] === null ? '' : format_float((float) $settings[$field], 2),
         ]);
@@ -1218,7 +1807,7 @@ class results_page {
         $profiles = [];
         $available = \local_catquizlab\local\axis_profiles::all((int) ($this->filter['experimentid'] ?? 0));
         foreach (array_keys($available) as $profilename) {
-            $profiles[$profilename] = $profilename;
+            $profiles[$profilename] = \local_catquizlab\local\axis_profiles::label((string) $profilename);
         }
         $fields = \html_writer::start_div('d-flex flex-wrap align-items-end');
         $fields .= $control(get_string('axes:mode', $component), 'mode', \html_writer::select([
@@ -1229,12 +1818,12 @@ class results_page {
         $fields .= $control(
             get_string('axes:symmetric', $component),
             'sym',
-            \html_writer::checkbox($name('sym'), 1, !empty($settings['sym']), '', ['id' => $id('sym')])
+            \html_writer::checkbox($name('sym'), '1', !empty($settings['sym']), '', ['id' => $id('sym')])
         );
         $fields .= $control(
             get_string('axes:robust', $component),
             'robust',
-            \html_writer::checkbox($name('robust'), 1, !empty($settings['robust']), '', ['id' => $id('robust')])
+            \html_writer::checkbox($name('robust'), '1', !empty($settings['robust']), '', ['id' => $id('robust')])
         );
         foreach (['xmin', 'xmax', 'ymin', 'ymax', 'xtick', 'ytick'] as $field) {
             $fields .= $control(get_string('axes:' . $field, $component), $field, $number($field));
@@ -1254,20 +1843,21 @@ class results_page {
             $fields .= $control(
                 get_string('axes:saveexperiment', $component),
                 'saveexperiment',
-                \html_writer::checkbox($name('saveexperiment'), 1, false, '', ['id' => $id('saveexperiment')])
+                \html_writer::checkbox($name('saveexperiment'), '1', false, '', ['id' => $id('saveexperiment')])
             );
         }
         $fields .= $control(
             get_string('axes:saveshared', $component),
             'saveshared',
-            \html_writer::checkbox($name('saveshared'), 1, false, '', ['id' => $id('saveshared')])
+            \html_writer::checkbox($name('saveshared'), '1', false, '', ['id' => $id('saveshared')])
         );
         $fields .= \html_writer::empty_tag('input', ['type' => 'submit', 'class' => 'btn btn-sm btn-secondary mb-2',
             'value' => get_string('axes:apply', $component)]);
         $fields .= \html_writer::end_div();
 
+        // Posted (#149): the form saves profiles with the session key, which a GET form put into the URL.
         $form = \html_writer::tag('form', $hidden . $fields, [
-            'method' => 'get', 'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
+            'method' => 'post', 'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
             'data-region' => 'catquizlab-axis-form', 'data-plot' => $type,
         ]);
 
@@ -1287,8 +1877,8 @@ class results_page {
      * family, strategy, run or replication; by ability, standard error, test
      * information or scales estimated, globally or for one subscale.
      *
-     * @param array[] $sample The first few hundred observations, for picking tests.
-     * @param array $families Twin families with more than one test: twin id => sitting ids.
+     * @param array<array<mixed>> $sample The first few hundred observations, for picking tests.
+     * @param array<mixed> $families Twin families with more than one test: twin id => sitting ids.
      * @param int[] $runids The runs of the selection.
      * @return string
      */
@@ -1373,6 +1963,7 @@ class results_page {
             'tiremainingmin' => get_string('flow:tiremainingmin', $component),
             'tiremaining' => get_string('flow:tiremaining', $component),
             'scales' => get_string('flow:scalesestimated', $component),
+            'activescales' => get_string('flow:activescalesmetric', $component),
         ];
         $chart = new scatter_chart(
             get_string('compare:heading', $component),
@@ -1381,7 +1972,8 @@ class results_page {
         );
         $chart->set_axes(
             axis_scale::INTEGER,
-            $metric === 'ability' ? axis_scale::SYMMETRIC : ($metric === 'scales' ? axis_scale::INTEGER : axis_scale::LINEAR),
+            $metric === 'ability' ? axis_scale::SYMMETRIC
+                : (in_array($metric, ['scales', 'activescales'], true) ? axis_scale::INTEGER : axis_scale::LINEAR),
             ['yatleast' => $metric === 'ability' ? $this->ability_halfrange() : 0, 'yfromzero' => $metric !== 'ability']
         );
         $chart->set_basis($this->plot_basis());
@@ -1396,8 +1988,12 @@ class results_page {
         if (in_array($metric, ['tiremaining', 'tiremainingmin'], true)) {
             $notes[] = get_string('compare:remainingnote', $component);
         }
+        if ($metric === 'activescales' && $scaleid > 0) {
+            $notes[] = get_string('compare:scaleactivenote', $component);
+        }
         foreach ($selected as $observation) {
-            $detail = $observation + results_query::detail($observation);
+            // Step by step: the whole trace.
+            $detail = $observation + results_query::detail($observation, true);
             $strategy = (string) $observation['strategy'];
             if ($scaleid > 0 && !\local_catquizlab\local\strategy_catalog::uses_subscales($strategy)) {
                 $notes[] = get_string('compare:notapplicable', $component, (object) [
@@ -1429,7 +2025,7 @@ class results_page {
             $groupvalue = [
                 'twin' => (string) $observation['twinid'],
                 'strategy' => \local_catquizlab\local\strategy_catalog::display_label($strategy) . ' (' . $strategy . ')',
-                'run' => get_string('flow:runid', $component) . ' ' . (int) $observation['runid'],
+                'run' => get_string('flow:runidvalue', $component, (int) $observation['runid']),
                 'replication' => get_string('compare:replication', $component, (int) ($observation['replication'] ?? 0)),
             ][$group];
             $label = get_string('compare:tracelabel', $component, (object) [
@@ -1440,12 +2036,25 @@ class results_page {
             $chart->add_series($label, $groupvalue, $series['points']);
             $traces[] = ['label' => $label, 'group' => $groupvalue, 'points' => $series['points']];
             if ($scaleid > 0) {
-                $notes[] = get_string('compare:scalestatus', $component, (object) [
-                    'attempt' => (int) $observation['attemptid'],
-                    'status' => $series['status'] !== '' ? $series['status'] : get_string('flow:na', $component),
-                ]) . ($metric !== 'ability' && !$series['consistent']
-                    ? ' ' . get_string('compare:scaleunconfirmed', $component)
-                    : '');
+                // The scale's state step by step where the engine recorded it
+                // (#109); where it did not, its state at the end, and that said.
+                $states = \local_catquizlab\local\scale_states::class;
+                $laststep = $flow['steps'] === [] ? 0 : (int) end($flow['steps'])['step'];
+                $status = $series['course'] !== null
+                    ? get_string('compare:scalecourse', $component, (object) [
+                        'attempt' => (int) $observation['attemptid'],
+                        'course' => $series['course'] === [] ? get_string('scalestate:never', $component)
+                            : $states::describe($series['course'], $laststep),
+                    ])
+                    : get_string('compare:scalestatus', $component, (object) [
+                        'attempt' => (int) $observation['attemptid'],
+                        'status' => $series['status'] !== '' ? $states::label($series['status'])
+                            : get_string('flow:na', $component),
+                    ]);
+                $unconfirmed = in_array($metric, ['se', 'ti'], true) && !$series['consistent'];
+                $notes[] = $status . ($unconfirmed ? ' ' . get_string('compare:scaleunconfirmed', $component) : '');
+            } else if ($metric === 'activescales' && ($flow['scalestates'] ?? null) === null) {
+                $notes[] = get_string('compare:activenotrecorded', $component, (int) $observation['attemptid']);
             }
             foreach ($series['points'] as $point) {
                 $rows[] = [
@@ -1478,7 +2087,7 @@ class results_page {
                     axis_scale::INTEGER,
                     $metric === 'ability'
                         ? axis_scale::SYMMETRIC
-                        : ($metric === 'scales' ? axis_scale::INTEGER : axis_scale::LINEAR)
+                        : (in_array($metric, ['scales', 'activescales'], true) ? axis_scale::INTEGER : axis_scale::LINEAR)
                 );
                 $small->set_fixed_bounds([
                     'xmin' => $axes['x']['min'] ?? null, 'xmax' => $axes['x']['max'] ?? null,
@@ -1511,15 +2120,15 @@ class results_page {
     /**
      * The form choosing what to compare.
      *
-     * @param array[] $observations The first few hundred observations, for picking tests.
-     * @param array $families Twin families with several sittings, as sitting ids.
+     * @param array<array<mixed>> $observations The first few hundred observations, for picking tests.
+     * @param array<mixed> $families Twin families with several sittings, as sitting ids.
      * @param int[] $runids The runs of the selection.
      * @param string $twin The chosen family.
      * @param int[] $picked Sittings picked one by one.
      * @param string $group Grouping.
      * @param string $metric Metric.
      * @param int $scaleid Selected subscale, 0 for global.
-     * @param array $fixed Hand-set axis ranges.
+     * @param array<mixed> $fixed Hand-set axis ranges.
      * @param string $layout Overlay or small multiples.
      * @param string $template The template loaded, if any.
      * @return string
@@ -1540,8 +2149,9 @@ class results_page {
         global $DB;
         $component = 'local_catquizlab';
 
+        // Posted (#149): the form saves templates with the session key, which a GET form put into the URL.
         $out = \html_writer::start_tag('form', [
-            'method' => 'get', 'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
+            'method' => 'post', 'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
             'class' => 'mb-3', 'data-region' => 'catquizlab-compare-form',
         ]);
         $out .= \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'tab', 'value' => 'testflow']);
@@ -1624,11 +2234,18 @@ class results_page {
             'tiremainingmin' => get_string('flow:tiremainingmin', $component),
             'tiremaining' => get_string('flow:tiremaining', $component),
             'scales' => get_string('flow:scalesestimated', $component),
+            'activescales' => get_string('flow:activescalesmetric', $component),
         ], 'cmp_metric', $metric, false, ['class' => 'custom-select', 'id' => 'cmp_metric']));
         $out .= $field(
             'cmp_scale',
             get_string('compare:selectedscale', $component),
-            \html_writer::select($scaleoptions, 'cmp_scale', $scaleid, false, ['class' => 'custom-select', 'id' => 'cmp_scale'])
+            \html_writer::select(
+                $scaleoptions,
+                'cmp_scale',
+                (string) $scaleid,
+                false,
+                ['class' => 'custom-select', 'id' => 'cmp_scale']
+            )
         );
         foreach (['xmin', 'xmax', 'ymin', 'ymax'] as $key) {
             $out .= $field('cmp_' . $key, get_string('compare:' . $key, $component), \html_writer::empty_tag('input', [
@@ -1663,16 +2280,20 @@ class results_page {
      * The simulated people of the selection: how their abilities are distributed (#109, section 4).
      *
      * Read as a stream, each person once — twins in other runs share their
-     * ability and are the same simulated person.
+     * ability and are the same simulated person. From the overview's own pass where it has read them (#147).
      *
+     * @param array<mixed>|null $values Person key => true ability, as {@see results_query::overview()} gives them.
      * @return string
      */
-    protected function render_people(): string {
+    protected function render_people(?array $values = null): string {
         $component = 'local_catquizlab';
-        $values = [];
-        foreach ($this->query->each_observation() as $observation) {
-            $key = (string) $observation['twinid'] !== '' ? 'twin:' . $observation['twinid'] : 'person:' . $observation['personid'];
-            $values[$key] = (float) $observation['truetheta'];
+        if ($values === null) {
+            $values = [];
+            foreach ($this->query->each_observation() as $observation) {
+                $key = (string) $observation['twinid'] !== '' ? 'twin:' . $observation['twinid']
+                    : 'person:' . $observation['personid'];
+                $values[$key] = (float) $observation['truetheta'];
+            }
         }
         $out = \html_writer::tag('h3', get_string('people:heading', $component), ['class' => 'h5 mt-4']);
         if ($values === []) {
@@ -1698,27 +2319,24 @@ class results_page {
         $svg = $chart->render();
         $csv = "truetheta\n" . implode("\n", array_map(static fn(float $v): string => (string) round($v, 5), $values)) . "\n";
         $peoplename = 'catquizlab-people-exp' . (int) ($this->filter['experimentid'] ?? 0) . '-' . date('Ymd-His');
-        $links = \html_writer::link(
-            'data:image/svg+xml;base64,' . base64_encode($svg),
-            get_string('chart:downloadsvg', $component),
-            ['download' => $peoplename . '.svg', 'class' => 'btn btn-sm btn-outline-secondary mr-2', 'data-download' => 'svg']
-        )
-            . \html_writer::link(
+        $links = scatter_chart::download_menu([
+            \html_writer::link(
+                'data:image/svg+xml;base64,' . base64_encode($svg),
+                get_string('chart:downloadsvg', $component),
+                ['download' => $peoplename . '.svg', 'data-download' => 'svg']
+            ),
+            \html_writer::tag('button', get_string('chart:downloadpng', $component), [
+                'type' => 'button', 'data-download' => 'png', 'data-filename' => $peoplename . '.png',
+            ]),
+            scatter_chart::pdf_control(scatter_chart::keep_for_pdf($svg, $peoplename)),
+            \html_writer::link(
                 'data:text/csv;charset=utf-8;base64,' . base64_encode($csv),
                 get_string('chart:downloadcsv', $component),
-                ['download' => $peoplename . '.csv', 'class' => 'btn btn-sm btn-outline-secondary', 'data-download' => 'csv']
-            );
-
-        $links .= \html_writer::tag('button', get_string('chart:downloadpng', $component), [
-            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ml-2', 'data-download' => 'png',
-            'data-filename' => $peoplename . '.png',
-        ]) . \html_writer::link(new \moodle_url('/local/catquizlab/plotpdf.php', [
-            'key' => scatter_chart::keep_for_pdf($svg, $peoplename), 'sesskey' => sesskey(),
-        ]), get_string('chart:downloadpdf', $component), [
-            'class' => 'btn btn-sm btn-outline-secondary ml-2', 'data-download' => 'pdf',
+                ['download' => $peoplename . '.csv', 'data-download' => 'csv']
+            ),
         ]);
         return $out . \html_writer::div($svg, '', ['data-region' => 'catquizlab-people'])
-            . \html_writer::div(s($this->plot_basis()), 'small text-muted mt-1') . \html_writer::div($links, 'mb-3')
+            . \html_writer::div(s($this->plot_basis()), 'small text-muted mt-1') . $links
             . $this->render_deviations();
     }
 
@@ -1822,7 +2440,10 @@ class results_page {
             'runs'       => count($runs),
             'strategies' => $unique('strategylabel'),
             'models'     => $unique('model'),
-            'attempts'   => (int) ($this->query->size_check()['count'] ?? 0),
+            // The sittings the figures stand on: the selection after the validity filter, as the
+            // provenance line counts them (#115, #127) — not every collected sitting, which a plot of the
+            // valid ones would otherwise claim (250 collected, none valid, "250 sittings").
+            'attempts'   => (int) ($this->query->provenance(true)['attempts'] ?? 0),
             'abilities'  => implode('; ', array_keys($this->query->ability_distributions())),
             'filter'     => $filter === [] ? get_string('chart:nofilter', $component) : implode(', ', $filter),
             'rules'      => implode(' | ', $rules),
@@ -1847,6 +2468,7 @@ class results_page {
      * @return string
      */
     protected function render_coverage(): string {
+        \local_catquizlab\local\resource_guard::step('coverage');
         $component = 'local_catquizlab';
         $counts = $this->query->validity_counts();
         if ($counts['total'] === 0) {
@@ -1856,21 +2478,374 @@ class results_page {
         $parts = [get_string('validity:coverage', $component, (object) [
             'valid' => $counts['valid'], 'total' => $counts['total'], 'percent' => $percent($counts['valid']),
         ])];
-        foreach ($counts['reasons'] as $code => $n) {
-            if (in_array($code, reason_catalog::INVALID_OUTCOMES, true)) {
-                $parts[] = get_string('validity:excluded', $component, (object) [
-                    'reason' => reason_catalog::label($code), 'n' => $n, 'total' => $counts['total'], 'percent' => $percent($n),
-                ]);
-            }
+        // Why the others are not valid — a sitting may fail several rules, and
+        // each is counted (#112): an end before the minimum, and the engine's
+        // definitions of SE, items and response pattern.
+        foreach ($counts['invalidreasons'] as $code => $n) {
+            $label = in_array($code, reason_catalog::OUTCOMES, true) ? reason_catalog::label($code)
+                : \local_catquizlab\local\engine_validity::label($code);
+            $parts[] = get_string('validity:excluded', $component, (object) [
+                'reason' => $label, 'n' => $n, 'total' => $counts['total'], 'percent' => $percent($n),
+            ]);
         }
+        // Not judgeable is neither valid nor invalid (AK 7): its own count, and why.
+        if ((int) ($counts['unknown'] ?? 0) > 0) {
+            $why = [];
+            foreach ((array) ($counts['unknownreasons'] ?? []) as $code => $n) {
+                $why[] = \local_catquizlab\local\engine_validity::label((string) $code) . ': ' . (int) $n;
+            }
+            $parts[] = get_string('validity:unknownpart', $component, (object) [
+                'n' => (int) $counts['unknown'], 'total' => $counts['total'], 'percent' => $percent((int) $counts['unknown']),
+                'reasons' => $why === [] ? '—' : implode(', ', $why),
+            ]);
+        }
+        // Which rule decides, and the other beside it.
+        $rule = (string) ($this->filter['validityrule'] ?? 'uniform');
+        $parts[] = get_string('validity:rule_' . $rule, $component);
+        $parts[] = get_string('validity:compare', $component, (object) [
+            'uniform' => $counts['uniformvalid'], 'engine' => $counts['enginevalid'], 'total' => $counts['total'],
+            'unknown' => $counts['engineunknown'],
+        ]);
         $mode = (string) ($this->filter['validity'] ?? 'valid');
         $parts[] = get_string('validity:shown_' . $mode, $component);
+        $parts[] = $this->validity_switches();
 
         return \html_writer::div(
             implode(' · ', $parts),
             'small mb-1' . ($counts['invalid'] > 0 ? ' text-warning' : ' text-muted'),
             ['data-region' => 'catquizlab-coverage']
         );
+    }
+
+    /**
+     * Links to show valid, invalid or all sittings, and to judge by either rule.
+     *
+     * @return string
+     */
+    protected function validity_switches(): string {
+        global $PAGE;
+
+        $component = 'local_catquizlab';
+        $base = $PAGE->has_set_url() ? $PAGE->url
+            : new \moodle_url('/local/catquizlab/results.php', array_filter($this->filter, 'is_scalar'));
+        $links = [];
+        $switches = ['validity' => ['valid', 'invalid', 'unknown', 'all'], 'validityrule' => ['uniform', 'engine']];
+        foreach ($switches as $param => $values) {
+            $current = (string) ($this->filter[$param] ?? $values[0]);
+            foreach ($values as $value) {
+                $label = get_string('validity:switch_' . $value, $component);
+                $links[] = $value === $current
+                    ? \html_writer::tag('strong', $label)
+                    : \html_writer::link(new \moodle_url($base, [$param => $value]), $label);
+            }
+            $links[] = '|';
+        }
+        array_pop($links);
+
+        return \html_writer::span(implode(' ', $links), 'catquizlab-validity-switches');
+    }
+
+    /**
+     * Which scale results the local figures are made of, of all with an answered item, and why not the rest (#112).
+     *
+     * @return string
+     */
+    protected function render_scale_coverage(): string {
+        $component = 'local_catquizlab';
+        $c = $this->query->scale_coverage();
+        if ((int) $c['measured'] === 0) {
+            // Nothing measured — which is not nothing to say where the item
+            // counts could not be determined (#113).
+            return $this->render_scale_exposure($c);
+        }
+        $percent = static fn(int $n): string => format_float(100 * $n / $c['measured'], 1);
+        $parts = [get_string('validity:scalecoverage', $component, (object) [
+            'included' => $c['included'], 'measured' => $c['measured'], 'percent' => $percent((int) $c['included']),
+        ])];
+        $excluded = ['frominvalid' => (int) $c['frominvalid'], 'unestimated' => (int) $c['unestimated']];
+        foreach ($excluded + $c['reasons'] as $code => $n) {
+            if ($n > 0) {
+                $parts[] = get_string('validity:excluded', $component, (object) [
+                    'reason' => \local_catquizlab\local\engine_validity::label($code), 'n' => $n,
+                    'total' => $c['measured'], 'percent' => $percent((int) $n),
+                ]);
+            }
+        }
+        $parts[] = get_string('validity:compare', $component, (object) [
+            'uniform' => $c['uniformvalid'], 'engine' => $c['enginevalid'], 'total' => $c['measured'],
+            'unknown' => $c['engineunknown'],
+        ]);
+
+        return \html_writer::div(implode(' · ', $parts), 'small mb-2 text-warning', ['data-region' => 'catquizlab-scalecoverage'])
+            . $this->render_scale_exposure($c);
+    }
+
+    /**
+     * Where the item counts per scale are from, and what could not be counted (#113).
+     *
+     * @param array<mixed> $c The scale coverage.
+     * @return string
+     */
+    protected function render_scale_exposure(array $c): string {
+        $component = 'local_catquizlab';
+        $exposure = \local_catquizlab\local\scale_exposure::class;
+        if ((int) ($c['sittings'] ?? 0) === 0) {
+            return '';
+        }
+        $sources = [];
+        foreach ([$exposure::SOURCE_STEPS, $exposure::SOURCE_ENGINE, $exposure::SOURCE_UNKNOWN] as $source) {
+            if ((int) ($c['sources'][$source] ?? 0) > 0) {
+                $sources[] = get_string('exposure:sourcepart', $component, (object) [
+                    'source' => $exposure::label($source), 'n' => (int) $c['sources'][$source],
+                ]);
+            }
+        }
+        $parts = [get_string('exposure:sources', $component, implode('; ', $sources))];
+        if ((int) $c['unknownitems'] > 0) {
+            $parts[] = get_string('exposure:unknownitems', $component, (int) $c['unknownitems']);
+        }
+        if ((int) $c['withoutitems'] > 0) {
+            $parts[] = get_string('exposure:withoutitems', $component, (int) $c['withoutitems']);
+        }
+        foreach ($c['diagnosis'] as $code => $n) {
+            $parts[] = get_string('exposure:diagnosis', $component, (object) ['n' => (int) $n, 'what' => $exposure::label($code)]);
+        }
+        // Worth a warning only where something could not be counted or does not agree.
+        $quiet = (int) $c['unknownitems'] === 0 && array_diff_key($c['diagnosis'], [$exposure::ENGINE_LOWER => 1]) === [];
+
+        return \html_writer::div(
+            implode(' · ', $parts),
+            'small mb-2 ' . ($quiet ? 'text-muted' : 'text-warning'),
+            ['data-region' => 'catquizlab-exposure']
+        );
+    }
+
+    /**
+     * The spread of the local deviation per strategy, all collected scale results beside the valid ones (#112).
+     *
+     * What the validity filter changes, to be seen: the correlation and the
+     * error before and after — and whether the estimates still vary less than
+     * the truth once only valid results are left. Described, never explained.
+     *
+     * @return string
+     */
+    protected function render_spread(): string {
+        $component = 'local_catquizlab';
+        $spread = $this->query->scale_coverage()['spread'] ?? [];
+        if ($spread === []) {
+            return '';
+        }
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm';
+        $table->attributes['data-region'] = 'catquizlab-spread';
+        $table->head = [
+            get_string('form:strategy', $component),
+            get_string('spread:col_set', $component),
+            'n',
+            get_string('spread:col_sdtrue', $component),
+            get_string('spread:col_sdest', $component),
+            get_string('spread:col_ratio', $component),
+            get_string('metric:localcorrelation', $component),
+            get_string('metric:localrmse', $component),
+            get_string('metric:localbias', $component),
+        ];
+        foreach ($spread as $strategy => $sets) {
+            foreach (['all', 'valid'] as $set) {
+                $s = $sets[$set];
+                $table->data[] = [
+                    s(run_registry::group_label('strategy', (string) $strategy)),
+                    get_string('spread:set_' . $set, $component),
+                    $s['n'],
+                    $this->format_number($s['sdtrue']),
+                    $this->format_number($s['sdest']),
+                    $this->format_number($s['ratio']),
+                    $this->format_number($s['correlation']),
+                    $this->format_number($s['rmse']),
+                    $this->format_number($s['bias']),
+                ];
+            }
+        }
+
+        return \html_writer::tag('h3', get_string('spread:heading', $component), ['class' => 'h5 mt-4'])
+            . \html_writer::tag('p', get_string('spread:explain', $component), ['class' => 'text-muted small'])
+            . \local_catquizlab\output\accessible_table::render($table);
+    }
+
+    /**
+     * At most MAX_POINTS rows to draw, the same ones on every reading (#147): all of them where there are no more.
+     *
+     * @param iterable<mixed> $rows Index => row, as {@see \local_catquizlab\local\subscale_store::rows()} gives them.
+     * @param string $salt Which plot the sample is for.
+     * @return array<array<mixed>> The rows, in the order of the selection.
+     */
+    protected function sample_rows(iterable $rows, string $salt): array {
+        $sample = new \local_catquizlab\local\stable_sample(self::MAX_POINTS, $salt);
+        foreach ($rows as $index => $row) {
+            $sample->offer((string) $index, ['index' => (int) $index] + $row);
+        }
+        $kept = $sample->rows();
+        usort($kept, static fn(array $a, array $b): int => $a['index'] <=> $b['index']);
+
+        return $kept;
+    }
+
+    /**
+     * Say on a plot that it shows a sample, where it does.
+     *
+     * @param scatter_chart $chart The plot.
+     * @param int $shown Points drawn.
+     * @param int $total Points there are.
+     * @return void
+     */
+    protected function note_sample(scatter_chart $chart, int $shown, int $total): void {
+        if ($shown < $total) {
+            $chart->add_note(get_string('chart:sampledscales', 'local_catquizlab', (object) [
+                'shown' => $shown, 'total' => $total,
+            ]));
+        }
+    }
+
+    /**
+     * The local error and the local standard error against the items administered on the scale (#113).
+     *
+     * The same scale results as every other figure of this tab: the valid ones
+     * unless the switch above asks for others. A result whose item count is
+     * not known has no place on the x axis — it is counted beneath, not drawn
+     * at zero.
+     *
+     * @param \local_catquizlab\local\subscale_store $store Subscale observations of the selection, packed.
+     * @return string
+     */
+    protected function render_item_plots(\local_catquizlab\local\subscale_store $store): string {
+        $component = 'local_catquizlab';
+        // Counted over all, drawn from a sample of at most MAX_POINTS each (#147).
+        $known = 0;
+        $knownwithse = 0;
+        foreach ($store->rows() as $row) {
+            $known += $row['items'] !== null ? 1 : 0;
+            $knownwithse += $row['items'] !== null && $row['localse'] !== null ? 1 : 0;
+        }
+        if ($known === 0) {
+            return '';
+        }
+        $unknown = count($store) - $known;
+        $knownrows = (static function () use ($store): \Generator {
+            foreach ($store->rows() as $index => $row) {
+                if ($row['items'] !== null) {
+                    yield $index => $row;
+                }
+            }
+        })();
+        $sample = $this->sample_rows($knownrows, 'subscaleitems');
+        $mode = (string) ($this->filter['validity'] ?? \local_catquizlab\local\result_validity::VALID);
+        $selection = get_string('chart:itemsshown_' . $mode, $component);
+        $na = get_string('flow:na', $component);
+        $label = static fn(array $row): string => get_string('chart:itemspoint', $component, (object) [
+            'person' => (int) $row['personid'],
+            'subscale' => (string) $row['subscale'],
+            'items' => (int) $row['items'],
+            'error' => format_float((float) $row['error'], 3),
+            'se' => $row['localse'] === null ? $na : format_float((float) $row['localse'], 3),
+        ]);
+
+        $error = new scatter_chart(
+            get_string('chart:erroritems', $component),
+            get_string('axis:itemsonscale', $component),
+            get_string('axis:localerror', $component)
+        );
+        $error->set_axes(axis_scale::INTEGER, axis_scale::SYMMETRIC, ['xfromzero' => true, 'xlocal' => true]);
+        $error->set_basis($this->plot_basis());
+        $this->configure_chart($error, 'localerroritems');
+        $error->set_points(array_map(
+            static fn(array $row): array => ['x' => (int) $row['items'], 'y' => $row['error'], 'label' => $label($row)],
+            $sample
+        ))->set_description(get_string('chart:pointissubscale', $component))
+            ->add_horizontal_line(0.0, get_string('chart:zeroline', $component))
+            ->add_note($selection)
+            ->add_note(get_string('chart:densitymarkers', $component));
+        if ($unknown > 0) {
+            $error->add_note(get_string('chart:itemsunknown', $component, $unknown));
+        }
+        $this->note_sample($error, count($sample), $known);
+        $out = \html_writer::div($error->render(), '', ['data-region' => 'catquizlab-erroritems']);
+
+        if ($knownwithse === 0) {
+            return $out;
+        }
+        $withserows = (static function () use ($store): \Generator {
+            foreach ($store->rows() as $index => $row) {
+                if ($row['items'] !== null && $row['localse'] !== null) {
+                    yield $index => $row;
+                }
+            }
+        })();
+        $withse = $this->sample_rows($withserows, 'subscaleitemsse');
+        $se = new scatter_chart(
+            get_string('chart:seitems', $component),
+            get_string('axis:itemsonscale', $component),
+            get_string('axis:localse', $component)
+        );
+        $se->set_axes(axis_scale::INTEGER, axis_scale::LINEAR, ['xfromzero' => true, 'yfromzero' => true, 'xlocal' => true]);
+        $se->set_basis($this->plot_basis());
+        $this->configure_chart($se, 'localseitems');
+        $se->set_points(array_map(
+            static fn(array $row): array => ['x' => (int) $row['items'], 'y' => $row['localse'], 'label' => $label($row)],
+            $withse
+        ))->set_description(get_string('chart:pointissubscale', $component))
+            ->add_note($selection)
+            ->add_note(get_string('chart:densitymarkers', $component));
+        if ($unknown > 0) {
+            $se->add_note(get_string('chart:itemsunknown', $component, $unknown));
+        }
+        if ($known > $knownwithse) {
+            $se->add_note(get_string('chart:itemsnose', $component, $known - $knownwithse));
+        }
+        $this->note_sample($se, count($withse), $knownwithse);
+
+        return $out . \html_writer::div($se->render(), '', ['data-region' => 'catquizlab-seitems']);
+    }
+
+    /**
+     * The local recovery by how many items the scale was given (#113).
+     *
+     * @param iterable<mixed> $rows Subscale observations.
+     * @return string
+     */
+    protected function render_item_classes(iterable $rows): string {
+        $component = 'local_catquizlab';
+        $classes = local_analysis::by_item_class($rows);
+        if ($classes === []) {
+            return '';
+        }
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm';
+        $table->attributes['data-region'] = 'catquizlab-itemclasses';
+        $table->head = [
+            get_string('exposure:classcol', $component),
+            'n',
+            get_string('metric:localbias', $component),
+            get_string('metric:localrmse', $component),
+            get_string('metric:localcorrelation', $component),
+            get_string('metric:localse', $component),
+            get_string('metric:within1se', $component),
+            get_string('metric:within2se', $component),
+        ];
+        foreach ($classes as $class) {
+            $table->data[] = [
+                s($class['label']),
+                $class['n'],
+                $this->format_number($class['bias']),
+                $this->format_number($class['rmse']),
+                $this->format_number($class['correlation']),
+                $this->format_number($class['meanse']),
+                $this->format_share($class['within1se']),
+                $this->format_share($class['within2se']),
+            ];
+        }
+
+        return \html_writer::tag('h3', get_string('exposure:classheading', $component), ['class' => 'h5 mt-4'])
+            . \html_writer::tag('p', get_string('exposure:classexplain', $component), ['class' => 'text-muted small'])
+            . \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -1908,8 +2883,8 @@ class results_page {
     /**
      * The head of a single test's view: who, what, how it ended.
      *
-     * @param array $observation The observation.
-     * @param array $flow What test_flow::steps() returned.
+     * @param array<mixed> $observation The observation.
+     * @param array<mixed> $flow What test_flow::steps() returned.
      * @return string
      */
     protected function render_single_head(array $observation, array $flow): string {
@@ -1977,18 +2952,19 @@ class results_page {
             ? \html_writer::tag('ul', $lines, ['class' => 'small mb-3', 'data-region' => 'catquizlab-flow-history'])
             : '';
 
-        return \html_writer::table($table) . $historylist;
+        return \local_catquizlab\output\accessible_table::render($table) . $historylist;
     }
 
     /**
      * One test's flow, step by step.
      *
-     * @param array $observation The observation.
+     * @param array<mixed> $observation The observation.
      * @return string
      */
     protected function render_single_flow(array $observation): string {
         $component = 'local_catquizlab';
-        $detail = $observation + results_query::detail($observation);
+        // Step by step: the whole trace.
+        $detail = $observation + results_query::detail($observation, true);
         $flow = test_flow::with_engine_information(
             test_flow::steps($detail),
             (array) ($detail['trace'] ?? []),
@@ -2051,10 +3027,12 @@ class results_page {
         $out = $this->render_single_head($observation, $flow) . $out;
 
         // Per step: the estimate, its standard error and the test information
-        // at it (#106). "N/A" where a value is not known — never left out:
-        // which scales were dropped or locked at a given step the engine does
-        // not record, only at the end.
+        // at it (#106). "N/A" where a value is not known — never left out.
+        // Which scales were active, locked or dropped after a step is known
+        // where the engine recorded their changes (trace mode,
+        // local_catquiz#133); where it did not, only at the end.
         $na = get_string('flow:na', $component);
+        $recorded = is_array($flow['scalestates'] ?? null);
         $table = new \html_table();
         $table->attributes['class'] = 'generaltable table-sm';
         $table->attributes['data-region'] = 'catquizlab-flow-steps';
@@ -2070,8 +3048,14 @@ class results_page {
             get_string('flow:tiremainingmin', $component),
             get_string('flow:tiremaining', $component),
             get_string('flow:scalesestimated', $component),
-            get_string('flow:droppedlocked', $component),
         ];
+        if ($recorded) {
+            $table->head[] = get_string('flow:activeafter', $component);
+            $table->head[] = get_string('flow:lockedafter', $component);
+            $table->head[] = get_string('flow:droppedafter', $component);
+        } else {
+            $table->head[] = get_string('flow:droppedlocked', $component);
+        }
         // Dropped and locked scales the engine records at the end only: N/A
         // on every step but the last, where its values are known (#106).
         $laststep = $flow['steps'] === [] ? 0 : (int) end($flow['steps'])['step'];
@@ -2080,7 +3064,7 @@ class results_page {
             'locked'  => count((array) ($flow['scales']['locked'] ?? [])),
         ]);
         foreach ($flow['steps'] as $step) {
-            $table->data[] = [
+            $row = [
                 $step['step'],
                 $step['questionid'] > 0 ? $step['questionid'] : '—',
                 $step['scaleid'] > 0 ? $step['scaleid'] : '—',
@@ -2092,12 +3076,19 @@ class results_page {
                 ($step['tiremainingmin'] ?? null) === null ? $na : format_float($step['tiremainingmin'], 3),
                 $step['tiremaining'] === null ? $na : format_float($step['tiremaining'], 3),
                 $step['scalesestimated'] === null ? $na : (string) $step['scalesestimated'],
-                (int) $step['step'] === $laststep && !empty($flow['scales']) ? $atend : $na,
             ];
+            if ($recorded) {
+                $row[] = (int) $step['activescales'];
+                $row[] = (int) $step['lockedscales'];
+                $row[] = (int) $step['droppedscales'];
+            } else {
+                $row[] = (int) $step['step'] === $laststep && !empty($flow['scales']) ? $atend : $na;
+            }
+            $table->data[] = $row;
         }
-        $out .= \html_writer::table($table);
+        $out .= \local_catquizlab\output\accessible_table::render($table);
         $out .= \html_writer::div(
-            $flow['final']['consistent'] ?? false
+            (bool) ($flow['final']['consistent'] ?? false)
                 ? get_string('flow:tiexplained', $component)
                 : get_string('flow:tiunavailable', $component),
             'small text-muted mb-3'
@@ -2114,7 +3105,33 @@ class results_page {
                 [get_string('flow:lockedscales', $component), count((array) ($flow['scales']['locked'] ?? []))],
             ];
             $out .= \html_writer::tag('h3', get_string('flow:scalelifecycle', $component), ['class' => 'h5 mt-4']);
-            $out .= \html_writer::table($scales);
+            $out .= \local_catquizlab\output\accessible_table::render($scales);
+        }
+
+        // Every scale's state from step to step (#106) — or that it is not on record.
+        if ($recorded) {
+            $states = \local_catquizlab\local\scale_states::class;
+            $scaleids = [];
+            foreach ($flow['scalestates'] as $bystep) {
+                $scaleids += array_fill_keys(array_keys($bystep), true);
+            }
+            ksort($scaleids);
+            $course = new \html_table();
+            $course->attributes['class'] = 'generaltable table-sm w-auto';
+            $course->attributes['data-region'] = 'catquizlab-scale-course';
+            $course->head = [get_string('results:subscale', $component), get_string('flow:scalecoursecol', $component)];
+            foreach (array_map('intval', array_keys($scaleids)) as $id) {
+                $course->data[] = [$id, s($states::describe($states::course($flow['scalestates'], $id), $laststep))];
+            }
+            $out .= \html_writer::tag('h3', get_string('flow:scalecourse', $component), ['class' => 'h5 mt-4'])
+                . \html_writer::tag('p', get_string('flow:scalecourseexplain', $component), ['class' => 'text-muted small'])
+                . \local_catquizlab\output\accessible_table::render($course);
+        } else if (!empty($flow['scales']['active']) || !empty($flow['scales']['dropped'])) {
+            $out .= \html_writer::div(
+                get_string('flow:scalestatesnotrecorded', $component),
+                'small text-muted mb-3',
+                ['data-region' => 'catquizlab-scale-course-missing']
+            );
         }
 
         return $out;
@@ -2124,7 +3141,7 @@ class results_page {
      * The effective CAT parameters recorded in a run's manifest.
      *
      * @param int $runid The run.
-     * @return array
+     * @return array<mixed>
      */
     protected function cat_parameters(int $runid): array {
         global $DB;
@@ -2153,7 +3170,13 @@ class results_page {
         $out = \html_writer::tag('h3', get_string('results:robustnessgroup', $component), ['class' => 'h5']);
         $out .= \html_writer::tag('p', get_string('results:robustnessexplain', $component), ['class' => 'text-muted']);
 
-        $observations = $this->query->observations();
+        // Without their item lists, which no figure here reads (#147): six hundred items of nine thousand sittings
+        // were most of what this tab held.
+        $observations = [];
+        foreach ($this->query->each_observation() as $observation) {
+            unset($observation['items']);
+            $observations[] = $observation;
+        }
         if ($observations === []) {
             return $out . \html_writer::div(
                 get_string('results:noobservations', $component),
@@ -2161,7 +3184,11 @@ class results_page {
             );
         }
 
-        $cells = robustness_analysis::cells($observations, $this->query->scale_maps());
+        $cells = robustness_analysis::cells(
+            $observations,
+            $this->query->scale_maps(),
+            (string) ($this->filter['validityrule'] ?? \local_catquizlab\local\engine_validity::RULE_UNIFORM)
+        );
         $variants = robustness_analysis::variants($cells);
 
         if ($variants === []) {
@@ -2212,8 +3239,8 @@ class results_page {
     /**
      * A table of deltas against the ideal pool.
      *
-     * @param array $cells Rows from {@see robustness_analysis::cells()}.
-     * @param array $metrics Metric key => language string key.
+     * @param array<mixed> $cells Rows from {@see robustness_analysis::cells()}.
+     * @param array<mixed> $metrics Metric key => language string key.
      * @return string
      */
     protected function render_delta_table(array $cells, array $metrics): string {
@@ -2228,6 +3255,11 @@ class results_page {
             get_string('form:stratum', $component),
             'n',
         ];
+        // The local figures are made of valid scale results (#112): how many.
+        $local = array_key_exists('localrmse', $metrics);
+        if ($local) {
+            $head[] = get_string('validity:col_scales', $component);
+        }
         foreach ($metrics as $key => $stringkey) {
             $head[] = get_string($stringkey, $component);
         }
@@ -2244,6 +3276,9 @@ class results_page {
                 s(run_registry::group_label('stratum', $cell['stratum'])),
                 $cell['n'],
             ];
+            if ($local) {
+                $row[] = (int) ($cell['outcomes']['localn'] ?? 0);
+            }
             foreach (array_keys($metrics) as $metric) {
                 $row[] = $this->format_delta($metric, $cell['deltas'][$metric] ?? null);
             }
@@ -2254,14 +3289,14 @@ class results_page {
             return \html_writer::div(get_string('results:nodeltas', $component), 'alert alert-info');
         }
 
-        return \html_writer::table($table)
+        return \local_catquizlab\output\accessible_table::render($table)
             . \html_writer::tag('p', get_string('results:deltalegend', $component), ['class' => 'small text-muted']);
     }
 
     /**
      * The course of the outcomes over the strength of one variant.
      *
-     * @param array $series Cells of one variant, ascending by strength.
+     * @param array<mixed> $series Cells of one variant, ascending by strength.
      * @param string $variant The variant.
      * @return string
      */
@@ -2305,7 +3340,7 @@ class results_page {
             ];
         }
 
-        return $chart->render() . \html_writer::table($table);
+        return $chart->render() . \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -2368,22 +3403,26 @@ class results_page {
      */
     protected function render_subscales(): string {
         $component = 'local_catquizlab';
-        $rows = $this->query->subscale_observations();
+        // Packed, read once (#147): a hundred and eighty thousand subscale results as arrays were more than a request's
+        // memory. The figures are computed from all of them, the plots drawn from a sample of at most MAX_POINTS.
+        $store = $this->query->subscale_store();
 
         // The heading and the explanation come first even with nothing to show:
         // a tab that says only "no data" leaves the reader guessing what it
         // would have contained.
         $out = \html_writer::tag('h3', get_string('results:localgroup', $component), ['class' => 'h5']);
         $out .= \html_writer::tag('p', get_string('results:localexplain', $component), ['class' => 'text-muted']);
+        $out .= $this->render_scale_coverage();
 
-        if ($rows === []) {
+        if (count($store) === 0) {
             return $out . \html_writer::div(
                 get_string('results:nosubscaledata', $component),
                 'alert alert-info'
-            );
+            ) . $this->render_spread();
         }
 
-        $summary = local_analysis::summarise($rows);
+        $summary = local_analysis::summarise($store->rows());
+        $sample = $this->sample_rows($store->rows(), 'subscales');
 
         // The primary local plot: the true deviation against the estimated one.
         // Absolute abilities would blame the local diagnostics for a global
@@ -2407,16 +3446,22 @@ class results_page {
                     'estdelta' => format_float((float) $row['estdelta'], 3),
                 ]),
             ],
-            $rows
+            $sample
         ))->set_description(get_string('chart:pointissubscale', $component))
             ->add_identity_line(get_string('chart:identity', $component));
+        $this->note_sample($chart, count($sample), count($store));
 
         // Only where the true deviation varies (#105, section 7). In the
         // conforming stratum it is 0 by design — no category or subscale
         // variation — and every point sat on the vertical line x = 0: data
         // read correctly, a comparison with nothing to compare.
-        $truedeltas = array_map(static fn(array $row): float => (float) $row['truedelta'], $rows);
-        $spread = $truedeltas === [] ? 0.0 : max($truedeltas) - min($truedeltas);
+        $least = null;
+        $most = null;
+        foreach ($store->rows() as $row) {
+            $least = $least === null ? (float) $row['truedelta'] : min($least, (float) $row['truedelta']);
+            $most = $most === null ? (float) $row['truedelta'] : max($most, (float) $row['truedelta']);
+        }
+        $spread = $least === null ? 0.0 : $most - $least;
         if ($spread < 1e-6) {
             $out .= \html_writer::div(
                 get_string('chart:novariation', $component),
@@ -2441,151 +3486,395 @@ class results_page {
         }
 
         $out .= \html_writer::tag('h3', get_string('results:errorbysubscale', $component), ['class' => 'h5 mt-4']);
-        $out .= $this->render_local_table(local_analysis::group($rows, 'category'), 'category');
+        $out .= $this->render_local_table(local_analysis::group($store->rows(), 'category'), 'category');
 
         $out .= \html_writer::tag('h3', get_string('results:subscaletable', $component), ['class' => 'h5 mt-4']);
-        $out .= $this->render_local_table(local_analysis::group($rows, 'key'), 'key');
+        $out .= $this->render_local_table(local_analysis::group($store->rows(), 'key'), 'key');
+        $out .= $this->render_item_classes($store->rows());
+        $out .= $this->render_item_plots($store);
+        $out .= $this->render_spread();
 
         return $out;
     }
 
     /**
-     * The detection tab: did the strategy identify the right subscales?
+     * Mode-specific detection (#114): each targeted mode for what it is after, beside the baselines.
      *
      * @return string
      */
     protected function render_detection(): string {
         $component = 'local_catquizlab';
-        $observations = $this->query->observations();
-        $maps = $this->query->scale_maps();
+        $modes = \local_catquizlab\local\mode_detection::class;
 
-        $strategies = array_keys($this->query->available('strategy'));
-        $strategy = count($strategies) === 1 ? $strategies[0] : 'lowestsub';
-        $labels = local_analysis::detection_labels($strategy);
+        $out = \html_writer::tag('h3', get_string('mode:heading', $component), ['class' => 'h5'])
+            . \html_writer::tag('p', get_string('mode:explain', $component), ['class' => 'text-muted']);
+        $unassigned = $modes::unassigned($this->query);
+        if ($unassigned !== []) {
+            $out .= \html_writer::div(get_string('mode:unassigned', $component, implode(', ', array_map(
+                static fn(string $strategy): string => \local_catquizlab\local\strategy_catalog::label($strategy),
+                $unassigned
+            ))), 'small text-muted mb-2', ['data-region' => 'catquizlab-mode-unassigned']);
+        }
 
-        $header = \html_writer::tag('h3', $labels['title'], ['class' => 'h5'])
-            . \html_writer::tag('p', $labels['goal'], ['class' => 'text-muted']);
-
-        if ($observations === []) {
-            return $header . \html_writer::div(
-                get_string('results:nosubscaledata', $component),
-                'alert alert-info'
+        $analysis = $modes::analyse($modes::sittings($this->query));
+        if ($analysis['targets'] === []) {
+            return $out . \html_writer::div(
+                get_string('mode:notargets', $component),
+                'alert alert-info',
+                ['data-region' => 'catquizlab-mode-none']
             );
         }
+        $threshold = format_float($analysis['threshold'], 2);
 
-        $rankings = [];
-        foreach ($observations as $observation) {
-            $map = $maps[$observation['runid']] ?? [];
-            if ($map === []) {
-                continue;
-            }
-            $subscales = local_analysis::subscale_rows($observation + results_query::detail($observation), $map);
-            $ranking = local_analysis::ranking($subscales, $observation['strategy']);
-            if ($ranking !== null) {
-                $rankings[] = $ranking;
+        // A. Every mode's figures side by side — never one figure over modes.
+        $out .= \html_writer::tag('h3', get_string('mode:summaryheading', $component), ['class' => 'h5 mt-3']);
+        $out .= \html_writer::tag('p', get_string('mode:summarynote', $component), ['class' => 'text-muted small']);
+        $out .= $this->render_mode_summary($analysis);
+        // A targeted mode that was not run in this selection is said, like a missing baseline (#114) — not
+        // silently left out, which reads as "this experiment has no such mode" when the filter took it away.
+        foreach (\local_catquizlab\local\mode_detection::TARGETS as $target) {
+            if (!isset($analysis['targets'][$target])) {
+                $out .= \html_writer::div(
+                    get_string('mode:notavailable', $component, get_string('mode:' . $target, $component)),
+                    'small text-muted mb-1',
+                    ['data-region' => 'catquizlab-mode-missing-' . $target]
+                );
             }
         }
 
-        if ($rankings === []) {
-            return $header . \html_writer::div(
-                get_string('results:nosubscaledata', $component),
-                'alert alert-info'
+        foreach ($analysis['targets'] as $target => $entry) {
+            $name = get_string('mode:' . $target, $component);
+            $own = $entry['own'];
+            $out .= \html_writer::start_div('mt-4', ['data-region' => 'catquizlab-mode-' . $target]);
+            $out .= \html_writer::tag('h3', $name, ['class' => 'h5']);
+            $out .= \html_writer::tag(
+                'p',
+                get_string('mode:definition_' . $target, $component, $threshold),
+                ['class' => 'small', 'data-region' => 'catquizlab-mode-definition']
             );
+            $out .= \html_writer::div(implode(' · ', array_filter([
+                $this->mode_share('mode:validsittings', $own['counts']['valid'], $own['counts']['sittings'], 'valid', 'all'),
+                // For the relevant scales the engine decides which they are (#114):
+                // the scales whose result it reports are the relevant ones.
+                $this->mode_share(
+                    $target === \local_catquizlab\local\mode_detection::RELEVANT ? 'mode:included_relevant' : 'mode:included',
+                    $own['counts']['included'],
+                    $own['counts']['withitems'],
+                    'included',
+                    'withitems'
+                ),
+                // Only where the mode's true targets are defined.
+                $own['truetargets'] === null ? '' : $this->mode_share(
+                    'mode:targetscovered',
+                    (int) $own['targetscovered'],
+                    (int) $own['truetargets'],
+                    'covered',
+                    'targets'
+                ),
+            ])), 'small mb-2', ['data-region' => 'catquizlab-mode-coverage']);
+
+            $out .= \html_writer::tag('h4', get_string('mode:detailheading', $component), ['class' => 'h6 mt-3']);
+            $rows = [[$name . ' — ' . get_string('mode:row_truth', $component), $own]];
+
+            $plots = '';
+            foreach ($entry['baselines'] as $baseline => $comparison) {
+                $basename = get_string('mode:' . $baseline, $component);
+                if (empty($comparison['available'])) {
+                    $plots .= \html_writer::div(
+                        get_string('mode:notavailable', $component, get_string('mode:baselineof', $component, $basename)),
+                        'small text-muted mb-1',
+                        ['data-region' => 'catquizlab-mode-notavailable']
+                    );
+                    continue;
+                }
+                $plots .= \html_writer::tag('h4', get_string('mode:comparisonheading', $component, (object) [
+                    'mode' => $name, 'baseline' => $basename,
+                ]), ['class' => 'h6 mt-3']);
+                if (!$comparison['paired']) {
+                    // Other people: said before any figure of theirs is read.
+                    $plots .= \html_writer::div(
+                        get_string('mode:unpaired', $component, $basename),
+                        'alert alert-warning',
+                        ['data-region' => 'catquizlab-mode-unpaired']
+                    );
+                    $rows[] = [$basename . ' — ' . get_string('mode:row_unpaired', $component), $comparison['unpaired']];
+                    continue;
+                }
+                $paired = get_string('mode:row_paired', $component);
+                $common = get_string('mode:row_common', $component);
+                $rows[] = [$name . ' — ' . $paired . ' (' . $basename . ')', $comparison['mode']];
+                $rows[] = [$basename . ' — ' . $paired, $comparison['baseline']];
+                $rows[] = [$name . ' — ' . $common . ' (' . $basename . ')', $comparison['common']['mode']];
+                $rows[] = [$basename . ' — ' . $common, $comparison['common']['baseline']];
+                $plots .= $this->render_mode_comparison($target, $baseline, $comparison);
+            }
+            $out .= $this->render_mode_detail($rows) . $plots;
+            $out .= \html_writer::end_div();
         }
-
-        $aggregate = local_analysis::aggregate_ranking($rankings);
-        $out = $header;
-
-        // Top-k across the k values, one row per k with its dispersion.
-        $table = new \html_table();
-        $table->attributes['class'] = 'generaltable table-sm';
-        $table->head = [
-            'k',
-            get_string('metric:topk', $component),
-            get_string('metric:precisionk', $component),
-            get_string('metric:recallk', $component),
-            get_string('metric:ndcgk', $component),
-        ];
-        foreach ($aggregate['topk'] as $k => $measures) {
-            $table->data[] = [
-                $k,
-                $this->format_stat($measures['agreement'] ?? []),
-                $this->format_stat($measures['precision'] ?? []),
-                $this->format_stat($measures['recall'] ?? []),
-                $this->format_stat($measures['ndcg'] ?? []),
-            ];
-        }
-        $out .= \html_writer::table($table);
-
-        $rank = new \html_table();
-        $rank->attributes['class'] = 'generaltable table-sm w-auto';
-        $rank->head = [get_string('chart:quantity', $component), get_string('preview:value', $component)];
-        $rank->data = [
-            [get_string('metric:spearman', $component), $this->format_stat($aggregate['spearman'])],
-            [get_string('metric:rankerror', $component), $this->format_stat($aggregate['rankerror'])],
-            [get_string('metric:rankedattempts', $component), $aggregate['n']],
-        ];
-        $out .= \html_writer::tag('h3', get_string('results:ranking', $component), ['class' => 'h5 mt-4']);
-        $out .= \html_writer::table($rank);
-
-        $out .= \html_writer::tag('h3', get_string('results:confusion', $component), ['class' => 'h5 mt-4']);
-        $out .= $this->render_confusion($aggregate['confusion'], $labels);
 
         return $out;
     }
 
     /**
-     * The binary confusion matrix with its derived rates.
+     * "n / N (p %)" in a sentence of the mode-specific detection.
      *
-     * @param array $confusion The pooled matrix plus its rates.
-     * @param array $labels The strategy-specific wording.
+     * @param string $key The string.
+     * @param int $n The share.
+     * @param int $of The whole.
+     * @param string $nname The string's name of the share.
+     * @param string $ofname The string's name of the whole.
      * @return string
      */
-    protected function render_confusion(array $confusion, array $labels): string {
+    protected function mode_share(string $key, int $n, int $of, string $nname, string $ofname): string {
+        return get_string($key, 'local_catquizlab', (object) [
+            $nname => $n, $ofname => $of, 'percent' => $of > 0 ? format_float(100 * $n / $of, 1) : '–',
+        ]);
+    }
+
+    /**
+     * "n / N (p %)" as a cell.
+     *
+     * @param int|null $n The share.
+     * @param int|null $of The whole.
+     * @return string
+     */
+    protected function format_fraction(?int $n, ?int $of): string {
+        if ($n === null || $of === null) {
+            return '—';
+        }
+
+        return $n . ' / ' . $of . ($of > 0 ? ' (' . format_float(100 * $n / $of, 1) . '&nbsp;%)' : '');
+    }
+
+    /**
+     * The summary of the mode-specific detection: one block of rows per targeted mode.
+     *
+     * @param array<mixed> $analysis From mode_detection::analyse().
+     * @return string
+     */
+    protected function render_mode_summary(array $analysis): string {
         $component = 'local_catquizlab';
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm';
+        $table->attributes['data-region'] = 'catquizlab-mode-summary';
+        $table->head = [
+            get_string('mode:col_target', $component),
+            get_string('mode:col_compared', $component),
+            get_string('mode:col_baseline', $component),
+            get_string('mode:col_pairs', $component),
+            get_string('mode:col_sittings', $component),
+            get_string('mode:col_scales', $component),
+            get_string('mode:col_coverage', $component),
+            get_string('mode:col_correlation', $component),
+            get_string('mode:col_rmse', $component),
+            get_string('mode:col_recall', $component),
+            get_string('mode:col_precision', $component),
+        ];
+        $line = function (string $target, string $compared, string $baseline, string $pairs, array $e, string $scales): array {
+            return [
+                $target, $compared, $baseline, $pairs,
+                $e['sittings'] ?? '—',
+                $scales,
+                isset($e['truetargets']) ? $this->format_fraction((int) $e['targetscovered'], (int) $e['truetargets']) : '—',
+                $this->format_number($e['correlation'] ?? null),
+                $this->format_number($e['rmse'] ?? null),
+                $this->format_share($e['recall'] ?? null),
+                $this->format_share($e['precision'] ?? null),
+            ];
+        };
+        foreach ($analysis['targets'] as $target => $entry) {
+            $name = get_string('mode:' . $target, $component);
+            $own = $entry['own'];
+            $table->data[] = $line(
+                $name,
+                $name,
+                get_string('mode:row_truth', $component),
+                '—',
+                $own,
+                $this->format_fraction((int) $own['counts']['included'], (int) $own['counts']['withitems'])
+            );
+            foreach ($entry['baselines'] as $baseline => $comparison) {
+                $basename = get_string('mode:' . $baseline, $component);
+                if (empty($comparison['available'])) {
+                    $row = new \html_table_row([$name, '—', $basename,
+                        get_string('mode:notavailable', $component, $basename)]);
+                    $row->cells[3] = new \html_table_cell(get_string('mode:notavailable', $component, $basename));
+                    $row->cells[3]->colspan = 8;
+                    $row->attributes['class'] = 'text-muted';
+                    $table->data[] = $row;
+                    continue;
+                }
+                if (!$comparison['paired']) {
+                    $table->data[] = $line(
+                        $name,
+                        $basename,
+                        $basename,
+                        get_string('mode:row_unpaired', $component),
+                        $comparison['unpaired'],
+                        $this->format_fraction(
+                            (int) $comparison['unpaired']['scales'],
+                            (int) ($comparison['unpaired']['withitems'] ?? 0)
+                        )
+                    );
+                    continue;
+                }
+                $pairs = $this->format_fraction((int) $comparison['pairs'], (int) $comparison['pairable']);
+                $table->data[] = $line(
+                    $name,
+                    $name,
+                    $basename,
+                    $pairs,
+                    $comparison['mode'],
+                    $this->format_fraction((int) $comparison['mode']['scales'], (int) ($comparison['pairwithitems'] ?? 0))
+                );
+                $table->data[] = $line(
+                    $name,
+                    $basename,
+                    $basename,
+                    $pairs,
+                    $comparison['baseline'],
+                    $this->format_fraction(
+                        (int) $comparison['baseline']['scales'],
+                        (int) ($comparison['baseline']['withitems'] ?? 0)
+                    )
+                );
+            }
+        }
 
-        $matrix = new \html_table();
-        $matrix->attributes['class'] = 'generaltable table-sm w-auto';
-        $matrix->head = [
+        return \local_catquizlab\output\accessible_table::render($table);
+    }
+
+    /**
+     * Recovery, detection and ranking of a mode and of each side of its comparisons.
+     *
+     * @param array<mixed> $rows Each: label, and mode_detection::evaluate()'s figures.
+     * @return string
+     */
+    protected function render_mode_detail(array $rows): string {
+        $component = 'local_catquizlab';
+        $table = new \html_table();
+        $table->attributes['class'] = 'generaltable table-sm';
+        $table->attributes['data-region'] = 'catquizlab-mode-detail';
+        $table->caption = get_string('unit:scaleresults', $component);
+        $table->attributes['data-unit'] = 'scaleresult';
+        $table->head = [
             '',
-            get_string('confusion:truepositive', $component),
-            get_string('confusion:truenegative', $component),
+            get_string('mode:col_sittings', $component),
+            get_string('mode:col_scales', $component),
+            get_string('mode:col_bias', $component),
+            get_string('mode:col_rmse', $component),
+            get_string('mode:col_mae', $component),
+            get_string('mode:col_correlation', $component),
+            get_string('mode:col_targetrmse', $component),
+            get_string('mode:col_recall', $component),
+            get_string('mode:col_precision', $component),
+            get_string('mode:col_f1', $component),
+            get_string('mode:col_spearman', $component),
+            get_string('mode:col_topk', $component, 1),
+            get_string('mode:col_topk', $component, 3),
+            get_string('mode:col_ndcg', $component, 3),
         ];
-        $matrix->data = [
-            [
-                get_string('confusion:detected', $component),
-                (int) $confusion['tp'],
-                (int) $confusion['fp'],
-            ],
-            [
-                get_string('confusion:notdetected', $component),
-                (int) $confusion['fn'],
-                (int) $confusion['tn'],
-            ],
-        ];
+        foreach ($rows as [$label, $e]) {
+            $table->data[] = [
+                s($label),
+                $e['sittings'],
+                // The n of N beside every metric of the row (#114): the scale results it stands on.
+                isset($e['withitems']) && (int) $e['withitems'] > 0
+                    ? $this->format_fraction((int) $e['scales'], (int) $e['withitems']) : $e['scales'],
+                $this->format_number($e['bias']),
+                $this->format_number($e['rmse']),
+                $this->format_number($e['mae']),
+                $this->format_number($e['correlation']),
+                $this->format_number($e['targetrmse']) . ($e['targetn'] > 0 ? ' (n = ' . $e['targetn'] . ')' : ''),
+                // The counts behind each share: found of all true targets, right of all detected.
+                $e['truetargets'] === null ? '—'
+                    : $this->format_share($e['recall']) . ' (' . $e['tp'] . ' / ' . $e['truetargets'] . ')',
+                $e['truetargets'] === null ? '—'
+                    : $this->format_share($e['precision']) . ' (' . $e['tp'] . ' / ' . ($e['tp'] + $e['fp']) . ')',
+                $this->format_number($e['f1']),
+                $this->format_number($e['spearman']) . ' (n = ' . $e['ranked'] . ')',
+                $this->format_share($e['topk'][1]['agreement'] ?? null),
+                $this->format_share($e['topk'][3]['agreement'] ?? null),
+                $this->format_number($e['topk'][3]['ndcg'] ?? null),
+            ];
+        }
 
-        $rates = new \html_table();
-        $rates->attributes['class'] = 'generaltable table-sm w-auto';
-        $rates->head = [get_string('chart:quantity', $component), get_string('preview:value', $component)];
-        $rates->data = [
-            [get_string('metric:precision', $component), $this->format_share($confusion['precision'] ?? null)],
-            [get_string('metric:recall', $component), $this->format_share($confusion['recall'] ?? null)],
-            [get_string('metric:specificity', $component), $this->format_share($confusion['specificity'] ?? null)],
-            [get_string('metric:accuracy', $component), $this->format_share($confusion['accuracy'] ?? null)],
-        ];
+        return \local_catquizlab\output\accessible_table::render($table);
+    }
 
-        return \html_writer::tag('p', get_string('confusion:threshold', $component, format_float(
-            local_analysis::DEFAULT_DEFICIT_THRESHOLD,
-            2
-        )), ['class' => 'text-muted small'])
-            . \html_writer::table($matrix)
-            . \html_writer::table($rates);
+    /**
+     * A targeted mode against a baseline, person by person: the plot and what it is made of.
+     *
+     * @param string $target The mode.
+     * @param string $baseline The baseline.
+     * @param array<mixed> $comparison From mode_detection::compare(), paired.
+     * @return string
+     */
+    protected function render_mode_comparison(string $target, string $baseline, array $comparison): string {
+        $component = 'local_catquizlab';
+        $names = (object) [
+            'mode' => get_string('mode:' . $target, $component),
+            'baseline' => get_string('mode:' . $baseline, $component),
+        ];
+        $out = \html_writer::div(implode(' · ', array_filter([
+            $this->mode_share('mode:validpairs', $comparison['pairs'], $comparison['pairable'], 'pairs', 'pairable'),
+            $this->mode_share(
+                'mode:included',
+                $comparison['commonscales'],
+                (int) $comparison['pairwithitems'],
+                'included',
+                'withitems'
+            ),
+            $comparison['ambiguous'] > 0 ? get_string('mode:ambiguous', $component, $comparison['ambiguous']) : '',
+        ])), 'small mb-2', ['data-region' => 'catquizlab-mode-pairs']);
+        if ($comparison['points'] === []) {
+            return $out . \html_writer::div(get_string('mode:nocommon', $component), 'alert alert-info');
+        }
+
+        $chart = new scatter_chart(
+            get_string('mode:plottitle', $component, $names),
+            get_string('mode:plotx', $component, $names->baseline),
+            get_string('mode:plotx', $component, $names->mode)
+        );
+        // Signed errors, one point per twin and common subscale (#144): both axes symmetric around 0, the same
+        // range on each, the identity the diagonal. Equal points share a density marker (#143).
+        $chart->set_axes(axis_scale::SYMMETRIC, axis_scale::SYMMETRIC);
+        $chart->set_basis($this->plot_basis());
+        $this->configure_chart($chart, 'mode' . $target . $baseline);
+        // Each point names what it is (#144 AK6): the twin, the subscale, both signed errors with the mode they
+        // belong to and the sitting they come from. Every point of this plot is a pair of valid sittings.
+        $chart->set_points(array_map(static fn(array $point): array => [
+            'x' => $point['x'], 'y' => $point['y'],
+            'label' => get_string('mode:plotlabel', $component, (object) [
+                'twin' => ($point['twinid'] ?? '') !== '' ? $point['twinid'] : '?', 'scale' => $point['scale'],
+                'baseline' => $names->baseline, 'mode' => $names->mode,
+                'x' => scatter_chart::readable((float) $point['x']), 'y' => scatter_chart::readable((float) $point['y']),
+                'baseattempt' => $point['twin'], 'modeattempt' => $point['attemptid'],
+            ]),
+        ], $comparison['points']))
+            ->set_description(get_string('mode:plotpoint', $component))
+            // The reading aid is a note beneath the plot, not the label of the diagonal: as a label it was wider
+            // than the drawing and lost its beginning (0.7.50).
+            ->add_zero_axes()
+            ->add_identity_line(get_string('chart:identity', $component))
+            ->add_note(get_string('mode:plotbelow', $component))
+            ->add_note(get_string('mode:plotn', $component, (object) [
+                'n' => count($comparison['points']), 'pairs' => $comparison['pairs'],
+            ]))
+            ->add_note(get_string('mode:meandifference', $component, (object) [
+                'mean' => format_float((float) $comparison['meandifference'], 4),
+                'n' => count($comparison['personpoints'] ?? []),
+                'scales' => $comparison['commonscales'],
+            ]))
+            ->add_note(get_string('chart:densitymarkers', $component));
+
+        return $out . \html_writer::div($chart->render(), '', ['data-region' => 'catquizlab-mode-plot']);
     }
 
     /**
      * A table of local recovery per group.
      *
-     * @param array $groups Rows from {@see local_analysis::group()}.
+     * @param array<mixed> $groups Rows from {@see local_analysis::group()}.
      * @param string $level 'category' or 'key', naming the first column.
      * @return string
      */
@@ -2594,6 +3883,10 @@ class results_page {
 
         $table = new \html_table();
         $table->attributes['class'] = 'generaltable table-sm';
+        // What one n is, and that the units are not independent (#115).
+        $table->caption = get_string('unit:scaleresults', $component);
+        $table->captionhide = false;
+        $table->attributes['data-unit'] = 'scaleresult';
         $table->head = [
             $level === 'category'
                 ? get_string('form:domains', $component)
@@ -2620,7 +3913,7 @@ class results_page {
             ];
         }
 
-        return \html_writer::table($table);
+        return \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -2636,7 +3929,7 @@ class results_page {
     /**
      * The KPI cards of the overview.
      *
-     * @param array $rows Observations.
+     * @param array<mixed> $rows Observations.
      * @return string
      */
     protected function render_kpi_cards(array $rows): string {
@@ -2716,7 +4009,7 @@ class results_page {
     /**
      * A per-group table of the primary global metrics.
      *
-     * @param array $rows Observations.
+     * @param array<mixed> $rows Observations.
      * @param string $groupby The grouping coordinate.
      * @return string
      */
@@ -2732,6 +4025,8 @@ class results_page {
         $table->head = [
             get_string('form:' . $groupby, $component),
             get_string('report:runs', $component),
+            get_string('report:sittings', $component),
+            get_string('report:people', $component),
             get_string('metric:testlength', $component),
             get_string('metric:se', $component),
             get_string('metric:bias', $component),
@@ -2741,14 +4036,20 @@ class results_page {
 
         foreach ($groups as $key => $members) {
             $stopped = 0;
+            $runs = [];
+            $people = [];
             foreach ($members as $member) {
                 if ($member['stopreached']) {
                     $stopped++;
                 }
+                $runs[(int) ($member['runid'] ?? 0)] = true;
+                $people[results_query::unit_key($member)] = true;
             }
             $table->data[] = [
                 s(run_registry::group_label($groupby, $key)),
+                count($runs),
                 count($members),
+                count($people),
                 $this->format_stat(results_query::summarise($members, 'nitems')),
                 $this->format_stat(results_query::summarise($members, 'se')),
                 $this->format_stat(results_query::summarise($members, 'error')),
@@ -2757,13 +4058,13 @@ class results_page {
             ];
         }
 
-        return \html_writer::table($table);
+        return \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
      * The cell table: one row per experimental cell.
      *
-     * @param array $rows Observations.
+     * @param array<mixed> $rows Observations.
      * @return string
      */
     protected function render_cell_table(array $rows): string {
@@ -2787,7 +4088,7 @@ class results_page {
             get_string('form:variant', $component),
             get_string('form:stratum', $component),
             get_string('form:severity', $component),
-            'n',
+            get_string('report:sittings', $component),
             get_string('metric:testlength', $component),
             get_string('metric:se', $component),
             get_string('metric:bias', $component),
@@ -2823,7 +4124,7 @@ class results_page {
             ];
         }
 
-        return \html_writer::table($table);
+        return \local_catquizlab\output\accessible_table::render($table);
     }
 
     /**
@@ -2880,7 +4181,15 @@ class results_page {
         $chart->set_points($points)
             ->set_description(get_string('chart:pointisitem', $component));
 
-        return \html_writer::table($table) . $chart->render();
+        // Where these numbers come from (#136 AK 3): the sittings' own steps — not the engine's usage counts, which it
+        // caches for up to ten minutes and which are therefore never shown here as if they were current.
+        return \local_catquizlab\output\accessible_table::render($table)
+            . \html_writer::div(
+                get_string('exposure:source', $component),
+                'small text-muted mb-2',
+                ['data-region' => 'catquizlab-exposure-source']
+            )
+            . $chart->render();
     }
 
     /**
@@ -2909,31 +4218,9 @@ class results_page {
     }
 
     /**
-     * The available tier values, labelled.
-     *
-     * @return array<string, string>
-     */
-    protected function tier_values(): array {
-        $values = [];
-        foreach ($this->query->runs() as $run) {
-            $tier = (string) ($run['tier'] ?? '');
-            if ($tier === '') {
-                continue;
-            }
-            $key = 'tier:' . $tier;
-            $values[$tier] = get_string_manager()->string_exists($key, 'local_catquizlab')
-                ? get_string($key, 'local_catquizlab')
-                : $tier;
-        }
-        ksort($values);
-
-        return $values;
-    }
-
-    /**
      * The root mean squared error of a set of observations.
      *
-     * @param array $rows Observations.
+     * @param array<mixed> $rows Observations.
      * @return float
      */
     protected function rmse(array $rows): float {
@@ -2950,7 +4237,7 @@ class results_page {
     /**
      * Format a statistic as mean with its 95% interval.
      *
-     * @param array $stat A block from {@see results_query::describe_values()}.
+     * @param array<mixed> $stat A block from {@see results_query::describe_values()}.
      * @return string
      */
     protected function format_stat(array $stat): string {
@@ -2959,9 +4246,11 @@ class results_page {
         }
         $mean = format_float($stat['mean'], 3);
         if (($stat['ci95lo'] ?? null) === null) {
-            // With a single observation there is no interval, and showing one
-            // would suggest a precision that is not there.
-            return $mean;
+            // With a single person there is no interval, and showing one would
+            // suggest a precision that is not there: "CI n/a", said (#127 req. 5).
+            return $mean . ' <span class="text-muted small" data-region="catquizlab-ci-na" title="'
+                . s(get_string('dispersion:na', 'local_catquizlab')) . '">[' . get_string('dispersion:nashort', 'local_catquizlab')
+                . ']</span>';
         }
 
         return $mean . ' <span class="text-muted small">['
@@ -2975,7 +4264,7 @@ class results_page {
      * and a half reads as an hour and a half rather than as 5400 s. The reader
      * is asking how long it took, not counting.
      *
-     * @param array $stat A block from {@see results_query::describe_values()}.
+     * @param array<mixed> $stat A block from {@see results_query::describe_values()}.
      * @return string
      */
     protected function format_runtime(array $stat): string {
@@ -3001,7 +4290,7 @@ class results_page {
      * A labelled select element for the filter bar.
      *
      * @param string $name The field name.
-     * @param array $options The options.
+     * @param array<mixed> $options The options.
      * @param string $label The accessible label.
      * @return string
      */

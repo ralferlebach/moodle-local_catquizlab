@@ -37,6 +37,7 @@ use local_catquizlab\local\scale_health;
 use local_catquizlab\local\scale_inventory;
 use local_catquizlab\output\shell;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Release gate audit.
  *
@@ -46,6 +47,16 @@ use local_catquizlab\output\shell;
  * @coversNothing
  */
 final class audit_test extends \advanced_testcase {
+    /**
+     * The worker runtime is looked at again after every test.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        \local_catquizlab\local\worker_runtime::assume_for_testing(null);
+        parent::tearDown();
+    }
+
     /**
      * The frame: one per request, selector under the tabs, a way to start one.
      *
@@ -300,6 +311,9 @@ final class audit_test extends \advanced_testcase {
             // would be nothing to play.
             $this->markTestSkipped('Needs local_catquiz, which this job does not install.');
         }
+        // The browser and the Node packages are taken as installed: their download is not what this test is about,
+        // and with it the test failed whenever the network of the CI runner did.
+        \local_catquizlab\local\worker_runtime::assume_for_testing(true);
         \local_catquizlab\local\setup_wizard::run(true);
 
         // The switch nothing used to flip: an installation could pass every
@@ -621,7 +635,10 @@ final class audit_test extends \advanced_testcase {
         $profile = json_encode(['subscales' => array_fill(0, 100, ['key' => 'cat', 'theta' => 0.3])]);
         $trace = json_encode([
             'finaltheta' => 0.4, 'finalse' => 0.3, 'items' => range(1, 35),
-            'responses' => array_fill(1, 35, 1.0), 'nitems' => 35, 'steps' => 35,
+            // Mixed: all correct would rightly not be valid (#112), and this
+            // test is about how often the database is read, not about validity.
+            'responses' => array_combine(range(1, 35), array_map(static fn(int $q): float => (float) ($q % 2), range(1, 35))),
+            'nitems' => 35, 'steps' => 35,
             'stopreason' => 'se', 'scaleabilities' => [],
         ]);
 
@@ -797,6 +814,8 @@ final class audit_test extends \advanced_testcase {
     public function test_two_workers_never_get_the_same_person(): void {
         global $DB;
         $this->resetAfterTest();
+        // Room for its three workers (#184: an unknown worker gets a slot within the limit, or nothing).
+        set_config('worker_concurrency', 5, 'local_catquizlab');
         $this->setAdminUser();
 
         /** @var \local_catquizlab_generator $generator */
@@ -831,7 +850,11 @@ final class audit_test extends \advanced_testcase {
         // quiz attempt, and Moodle rejects the second one's answers with
         // "adaptivequiz/uniquenotpartofattempt". With a thousand people, two
         // sittings each and a hundred workers, that is the normal case.
-        $claim = \local_catquizlab\external\job_claim::execute('worker-b');
+        $claim = \local_catquizlab\external\job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($bobs, (int) $claim['attemptid']);
         $this->assertNotSame($second, (int) $claim['attemptid']);
@@ -842,7 +865,11 @@ final class audit_test extends \advanced_testcase {
             'status' => \local_catquizlab\local\attempt_scheduler::STATUS_COLLECTED,
             'leaseowner' => null, 'leaseexpires' => 0,
         ]);
-        $next = \local_catquizlab\external\job_claim::execute('worker-c');
+        $next = \local_catquizlab\external\job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-c')
+        );
         $this->assertSame($second, (int) $next['attemptid']);
     }
 
@@ -1074,7 +1101,7 @@ final class audit_test extends \advanced_testcase {
         // each, a global maximum of thirty-five. Readiness caught it — after a
         // course, 2500 questions and a thousand accounts had been built.
         $errors = $check->invoke(null, [
-            'categories' => 10, 'subcategories' => 10, 'strategy' => 'allsubs',
+            'poolcategories' => 10, 'poolsubcategories' => 10, 'poolitems' => 25, 'strategy' => 'allsubs',
             'subscalemin' => 3, 'globalmax' => 35,
         ]);
         $this->assertArrayHasKey('globalmax', $errors);
@@ -1082,11 +1109,11 @@ final class audit_test extends \advanced_testcase {
 
         // Raising the maximum, or lifting it for that strategy alone, settles it.
         $this->assertSame([], $check->invoke(null, [
-            'categories' => 10, 'subcategories' => 10, 'strategy' => 'allsubs',
+            'poolcategories' => 10, 'poolsubcategories' => 10, 'poolitems' => 25, 'strategy' => 'allsubs',
             'subscalemin' => 3, 'globalmax' => 400,
         ]));
         $this->assertSame([], $check->invoke(null, [
-            'categories' => 10, 'subcategories' => 10, 'strategy' => 'allsubs',
+            'poolcategories' => 10, 'poolsubcategories' => 10, 'poolitems' => 25, 'strategy' => 'allsubs',
             'subscalemin' => 3, 'globalmax' => 35,
             'perstrategy_allsubs_globalmax' => 'unlimited',
         ]));
@@ -1094,19 +1121,48 @@ final class audit_test extends \advanced_testcase {
         // A strategy that does not have to serve every subscale is not bound
         // by the arithmetic at all.
         $this->assertSame([], $check->invoke(null, [
-            'categories' => 10, 'subcategories' => 10, 'strategy' => 'classic',
+            'poolcategories' => 10, 'poolsubcategories' => 10, 'poolitems' => 25, 'strategy' => 'classic',
             'subscalemin' => 3, 'globalmax' => 35,
         ]));
 
+        // The pool's shape is read from the pool's fields. Until 0.7.30 it was
+        // read from "categories" (the model's response categories) and
+        // "subcategories" (no such field), the product was zero, and the
+        // check never ran in the real form — this test passed because it fed
+        // the check the names it read, not the names the form sends.
+        $this->assertSame([], $check->invoke(null, [
+            'categories' => 10, 'subcategories' => 10, 'strategy' => 'allsubs',
+            'subscalemin' => 3, 'globalmax' => 35,
+        ]), 'not the model\'s response categories');
+
+        // The reported form (06.10.): 15 to 25 questions, 3 to 5 per subscale,
+        // the default pool of 10 × 10 subscales.
+        $errors = $check->invoke(null, [
+            'poolcategories' => 10, 'poolsubcategories' => 10, 'poolitems' => 25,
+            'sweepstrategies' => ['highestsub', 'classic', 'relsubs', 'allsubs'],
+            'globalmin' => 15, 'globalmax' => 25, 'subscalemin' => 3, 'subscalemax' => 5,
+        ]);
+        $this->assertSame(['globalmax'], array_keys($errors));
+        $this->assertStringContainsString('300', $errors['globalmax']);
+
         // And a swept strategy counts even when it is not the chosen one.
         $swept = $check->invoke(null, [
-            'categories' => 3, 'subcategories' => 3, 'strategy' => 'classic',
+            'poolcategories' => 3, 'poolsubcategories' => 3, 'poolitems' => 25, 'strategy' => 'classic',
             'sweepstrategies' => ['classic', 'allsubs'],
             'subscalemin' => 5, 'globalmax' => 20,
         ]);
         $this->assertNotSame([], $swept);
         $this->assertStringContainsString('45', reset($swept));
+
+        // The sweep's strategies replace the one chosen above: allsubs chosen
+        // above and a sweep without it is not checked as allsubs.
+        $this->assertSame([], $check->invoke(null, [
+            'poolcategories' => 3, 'poolsubcategories' => 3, 'poolitems' => 25, 'strategy' => 'allsubs',
+            'sweepstrategies' => ['classic', 'relsubs'],
+            'subscalemin' => 5, 'globalmax' => 20,
+        ]));
     }
+
 
     /**
      * A download is written as it goes, and says the same as before.
@@ -1126,7 +1182,9 @@ final class audit_test extends \advanced_testcase {
 
         $trace = json_encode([
             'finaltheta' => 0.4, 'finalse' => 0.3, 'items' => range(1, 10),
-            'responses' => array_fill(1, 10, 1.0), 'nitems' => 10, 'steps' => 10,
+            // Mixed: all correct would rightly not be valid (#112); this test is about streaming.
+            'responses' => array_combine(range(1, 10), array_map(static fn(int $q): float => (float) ($q % 2), range(1, 10))),
+            'nitems' => 10, 'steps' => 10,
             'stopreason' => 'se', 'scaleabilities' => [],
         ]);
         for ($i = 0; $i < 25; $i++) {
@@ -1382,10 +1440,37 @@ final class audit_test extends \advanced_testcase {
         set_config('progressretentiondays', 30, 'local_catquiz');
         $this->assertFalse(\local_catquizlab\local\setup_wizard::engine_keeps_trace());
 
+        // As above: the runtime's download is taken as done. On 10.11.2026 it failed on one CI runner (Moodle 5.3,
+        // PHP 8.4, PostgreSQL), the setup rightly stopped before the pipeline, and the retention stayed "minimal".
+        \local_catquizlab\local\worker_runtime::assume_for_testing(true);
         \local_catquizlab\local\setup_wizard::run(true);
 
         $this->assertSame('trace', get_config('local_catquiz', 'progressretention'));
         $this->assertSame(0, (int) get_config('local_catquiz', 'progressretentiondays'));
         $this->assertTrue(\local_catquizlab\local\setup_wizard::engine_keeps_trace());
+    }
+
+    /**
+     * Without a worker runtime the setup does not switch the pipeline on — what the CI runner of 10.11.2026 saw by
+     * accident, here on purpose.
+     *
+     * @return void
+     */
+    public function test_without_a_runtime_the_pipeline_stays_off(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        if (!\local_catquizlab\local\environment::engine_available()) {
+            $this->markTestSkipped('Needs local_catquiz, which this job does not install.');
+        }
+        set_config('worker_exec_enabled', 0, 'local_catquizlab');
+        set_config('enabled', 0, 'local_catquizlab');
+
+        \local_catquizlab\local\worker_runtime::assume_for_testing(false);
+        $result = \local_catquizlab\local\setup_wizard::run(true);
+
+        $this->assertNotContains('pipeline', $result['changed']);
+        $this->assertSame(0, (int) get_config('local_catquizlab', 'enabled'));
+        $this->assertSame(0, (int) get_config('local_catquizlab', 'worker_exec_enabled'));
     }
 }

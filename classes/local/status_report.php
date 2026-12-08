@@ -71,12 +71,56 @@ class status_report {
     }
 
     /**
+     * The card of a run the circuit breaker holds: its cause, the way to its log, and the way on (#133, #131).
+     *
+     * @param \stdClass $run The run.
+     * @return array<mixed>
+     */
+    protected static function held_card(\stdClass $run): array {
+        $component = 'local_catquizlab';
+        $causes = circuit_breaker::causes((int) $run->id);
+        $top = $causes[0] ?? ['reason' => run_lifecycle::pause_reason((int) $run->id), 'count' => 0];
+
+        return self::card(
+            self::BAD,
+            get_string('circuit:autopaused', $component),
+            get_string('circuit:cause', $component, (object) [
+                'reason' => $top['reason'],
+                'count'  => $top['count'],
+            ]),
+            [
+                // Read first. "Clear the errors and continue" beside it
+                // would be the easier button, and pressing it without
+                // looking produces the same ten failures again.
+                'label'     => get_string('circuit:showdetail', $component),
+                // The run's warnings and errors, over its whole life (#131).
+                'url'       => (new \moodle_url('/local/catquizlab/logs.php', [
+                    'runid' => (int) $run->id, 'severity' => log_view::WARNING, 'hours' => 0,
+                ]))->out(false),
+                'secondary' => [
+                    'label'   => get_string('circuit:resetcontinue', $component),
+                    'url'     => (new \moodle_url('/local/catquizlab/runs.php'))->out(false),
+                    'command' => 'resetcircuit',
+                    'runid'   => (int) $run->id,
+                    'sesskey' => sesskey(),
+                ],
+            ]
+        );
+    }
+
+    /**
      * The state of one run, with what it is waiting for.
      *
+     * A page with many runs passes each run's figures from one run_figures::read() and the worker summary once:
+     * the card then asks the database nothing per run for them (#160 AK12, #158 AK6).
+     *
      * @param int|\stdClass $run The run or its id.
-     * @return array
+     * @param array<mixed>|null $figures Its entry of run_figures::read(), or null to count here.
+     * @param array<mixed>|null $fleet worker_registry::summary(), or null to read it here.
+     * @param array<mixed>|null $breakdown attempt_scheduler::queue_breakdown() of the site, or null to read it here.
+     * @return array<mixed>
      */
-    public static function run($run): array {
+    public static function run($run, ?array $figures = null, ?array $fleet = null, ?array $breakdown = null): array {
         global $DB;
 
         $component = 'local_catquizlab';
@@ -87,7 +131,11 @@ class status_report {
 
         $runid = (int) $run->id;
         $status = (int) $run->status;
-        $counts = run_lifecycle::attempt_counts($runid);
+        $counts = $figures !== null
+            ? ['total' => (int) $figures['total'], 'open' => (int) $figures['open'],
+                'collected' => (int) $figures['collected'], 'failed' => (int) $figures['failed'],
+                'cancelled' => (int) ($figures['cancelled'] ?? 0), 'held' => (int) ($figures['heldsittings'] ?? 0)]
+            : run_lifecycle::attempt_counts($runid);
 
         if ($status === registry::STATUS_SCHEDULED) {
             // The word "scheduled" says nothing about whether anything is happening.
@@ -122,33 +170,7 @@ class status_report {
             $streak = circuit_breaker::failure_streak((int) $run->id);
 
             if ($streak['count'] >= circuit_breaker::THRESHOLD) {
-                $causes = circuit_breaker::causes((int) $run->id);
-                $top = $causes[0] ?? ['reason' => '', 'count' => 0];
-
-                return self::card(
-                    self::BAD,
-                    get_string('circuit:autopaused', $component),
-                    get_string('circuit:cause', $component, (object) [
-                        'reason' => $top['reason'],
-                        'count'  => $top['count'],
-                    ]),
-                    [
-                        // Read first. "Clear the errors and continue" beside it
-                        // would be the easier button, and pressing it without
-                        // looking produces the same ten failures again.
-                        'label'     => get_string('circuit:showdetail', $component),
-                        'url'       => (new \moodle_url('/local/catquizlab/logs.php', [
-                            'runid' => (int) $run->id,
-                        ]))->out(false),
-                        'secondary' => [
-                            'label'   => get_string('circuit:resetcontinue', $component),
-                            'url'     => (new \moodle_url('/local/catquizlab/runs.php'))->out(false),
-                            'command' => 'resetcircuit',
-                            'runid'   => (int) $run->id,
-                            'sesskey' => sesskey(),
-                        ],
-                    ]
-                );
+                return self::held_card($run);
             }
 
             $failure = run_lifecycle::failure_details($runid);
@@ -167,9 +189,32 @@ class status_report {
             );
         }
 
+        // Paused by the breaker since 0.7.38 (#133): the run keeps its status,
+        // and its card said "waiting for a worker" — with no way to the cause.
+        if (in_array($status, [registry::STATUS_READY, registry::STATUS_RUNNING], true) && circuit_breaker::is_held($run)) {
+            return self::held_card($run);
+        }
+
         if ($status === registry::STATUS_READY || $status === registry::STATUS_RUNNING) {
             $breakdown = $breakdown ?? attempt_scheduler::queue_breakdown();
-            $workers = worker_registry::summary();
+            $workers = $fleet ?? worker_registry::summary();
+
+            // Its experiment does not hold the execution line (#163): nothing new is handed out to this run until it
+            // does, whatever its status says. What it still has in play finishes.
+            $holder = (int) ($breakdown['holder'] ?? execution_queue::holder());
+            if ((int) $run->experimentid !== $holder && $counts['open'] > 0) {
+                $inflight = $figures !== null ? (int) $figures['inflight'] : self::attempts_in_flight($runid);
+
+                // From what the page read once for every card: no query per run (#160 AK12). The experiment's own
+                // status says its place in the line.
+                return self::card(
+                    self::WATCH,
+                    get_string($inflight > 0 ? 'report:runwindingdown' : 'report:runwaitingturn', $component),
+                    get_string($holder > 0 ? 'report:runturnwhy' : 'report:runturnnext', $component, $holder)
+                        . ' ' . self::progress_line($counts, $component),
+                    null
+                );
+            }
 
             // Ready with work and nobody to do it is the state that never
             // resolves itself, and it reads as "running" without this.
@@ -180,7 +225,11 @@ class status_report {
                     get_string('report:openattempts', $component, $counts['open']),
                     [
                         'label' => get_string('ops:startworkers', $component),
-                        'url'   => (new \moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']))->out(false),
+                        // The action itself, not a link to the setup tab: clicking it
+                        // used to open a page and start nothing. Posted (#149): its session key never in a URL.
+                        'url'   => (new \moodle_url('/local/catquizlab/operations.php'))->out(false),
+                        'command' => 'startworkers',
+                        'sesskey' => sesskey(),
                     ]
                 );
             }
@@ -190,7 +239,7 @@ class status_report {
             // thing, so a run could show "running, 0%" beside "250 claimable, 0
             // in progress" — which cannot both be true, and the one a person
             // acts on is the second.
-            $inflight = self::attempts_in_flight((int) $run->id);
+            $inflight = $figures !== null ? (int) $figures['inflight'] : self::attempts_in_flight((int) $run->id);
 
             if ($inflight > 0) {
                 return self::card(
@@ -205,12 +254,46 @@ class status_report {
             // in flight. That is planned replacement, not a stall, and calling
             // it "waiting for a worker" would have somebody investigating a
             // resource setting working exactly as configured.
-            $rotating = worker_registry::summary()['starting'] > 0;
+            $fleet = $fleet ?? worker_registry::summary();
+            $rotating = $fleet['starting'] > 0;
+
+            // Up, and waiting for their turn (#120): nothing is in flight yet,
+            // by design. "Waiting" alone would read as a stall.
+            if ($fleet['waiting'] > 0) {
+                return self::card(
+                    self::GOOD,
+                    get_string('report:runstaggered', $component),
+                    get_string('report:runstaggeredwhy', $component, (object) [
+                        'n'    => $fleet['waiting'],
+                        'last' => worker_launcher::clock(worker_registry::last_planned_start()),
+                    ]) . ' ' . self::progress_line($counts, $component),
+                    null
+                );
+            }
 
             if ($rotating) {
                 return self::card(
                     self::GOOD,
                     get_string('report:runrotating', $component),
+                    self::progress_line($counts, $component),
+                    null
+                );
+            }
+
+            // Nothing queued and nothing in play, some on hold or failed for good (R2, #181 DoD03, CLARA rows 120/121):
+            // no worker will pick anything up — a decision is what it waits for, or there is nothing left to play.
+            if ($counts['open'] === 0 && ($counts['held'] ?? 0) > 0) {
+                return self::card(
+                    self::WATCH,
+                    get_string('report:rundecision', $component),
+                    self::progress_line($counts, $component),
+                    null
+                );
+            }
+            if ($counts['open'] === 0 && (int) $counts['failed'] > 0) {
+                return self::card(
+                    self::WATCH,
+                    get_string('report:runnothingleft', $component),
                     self::progress_line($counts, $component),
                     null
                 );
@@ -233,7 +316,9 @@ class status_report {
             // the only way back to the planned number is another try.
             return self::card(
                 // Complete by the one rule, not merely finished (#98).
-                run_lifecycle::is_complete($runid) ? self::GOOD : self::WATCH,
+                ($figures !== null ? $counts['total'] > 0 && $counts['collected'] === $counts['total']
+                    && $counts['failed'] === 0 && $counts['open'] === 0 : run_lifecycle::is_complete($runid))
+                    ? self::GOOD : self::WATCH,
                 get_string('report:runfinished', $component),
                 self::progress_line($counts, $component),
                 (int) ($counts['failed'] ?? 0) > 0 ? [
@@ -255,7 +340,7 @@ class status_report {
      * The state of one worker, with what it is playing.
      *
      * @param \stdClass $worker The registry row.
-     * @return array
+     * @return array<mixed>
      */
     public static function worker(\stdClass $worker): array {
         global $DB;
@@ -263,6 +348,18 @@ class status_report {
         $component = 'local_catquizlab';
         $ago = time() - (int) $worker->heartbeat;
         $attemptid = (int) ($worker->currentattempt ?? 0);
+
+        // Stopped or crashed: it plays nothing and waits for nothing, whatever an old row still says it held (#124:
+        // six crashed workers on CLARA read as "working" on a sitting nobody played).
+        $state = (int) ($worker->status ?? worker_registry::STATUS_RUNNING);
+        if (!in_array($state, [worker_registry::STATUS_STARTING, worker_registry::STATUS_RUNNING], true)) {
+            return self::card(
+                $state === worker_registry::STATUS_CRASHED ? self::WATCH : self::GOOD,
+                worker_registry::status_label($state),
+                (string) ($worker->lasterror ?? ''),
+                null
+            );
+        }
 
         if ($attemptid > 0) {
             $runid = (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $attemptid]);
@@ -274,6 +371,22 @@ class status_report {
                     'attempt'   => $attemptid,
                     'run'       => $runid,
                     'heartbeat' => duration::human($ago),
+                ]),
+                null
+            );
+        }
+
+        // Up, and waiting for its turn (#120): not idle, and not stuck — say
+        // when it begins, and why it does not begin now.
+        $waits = worker_registry::waits_for($worker);
+        if ($waits > 0) {
+            return self::card(
+                self::GOOD,
+                get_string('report:workerwaiting', $component),
+                get_string('report:workerwaitingwhy', $component, (object) [
+                    'time'    => worker_launcher::clock((int) $worker->startsat),
+                    'seconds' => $waits,
+                    'stagger' => worker_launcher::start_stagger(),
                 ]),
                 null
             );
@@ -296,13 +409,13 @@ class status_report {
     /**
      * The state of the attempt queue.
      *
-     * @param array|null $breakdown The queue counts, when the caller has
+     * @param array<mixed>|null $breakdown The queue counts, when the caller has
      *      already taken them. A page that draws this card beside the same
      *      numbers used to count twice, a fraction of a second apart, and on a
      *      moving queue the two disagreed: "7074 claimable" in the headline
      *      and "7134" three lines below it, with two different numbers for the
      *      sittings waiting out a retry delay.
-     * @return array
+     * @return array<mixed>
      */
     public static function queue(?array $breakdown = null): array {
         $component = 'local_catquizlab';
@@ -344,7 +457,7 @@ class status_report {
     /**
      * The state of the pipeline itself.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function pipeline(): array {
         $component = 'local_catquizlab';
@@ -399,15 +512,17 @@ class status_report {
     /**
      * Why the queue looks the way it does.
      *
-     * @param array $breakdown The queue breakdown.
+     * @param array<mixed> $breakdown The queue breakdown.
      * @param string $component For the strings.
      * @return string
      */
     protected static function queue_reason(array $breakdown, string $component): string {
         $parts = [];
-        foreach (['blocked', 'notdue', 'paused'] as $kind) {
-            if ($breakdown[$kind] > 0) {
-                $parts[] = get_string('queue:' . $kind, $component) . ' ' . $breakdown[$kind];
+        foreach (['blocked', 'notdue', 'paused', 'waitingturn'] as $kind) {
+            if (($breakdown[$kind] ?? 0) > 0) {
+                $parts[] = get_string('queue:countline', $component, (object) [
+                    'label' => get_string('queue:' . $kind, $component), 'count' => $breakdown[$kind],
+                ]);
             }
         }
 
@@ -419,7 +534,7 @@ class status_report {
      *
      * @param int $runid The run.
      * @param string $classname The task class.
-     * @return array|null
+     * @return array<mixed>|null
      */
     protected static function pending_task_for(int $runid, string $classname): ?array {
         global $DB;
@@ -450,8 +565,8 @@ class status_report {
      * @param string $level GOOD, WATCH or BAD.
      * @param string $state What it is.
      * @param string $reason The evidence.
-     * @param array|null $action The one thing to do, or null.
-     * @return array
+     * @param array<mixed>|null $action The one thing to do, or null.
+     * @return array<mixed>
      */
     protected static function card(string $level, string $state, string $reason, ?array $action): array {
         return [
@@ -471,7 +586,7 @@ class status_report {
      * work still in hand. The hundred-odd sittings that gave up after their
      * third try are the whole difference, and they were invisible.
      *
-     * @param array $counts The attempt counts of the run.
+     * @param array<mixed> $counts The attempt counts of the run.
      * @param string $component For the strings.
      * @return string
      */
@@ -481,8 +596,17 @@ class status_report {
             'total' => $counts['total'],
         ]);
 
-        if ((int) ($counts['failed'] ?? 0) > 0) {
-            $line .= ' ' . get_string('report:progressfailed', $component, $counts['failed']);
+        // On hold (resumable after a decision) and failed for good said apart (R2, #181 DoD03).
+        $held = min((int) ($counts['held'] ?? 0), (int) ($counts['failed'] ?? 0));
+        if ($held > 0) {
+            $line .= ' ' . get_string('report:progressheld', $component, $held);
+        }
+        if ((int) ($counts['failed'] ?? 0) - $held > 0) {
+            $line .= ' ' . get_string('report:progressfailed', $component, (int) $counts['failed'] - $held);
+        }
+        // Closed by an operator (#166): said, and not as failed.
+        if ((int) ($counts['cancelled'] ?? 0) > 0) {
+            $line .= ' ' . get_string('report:progresscancelled', $component, $counts['cancelled']);
         }
 
         return $line;

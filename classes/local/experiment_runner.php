@@ -44,6 +44,12 @@ class experiment_runner {
     /** @var string Nothing has been built from the definition yet. */
     public const STATE_DRAFT = 'draft';
 
+    /**
+     * @var string Runs exist and none of them has been started yet: the next step is starting them. Without this
+     *      state such an experiment read "being prepared" and offered no action at all (incident 2026-11-09).
+     */
+    public const STATE_CREATED = 'created';
+
     /** @var string Preparation is under way. */
     public const STATE_PREPARING = 'preparing';
 
@@ -60,6 +66,109 @@ class experiment_runner {
     public const STATE_BLOCKED = 'blocked';
 
     /**
+     * @var string Stopped by a person: every run that had not finished was cancelled (0.7.49). Said as such
+     *      rather than as "blocked", which would call a decision a defect.
+     */
+    public const STATE_STOPPED = 'stopped';
+
+    /** @var string[] Where a start can be accepted: everything before running, whatever is prepared already (#151). */
+    public const STARTABLE = [self::STATE_DRAFT, self::STATE_CREATED, self::STATE_PREPARING, self::STATE_READY];
+
+    /**
+     * The one start (#151): "Start experiment", once, from a saved definition — everything after it runs by itself.
+     *
+     * Short and synchronous only in what has to be said at once: the experiment exists, is not being deleted, has a
+     * valid definition and has not been started already. Then the order is put in the execution line and that is all
+     * this request does. Preparing (runs, items, people, questions, the activity), the workers, the sittings, the
+     * traces and the aggregation follow from the pipeline tick and the tasks it queues, with no browser and no session
+     * (execution_queue::advance(), task\prepare_experiment). An installation that cannot run yet does not refuse the
+     * order: it waits in the line and says why, and goes on once that is fixed.
+     *
+     * Idempotent: a second start, from a double click or a second browser, finds the order already there.
+     *
+     * @param int $experimentid The experiment.
+     * @return array{ok: bool, reason: string, position: int, warning: string, detail: string}
+     */
+    public static function start(int $experimentid): array {
+        global $DB;
+
+        $answer = static fn(bool $ok, string $reason, int $position = 0, string $warning = '', string $detail = ''): array
+            => ['ok' => $ok, 'reason' => $reason, 'position' => $position, 'warning' => $warning, 'detail' => $detail];
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid]);
+        if (!$experiment) {
+            return $answer(false, 'experiment-not-found');
+        }
+        if ((int) $experiment->timedeleting > 0) {
+            return $answer(false, 'being-deleted');
+        }
+        // A definition that is not valid blocks the start, at once and with its reasons: it is the one thing a
+        // person has to change, and the line is no place to find that out.
+        $validation = experiment_service::validate(json_decode((string) $experiment->configjson, true) ?: []);
+        if (empty($validation['valid'])) {
+            return $answer(false, 'invalid-definition', 0, '', implode('; ', (array) ($validation['errors'] ?? [])));
+        }
+        $state = self::state($experimentid)['state'];
+        if (!in_array($state, self::STARTABLE, true)) {
+            return $answer(false, 'not-startable-' . $state);
+        }
+
+        $queued = execution_queue::enqueue($experimentid);
+        debug_trace::record('ui', 'start_accepted', ['experimentid' => $experimentid, 'state' => $state] + $queued);
+        if (!empty($queued['ok'])) {
+            // The line moves now (#186, re-audit 05.12.2026 P01): at its turn the experiment's preparation task is
+            // queued by the line itself, not by a maintenance tick queued to find out that it should be.
+            execution_queue::advance_now('start-accepted');
+        }
+
+        return $answer(
+            (bool) $queued['ok'],
+            (string) $queued['reason'],
+            (int) ($queued['place'] ?? $queued['position']),
+            (string) ($queued['warning'] ?? '')
+        );
+    }
+
+    /**
+     * Prepare an experiment in the background, at its turn in the line (#151).
+     *
+     * The runs of the sweep are created when there are none; every draft run is then started, each by its own setup
+     * task (run_lifecycle::start_drafts(), the orchestrator), so that a sweep of hundreds of runs is not one long
+     * request. Runs that are ready hand out their sittings as soon as they are.
+     *
+     * Idempotent: runs are created only when the experiment has none, and only draft runs are started.
+     *
+     * @param int $experimentid The experiment.
+     * @return array{ok: bool, created: int, started: int, blocked: int, reason: string}
+     */
+    public static function prepare_in_background(int $experimentid): array {
+        global $DB;
+
+        $created = 0;
+        if (!$DB->record_exists('local_catquizlab_run', ['experimentid' => $experimentid])) {
+            $created = (int) (experiment_service::create_sweep($experimentid)['created'] ?? 0);
+        } else {
+            // A sweep written in part — a task that died between rows — is completed by the task's own retry (#186,
+            // re-audit 05.12.2026 P02), not left with its missing cells until somebody presses Continue. Only the
+            // planned cells whose rows are missing, from the stored plan (create_missing_runs(): once, under its lock).
+            $missing = experiment_service::create_missing_runs($experimentid);
+            if (!$missing['ok']) {
+                return ['ok' => false, 'created' => 0, 'started' => 0, 'blocked' => 1,
+                    'reason' => 'create: ' . $missing['reason']];
+            }
+            $created = count($missing['created']);
+        }
+        $started = run_lifecycle::start_drafts($experimentid);
+
+        return [
+            'ok'      => (int) $started['blocked'] === 0,
+            'created' => $created,
+            'started' => (int) $started['started'],
+            'blocked' => (int) $started['blocked'],
+            'reason'  => (string) $started['reason'],
+        ];
+    }
+
+    /**
      * Prepare every run of an experiment, from definition to queued sittings.
      *
      * Idempotent by construction: each stage underneath already checks whether
@@ -68,7 +177,7 @@ class experiment_runner {
      * do when the first press seemed not to work.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array[]}
+     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array<array<mixed>>}
      */
     public static function prepare(int $experimentid): array {
         global $DB;
@@ -91,6 +200,9 @@ class experiment_runner {
         // Creating them twice is what the sweep's own idempotency prevents.
         if (!$DB->record_exists('local_catquizlab_run', ['experimentid' => $experimentid])) {
             experiment_service::create_sweep($experimentid);
+        } else {
+            // A planned run whose row is missing is created now, once (#186 AK01); the others are left as they are.
+            experiment_service::create_missing_runs($experimentid);
         }
 
         $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC');
@@ -141,7 +253,7 @@ class experiment_runner {
                 $blockers[] = [
                     'runid'   => $runid,
                     'cellkey' => (string) $run->cellkey,
-                    'stage'   => (string) ($outcome['stage'] ?? ''),
+                    'stage'   => $outcome['stage'],
                     'reason'  => (string) ($outcome['reason'] ?? ''),
                 ];
                 continue;
@@ -165,7 +277,7 @@ class experiment_runner {
      * Whether an experiment's definition can be built at all.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, blockers: array[]}
+     * @return array{ok: bool, blockers: array<array<mixed>>}
      */
     public static function validate(int $experimentid): array {
         global $DB;
@@ -201,7 +313,8 @@ class experiment_runner {
      * Where an experiment stands, in the terms a person asked in.
      *
      * @param int $experimentid The experiment.
-     * @return array{state: string, label: string, runs: array, attempts: array}
+     * @return array{state: string, label: string, runs: array<mixed>, attempts: array<mixed>, canprepare: bool,
+     *     canstart: bool, canstartruns: bool, canstop: bool, canresume: bool, cancontinue: bool, continueruns: int}
      */
     public static function state(int $experimentid): array {
         global $DB;
@@ -209,33 +322,93 @@ class experiment_runner {
         $component = 'local_catquizlab';
 
         $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid]);
-        $counts = ['total' => count($runs), 'ready' => 0, 'running' => 0, 'finished' => 0, 'failed' => 0];
+        $counts = ['total' => count($runs), 'draft' => 0, 'provisioning' => 0, 'ready' => 0, 'running' => 0,
+            'finished' => 0, 'failed' => 0, 'cancelled' => 0, 'stoppable' => 0, 'setupmissing' => 0, 'paused' => 0,
+            'held' => 0, 'missing' => 0];
+        // The plan, not only the rows (#186 AK01/AK05, re-audit 03.12.2026 §3.5): a planned run whose row is missing
+        // counts — as a run that needs a person (Continue creates it), and with its planned sittings in the
+        // denominator. Before the first run exists the line creates them all; nothing is counted missing then.
+        $missingsittings = 0;
+        foreach (experiment_service::missing_runs($experimentid, $runs) as $cell) {
+            $counts['missing']++;
+            $missingsittings += $cell['sittings'];
+        }
+        $counts['total'] += $counts['missing'];
+        $counts['failed'] += $counts['missing'];
+        // Sittings per run (#186 AK02): a run said to be ready or running with fewer sittings than its cell plans was
+        // never set up (CLARA runs 133–137: FAILED→READY by the circuit breaker). It needs a person as much as a
+        // failed one, and is counted as such — not as ready, which closed the line and read "Complete".
+        $sittings = [];
+        if ($runs !== []) {
+            [$sinsql, $sparams] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'sr');
+            $sittings = $DB->get_records_sql_menu(
+                "SELECT runid, COUNT(1) FROM {local_catquizlab_attempt} WHERE runid {$sinsql} GROUP BY runid",
+                $sparams
+            );
+        }
 
         foreach ($runs as $run) {
             $status = (int) $run->status;
+            $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
+            $planned = setup_evidence::planned_sittings($manifest);
+            $setupmissing = $planned > 0 && (int) ($sittings[(int) $run->id] ?? 0) < $planned
+                && in_array($status, [registry::STATUS_READY, registry::STATUS_RUNNING, registry::STATUS_AGGREGATING], true);
+            if (in_array($status, experiment_stop::STOPPABLE, true)) {
+                $counts['stoppable']++;
+            }
+            if ($status === registry::STATUS_CANCELLED) {
+                $counts['cancelled']++;
+            }
+            $held = circuit_breaker::is_held($run);
+            $counts['held'] += $held ? 1 : 0;
+            $counts['paused'] += !$held && !empty($manifest['lifecycle']['paused'])
+                && in_array($status, [registry::STATUS_READY, registry::STATUS_RUNNING], true) ? 1 : 0;
             if ($status === registry::STATUS_FINISHED) {
                 $counts['finished']++;
-            } else if ($status === registry::STATUS_FAILED || $status === registry::STATUS_CANCELLED) {
+            } else if ($setupmissing) {
+                $counts['setupmissing']++;
+                $counts['failed']++;
+            } else if (
+                $status === registry::STATUS_FAILED || $status === registry::STATUS_CANCELLED
+                || $held
+            ) {
+                // Paused by the circuit breaker needs a person as much as failed does (#133).
                 $counts['failed']++;
             } else if (in_array($status, [registry::STATUS_RUNNING, registry::STATUS_AGGREGATING], true)) {
                 $counts['running']++;
             } else if ($status === registry::STATUS_READY) {
                 $counts['ready']++;
+            } else if ($status === registry::STATUS_DRAFT) {
+                $counts['draft']++;
+            } else if ($status === registry::STATUS_SCHEDULED) {
+                $counts['provisioning']++;
             }
         }
 
         $attempts = ['planned' => 0, 'collected' => 0];
         if ($runs !== []) {
             [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'r');
-            $attempts['planned'] = $DB->count_records_select('local_catquizlab_attempt', 'runid ' . $insql, $params);
+            // Planned: what each run's cell plans, or what it has where it has more; and the missing runs' plan. Not the
+            // sittings that happen to exist (#186 AK05): a run not set up has none and still plans its sittings.
+            $attempts['planned'] = $missingsittings;
+            foreach ($runs as $run) {
+                $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
+                $attempts['planned'] += max(setup_evidence::planned_sittings($manifest), (int) ($sittings[(int) $run->id] ?? 0));
+            }
             $attempts['collected'] = $DB->count_records_select(
                 'local_catquizlab_attempt',
-                'runid ' . $insql . ' AND status = :collected',
-                $params + ['collected' => attempt_scheduler::STATUS_COLLECTED]
+                'runid ' . $insql . ' AND status IN (:collected, :validated)',
+                $params + ['collected' => attempt_scheduler::STATUS_COLLECTED,
+                    'validated' => attempt_scheduler::STATUS_VALIDATED]
             );
         }
 
         $state = self::derive_state($counts, $runs);
+        // What a Continue would act on, apart from the runs a stop cancelled (those alone are a resume, #165).
+        // Drafts count only beside started runs and with the experiment out of the line: in it, the line prepares them.
+        $inline = execution_queue::state_of($experimentid) !== null;
+        $startedother = $counts['total'] > $counts['draft'] && !$inline;
+        $continue = ($startedother ? $counts['draft'] : 0) + $counts['failed'] - $counts['cancelled'] + $counts['paused'];
 
         return [
             'state'    => $state,
@@ -246,14 +419,30 @@ class experiment_runner {
             // rather than as a table of statuses.
             'canprepare' => in_array($state, [self::STATE_DRAFT, self::STATE_BLOCKED], true),
             'canstart'   => $state === self::STATE_READY,
+            // Runs that exist and were never started: started in the background, run by run, by the pipeline —
+            // what "Start runs" on the experiment page does, offered wherever the experiment is shown.
+            'canstartruns' => $counts['draft'] > 0 && $counts['running'] === 0
+                && in_array($state, [self::STATE_CREATED, self::STATE_PREPARING], true),
+            // Something that can still build or hand out work (0.7.49): offered as "Stop experiment".
+            // Created runs alone are not that: nothing runs, and deleting or starting them is the question.
+            'canstop' => $counts['stoppable'] > $counts['draft'] || $inline,
+            // Runs a stop cancelled, nothing of the experiment running and it not in the line: it can go on, keeping
+            // what it collected (#165). Whether each run can is the resume's own preview.
+            'canresume' => $counts['cancelled'] > 0 && $counts['running'] === 0
+                && !$inline && $continue === 0,
+            // One Continue for the whole experiment (#186 AK01): runs whose setup failed or never happened, drafts beside
+            // started runs, runs held by the circuit breaker or paused — and, with them, the runs a stop cancelled.
+            // Offered instead of "Resume" whenever there is more to continue than what a stop cancelled.
+            'cancontinue' => $continue > 0,
+            'continueruns' => $continue,
         ];
     }
 
     /**
      * The experiment's state from its runs.
      *
-     * @param array $counts Run counts by outcome.
-     * @param array $runs The runs themselves.
+     * @param array<mixed> $counts Run counts by outcome.
+     * @param array<mixed> $runs The runs themselves.
      * @return string
      */
     protected static function derive_state(array $counts, array $runs): string {
@@ -269,6 +458,12 @@ class experiment_runner {
             return self::STATE_RUNNING;
         }
 
+        // Stopped: every run that had not finished was cancelled, nothing failed (0.7.49).
+        $failed = $counts['failed'] - ($counts['cancelled'] ?? 0);
+        if (($counts['cancelled'] ?? 0) > 0 && $failed === 0 && $counts['cancelled'] + $counts['finished'] === $counts['total']) {
+            return self::STATE_STOPPED;
+        }
+
         // A failure anywhere blocks the experiment: an experiment whose runs
         // partly failed produces a result over the runs that happened to work,
         // which is a different quantity from the one that was designed.
@@ -278,6 +473,11 @@ class experiment_runner {
 
         if ($counts['ready'] + $counts['finished'] === $counts['total']) {
             return self::STATE_READY;
+        }
+
+        // Runs that nobody started and nothing is building: waiting for a person, not for the pipeline.
+        if (($counts['draft'] ?? 0) > 0 && ($counts['provisioning'] ?? 0) === 0) {
+            return self::STATE_CREATED;
         }
 
         return self::STATE_PREPARING;
@@ -290,8 +490,8 @@ class experiment_runner {
      * @param string $state The resulting state.
      * @param int $prepared How many runs are ready.
      * @param int $total How many there are.
-     * @param array[] $blockers What stopped it, per run.
-     * @return array
+     * @param array<array<mixed>> $blockers What stopped it, per run.
+     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array<array<mixed>>}
      */
     protected static function verdict(bool $ok, string $state, int $prepared, int $total, array $blockers): array {
         return [

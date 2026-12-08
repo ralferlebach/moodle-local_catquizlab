@@ -23,7 +23,7 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
 
 ## 2. Voraussetzungen im Prüf-Container
 
-- PHP 8.1+ mit `php -l`.
+- PHP 8.2+ mit `php -l` (PHP 8.1 wird nicht mehr getestet).
 - Moodle Coding Standard (moodle-cs) über Composer:
   `export PATH=$PATH:~/.config/composer/vendor/bin`.
 - `phpmd` (informativ, siehe unten).
@@ -109,6 +109,42 @@ cd worker
 npm test          # node --test — reine Hilfsfunktionen
 node --check run_attempt.js
 ```
+
+Dazu `test/levels_parity.test.js` (#126): liest `amd/src/levels.js` ein und prüft
+jeden Fall aus `tests/fixtures/levels_parity.json` — dieselbe Datei prüft
+`sweep_levels_test::test_the_server_and_the_editor_agree` gegen
+`experiment_form::parse_levels`. Eine Regel, zwei Orte.
+
+Barrierefreiheit (#126, #128, #130, #131): `tests/playwright/a11y.spec.js` prüft
+mit axe-core (WCAG 2.1 A/AA) den Hauptbereich jeder Seite des Plugins; schwere
+und kritische Befunde lassen den Test scheitern, die übrigen stehen im Bericht.
+Die Filterleiste der Ergebnisseite prüfen außerdem echte Screenreader — NVDA unter
+Windows, VoiceOver unter macOS — in den Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` von `ui-e2e.yml`
+(`tests/screenreader/`, siehe `screenreader-ci.md`, #122 DoD 3). JAWS ist nicht
+automatisierbar und nicht abgedeckt.
+
+Selbst säende Browser-Tests (0.7.47) — sie rufen die Seed-Skripte selbst auf und
+werden übersprungen, wo `php` nicht läuft:
+
+- `trace_progress.spec.js` (#138, #141, #142): `cli/seed_vanished_trace.php` meldet
+  über `job_complete` (die Funktion des Workers) eine beendete Sitzung, deren
+  Engine-Trace fehlt. Sie steht als „beendet, Trace fehlt“ im Filter `notrace` und
+  wird nie als eingesammelt gezählt; mit `--giveup` nach allen Nachschauen als
+  technisches Nicht-Ergebnis aufgegeben. `cli/seed_question_progress.php` spielt
+  eine CLASSIC-Sitzung mit 625 Fragen: Fragenbalken 100/625 → 624/625 ohne Neuladen,
+  Prognose „vorläufig“ aus dem Tempo der laufenden Sitzung.
+- `plot_semantics.spec.js` (#143, #144): `cli/seed_results.php --length=625
+  --identical` — ein Dichtemarker genau bei 625, Achse 624/625/626, Anzahl im
+  Tooltip; `cli/seed_modes.php` — Moduswerte als signierte Punkte je Zwilling und
+  gemeinsamer Subskala, z. B. (+0,6; +0,2) fünfmal.
+
+PHPUnit dazu: `trace_integrity_test`, `question_progress_test` (Fake-Clock
+0/1/100/624/625, Mischung 20/625, Retry, früher CAT-Stopp, unbestimmter Nenner,
+Query-Budget), `density_marker_test` (n = 1/2/10/100/625), `mode_detection_test`
+(Gegenbeispiel −0,4/+0,4), `preview_runs_test` (2×2×2-Sweep: Vorschau = angelegte
+Runs; Save/Edit/Copy verlustfrei), `unit_consistency_test` (Plot = Tabelle = Export
+für n = 1, n > 1, gepaart, Replikationen), `filter_export_snapshot_test` (alle sechs
+Faktorfilter, CSV und JSON).
 
 Abgedeckt: Argument-Parsing, URL-Bau, Frage-/Attempt-ID-Parsing, Login-
 Konvention, die Login-URL-Vorlage und die Options-Wahl (`chooseOptionIndex`:

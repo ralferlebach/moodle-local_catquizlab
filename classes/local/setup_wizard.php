@@ -68,7 +68,7 @@ class setup_wizard {
     /**
      * The state of every stage, without changing anything.
      *
-     * @return array{ready: bool, stages: array[], blockers: string[]}
+     * @return array{ready: bool, stages: array<array<mixed>>, blockers: string[]}
      */
     public static function state(): array {
         $component = 'local_catquizlab';
@@ -137,7 +137,7 @@ class setup_wizard {
      * second failure that hides the first.
      *
      * @param bool $enablepipeline Whether to switch the pipeline on at the end.
-     * @return array{ready: bool, changed: string[], log: string[], stages: array[]}
+     * @return array{ready: bool, changed: string[], log: string[], stages: array<array<mixed>>}
      */
     public static function run(bool $enablepipeline = false): array {
         $changed = [];
@@ -268,7 +268,7 @@ class setup_wizard {
      * Stage 1: the CAT plugins.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function engine_stage(string $component): array {
         global $CFG;
@@ -355,7 +355,7 @@ class setup_wizard {
      * and not saying the others exist is how somebody ends up running tasks on a
      * version their site does not support.
      *
-     * @return array[] Each with path, version and sapi.
+     * @return array<array<mixed>> Each with path, version and sapi.
      */
     public static function php_cli_candidates(): array {
         $paths = [
@@ -442,7 +442,7 @@ class setup_wizard {
      * Stage 2: somewhere to provision into.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function environment_stage(string $component): array {
         global $DB;
@@ -462,7 +462,7 @@ class setup_wizard {
      * card repeating them underneath: one place, one answer.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function access_stage(string $component): array {
         $access = worker_access::verify();
@@ -489,7 +489,7 @@ class setup_wizard {
      * Step 4: can the worker actually run.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function runtime_stage(string $component): array {
         $runtime = worker_runtime::verify();
@@ -521,7 +521,7 @@ class setup_wizard {
      * answer.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function readiness_stage(string $component): array {
         // The PHP CLI path is deliberately absent: an installation with working
@@ -549,7 +549,7 @@ class setup_wizard {
      * Stage 4: the switches that let work actually move.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function pipeline_stage(string $component): array {
         global $CFG;
@@ -614,7 +614,7 @@ class setup_wizard {
     /**
      * The engine catalogue in words: version, strategies, differences.
      *
-     * @param array $catalogue What strategy_catalog::catalogue_check() returned.
+     * @param array<mixed> $catalogue What strategy_catalog::catalogue_check() returned.
      * @return string
      */
     protected static function catalogue_detail(array $catalogue): string {
@@ -687,9 +687,9 @@ class setup_wizard {
      *
      * @param string $id Stable identifier.
      * @param string $label The stage name.
-     * @param array[] $steps Its steps.
+     * @param array<array<mixed>> $steps Its steps.
      * @param string $hint What to do when it is not green.
-     * @return array
+     * @return array<mixed>
      */
     protected static function stage(string $id, string $label, array $steps, string $hint = ''): array {
         $ok = true;
@@ -715,7 +715,7 @@ class setup_wizard {
      * What fixes a step, when something can.
      *
      * @param string $id The step.
-     * @return array|null Label and url, or null when there is nothing to press.
+     * @return array<mixed>|null Label and url, or null when there is nothing to press.
      */
     protected static function action_for(string $id): ?array {
         $component = 'local_catquizlab';
@@ -762,7 +762,7 @@ class setup_wizard {
      * @param string $label What it checks.
      * @param bool $ok Whether it holds.
      * @param string $detail What is missing, when something is.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok, string $detail = ''): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok, 'detail' => $detail];

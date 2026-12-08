@@ -52,7 +52,7 @@ class diagnose_attempt extends external_api {
      * Replay the selection and report what it threw.
      *
      * @param int $attemptid The catquizlab attempt.
-     * @return array
+     * @return array<mixed>
      */
     public static function execute(int $attemptid): array {
         global $DB;
@@ -81,16 +81,17 @@ class diagnose_attempt extends external_api {
 
         $verdict = engine_dryrun::replay((int) $person->moodleuserid, $instanceid);
         $exception = $verdict['exception'] ?? null;
+        $exception = is_array($exception) ? $exception : null;
 
         return self::answer(
             (bool) $verdict['ok'],
             (string) $verdict['reason'],
-            $exception ? (string) $exception['class'] : '',
+            $exception !== null ? (string) $exception['class'] : '',
             0,
             (int) $verdict['questionid'],
-            $exception ? (array) $exception['trace'] : [],
-            $exception ? (string) $exception['file'] : '',
-            $exception ? (int) $exception['line'] : 0
+            $exception !== null ? (array) $exception['trace'] : [],
+            $exception !== null ? (string) $exception['file'] : '',
+            $exception !== null ? (int) $exception['line'] : 0
         );
     }
 
@@ -102,10 +103,10 @@ class diagnose_attempt extends external_api {
      * @param string $class The exception class.
      * @param int $unused Kept for signature stability.
      * @param int $questionid The question, when there was one.
-     * @param array $trace The frames.
+     * @param array<mixed> $trace The frames.
      * @param string $file Where it threw.
      * @param int $line Which line.
-     * @return array
+     * @return array<mixed>
      */
     protected static function answer(
         bool $ok,

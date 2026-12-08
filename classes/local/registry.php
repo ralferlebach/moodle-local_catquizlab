@@ -143,7 +143,7 @@ class registry {
      * property of the run.
      *
      * @param int $status The status.
-     * @return array{cancel: bool, reproduce: bool, results: bool}
+     * @return array{start: bool, provision: bool, recheck: bool, reset: bool, cancel: bool, reproduce: bool, results: bool}
      */
     public static function allowed_actions(int $status): array {
         return [
@@ -183,8 +183,8 @@ class registry {
      *
      * @param string $name Experiment name.
      * @param string $tier Experiment tier.
-     * @param array $expansion The result of {@see sweep::expand()}.
-     * @param array $sweepspec The sweep spec the expansion came from (stored for reproducibility).
+     * @param array<mixed> $expansion The result of {@see sweep::expand()}.
+     * @param array<mixed> $sweepspec The sweep spec the expansion came from (stored for reproducibility).
      * @return int The new experiment id.
      */
     public static function persist_expansion(string $name, string $tier, array $expansion, array $sweepspec): int {
@@ -225,7 +225,7 @@ class registry {
     /**
      * Count runs per status across all experiments.
      *
-     * @return array Map of status code to run count (only non-zero statuses present).
+     * @return array<mixed> Map of status code to run count (only non-zero statuses present).
      */
     public static function global_status_summary(): array {
         global $DB;
@@ -257,7 +257,7 @@ class registry {
      * Fetch the most recent runs, joined with their experiment, for display.
      *
      * @param int $limit Maximum number of runs to return.
-     * @return array List of run rows with experimentname and tier attached.
+     * @return array<mixed> List of run rows with experimentname and tier attached.
      */
     public static function recent_runs(int $limit = 100): array {
         global $DB;

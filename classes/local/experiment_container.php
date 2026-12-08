@@ -132,6 +132,9 @@ class experiment_container {
             'enablecompletion' => 0,
         ]);
 
+        if (!$course instanceof \stdClass) {
+            throw new \coding_exception('create_course() returned no course');
+        }
         set_config(self::SETTING_COURSE, (int) $course->id, 'local_catquizlab');
 
         return (int) $course->id;

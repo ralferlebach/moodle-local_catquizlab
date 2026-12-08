@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\capacity;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\capacity::class)]
 /**
  * Capacity tests.
  *

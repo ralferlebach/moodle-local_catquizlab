@@ -104,14 +104,91 @@ class run_log {
     /** @var string Somebody re-checked a failed run. */
     public const RECHECKED = 'rechecked';
 
+    /** @var string The installation's worker limit changed (runid 0, #124). */
+    public const CAPACITY_CHANGED = 'capacity_changed';
+
+    /** @var string Workers above the limit were asked to finish and stop (runid 0, #124). */
+    public const WORKERS_DRAINING = 'workers_draining';
+
+    /**
+     * @var string A worker process took a slot (runid 0, R2 #184 AK06): its identity, the slot, the process generation
+     *     (registry row and start time), and what held the slot before it — the replaced identity and its state.
+     */
+    public const WORKER_REGISTERED = 'worker_registered';
+
+    /**
+     * @var string The reaper declared a worker gone (runid 0, R2 #184 AK06): which, why (heartbeat older than the limit,
+     *     or its process gone on this host), the heartbeat's age and the leases handed back.
+     */
+    public const WORKER_REAPED = 'worker_reaped';
+
+    /**
+     * @var string A launch planned its workers' starts (runid 0, re-audit 03.12.2026 §3.6, #184 AK06): each worker's
+     *     identity, slot and planned start, the windows already taken, the interval, the clock.
+     */
+    public const WORKER_PLANNED = 'worker_planned';
+
+    /**
+     * @var string A worker generation's first claim (runid 0, #184 AK06): its identity, slot and process generation, the
+     *     start planned for it and the actual admission, and the difference — plan and actual apart.
+     */
+    public const WORKER_ADMITTED = 'worker_admitted';
+
+    /**
+     * @var string A claim refused to an unknown worker past the limit or to a stale generation (runid 0, #184 AK06): the
+     *     identity, the state, the slot and process generation as the registry has them. Once per worker and state in ten
+     *     minutes.
+     */
+    public const WORKER_REFUSED = 'worker_refused';
+
+    /**
+     * @var string A worker process stopped (runid 0, #184 AK06, re-audit 08.12.2026): its identity, slot, process start and
+     *     generation fingerprint, the reason it gave, whether it was asked to, its uptime and the jobs it did.
+     */
+    public const WORKER_STOPPED = 'worker_stopped';
+
+    /** @var string The load guard reduced the claims (runid 0, #124). */
+    public const LOAD_THROTTLED = 'load_throttled';
+
+    /** @var string The load guard released its reduction (runid 0, #124). */
+    public const LOAD_RELEASED = 'load_released';
+
+    /**
+     * @var string Open engine attempts of the run are near the host's time limit, or past it (P0 "[ENGINE-LIFECYCLE]"):
+     *     the host will close them as a technical end. Said at most once an hour per run.
+     */
+    public const TIME_LIMIT_NEAR = 'time_limit_near';
+
+    /**
+     * @var string No sitting handed out: the engine could take the admissible abilities in the run's contexts as a
+     *     population (#174 AK04, population_guard). Said at most every ten minutes per run.
+     */
+    public const POPULATION_HELD = 'population_held';
+
+    /** @var string The engine's minimum population and time penalty a run is played under, at its first claim. */
+    public const ENGINE_POLICY_RECORDED = 'engine_policy_recorded';
+
+    /** @var string The engine's policy differs from the one recorded: nothing more handed out (engine_policy). */
+    public const ENGINE_POLICY_CHANGED = 'engine_policy_changed';
+
+    /** @var string The operator accepted the policy in force for the run (cli/accept_engine_policy.php). */
+    public const ENGINE_POLICY_ACCEPTED = 'engine_policy_accepted';
+
+    /**
+     * @var string The reconciliation sweep of one tick (installation level, run 0): sittings looked at, collected,
+     *     skipped with their reasons, cleanups resumed, the cursor (order of 01.12.2026 §3.1/§3.2, #176). Only when it
+     *     did or skipped something.
+     */
+    public const RECONCILE_SWEEP = 'reconcile_sweep';
+
     /**
      * Record one event.
      *
      * @param int $runid The run.
      * @param string $event One of the constants above.
-     * @param array $detail Reason, error or measurement.
+     * @param array<mixed> $detail Reason, error or measurement.
      * @param string $stage The provisioning stage, where one applies.
-     * @param array $measure dbqueries and duration, where they were taken.
+     * @param array<mixed> $measure dbqueries and duration, where they were taken.
      * @return int The log row id, or 0 when logging is impossible.
      */
     public static function record(
@@ -163,7 +240,7 @@ class run_log {
      *
      * @param int $runid The run.
      * @param string $stage The stage being measured.
-     * @return array A token for finish_step().
+     * @return array<mixed> A token for finish_step().
      */
     public static function start_step(int $runid, string $stage): array {
         global $DB;
@@ -181,9 +258,9 @@ class run_log {
     /**
      * Close a measured step.
      *
-     * @param array $token From start_step().
+     * @param array<mixed> $token From start_step().
      * @param bool $ok Whether it succeeded.
-     * @param array $detail Reason or result.
+     * @param array<mixed> $detail Reason or result.
      * @return void
      */
     public static function finish_step(array $token, bool $ok, array $detail = []): void {
@@ -255,7 +332,7 @@ class run_log {
      *
      * @param int $runid The run.
      * @param int|null $attemptno One execution attempt, or null for all.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function entries(int $runid, ?int $attemptno = null): array {
         global $DB;
@@ -307,7 +384,7 @@ class run_log {
      * What a step cost, per stage, for the newest attempt.
      *
      * @param int $runid The run.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function cost_by_stage(int $runid): array {
         $costs = [];
@@ -385,7 +462,7 @@ class run_log {
     /**
      * A one-line rendering of a detail payload.
      *
-     * @param array $detail The stored detail.
+     * @param array<mixed> $detail The stored detail.
      * @return string
      */
     protected static function summarise(array $detail): string {
@@ -405,5 +482,17 @@ class run_log {
         }
 
         return implode(', ', $parts);
+    }
+
+    /**
+     * An event in the reader's language; its code where no words are known for it.
+     *
+     * @param string $event The event code.
+     * @return string
+     */
+    public static function event_label(string $event): string {
+        $key = 'runlog:event_' . $event;
+
+        return get_string_manager()->string_exists($key, 'local_catquizlab') ? get_string($key, 'local_catquizlab') : $event;
     }
 }

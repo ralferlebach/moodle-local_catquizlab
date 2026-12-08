@@ -47,7 +47,7 @@ class test_binder {
      *
      * @param int $runid The run to bind.
      * @param int $testcmid The course-module id of the adaptivequiz activity.
-     * @return array|null The test configuration, or null when unavailable / not a CAT test.
+     * @return array<mixed>|null The test configuration, or null when unavailable / not a CAT test.
      */
     public static function bind_existing(int $runid, int $testcmid): ?array {
         global $DB;
@@ -61,7 +61,7 @@ class test_binder {
             return null;
         }
 
-        $DB->set_field('local_catquizlab_run', 'testcmid', $testcmid, ['id' => $runid]);
+        run_registry::bind_activity($runid, $testcmid);
 
         return $config;
     }
@@ -70,7 +70,7 @@ class test_binder {
      * Read the CAT test configuration for an adaptivequiz course-module.
      *
      * @param int $testcmid The course-module id of the adaptivequiz activity.
-     * @return array|null The configuration, or null when the module is not a catquiz test.
+     * @return array<mixed>|null The configuration, or null when the module is not a catquiz test.
      */
     public static function read_test_config(int $testcmid): ?array {
         global $DB;
@@ -126,7 +126,7 @@ class test_binder {
      * Decode the stored quiz settings JSON of a CAT test row.
      *
      * @param \stdClass $test The local_catquiz_tests row.
-     * @return array|null The decoded settings, or null when absent/invalid.
+     * @return array<mixed>|null The decoded settings, or null when absent/invalid.
      */
     protected static function decode_settings(\stdClass $test): ?array {
         if (empty($test->json)) {

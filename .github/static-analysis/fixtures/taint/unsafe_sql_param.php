@@ -1,0 +1,8 @@
+<?php
+// Fixture (#190 DoD01), never part of the plugin: a request value concatenated into SQL through intermediate variables.
+// Expected: TaintedSql
+require(__DIR__ . '/../../../../config.php');
+$name = optional_param('name', '', PARAM_RAW);
+$where = "username = '" . $name . "'";
+$sql = 'SELECT id FROM {user} WHERE ' . $where;
+$rows = $DB->get_records_sql($sql);

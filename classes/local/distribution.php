@@ -58,7 +58,7 @@ class distribution {
             return [get_string('def:enum', 'local_catquizlab', $label . '.dist: ' . implode('|', self::KINDS))];
         }
 
-        $numeric = function (string $key) use ($spec, $label, &$errors) {
+        $numeric = function (string $key) use ($spec, $label, &$errors): ?float {
             if (!isset($spec[$key]) || !is_numeric($spec[$key])) {
                 $errors[] = get_string('def:numeric', 'local_catquizlab', $label . '.' . $key);
                 return null;
@@ -118,7 +118,7 @@ class distribution {
     /**
      * Draw one value from a specification using the seeded generator.
      *
-     * @param array $spec A specification already checked by {@see self::validate()}.
+     * @param array<mixed> $spec A specification already checked by {@see self::validate()}.
      * @return float The drawn value, clamped when the spec asks for it.
      */
     public static function draw(array $spec): float {
@@ -181,7 +181,7 @@ class distribution {
      * A constant specification, for defaults and control conditions.
      *
      * @param float $value The constant value.
-     * @return array
+     * @return array<mixed>
      */
     public static function constant(float $value): array {
         return ['dist' => 'constant', 'value' => $value];

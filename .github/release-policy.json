@@ -1,0 +1,90 @@
+{
+  "comment": "Release report policy (#188 AK05), read by .github/scripts/release_policy.py and documented in docs/dev/release-gate.md and docs/dev/ci-inventar.md. workflows: the jobs of the regular gate workflows on the release commit, mandatory (every cell must PASS) or optional (no verdict when not started, never PASS). The cells of a static matrix come from the workflow file (product, exclude, include); the cells of a matrix built at run time come from 'dynamic', keyed by the expression the matrix reads. requested: optional jobs that become mandatory when the report's inputs say they were asked for (a screen reader). sets: the engine set a job's manifest must name where its matrix does not say it (pins); every other cell is a release leg and must name the release pins. pins: the keys engine-pins.env must hold, each a 40-hex commit. campaigns: the acceptance families a dispatch can ask for, each a set of jobs of acceptance.yml. helpers: jobs a workflow runs for the others (judged only when they fail). report: the report job itself.",
+  "workflows": {
+    "moodle-release.yml": {
+      "mandatory": ["worker-check", "gate-selftest", "static-analysis", "lint", "phpunit", "behat", "upgrade", "upgrade-moodle", "ci-complete"],
+      "optional": []
+    },
+    "worker-e2e.yml": {
+      "mandatory": ["toolchain", "e2e"],
+      "optional": []
+    },
+    "ui-e2e.yml": {
+      "mandatory": ["ui-e2e"],
+      "optional": ["screen-reader", "screen-reader-voiceover"]
+    }
+  },
+  "dynamic": {
+    "needs.engine-sets.outputs.include": {
+      "comment": "worker-e2e.yml e2e: the three release legs always (mandatory); the candidate legs only where engine-sets.py found heads other than the pins (WARN on failure, NOT_REQUESTED when left out).",
+      "cells": [
+        {"stack": "legacy", "pins": "release", "moodle": "MOODLE_405_STABLE"},
+        {"stack": "moodle5", "pins": "release", "moodle": "MOODLE_502_STABLE"},
+        {"stack": "moodle53", "pins": "release", "moodle": "MOODLE_503_STABLE"}
+      ],
+      "candidates": [
+        {"stack": "legacy", "pins": "candidate", "moodle": "MOODLE_405_STABLE"},
+        {"stack": "moodle5", "pins": "candidate", "moodle": "MOODLE_502_STABLE"},
+        {"stack": "moodle53", "pins": "candidate", "moodle": "MOODLE_503_STABLE"}
+      ]
+    },
+    "needs.select.outputs.lines": {
+      "comment": "acceptance.yml, the campaigns that run per engine line: the lines the dispatch's input 'line' names (job select).",
+      "input": "line",
+      "default": "both",
+      "cells": {
+        "both": [
+          {"line": "legacy", "moodle": "MOODLE_405_STABLE", "pg": "postgres:16"},
+          {"line": "moodle53", "moodle": "MOODLE_503_STABLE", "pg": "postgres:17"}
+        ],
+        "legacy": [{"line": "legacy", "moodle": "MOODLE_405_STABLE", "pg": "postgres:16"}],
+        "moodle53": [{"line": "moodle53", "moodle": "MOODLE_503_STABLE", "pg": "postgres:17"}]
+      }
+    },
+    "inputs.reader_stack": {
+      "comment": "ui-e2e.yml screen-reader (NVDA): the stacks the ui-e2e dispatch's input reader_stack names; the report is told it by its own input reader_stack.",
+      "input": "reader_stack",
+      "default": "legacy",
+      "cells": {
+        "legacy": [{"stack": "legacy"}],
+        "moodle5": [{"stack": "moodle5"}],
+        "moodle53": [{"stack": "moodle53"}],
+        "all": [{"stack": "legacy"}, {"stack": "moodle5"}, {"stack": "moodle53"}]
+      }
+    }
+  },
+  "requested": {
+    "screen-reader": {"input": "screenreader", "default": "none", "known": ["none", "nvda", "voiceover", "both"], "when": ["nvda", "both"]},
+    "screen-reader-voiceover": {"input": "screenreader", "default": "none", "known": ["none", "nvda", "voiceover", "both"], "when": ["voiceover", "both"]}
+  },
+  "sets": {
+    "engine-migration": "previous"
+  },
+  "pins": [
+    "LEGACY_CATQUIZ_SHA", "LEGACY_ADAPTIVEQUIZ_SHA", "LEGACY_CATMODEL_SHA",
+    "M5_CATQUIZ_SHA", "M5_ADAPTIVEQUIZ_SHA", "M5_CATMODEL_SHA",
+    "WUNDERBYTE_TABLE_SHA"
+  ],
+  "campaigns": {
+    "scheduler": ["scheduler"],
+    "load": ["load"],
+    "long-run-2500": ["long-run-2500"],
+    "long-run-twenty": ["long-run-twenty-1", "long-run-twenty-2", "long-run-twenty-3"],
+    "long-run-retry": ["long-run-retry"],
+    "worker-admission": ["worker-admission"],
+    "long-run-paired": ["long-run-paired"],
+    "long-run-failure": ["long-run-failure"],
+    "readiness-adapters": ["readiness-adapters"],
+    "setup-recovery": ["setup-recovery"],
+    "trace": ["trace"],
+    "engine-session": ["engine-session"],
+    "engine-migration": ["engine-migration"],
+    "engine-bench": ["engine-bench"],
+    "clara-bench": ["clara-bench", "clara-report"]
+  },
+  "helpers": {
+    "worker-e2e.yml": ["engine-sets"],
+    "acceptance.yml": ["select"]
+  },
+  "report": ["manifest"]
+}

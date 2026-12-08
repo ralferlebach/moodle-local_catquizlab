@@ -61,8 +61,9 @@ class situation {
      * Assess the installation as a whole.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for the installation.
-     * @param array|null $breakdown The queue counts, when the caller has them.
-     * @return array{state: string, headline: string, detail: string, action: array|null}
+     * @param array<mixed>|null $breakdown The queue counts, when the caller has them.
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     public static function assess(int $experimentid = 0, ?array $breakdown = null): array {
         global $DB;
@@ -76,7 +77,9 @@ class situation {
         // sittings of a held run are not waiting for a worker; they are waiting
         // for a person, and saying "stalled — start workers" about them sent
         // somebody pressing a button that correctly did nothing.
-        $heldparams = ['queued' => attempt_scheduler::STATUS_QUEUED, 'failed' => registry::STATUS_FAILED];
+        // Held: failed, or paused by the circuit breaker (#133).
+        [$heldsql, $heldparams] = circuit_breaker::held_sql('r.');
+        $heldparams['queued'] = attempt_scheduler::STATUS_QUEUED;
         $heldscope = '';
         if ($experimentid > 0) {
             $heldscope = ' AND r.experimentid = :experimentid';
@@ -86,7 +89,7 @@ class situation {
             'SELECT r.id, r.lasterror, COUNT(a.id) AS waiting
                FROM {local_catquizlab_run} r
                JOIN {local_catquizlab_attempt} a ON a.runid = r.id AND a.status = :queued
-              WHERE r.status = :failed' . $heldscope . '
+              WHERE ' . $heldsql . $heldscope . '
            GROUP BY r.id, r.lasterror
            ORDER BY r.id ASC',
             $heldparams,
@@ -101,7 +104,7 @@ class situation {
             // under what is actually holding it.
             'queued'     => (int) $breakdown['claimable'],
             'blocked'    => (int) $breakdown['blocked'],
-            'heldrun'    => $heldrun ? [
+            'heldrun'    => $heldrun instanceof \stdClass ? [
                 'id'      => (int) $heldrun->id,
                 'waiting' => (int) $heldrun->waiting,
                 'cause'   => (string) $heldrun->lasterror,
@@ -111,6 +114,9 @@ class situation {
             // flight and two held runs — which is the whole point of the
             // experiment selector above it.
             'running'    => (int) $breakdown['running'],
+            // Sittings behind the holder of the execution line (#163): waiting for their turn, not for a worker.
+            'waitingturn' => (int) ($breakdown['waitingturn'] ?? 0),
+            'holder'     => (int) ($breakdown['holder'] ?? 0),
             'failedruns' => $experimentid > 0
                 ? $DB->count_records('local_catquizlab_run', [
                     'experimentid' => $experimentid,
@@ -128,8 +134,9 @@ class situation {
      * The order is the point of this class, and an order that can only be tested
      * by building a whole installation into each state is an order nobody tests.
      *
-     * @param array $facts workers, queued, running, failedruns, wizard.
-     * @return array{state: string, headline: string, detail: string, action: array|null}
+     * @param array<mixed> $facts workers, queued, running, failedruns, wizard.
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     public static function rank(array $facts): array {
         $component = 'local_catquizlab';
@@ -204,7 +211,8 @@ class situation {
                     ? get_string('situation:stalledcrashed', $component, $workers['crashed'])
                     : get_string('situation:stallednoworker', $component),
                 get_string('ops:startworkers', $component),
-                $setupurl
+                // The action itself, not the setup tab (where nothing started).
+                worker_launcher::start_url()
             );
         }
 
@@ -217,6 +225,20 @@ class situation {
                     'running' => $queue['running'],
                 ]),
                 '',
+                '',
+                null
+            );
+        }
+
+        // Nothing to hand out now, but sittings waiting for their experiment's turn (#163): not idle, and not
+        // stalled either — the line hands them out when their experiment holds it.
+        if ($queue['queued'] === 0 && $queue['running'] === 0 && (int) ($facts['waitingturn'] ?? 0) > 0) {
+            return self::verdict(
+                self::IDLE,
+                get_string('situation:waitingturn', $component, (int) $facts['waitingturn']),
+                (int) ($facts['holder'] ?? 0) > 0
+                    ? get_string('situation:waitingturnholder', $component, (int) $facts['holder'])
+                    : get_string('situation:waitingturnnext', $component),
                 '',
                 null
             );
@@ -245,7 +267,8 @@ class situation {
      * @param string $detail Why, when that helps.
      * @param string $actionlabel What to do, when there is something.
      * @param \moodle_url|null $actionurl Where to do it.
-     * @return array
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     protected static function verdict(
         string $state,
@@ -261,9 +284,17 @@ class situation {
             'ok'       => in_array($state, [self::WORKING, self::IDLE], true),
             'warn'     => $state === self::FAILING,
             'problem'  => in_array($state, [self::STALLED, self::NOTREADY], true),
+            // An action with a session key is posted (#149): the key in the form's body, never in a URL — not in the
+            // browser's history, the access log or the next page's referrer. Other actions stay links.
             'action'   => $actionurl === null ? null : [
                 'label' => $actionlabel,
-                'url'   => $actionurl->out(false),
+                'post'  => $actionurl->get_param('sesskey') !== null,
+                'url'   => $actionurl->get_param('sesskey') !== null ? $actionurl->out_omit_querystring() : $actionurl->out(false),
+                'params' => array_map(
+                    static fn($name, $value): array => ['name' => $name, 'value' => (string) $value],
+                    array_keys($actionurl->params()),
+                    array_values($actionurl->params())
+                ),
             ],
         ];
     }

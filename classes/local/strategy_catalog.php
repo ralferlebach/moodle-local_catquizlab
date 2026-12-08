@@ -48,20 +48,18 @@ class strategy_catalog {
     /**
      * Every strategy: engine constant name, contract id, label and description.
      *
-     * @var array<string, array{constant: string, contractid: int, label: string, description: string}>
+     * Names and descriptions are language strings: strategycat:<key> and strategycat:<key>_desc.
+     *
+     * @var array<string, array{constant: string, contractid: int, enforcespersubscaleminimum?: bool}>
      */
     protected const CATALOG = [
         'fastest'    => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_FASTEST',
             'contractid'  => 1,
-            'label'       => 'Estimate global ability (MFI)',
-            'description' => 'Maximises Fisher information at the current estimate, ignoring content balance.',
         ],
         'balanced'   => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_BALANCED',
             'contractid'  => 2,
-            'label'       => 'Balanced content control',
-            'description' => 'Trades information against an even spread across the content structure.',
         ],
         'allsubs'    => [
             // The only strategy that overrides filterbyquestionsperscale() and
@@ -73,38 +71,26 @@ class strategy_catalog {
             'enforcespersubscaleminimum' => true,
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_ALLSUBS',
             'contractid'  => 3,
-            'label'       => 'Cover all subscales',
-            'description' => 'Visits every subscale, so each one receives its item budget.',
         ],
         'lowestsub'  => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_LOWESTSUB',
             'contractid'  => 4,
-            'label'       => 'Detect weakest subscale',
-            'description' => 'Concentrates items where ability appears lowest, to pin down the deficit.',
         ],
         'highestsub' => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_HIGHESTSUB',
             'contractid'  => 5,
-            'label'       => 'Detect strongest subscale',
-            'description' => 'The mirror image of the weakest-subscale mode.',
         ],
         'pilot'      => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_PILOT',
             'contractid'  => 6,
-            'label'       => 'Pilot-item mode',
-            'description' => 'Mixes in uncalibrated pilot items alongside the operational selection.',
         ],
         'classic'    => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_CLASSIC',
             'contractid'  => 7,
-            'label'       => 'Fixed-form baseline',
-            'description' => 'A non-adaptive fixed form, the comparison baseline of the design.',
         ],
         'relsubs'    => [
             'constant'    => 'LOCAL_CATQUIZ_STRATEGY_RELSUBS',
             'contractid'  => 8,
-            'label'       => 'Cover relevant subscales',
-            'description' => 'Restricts the budget to the subscales that carry diagnostic information.',
         ],
     ];
 
@@ -143,15 +129,15 @@ class strategy_catalog {
             'key'         => $key,
             'engineid'    => self::engine_id($key),
             'constant'    => $entry['constant'],
-            'label'       => $entry['label'],
-            'description' => $entry['description'],
+            'label'       => self::alias($key),
+            'description' => self::description($key),
         ];
     }
 
     /**
      * All descriptors, keyed by strategy key.
      *
-     * @return array<string, array>
+     * @return array<string, array<mixed>>
      */
     public static function all(): array {
         $out = [];
@@ -197,7 +183,7 @@ class strategy_catalog {
             throw new \moodle_exception('strategy:engineincompatible', 'local_catquizlab', '', $constant);
         }
 
-        return (int) self::CATALOG[$key]['contractid'];
+        return self::CATALOG[$key]['contractid'];
     }
 
     /**
@@ -421,11 +407,11 @@ class strategy_catalog {
         if ($engine !== null && $engine['description'] !== '') {
             return $engine['description'];
         }
-        if (!environment::engine_available() && isset(self::REFERENCE_ENGINE[self::engine_id($key)])) {
-            return self::REFERENCE_ENGINE[self::engine_id($key)];
+        if (!environment::engine_available() && in_array(self::engine_id($key), self::REFERENCE_ENGINE, true)) {
+            return get_string('strategyref:' . self::engine_id($key), 'local_catquizlab');
         }
 
-        return self::CATALOG[$key]['label'];
+        return self::alias($key);
     }
 
     /**
@@ -435,7 +421,7 @@ class strategy_catalog {
      * @return string
      */
     public static function alias(string $key): string {
-        return self::has($key) ? self::CATALOG[$key]['label'] : $key;
+        return self::has($key) ? get_string('strategycat:' . $key, 'local_catquizlab') : $key;
     }
 
     /**
@@ -469,7 +455,7 @@ class strategy_catalog {
         if (!self::has($key)) {
             throw new \coding_exception('Unknown CAT strategy key: ' . $key);
         }
-        return self::CATALOG[$key]['description'];
+        return get_string('strategycat:' . $key . '_desc', 'local_catquizlab');
     }
 
     /**
@@ -486,7 +472,7 @@ class strategy_catalog {
             // definition that names one is refused by validation, with the
             // reason, rather than silently changed.
             if (self::runnable($key)) {
-                $menu[$key] = self::CATALOG[$key]['label'];
+                $menu[$key] = self::alias($key);
             }
         }
         return $menu;
@@ -531,7 +517,7 @@ class strategy_catalog {
         // with an empty strategy menu. The reference set stands in: what
         // local_catquiz 1.2.1 and 1.3.0 both play.
         if (!environment::engine_available()) {
-            return array_keys(self::REFERENCE_ENGINE);
+            return self::REFERENCE_ENGINE;
         }
 
         return array_keys(array_filter(self::engine_strategies(), static function (array $strategy): bool {
@@ -544,19 +530,12 @@ class strategy_catalog {
      *
      * Identical in local_catquiz 1.2.1 (ALiSe-v-1.2.0-legacy) and 1.3.0
      * (migration-zu-moodle-5.x): the ids of their strategy classes and what
-     * get_description() returns. Used only where no engine is installed to
+     * get_description() returns, as the language strings strategyref:<id>. Used only where no engine is installed to
      * answer; with an engine, the engine answers.
      */
-    public const REFERENCE_ENGINE = [
-        1 => 'CAT',
-        3 => 'Infer all subscales',
-        4 => 'Infer lowest skill gap',
-        5 => 'Infer greatest strength',
-        7 => 'Classical test',
-        8 => 'Infer relevant subscales',
-    ];
+    public const REFERENCE_ENGINE = [1, 3, 4, 5, 7, 8];
 
-    /** @var array|null The engine's strategies as read in this request. */
+    /** @var array<mixed>|null The engine's strategies as read in this request. */
     protected static ?array $enginestrategies = null;
 
     /**
@@ -610,7 +589,7 @@ class strategy_catalog {
             return '';
         }
 
-        return trim((string) ($info->release ?? '') . ' (' . (string) ($info->versiondisk ?? '') . ')');
+        return trim((string) ($info->release ?? '') . ' (' . (string) $info->versiondisk . ')');
     }
 
     /**
@@ -640,12 +619,17 @@ class strategy_catalog {
             return self::$enginestrategies;
         }
 
+        // Kept in an application cache, not in the config (#182 DoD02): reading strategies writes nothing to the database.
+        // An empty cache — purged, a new node — purges the engine's list once more, which is only cautious.
         $fingerprint = self::engine_fingerprint();
-        if ((string) get_config('local_catquizlab', 'enginestrategyfingerprint') !== $fingerprint) {
+        $kept = \cache::make('local_catquizlab', 'enginefingerprint');
+        if ((string) $kept->get('strategies') !== $fingerprint) {
             \cache::make('local_catquiz', 'teststrategies')->purge();
-            set_config('enginestrategyfingerprint', $fingerprint, 'local_catquizlab');
+            $kept->set('strategies', $fingerprint);
         }
 
+        // What the engine says its strategies are; checked one by one below.
+        /** @var array<mixed> $objects */
         $objects = [];
         try {
             if (class_exists('\local_catquiz\teststrategy\info')) {
@@ -660,6 +644,9 @@ class strategy_catalog {
         // Without the API, the classes as the engine itself reads them.
         if ($objects === []) {
             foreach ($current as $classname) {
+                if (!class_exists($classname)) {
+                    continue;
+                }
                 try {
                     $objects[] = new $classname();
                 } catch (\Throwable $ignored) {
@@ -702,7 +689,7 @@ class strategy_catalog {
      * not be chosen), when this plugin would offer one the engine does not
      * play (it could only fail), or when there is nothing to compare.
      *
-     * @return array{ok: bool, engineversion: string, engine: array, unknown: int[], phantom: string[]}
+     * @return array{ok: bool, engineversion: string, engine: array<mixed>, unknown: int[], phantom: string[]}
      */
     public static function catalogue_check(): array {
         $engine = self::engine_strategies();

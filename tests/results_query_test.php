@@ -29,6 +29,8 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\metrics;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\metrics::class)]
 /**
  * Results-query tests.
  *
@@ -86,6 +88,8 @@ final class results_query_test extends \advanced_testcase {
                     'finaltheta' => $ability + $bias,
                     'finalse'    => 0.3 + 0.05 * $index,
                     'items'      => [101, 102, 103 + $index],
+                    // A mixed pattern: valid by the engine's definitions (#112).
+                    'responses'  => [101 => 1.0, 102 => 0.0, 103 + $index => 1.0],
                     'nitems'     => 3,
                     'stopreason' => $index === 2 ? 'maxquestions' : 'standarderror',
                 ];
@@ -305,6 +309,9 @@ final class results_query_test extends \advanced_testcase {
         $this->assertSame(4, $provenance['runs']);
         $this->assertSame(12, $provenance['attempts']);
         $this->assertSame(2, $provenance['replications']);
+        // The same three twins under both strategies, in each of two replications: six people, two cells (#127).
+        $this->assertSame(6, $provenance['people']);
+        $this->assertSame(2, $provenance['cells']);
         $this->assertSame(results_query::DISPERSION_CI95, $provenance['dispersion']);
     }
 

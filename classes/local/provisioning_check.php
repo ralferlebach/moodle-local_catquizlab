@@ -41,7 +41,7 @@ class provisioning_check {
      * The engine's stored settings for a run's test.
      *
      * @param int $runid The run.
-     * @return array|null The decoded local_catquiz_tests json, or null when there is no test.
+     * @return array<mixed>|null The decoded local_catquiz_tests json, or null when there is no test.
      */
     public static function engine_settings(int $runid): ?array {
         global $DB;
@@ -134,7 +134,7 @@ class provisioning_check {
             1
         );
         $root = reset($root);
-        if ($root && $DB->get_manager()->table_exists('local_catquiz_catscales')) {
+        if ($root !== false && $DB->get_manager()->table_exists('local_catquiz_catscales')) {
             $scale = $DB->get_record('local_catquiz_catscales', ['id' => $root->catscaleid], 'id, minscalevalue, maxscalevalue');
             $expected['scale_min'] = round($range['min'], 4);
             $expected['scale_max'] = round($range['max'], 4);
@@ -145,12 +145,12 @@ class provisioning_check {
         $differences = [];
         $checked = [];
         foreach ($expected as $field => $value) {
-            $checked[$field] = ['expected' => $value, 'actual' => $actual[$field]];
-            if ($actual[$field] !== $value) {
+            $checked[$field] = ['expected' => $value, 'actual' => $actual[$field] ?? null];
+            if (($actual[$field] ?? null) !== $value) {
                 $differences[] = get_string('check:difference', 'local_catquizlab', (object) [
                     'field'    => $field,
                     'expected' => json_encode($value),
-                    'actual'   => json_encode($actual[$field]),
+                    'actual'   => json_encode($actual[$field] ?? null),
                 ]);
             }
         }

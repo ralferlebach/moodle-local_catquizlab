@@ -16,6 +16,8 @@
         <FIELD NAME="usermodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timedeleting" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When deleting was confirmed; 0 when the experiment is not being deleted."/>
+        <FIELD NAME="deleteerror" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the last attempt to delete the experiment failed."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -38,6 +40,7 @@
         <FIELD NAME="manifestjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Reproducibility manifest (plugin/engine versions, engine git hash, environment, seeds) — see classes/local/manifest.php."/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course the run's simulated users are enrolled in. Null until provisioned (E2.4)."/>
         <FIELD NAME="testcmid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course-module id of the adaptivequiz CAT test for this run. Null until the engine-side test is created."/>
+        <FIELD NAME="testinstance" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The adaptivequiz instance of testcmid, persisted when the activity is bound (#161): the run's own activity, also after its course module is gone."/>
         <FIELD NAME="usermodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -66,6 +69,7 @@
         <FIELD NAME="recipejson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Deterministic mutation recipe (JSON): parameters and seed used to derive this variant from the ideal pool."/>
         <FIELD NAME="scaleid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Root item scale (local_catquiz catscale) of this variant. Variants differ by their items and scales, not by CAT context. Null until provisioned (E2)."/>
         <FIELD NAME="questioncategoryid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Question-bank category holding this variant's generated question objects. Null until provisioned (E2)."/>
+        <FIELD NAME="fingerprint" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="SHA-256 over the sorted item keys and item fingerprints of the realised pool (#154). Null for pools materialised before 0.7.61."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
@@ -97,6 +101,9 @@
         <FIELD NAME="truesubscale" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="True subscale index in the blueprint."/>
         <FIELD NAME="miscalibrated" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Whether a calibration error was injected for this item."/>
         <FIELD NAME="mistagged" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Whether a tagging error was injected for this item."/>
+        <FIELD NAME="itemkey" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="Canonical item across runs (#154): replication, pool condition (model), true category, true subscale and index in the blueprint. The same logical item has the same key in every run of a replication; the question id does not. Null for items materialised before 0.7.61."/>
+        <FIELD NAME="contentfp" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="SHA-256 of the item as generated: key, text, options, model and true parameters (#154)."/>
+        <FIELD NAME="fingerprint" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="SHA-256 of the item as realised: the content plus what the engine was told (stored difficulty, assigned scale) and the injected errors (#154)."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
       <KEYS>
@@ -105,6 +112,7 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="runid-questionid" UNIQUE="false" FIELDS="runid, questionid"/>
+        <INDEX NAME="runid-itemkey" UNIQUE="false" FIELDS="runid, itemkey"/>
       </INDEXES>
     </TABLE>
 
@@ -179,10 +187,16 @@
         <FIELD NAME="engineattemptid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Id of the adaptivequiz_attempt row in the engine (the black-box source of truth). Null until the attempt has started."/>
         <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="0=queued, 10=running, 20=collected, 30=validated, 40=failed."/>
         <FIELD NAME="tracejson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Analysis-friendly trace copied from the engine tables/debug info: item sequence, score components, theta/SE path, activations, stop reason."/>
+        <FIELD NAME="tracebytes" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Length of tracejson, written with it: results read traces in batches bounded by bytes (#147)."/>
+        <FIELD NAME="digestjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The trace without its step-by-step records (trace_digest): what the results read (#147)."/>
+        <FIELD NAME="digestbytes" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Length of digestjson, written with it."/>
         <FIELD NAME="runtimems" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Wall-clock runtime of the attempt in milliseconds, reported by the worker."/>
         <FIELD NAME="tries" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Number of times the attempt has been claimed/tried (for retry limiting)."/>
         <FIELD NAME="leaseowner" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="Worker instance holding the claim. A claim without an owner cannot be recovered deliberately, only by a timeout that guesses."/>
         <FIELD NAME="leaseexpires" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When the claim lapses. Recovery reads this rather than timemodified, which a long attempt keeps refreshing."/>
+        <FIELD NAME="executionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The execution holding the claim: the id of its STARTED history row (#173). Unique and never reused, unlike tries, which a reset clears; every call that changes the sitting on a worker's behalf has to name it."/>
+        <FIELD NAME="completionjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="How the sitting's engine attempt ended, by the completion contract: host state, technical end, trace, regular result or not, recovery, and who decided when (completion_contract)."/>
+        <FIELD NAME="paramcleanup" TYPE="int" LENGTH="1" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="What is left after the trace was stored, as bits (attempt_collector FINALISE_*): 1 the person's engine parameters, 2 the run's record of ends, 4 the terminal history row. Set with the trace, each cleared when done; the sweep finishes what a crash cut off. 0 otherwise."/>
         <FIELD NAME="lasterror" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The worker's own reason for the last failure, kept so the interface can show why an attempt is being retried."/>
         <FIELD NAME="nextruntime" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Earliest time the attempt may be (re)claimed; used for staggering and retry backoff."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -199,6 +213,7 @@
         <INDEX NAME="personid-status" UNIQUE="false" FIELDS="personid, status"/>
         <INDEX NAME="status-leaseexpires" UNIQUE="false" FIELDS="status, leaseexpires"/>
         <INDEX NAME="status-runid" UNIQUE="false" FIELDS="status, runid"/>
+        <INDEX NAME="paramcleanup" UNIQUE="false" FIELDS="paramcleanup"/>
       </INDEXES>
     </TABLE>
 
@@ -299,6 +314,9 @@
         <FIELD NAME="workerstate" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="What the worker says it is doing: working, idle or stopping."/>
         <FIELD NAME="stoprequested" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When somebody asked it to finish its attempt and exit. Killing the process would strand the claim."/>
         <FIELD NAME="heartbeat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Last sign of life. A worker that stops reporting is crashed, not merely slow."/>
+        <FIELD NAME="startsat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When a staggered worker begins to claim work; 0 for at once (#120)."/>
+        <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When the current process took its slot. The row is reused across restarts, so timecreated is the identity's age, not the process's uptime (#124)."/>
+        <FIELD NAME="generation" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="The current process's generation, new with every registration: every claim, heartbeat, report, stop and release names it, and one of an earlier process is refused (#184)."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
@@ -388,6 +406,7 @@
         <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting."/>
         <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Its run, so a run's history reads without a join."/>
         <FIELD NAME="tryno" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Which execution this was."/>
+        <FIELD NAME="executionid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The execution's identity (local_catquizlab_attempt.executionid when it was recorded): try numbers repeat after a reset, this does not (#173, #176)."/>
         <FIELD NAME="outcome" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="started, collected, failed, requeued or abandoned."/>
         <FIELD NAME="workerid" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="Which worker played it."/>
         <FIELD NAME="engineattemptid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The engine attempt it produced."/>
@@ -405,6 +424,50 @@
         <INDEX NAME="attemptid-id" UNIQUE="false" FIELDS="attemptid, id"/>
         <INDEX NAME="runid-outcome" UNIQUE="false" FIELDS="runid, outcome"/>
         <INDEX NAME="runid-reasoncode" UNIQUE="false" FIELDS="runid, reasoncode"/>
+        <INDEX NAME="timecreated-outcome" UNIQUE="false" FIELDS="timecreated, outcome" COMMENT="The load guard's window over the whole installation (#124)."/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_provenance" COMMENT="Decisions on whose engine progress a sitting carries (#168): one row per decision, never one changed. A re-derivation keeps the trace it replaced, so it can be undone.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting (local_catquizlab_attempt)."/>
+        <FIELD NAME="verdict" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="verified, mismatch, suspect, notreconstructable, notassessed (progress_provenance)."/>
+        <FIELD NAME="progresscount" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Questions in the stored engine progress."/>
+        <FIELD NAME="itemcount" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Items of the sitting's own question usage."/>
+        <FIELD NAME="overlap" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Questions in both."/>
+        <FIELD NAME="decision" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="recorded, excluded, rederived, reverted."/>
+        <FIELD NAME="previoustrace" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The trace a re-derivation or revert replaced."/>
+        <FIELD NAME="previoushash" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="SHA-256 of previoustrace."/>
+        <FIELD NAME="rules" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Version of the verdict rules."/>
+        <FIELD NAME="note" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="Why, in a few words."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who decided."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="attemptid-decision" UNIQUE="false" FIELDS="attemptid, decision"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_retired" COMMENT="Engine attempts an explicit recovery decision took out of a sitting (#173, re-audit 27.11.2026): no longer its own, never chosen, bound or collected for it again. One row per attempt and decision, never changed.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting (local_catquizlab_attempt)."/>
+        <FIELD NAME="engineattemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The engine attempt retired (adaptivequiz_attempt)."/>
+        <FIELD NAME="qubaid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Its question usage when retired."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false" COMMENT="Its attemptstate when retired."/>
+        <FIELD NAME="answered" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Its questionsattempted when retired."/>
+        <FIELD NAME="reason" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="Why: a code of the recovery decision (sitting_recovery)."/>
+        <FIELD NAME="note" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="The decision in a few words."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who decided."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="attemptid-engineattemptid" UNIQUE="true" FIELDS="attemptid, engineattemptid"/>
       </INDEXES>
     </TABLE>
   </TABLES>

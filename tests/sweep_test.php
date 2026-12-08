@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\sweep;
 use local_catquizlab\local\experiment_definition;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\sweep::class)]
 /**
  * Sweep expansion tests.
  *

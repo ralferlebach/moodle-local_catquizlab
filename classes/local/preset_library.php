@@ -73,9 +73,9 @@ class preset_library {
      * with the experiment because the sample size is a design decision, not
      * part of the person model.
      *
-     * @param array $definition A normalised experiment definition.
+     * @param array<mixed> $definition A normalised experiment definition.
      * @param string $kind One of the KIND_* constants.
-     * @return array The payload.
+     * @return array<mixed> The payload.
      */
     public static function extract(array $definition, string $kind): array {
         if ($kind === self::KIND_PERSONS) {
@@ -102,9 +102,9 @@ class preset_library {
      * The experiment's own values win: a preset supplies a starting point, it
      * does not overrule a choice the author made afterwards.
      *
-     * @param array $definition The definition being built.
+     * @param array<mixed> $definition The definition being built.
      * @param int $presetid The preset to apply.
-     * @return array The definition with the preset merged in.
+     * @return array<mixed> The definition with the preset merged in.
      */
     public static function apply(array $definition, int $presetid): array {
         $preset = self::get($presetid);
@@ -144,7 +144,7 @@ class preset_library {
      *
      * @param string $kind One of the KIND_* constants.
      * @param string $name The display name.
-     * @param array $payload The definition fragment.
+     * @param array<mixed> $payload The definition fragment.
      * @param string $description What it is for.
      * @param int|null $id An existing preset to update, or null to create.
      * @return int The preset id.
@@ -194,14 +194,14 @@ class preset_library {
         $record->id = $id;
         $DB->update_record('local_catquizlab_preset', $record);
 
-        return (int) $id;
+        return $id;
     }
 
     /**
      * Read a preset.
      *
      * @param int $id The preset.
-     * @return array|null The preset with its decoded payload, or null when absent.
+     * @return array<mixed>|null The preset with its decoded payload, or null when absent.
      */
     public static function get(int $id): ?array {
         global $DB;
@@ -245,7 +245,7 @@ class preset_library {
      * All presets of a kind with their details, for a listing.
      *
      * @param string|null $kind Restrict to one kind, or null for all.
-     * @return array[] One row per preset.
+     * @return array<array<mixed>> One row per preset.
      */
     public static function listing(?string $kind = null): array {
         global $DB;
@@ -315,11 +315,11 @@ class preset_library {
      * order they were written produce the same fingerprint — they are the same
      * blueprint, and the data should say so.
      *
-     * @param array $payload The payload.
+     * @param array<mixed> $payload The payload.
      * @return string A hex digest.
      */
     public static function fingerprint(array $payload): string {
-        $normalise = static function ($value) use (&$normalise) {
+        $normalise = static function (mixed $value) use (&$normalise): mixed {
             if (!is_array($value)) {
                 return $value;
             }
@@ -329,7 +329,7 @@ class preset_library {
 
         return hash('sha256', json_encode(
             $normalise($payload),
-            JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION
+            JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR
         ));
     }
 
@@ -337,7 +337,7 @@ class preset_library {
      * A one-line summary of a payload, for pickers and listings.
      *
      * @param string $kind One of the KIND_* constants.
-     * @param array $payload The payload.
+     * @param array<mixed> $payload The payload.
      * @return string
      */
     public static function summarise(string $kind, array $payload): string {

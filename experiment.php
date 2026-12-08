@@ -32,10 +32,11 @@ require_once($CFG->libdir . '/adminlib.php');
 use local_catquizlab\form\experiment_form;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_io;
+use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\preset_library;
 
-$id = optional_param('id', 0, PARAM_INT);
+$id = (int) optional_param('id', 0, PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
 // Recorded where the action is known and before it is carried out, so a
@@ -47,7 +48,7 @@ if ($action !== '') {
         array_diff_key($_REQUEST, array_flip(['sesskey'])),
         'ok',
         [],
-        (int) ($id ?? 0)
+        $id
     );
 }
 
@@ -55,7 +56,7 @@ admin_externalpage_setup('local_catquizlab_manage');
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
-$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id ? ['id' => $id] : []);
+$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id !== 0 ? ['id' => $id] : []);
 $manageurl = new moodle_url('/local/catquizlab/index.php');
 $PAGE->set_url($pageurl);
 
@@ -64,7 +65,6 @@ $PAGE->set_url($pageurl);
 // take — "4 runs, 150 attempts, 96 questions" rather than "this cannot be
 // undone".
 if ($action === 'delete' && $id > 0) {
-    require_sesskey();
     // Its own capability: someone who may start runs and stop workers can do
     // their whole job without ever being able to destroy a measurement.
     require_capability('local/catquizlab:purge', $context);
@@ -72,19 +72,29 @@ if ($action === 'delete' && $id > 0) {
     $deep = optional_param('deep', 1, PARAM_BOOL);
     $preview = \local_catquizlab\local\purger::preview_experiment($id, (bool) $deep);
     $typed = optional_param('confirmname', '', PARAM_TEXT);
-
-    // Typing the name is the confirmation. A button that only needs a click is
-    // a button that gets clicked, and this one destroys measurements.
-    if ($typed !== '' && trim($typed) !== trim($preview['name'])) {
-        redirect(
-            $manageurl,
-            get_string('purge:namemismatch', $component),
-            null,
-            \core\output\notification::NOTIFY_WARNING
-        );
+    // The preview is only read, and the link to it carries no session key (#149). What deletes is the confirmation
+    // form's POST, with its session key; a GET carrying the name — a link, a prefetch, a history entry — deletes
+    // nothing (#129).
+    if ($typed !== '') {
+        if (!data_submitted()) {
+            redirect($manageurl, get_string('purge:postonly', $component), null, \core\output\notification::NOTIFY_WARNING);
+        }
+        require_sesskey();
     }
 
-    if (trim($typed) !== trim($preview['name'])) {
+    // Typing the name is the confirmation. A button that only needs a click is
+    // a button that gets clicked, and this one destroys measurements. Compared
+    // as a person reads it (0.7.50): a double or protected space in the stored
+    // name, or a filter changing the shown one, had refused the name typed
+    // exactly as shown — and sent the person back to the list.
+    $confirmed = $typed !== '' && \local_catquizlab\local\purger::name_confirms(
+        $typed,
+        $preview['rawname'] ?? '',
+        $preview['name']
+    );
+    $mismatch = $typed !== '' && !$confirmed;
+
+    if (!$confirmed) {
         $lines = [];
         $lines[] = \local_catquizlab\local\purger::counts_line($preview['counts']);
 
@@ -93,13 +103,40 @@ if ($action === 'delete' && $id > 0) {
             'name'   => s($preview['name']),
         ]));
 
-        foreach ($preview['blockers'] as $blocker) {
+        // A deep deletion names the rows of others it will not touch and checks afterwards (#161 AK1); one that is not
+        // deep says what it keeps in the engine (#161 AK5).
+        $atrisk = (int) ($preview['atrisk'] ?? 0);
+        $kept = $preview['kept'] ?? [];
+        if ($atrisk > 0) {
+            $message .= html_writer::tag('p', get_string('purge:atrisk', $component, $atrisk), [
+                'data-region' => 'catquizlab-purge-atrisk',
+            ]);
+        }
+        if ($kept !== []) {
+            $message .= html_writer::tag('p', get_string(
+                'purge:keptengine',
+                $component,
+                \local_catquizlab\local\purger::counts_line($kept)
+            ), ['data-region' => 'catquizlab-purge-kept']);
+        }
+        foreach (array_merge($preview['warnings'] ?? [], $preview['blockers']) as $blocker) {
             $message .= html_writer::tag('p', $blocker, ['class' => 'text-danger']);
+        }
+        // Being played is no longer a reason to refuse (0.7.49): the experiment is stopped first.
+        if ($preview['stopping'] !== []) {
+            $message .= html_writer::tag('p', implode(' ', $preview['stopping']) . ' '
+                . get_string('purge:stopsfirst', $component));
         }
 
         echo $OUTPUT->header();
         echo \local_catquizlab\output\shell::render('plan', $id);
         echo $OUTPUT->notification($message, \core\output\notification::NOTIFY_WARNING);
+        if ($mismatch) {
+            echo $OUTPUT->notification(
+                get_string('purge:namemismatchretry', $component),
+                \core\output\notification::NOTIFY_ERROR
+            );
+        }
 
         echo html_writer::start_tag('form', [
             'method' => 'post',
@@ -126,27 +163,32 @@ if ($action === 'delete' && $id > 0) {
         exit;
     }
 
-    $result = \local_catquizlab\local\purger::delete_experiment(
-        $id,
-        (bool) $deep,
-        (bool) optional_param('force', 0, PARAM_BOOL)
-    );
-
-    if (!$result['ok']) {
-        redirect(
-            $manageurl,
-            $result['reason'] === 'workers-stopping'
-                ? get_string('purge:workerstopping', $component)
-                : get_string('purge:refused', $component, $result['reason']),
-            null,
-            \core\output\notification::NOTIFY_WARNING
-        );
+    // Executed by the confirmation form's POST only (#129): a GET carrying
+    // the name — a link, a prefetch, a history entry — deletes nothing.
+    if (!data_submitted()) {
+        redirect($manageurl, get_string('purge:postonly', $component), null, \core\output\notification::NOTIFY_WARNING);
     }
 
-    $parts = [];
-    $parts[] = \local_catquizlab\local\purger::counts_line($result['removed']);
+    // Stopped now, deleted in the background (0.7.49). Deleting deeply runs every simulated account through
+    // delete_user() and every question through question_delete_question(): minutes for a large experiment,
+    // which the request did not survive. Nothing runs from the moment of the click.
+    $stopped = \local_catquizlab\local\experiment_stop::stop($id);
+    $accepted = \local_catquizlab\task\delete_experiment::queue($id, (bool) $deep);
+    // A deletion of the other depth is already under way (#161, P08): not a second one beside it.
+    if (!$accepted['ok']) {
+        redirect($manageurl, get_string('purge:' . ($accepted['reason'] === 'conflicting-depth' ? 'conflictingdepth'
+            : 'notfound'), $component), null, \core\output\notification::NOTIFY_ERROR);
+    }
 
-    redirect($manageurl, get_string('purge:done', $component, implode(', ', $parts) ?: '-'));
+    $kept = $preview['kept'] ?? [];
+    redirect($manageurl, get_string('purge:queued', $component, (object) [
+        'counts' => \local_catquizlab\local\purger::counts_line($preview['counts']) ?: '-',
+        'runs' => $stopped['runs'],
+    ]) . ($kept !== [] ? ' ' . get_string(
+        'purge:keptengine',
+        $component,
+        \local_catquizlab\local\purger::counts_line($kept)
+    ) : ''));
 }
 
 // Reading the editor needs only view rights; every state change below asks for
@@ -186,6 +228,10 @@ if ($action === 'export' && $id > 0) {
 if ($action === 'duplicate' && $id > 0) {
     require_sesskey();
     require_capability('local/catquizlab:edit', $context);
+    // A copy is made by its button (a POST), not by following a link (#129).
+    if (!data_submitted()) {
+        redirect($manageurl, get_string('manage:postonly', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     $copyid = experiment_service::duplicate($id);
     redirect(
         new moodle_url('/local/catquizlab/experiment.php', ['id' => $copyid]),
@@ -193,6 +239,35 @@ if ($action === 'duplicate' && $id > 0) {
         null,
         \core\output\notification::NOTIFY_SUCCESS
     );
+}
+
+// Name and description of an experiment whose design its runs have locked (#152): changed, never the design.
+$metadataform = null;
+if ($id > 0 && experiment_service::run_count($id) > 0 && has_capability('local/catquizlab:edit', $context)) {
+    $metadataform = new \local_catquizlab\form\metadata_form(new moodle_url(
+        '/local/catquizlab/experiment.php',
+        ['id' => $id]
+    ));
+    if ($metadataform->is_submitted() && ($metadata = $metadataform->get_data()) !== null) {
+        require_sesskey();
+        require_capability('local/catquizlab:edit', $context);
+        $changed = \local_catquizlab\local\experiment_metadata::update(
+            $id,
+            (string) $metadata->metadataname,
+            (string) ($metadata->metadatadescription ?? ''),
+            (int) $metadata->seen
+        );
+        redirect(
+            new moodle_url('/local/catquizlab/experiment.php', ['id' => $id]),
+            get_string($changed['ok'] ? 'metadata:saved' : $changed['error'], $component),
+            null,
+            $changed['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_ERROR
+        );
+    }
+    $record = $DB->get_record('local_catquizlab_experiment', ['id' => $id], 'id, name, configjson, timemodified', MUST_EXIST);
+    $stored = json_decode((string) $record->configjson, true) ?: [];
+    $metadataform->set_data(['id' => $id, 'seen' => (int) $record->timemodified, 'metadataname' => (string) $record->name,
+        'metadatadescription' => (string) ($stored['description'] ?? '')]);
 }
 
 if ($action === 'startdrafts' && $id > 0) {
@@ -203,13 +278,14 @@ if ($action === 'startdrafts' && $id > 0) {
     if ($started['started'] === 0) {
         redirect(
             $manageurl,
-            get_string('run:startblocked', $component, $started['reason']),
+            get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
             null,
             \core\output\notification::NOTIFY_WARNING
         );
     }
 
-    redirect($manageurl, get_string('run:started', $component, $started['started']));
+    redirect($manageurl, trim(get_string('run:started', $component, $started['started']) . ' '
+        . \local_catquizlab\local\execution_queue::started_outside_note($id)));
 }
 
 if ($action === 'archive' && $id > 0) {
@@ -254,7 +330,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             if ($started['started'] === 0) {
                 redirect(
                     $manageurl,
-                    get_string('run:startblocked', $component, $started['reason']),
+                    get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
                     null,
                     \core\output\notification::NOTIFY_WARNING
                 );
@@ -263,7 +339,8 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             redirect(
                 $manageurl,
                 get_string('notice:sweepcreated', $component, $result['created'])
-                    . ' ' . get_string('run:started', $component, $started['started']),
+                    . ' ' . get_string('run:started', $component, $started['started'])
+                    . ' ' . \local_catquizlab\local\execution_queue::started_outside_note($id),
                 null,
                 \core\output\notification::NOTIFY_SUCCESS
             );
@@ -282,7 +359,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
 
 // The editor.
 
-$customdata = ['existing' => $existing];
+$customdata = ['existing' => $existing, 'cansweep' => has_capability('local/catquizlab:execute', $context)];
 $form = new experiment_form($pageurl->out(false), $customdata);
 
 if ($form->is_cancelled()) {
@@ -290,6 +367,7 @@ if ($form->is_cancelled()) {
 }
 
 $preview = null;
+$previewunsaved = false;
 $validation = null;
 $notes = [];
 $frozennotice = '';
@@ -308,6 +386,27 @@ if ($data = $form->get_data()) {
     $submitted = experiment_form::to_definition((array) $data);
     try {
         $result = experiment_service::save($submitted, $id > 0 ? $id : null);
+        // Save and create the sweep's runs in one step (#126): the primary action.
+        if (!empty($data->saveandsweep)) {
+            require_capability('local/catquizlab:execute', $context);
+            try {
+                $sweep = experiment_service::create_sweep((int) $result['id']);
+            } catch (moodle_exception $e) {
+                redirect(
+                    new moodle_url('/local/catquizlab/experiment.php', ['id' => $result['id']]),
+                    get_string('notice:saved', $component) . ' ' . $e->getMessage(),
+                    null,
+                    \core\output\notification::NOTIFY_WARNING
+                );
+            }
+            redirect(
+                $manageurl,
+                get_string('notice:saved', $component) . ' '
+                    . get_string('notice:sweepcreated', $component, $sweep['created']),
+                null,
+                \core\output\notification::NOTIFY_SUCCESS
+            );
+        }
         redirect(
             new moodle_url('/local/catquizlab/experiment.php', ['id' => $result['id']]),
             get_string('notice:saved', $component),
@@ -316,6 +415,32 @@ if ($data = $form->get_data()) {
         );
     } catch (moodle_exception $e) {
         \core\notification::error($e->getMessage());
+    }
+} else if ($form->no_submit_button_pressed() && optional_param('previewbutton', '', PARAM_RAW) !== '') {
+    // The preview of what is in the form, not of what was saved (#126): the
+    // form keeps the entries, nothing is stored, and creating runs waits for a
+    // save, since the runs are made from the stored definition.
+    // The form's own checks first, as saving would apply them: a level the
+    // form refuses must not vanish from the preview without a word (#126 AK 2).
+    // validate_defined_fields(true) runs every rule of the form, as saving
+    // does, and marks a refused entry at its field.
+    $raw = (array) $form->get_submitted_data();
+    $previewunsaved = true;
+    if (!$form->validate_defined_fields(true)) {
+        $validation = [
+            'valid' => false,
+            'errors' => [get_string('editor:previewformerrors', $component)],
+            'warnings' => [],
+            'normalised' => [],
+        ];
+    } else {
+        try {
+            $unsaved = experiment_form::to_definition($raw);
+            $validation = experiment_service::validate($unsaved);
+            $preview = $validation['valid'] ? experiment_service::preview($unsaved) : null;
+        } catch (\Throwable $e) {
+            $validation = ['valid' => false, 'errors' => [$e->getMessage()], 'warnings' => [], 'normalised' => []];
+        }
     }
 } else if ($id > 0) {
     $form->set_data(experiment_form::to_form_data($definition, $id));
@@ -345,6 +470,17 @@ if ($data = $form->get_data()) {
             \core\output\single_button::BUTTON_PRIMARY
         );
         $frozennotice .= \html_writer::div($OUTPUT->render($duplicatebutton), 'mb-3');
+        // Its data for a re-analysis, one link away (#156 AK6): the export tab of its results, at the package.
+        if (has_capability('local/catquizlab:export', $context)) {
+            $frozennotice .= \html_writer::div(\html_writer::link(
+                new moodle_url(
+                    '/local/catquizlab/results.php',
+                    ['experimentid' => $id, 'tab' => 'export'],
+                    'catquizlab-research-package'
+                ),
+                get_string('package:experimentlink', $component)
+            ), 'mb-3', ['data-region' => 'catquizlab-package-link']);
+        }
     }
     $normalisedfornotes = $validation['normalised'];
     foreach (['poolpreset' => 'preset:kindpool', 'personspreset' => 'preset:kindpersons'] as $field => $label) {
@@ -384,6 +520,10 @@ echo $OUTPUT->heading($id > 0
 $current = $id > 0
     ? (new experiment_definition($definition))->get_normalised()
     : experiment_definition::apply_defaults([]);
+if ($previewunsaved && $validation !== null && $validation['normalised'] !== []) {
+    // The summaries follow what is in the form, as the preview does.
+    $current = $validation['normalised'];
+}
 
 $sections = experiment_form::sections($current);
 
@@ -420,7 +560,7 @@ if ($preview !== null && $preview['runs'] > 0) {
     $previewcontext = [
         'cells'        => $preview['cells'],
         'budgetrows'   => $preview['budgetrows'] ?? [],
-        'hasbudgetrows' => !empty($preview['budgetrows']),
+        'hasbudgetrows' => ($preview['budgetrows'] ?? []) !== [],
         'replications' => $preview['replications'],
         'runs'         => $preview['runs'],
         'attempts'     => $preview['attempts'],
@@ -430,7 +570,8 @@ if ($preview !== null && $preview['runs'] > 0) {
         'runpersons'   => $preview['runpersons'] ?? 0,
         'sittings'     => $preview['sittings'] ?? 0,
         'large'        => $preview['large'],
-        'cansweep'     => has_capability('local/catquizlab:execute', $context),
+        'unsaved'      => $previewunsaved,
+        'cansweep'     => !$previewunsaved && $id > 0 && has_capability('local/catquizlab:execute', $context),
         // What would stop a start, shown next to the button rather than after
         // pressing it. A run queued without an engine or a course looks started
         // and never moves.
@@ -462,10 +603,35 @@ if ($id > 0 && has_capability('local/catquizlab:export', $context)) {
 
 echo $OUTPUT->render_from_template('local_catquizlab/experiment_editor', [
     'sections'   => $sections,
-    'form'       => $frozennotice . $form->render(),
+    'form'       => $frozennotice . ($metadataform !== null ? $metadataform->render() . local_catquizlab_metadata_history($id)
+        : '') . $form->render(),
     'validation' => $validationcontext,
     'preview'    => $previewcontext,
     'exchange'   => $exchangecontext,
 ]);
 
 echo $OUTPUT->footer();
+
+/**
+ * The history of an experiment's name and description, as a small table, or nothing.
+ *
+ * @param int $id The experiment.
+ * @return string HTML.
+ */
+function local_catquizlab_metadata_history(int $id): string {
+    $history = \local_catquizlab\local\experiment_metadata::history($id);
+    if ($history === []) {
+        return '';
+    }
+    $table = new html_table();
+    $table->attributes['class'] = 'generaltable table-sm w-auto small';
+    $table->caption = get_string('metadata:history', 'local_catquizlab');
+    $table->head = [get_string('metadata:when', 'local_catquizlab'), get_string('metadata:who', 'local_catquizlab'),
+        get_string('metadata:from', 'local_catquizlab'), get_string('metadata:to', 'local_catquizlab')];
+    foreach ($history as $row) {
+        $table->data[] = [s($row['when']), s($row['who']), $row['oldname'], $row['newname']
+            . ($row['description'] ? ' ' . get_string('metadata:descriptionchanged', 'local_catquizlab') : '')];
+    }
+
+    return html_writer::table($table);
+}

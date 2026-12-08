@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\log_view;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 /**
  * One chronology for worker, lifecycle and sittings, filterable by sitting and experiment (#90).
  *

@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\test_flow;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_flow::class)]
 /**
  * Standard error and test information per step (#106).
  *

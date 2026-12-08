@@ -37,28 +37,9 @@ use local_catquizlab\output\results_page;
 
 $tab = optional_param('tab', 'overview', PARAM_ALPHA);
 
-// The package is a file, so it has to be sent before the page starts.
-if (optional_param('action', '', PARAM_ALPHA) === 'package') {
-    require_sesskey();
-    $packageid = required_param('experimentid', PARAM_INT);
-    require_capability('local/catquizlab:view', context_system::instance());
-
-    $package = \local_catquizlab\local\reproducibility::package($packageid);
-
-    send_file(
-        json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-        'catquizlab-experiment-' . $packageid . '.json',
-        0,
-        0,
-        true,
-        true,
-        'application/json'
-    );
-    exit;
-}
-
 $filter = [];
-foreach (['experimentid', 'replication'] as $key) {
+// One run as well (#147, D5): the results of a single run, as the run page links them.
+foreach (['experimentid', 'replication', 'runid'] as $key) {
     $value = optional_param($key, 0, PARAM_INT);
     if ($value > 0) {
         $filter[$key] = $value;
@@ -82,10 +63,14 @@ foreach (['budget', 'cellkey'] as $key) {
 // Which sittings by validity (#118): every aggregated view the valid ones,
 // the raw data all of them, marked — unless asked otherwise.
 $validity = optional_param('validity', '', PARAM_ALPHA);
-if (!in_array($validity, ['valid', 'invalid', 'all'], true)) {
-    $validity = $tab === 'rawdata' ? 'all' : 'valid';
+if (!in_array($validity, ['valid', 'invalid', 'unknown', 'all'], true)) {
+    $validity = \local_catquizlab\output\results_page::default_validity($tab);
 }
 $filter['validity'] = $validity;
+// Which verdict decides (#112): the engine's definitions for every strategy,
+// or the engine's own verdict word for word.
+$validityrule = optional_param('validityrule', 'uniform', PARAM_ALPHA);
+$filter['validityrule'] = in_array($validityrule, ['uniform', 'engine'], true) ? $validityrule : 'uniform';
 
 admin_externalpage_setup('local_catquizlab_manage');
 
@@ -104,17 +89,69 @@ $PAGE->set_url($pageurl);
 
 require_capability('local/catquizlab:view', $context);
 
+// The package is a file, so it is sent before the page starts — but after the
+// page's login and access checks, and with the file library loaded: sent
+// before both, every download ended in "Call to undefined function
+// send_file()" (#121).
+if (optional_param('action', '', PARAM_ALPHA) === 'package') {
+    // By the download button's POST only (#149): its session key never in a URL.
+    if (!data_submitted()) {
+        throw new moodle_exception('invalidrequest', 'error');
+    }
+    require_sesskey();
+    require_once($CFG->libdir . '/filelib.php');
+    $packageid = required_param('experimentid', PARAM_INT);
+
+    send_file(
+        \local_catquizlab\local\reproducibility::package_json($packageid, $filter),
+        'catquizlab-experiment-' . $packageid . '.json',
+        0,
+        0,
+        true,
+        true,
+        'application/json'
+    );
+    exit;
+}
+
 $query = new results_query($filter);
+
+// The research data package (#156): by POST with the session key only, for whoever may export; streamed when it fits
+// a request, otherwise built in the background and kept on the export tab.
+$action = optional_param('action', '', PARAM_ALPHA);
+if (in_array($action, ['researchpackage', 'researchpackagelater'], true)) {
+    if (!data_submitted()) {
+        throw new moodle_exception('invalidrequest', 'error');
+    }
+    require_sesskey();
+    require_capability('local/catquizlab:export', $context);
+    if (!(bool) ($filter['experimentid'] ?? false)) {
+        throw new moodle_exception('package:noexperiment', $component);
+    }
+    $exporturl = new moodle_url('/local/catquizlab/results.php', $filter + ['tab' => 'export']);
+    if ($action === 'researchpackagelater') {
+        \local_catquizlab\task\build_research_package::queue($filter, (int) $USER->id);
+        redirect($exporturl, get_string('package:queued', $component), null, \core\output\notification::NOTIFY_SUCCESS);
+    }
+    if (!\local_catquizlab\local\research_package::forecast($filter)['direct']) {
+        // Said, not cut off half way: a package larger than a request can carry is built in the background.
+        redirect($exporturl, get_string('package:toolarge', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
+    \local_catquizlab\local\research_package::send($filter);
+    die();
+}
 
 // Downloading takes exactly the filter that is on screen, so a reader cannot
 // look at one selection and receive another.
-$action = optional_param('action', '', PARAM_ALPHA);
-if ($action === 'csv' || $action === 'json') {
+if (in_array($action, ['csv', 'json', 'meta'], true)) {
     require_capability('local/catquizlab:export', $context);
 
     $level = optional_param('level', results_export::LEVEL_ATTEMPT, PARAM_ALPHA);
     if (!array_key_exists($level, results_export::levels())) {
-        $level = results_export::LEVEL_ATTEMPT;
+        // Said, not substituted (#121): a file of sittings under a request for something else is a wrong file.
+        throw new moodle_exception('export:unknownlevel', 'local_catquizlab', '', (object) [
+            'level' => s($level), 'known' => implode(', ', array_keys(results_export::levels())),
+        ]);
     }
 
     // Streamed rather than assembled: send_file() takes a finished string, so
@@ -131,6 +168,24 @@ if ($action === 'csv' || $action === 'json') {
             && ($asked === 1 || ($asked === -1 && $cost['seconds'] <= results_export::ENGINE_INFO_SOFT_LIMIT));
     }
 
+    // The metadata on their own, for a CSV — which cannot carry them (#115):
+    // the rows are read and counted as for the file, so that both say the same.
+    if ($action === 'meta') {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Content-Disposition: attachment; filename="'
+            . str_replace('.json', '.metadata.json', results_export::filename($query, $level, 'json')) . '"');
+        header('Cache-Control: no-store');
+        $written = 0;
+        foreach (results_export::iterate($query, $level)['rows'] as $unused) {
+            $written++;
+        }
+        echo json_encode(
+            results_export::metadata($query, $level, true, $written),
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+        );
+        die();
+    }
+
     $format = $action === 'csv' ? 'csv' : 'json';
     header('Content-Type: ' . ($format === 'csv' ? 'text/csv' : 'application/json') . '; charset=utf-8');
     header('Content-Disposition: attachment; filename="'
@@ -145,20 +200,43 @@ if ($action === 'csv' || $action === 'json') {
 // it is. Mid-output that is a page with its tabs and nothing below them, which
 // is what was reported. A fatal error is not catchable, but it does reach the
 // shutdown handlers, and one of them can say what happened (#99).
-\local_catquizlab\local\resource_guard::register($component);
+// It also says where the page was and with how much data, in the server's error log (#147): the page said
+// "limit -1" and nothing else, which named neither the cause nor the limit.
+$size = ['count' => 0, 'bytes' => 0];
+\local_catquizlab\local\resource_guard::register($component, static function () use (&$size): array {
+    $read = \local_catquizlab\local\trace_reader::figures();
+    return [
+        'experimentid' => optional_param('experimentid', 0, PARAM_INT),
+        'runid' => optional_param('runid', 0, PARAM_INT),
+        'replication' => optional_param('replication', 0, PARAM_INT),
+        'tab' => optional_param('tab', 'overview', PARAM_ALPHA),
+        'sittings' => $size['count'],
+        'traces' => \local_catquizlab\local\resource_guard::megabytes($size['bytes']),
+        'largestbatch' => \local_catquizlab\local\resource_guard::megabytes($read['largest']),
+        'read' => \local_catquizlab\local\resource_guard::megabytes($read['read']),
+    ];
+});
 
 // Counted before anything is read. A selection this large is declined with a
-// number and a way forward, rather than rendered until the memory runs out —
-// which looks like a page that simply stops after the tabs.
+// number and a way forward, rather than rendered until the memory or the time
+// runs out — which looks like a page that simply stops after the tabs. Counted
+// in sittings and in stored trace bytes (#147): a few thousand sittings of
+// several hundred questions each are more data than fifty thousand short ones.
 $size = $query->size_check();
 if ($size['toolarge']) {
     echo $OUTPUT->header();
     echo \local_catquizlab\output\shell::render('results', optional_param('experimentid', 0, PARAM_INT));
     echo $OUTPUT->notification(
-        get_string('results:toolarge', $component, (object) [
-            'count' => $size['count'],
-            'limit' => $size['limit'],
-        ]),
+        $size['count'] > $size['limit']
+            ? get_string('results:toolarge', $component, (object) [
+                'count' => $size['count'],
+                'limit' => $size['limit'],
+            ])
+            : get_string('results:toolargebytes', $component, (object) [
+                'count' => $size['count'],
+                'size' => \local_catquizlab\local\resource_guard::megabytes($size['bytes']),
+                'limit' => \local_catquizlab\local\resource_guard::megabytes($size['bytelimit']),
+            ]),
         \core\output\notification::NOTIFY_WARNING
     );
     echo $OUTPUT->footer();
@@ -178,58 +256,61 @@ echo $OUTPUT->header();
 // the reader out of the process they were in the middle of.
 echo \local_catquizlab\output\shell::render('results', optional_param('experimentid', 0, PARAM_INT));
 
-// Above the analyses, not beside them: a mean over 40 of 120 planned attempts
-// is not a worse version of the same number, it is a different number, and the
-// reader has to know that before reading it.
+// The title first, then what the figures rest on (#130): the completeness
+// warning and the reproducibility package used to stand above the page title,
+// a large box and a button before anybody knew which page this was. They are
+// in the analysis basis now — a short warning where the design is incomplete,
+// the rest folded.
 $reproexperiment = optional_param('experimentid', 0, PARAM_INT);
-if ($reproexperiment > 0) {
-    $completeness = \local_catquizlab\local\reproducibility::completeness($reproexperiment);
-
-    echo $OUTPUT->notification(
-        $completeness['summary'],
-        $completeness['complete']
-            ? \core\output\notification::NOTIFY_SUCCESS
-            : \core\output\notification::NOTIFY_WARNING
-    );
-
-    if ($completeness['hasunfinished']) {
-        echo html_writer::tag('p', html_writer::link(
-            $completeness['progressurl'],
-            get_string('repro:openprogress', $component)
-        ));
-    }
-
-    echo $OUTPUT->single_button(
-        new moodle_url('/local/catquizlab/results.php', [
-            'experimentid' => $reproexperiment, 'action' => 'package', 'sesskey' => sesskey(),
-        ]),
-        get_string('repro:download', $component),
-        'post'
-    );
-}
-
 echo $OUTPUT->heading(get_string('heading:results', $component));
 echo html_writer::tag('p', get_string('results:intro', $component), ['class' => 'text-muted']);
 
+\local_catquizlab\local\resource_guard::phase('filter');
 echo $page->render_filter_bar();
 echo $page->render_tabs();
-echo $page->render_provenance();
+// Held until complete (#147, AK8): a page that runs out of memory half way through a table or a plot shows the
+// message in its place instead of half of it.
+\local_catquizlab\local\resource_guard::buffer();
+\local_catquizlab\local\resource_guard::phase('basis');
+echo $page->render_provenance($reproexperiment);
+\local_catquizlab\local\resource_guard::phase('tab');
 echo $page->render_tab();
+\local_catquizlab\local\resource_guard::phase('done');
+\local_catquizlab\local\resource_guard::release();
+
+// What this request took, step by step, for administrators who ask (#147, AK3): ?profile=1.
+if (optional_param('profile', 0, PARAM_BOOL) && has_capability('moodle/site:config', $context)) {
+    echo \local_catquizlab\output\request_profile::render();
+}
 
 // PNG downloads (#108): drawn in the browser from each plot's own SVG, at twice
 // the size, so that the file is sharp on a slide.
 $PAGE->requires->js_amd_inline('
     require([], function() {
+        var pngfailed = ' . json_encode(get_string('chart:pngfailed', $component)) . ';
         document.addEventListener("click", function(e) {
             var button = e.target.closest("[data-download=\\"png\\"]");
             if (!button) {
                 return;
             }
-            var link = button.parentNode.querySelector("[data-download=\\"svg\\"]");
+            var box = button.closest("[data-region=\\"catquizlab-plot-export\\"]") || button.parentNode;
+            var link = box.querySelector("[data-download=\\"svg\\"]");
             if (!link) {
                 return;
             }
             var image = new Image();
+            // Said where it was asked, not silently nothing (#121, CI 09.11.2026): a drawing the browser cannot
+            // read as an image left the button without any effect.
+            image.onerror = function() {
+                if (!box.querySelector("[data-region=\\"catquizlab-png-error\\"]")) {
+                    var note = document.createElement("div");
+                    note.setAttribute("role", "alert");
+                    note.setAttribute("data-region", "catquizlab-png-error");
+                    note.className = "small text-danger";
+                    note.textContent = pngfailed;
+                    box.appendChild(note);
+                }
+            };
             image.onload = function() {
                 var canvas = document.createElement("canvas");
                 canvas.width = image.naturalWidth * 2;
@@ -238,17 +319,25 @@ $PAGE->requires->js_amd_inline('
                 ctx.fillStyle = "#ffffff";
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
                 ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-                canvas.toBlob(function(blob) {
+                var save = function(href) {
                     var a = document.createElement("a");
-                    a.href = URL.createObjectURL(blob);
+                    a.href = href;
                     a.download = button.getAttribute("data-filename") || "plot.png";
                     document.body.appendChild(a);
                     a.click();
                     a.remove();
+                };
+                // toBlob may hand back null (a canvas the browser will not encode);
+                // the data URL is the same picture, just not streamed.
+                canvas.toBlob(function(blob) {
+                    save(blob ? URL.createObjectURL(blob) : canvas.toDataURL("image/png"));
                 }, "image/png");
             };
             image.src = link.getAttribute("href");
         });
+        // Said on the page, so that a test (and anybody looking) can tell a
+        // button that does nothing yet from one that does nothing at all.
+        document.documentElement.setAttribute("data-catquizlab-png", "ready");
     });
 ');
 

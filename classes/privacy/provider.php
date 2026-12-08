@@ -84,7 +84,7 @@ class provider implements
                          FROM {local_catquizlab_person} p
                         WHERE p.moodleuserid = :userid
                    )";
-        $contextlist->add_from_sql($sql, ['level' => CONTEXT_SYSTEM, 'userid' => $userid]);
+        $contextlist->add_from_sql($sql, ['level' => \CONTEXT_SYSTEM, 'userid' => $userid]);
 
         return $contextlist;
     }

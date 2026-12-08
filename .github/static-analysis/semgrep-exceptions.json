@@ -1,0 +1,438 @@
+{
+    "about": "Semgrep findings that stay, each with its reason (#190 AK03). One site each: rule id, file in the plugin, and a piece of the matched line. semgrep-report.php fails on any other finding and on an entry that no longer matches.",
+    "exceptions": [
+        {
+            "rule": "weak-crypto",
+            "file": "classes/form/experiment_form.php",
+            "match": "sha1($cellkey)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/cat_item_provisioner.php",
+            "match": "sha1(\\local_catquiz\\catscale::pool_key",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/setup_evidence.php",
+            "match": "sha1((string) json_encode($cell))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/strategy_catalog.php",
+            "match": "return sha1((string) get_config('local_catquiz', 'version')",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/worker_runtime.php",
+            "match": "md5($url)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/output/scatter_chart.php",
+            "match": "sha1($drawing)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/continue_check.php",
+            "match": "sha1(",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/identity_race.php",
+            "match": "sha1(json_encode($row, JSON_THROW_ON_ERROR))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/legacy_recovery_check.php",
+            "match": "sha1(json_encode($rows, JSON_THROW_ON_ERROR))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/measure_results.php",
+            "match": "sha1((string) preg_replace(",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/recovery_cases.php",
+            "match": "sha1((string) json_encode([",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/resume_check.php",
+            "match": "sha1((string)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/smoke.php",
+            "match": "return sha1($digest);",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "cli/upgrade_check.php",
+            "match": "sha1((string) json_encode($values))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/research_package.php",
+            "match": "'md5' => md5($content)",
+            "reason": "The package's integrity checksum is the SHA-256 beside it; MD5 is listed as well for archive and repository tools that only show MD5. Neither protects against a deliberate change (the package is not signed)."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/worker_launcher.php",
+            "match": "exec($command",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/worker_runtime.php",
+            "match": "exec($command",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/worker_runtime.php",
+            "match": "@exec(escapeshellarg($candidate)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/setup_wizard.php",
+            "match": "@exec(escapeshellarg(",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/system_health.php",
+            "match": "@exec(escapeshellarg($path)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/continue_check.php",
+            "match": "exec(escapeshellarg(PHP_BINARY)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/one_start_check.php",
+            "match": "exec(escapeshellarg(PHP_BINARY)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/one_start_check.php",
+            "match": "exec('pgrep -f ' . escapeshellarg($pattern)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/recovery_cases.php",
+            "match": "exec(escapeshellarg(PHP_BINARY)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/resume_check.php",
+            "match": "exec(escapeshellarg(PHP_BINARY)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/timeout_recovery_check.php",
+            "match": "exec(escapeshellarg(PHP_BINARY)",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/engine_session_seed.php",
+            "match": "exec(implode(' ', array_map('escapeshellarg', $cmd))",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/scheduler_check.php",
+            "match": "exec(implode(' ', array_map('escapeshellarg', $cmd))",
+            "reason": "Every variable part of the command is quoted with escapeshellarg() where it is built (the argument list goes through array_map('escapeshellarg', ...)); the values come from the site's own configuration and paths, not from a request. Psalm's taint run follows them to this call."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/claim_bench.php",
+            "match": "proc_open([PHP_BINARY, __FILE__",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/claim_race.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/continue_check.php",
+            "match": "proc_open(",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/identity_race.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/materialise_profile.php",
+            "match": "proc_open(",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/measure_results.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/race_collect.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/recovery_cases.php",
+            "match": "proc_open(",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/smoke.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/admission_check.php",
+            "match": "exec('pgrep -P ' . $pid",
+            "reason": "$pid is cast to int two lines above; the command has no other variable part. A command-line measuring tool."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/recovery_cases.php",
+            "match": "exec('kill -9 ' . getmypid())",
+            "reason": "getmypid() is this process's own id (an int): the test kills itself to simulate a crash."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "cli/clara_bench.py",
+            "match": "subprocess.run(cmd",
+            "reason": "subprocess.run() with an argument list and no shell: no command string is parsed. The commands are this repository's own checker scripts (sys.executable and a path next to the script) or git with fixed arguments."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "cli/clara_bench.py",
+            "match": "subprocess.run([sys.executable",
+            "reason": "subprocess.run() with an argument list and no shell: no command string is parsed. The commands are this repository's own checker scripts (sys.executable and a path next to the script) or git with fixed arguments."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "cli/clara_reference.py",
+            "match": "subprocess.run(['git'",
+            "reason": "subprocess.run() with an argument list and no shell: no command string is parsed. The commands are this repository's own checker scripts (sys.executable and a path next to the script) or git with fixed arguments."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "cli/clara_reference.py",
+            "match": "subprocess.run(cmd",
+            "reason": "subprocess.run() with an argument list and no shell: no command string is parsed. The commands are this repository's own checker scripts (sys.executable and a path next to the script) or git with fixed arguments."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "cli/clara_reference.py",
+            "match": "subprocess.run([sys.executable",
+            "reason": "subprocess.run() with an argument list and no shell: no command string is parsed. The commands are this repository's own checker scripts (sys.executable and a path next to the script) or git with fixed arguments."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/local/request_trace.php",
+            "match": "@unlink($file)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/local/request_trace.php",
+            "match": "@unlink($dir . '/' . self::OPEN . $name)",
+            "reason": "Removes the open-failure marker (#187 AK02) that note_primary() itself wrote under its own dataroot directory once a later page of the same sitting was served; the name is built from integer attempt and execution ids, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/local/trace_seed.php",
+            "match": "unlink($tmp)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/local/trace_seed.php",
+            "match": "unlink($file)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/local/worker_runtime.php",
+            "match": "@unlink($probe)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "classes/task/build_research_package.php",
+            "match": "@unlink($path)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "cli/smoke.php",
+            "match": "@unlink($file)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "unlink-use",
+            "file": "cli/trace_report.php",
+            "match": "unlink($flag)",
+            "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."
+        },
+        {
+            "rule": "js-dom-html-from-value",
+            "file": "amd/src/livestatus.js",
+            "match": "cell.innerHTML = run.cardhtml;",
+            "reason": "The card is HTML that the server rendered from the Mustache template local_catquizlab/statuscard (live_status, render_from_template), where every value is escaped by {{ }}; it replaces the card the same template rendered at page load."
+        },
+        {
+            "rule": "insecure-document-method",
+            "file": "amd/src/livestatus.js",
+            "match": "cell.innerHTML = run.cardhtml;",
+            "reason": "The card is HTML that the server rendered from the Mustache template local_catquizlab/statuscard (live_status, render_from_template), where every value is escaped by {{ }}; it replaces the card the same template rendered at page load."
+        },
+        {
+            "rule": "insecure-innerhtml",
+            "file": "amd/src/livestatus.js",
+            "match": "cell.innerHTML = run.cardhtml;",
+            "reason": "The card is HTML that the server rendered from the Mustache template local_catquizlab/statuscard (live_status, render_from_template), where every value is escaped by {{ }}; it replaces the card the same template rendered at page load."
+        },
+        {
+            "rule": "moodle-html-from-request",
+            "file": "classes/output/results_page.php",
+            "match": "$grid .= \\html_writer::div(",
+            "reason": "The values reach the page through objects and functions (scatter_chart, html_writer) that escape them; Psalm's taint run, which follows the calls, finds no path. The request values here are filter keys cleaned to PARAM_ALPHANUMEXT."
+        },
+        {
+            "rule": "moodle-html-from-request",
+            "file": "classes/output/results_page.php",
+            "match": "$out .= \\html_writer::div($chart->render()",
+            "reason": "The values reach the page through objects and functions (scatter_chart, html_writer) that escape them; Psalm's taint run, which follows the calls, finds no path. The request values here are filter keys cleaned to PARAM_ALPHANUMEXT."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/experiment_editor.mustache",
+            "match": "{{{form}}}",
+            "reason": "{{{form}}} is the HTML of a Moodle form (moodleform::render()), which escapes its values itself; it cannot be printed escaped."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/progress.mustache",
+            "match": "{{{dbreadiness}}}",
+            "reason": "{{{dbreadiness}}} is the HTML of the plugin's renderer for the database readiness (its values escaped by s() and its template); it cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/experiment_editor.mustache",
+            "match": "{{{form}}}",
+            "reason": "{{{form}}} is the HTML of a Moodle form (moodleform::render()), which escapes its values itself; it cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/progress.mustache",
+            "match": "{{{dbreadiness}}}",
+            "reason": "{{{dbreadiness}}} is the HTML of the plugin's renderer for the database readiness (its values escaped by s() and its template); it cannot be printed escaped."
+        },
+        {
+            "rule": "generic-api-key",
+            "file": "docs/dev/durchfuehrung.md",
+            "match": "--token=<token>",
+            "reason": "A placeholder in the documentation, not a key."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/navigation.js",
+            "match": "fs.mkdirSync(dir",
+            "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/navigation.js",
+            "match": "fs.writeFileSync(path.join(dir, name), content)",
+            "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        },
+        {
+            "rule": "path-join-resolve-traversal",
+            "file": "worker/navigation.js",
+            "match": "path.join(dir, name)",
+            "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        },
+        {
+            "rule": "path-join-resolve-traversal",
+            "file": "worker/run_attempt.js",
+            "match": "path.join(",
+            "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        },
+        {
+            "rule": "lazy-load-module",
+            "file": "worker/run_attempt.js",
+            "match": "require('puppeteer')",
+            "reason": "Puppeteer is loaded only when a browser is started: the worker's self-test and unit tests run without it installed. The Node core modules are required at the top."
+        },
+        {
+            "rule": "puppeteer-goto-injection",
+            "file": "worker/watch_progress.js",
+            "match": "page.goto(",
+            "reason": "watch_progress.js is an operator's command-line tool: the URL is the site's base URL from its own command line, not a value from a page or request."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/watch_progress.js",
+            "match": "write(",
+            "reason": "The output file is the one named on the operator's command line."
+        },
+        {
+            "rule": "html-in-template-string",
+            "file": "worker/testlib/fake_moodle.js",
+            "match": "`",
+            "reason": "A fake Moodle for the worker's unit tests: it serves fixed pages to the test browser, never real data."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/run_attempt.js",
+            "match": "fs.",
+            "reason": "The worker is a command-line program the site's operator starts; the paths are its own artefact directory joined with names it builds itself (ids forced to integers in artefactPath())."
+        }
+    ],
+    "replaced": [
+        {
+            "rule": "php.lang.security.exec-use",
+            "by": "moodle-exec-use",
+            "reason": "The registry rule's name pattern is not anchored (regex exec|passthru|...|system): it reports every call whose name contains exec or system, such as execution_queue::enqueue() and system_health::health(). moodle-exec-use is the same rule with the names anchored."
+        }
+    ]
+}

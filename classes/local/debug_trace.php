@@ -77,7 +77,7 @@ class debug_trace {
     /** @var string|null The task class running right now. */
     protected static $task = null;
 
-    /** @var array The id, retry delay and attempt count of that task. */
+    /** @var array<mixed> The id, retry delay and attempt count of that task. */
     protected static $taskmeta = [];
 
     /**
@@ -92,7 +92,7 @@ class debug_trace {
      */
     public static function correlation_id(): string {
         if (self::$correlationid === null) {
-            self::$correlationid = substr(md5(uniqid((string) mt_rand(), true)), 0, 32);
+            self::$correlationid = bin2hex(random_bytes(16));
         }
 
         return self::$correlationid;
@@ -247,9 +247,9 @@ class debug_trace {
      *
      * @param string $channel One of the class constants.
      * @param string $action What was done.
-     * @param array $params What it was given.
+     * @param array<mixed> $params What it was given.
      * @param string $outcome ok, refused or error.
-     * @param array $detail Result, reason or exception.
+     * @param array<mixed> $detail Result, reason or exception.
      * @param int $runid The run it concerned, where one did.
      * @return void
      */
@@ -302,13 +302,13 @@ class debug_trace {
     /**
      * Submitted form data as it may be logged: no session key, no password, no token.
      *
-     * @param array $data The submitted data.
-     * @return array
+     * @param array<mixed> $data The submitted data.
+     * @return array<mixed>
      */
     public static function submitted(array $data): array {
         $out = [];
         foreach ($data as $key => $value) {
-            if (preg_match('/sesskey|password|passwd|secret|token/i', (string) $key)) {
+            if (log_redactor::is_secret_name((string) $key)) {
                 $out[$key] = '[redacted]';
             } else if (is_array($value) || is_object($value)) {
                 $out[$key] = self::submitted((array) $value);
@@ -334,8 +334,10 @@ class debug_trace {
         // actually wrong — the outer one is often only a wrapper saying so.
         $root = $e;
         $depth = 0;
-        while ($root->getPrevious() !== null && $depth < 10) {
-            $root = $root->getPrevious();
+        $previous = $root->getPrevious();
+        while ($previous !== null && $depth < 10) {
+            $root = $previous;
+            $previous = $root->getPrevious();
             $depth++;
         }
         $details = [
@@ -359,9 +361,9 @@ class debug_trace {
     /**
      * The recorded events, newest first.
      *
-     * @param array $filter channel, action, runid or since.
+     * @param array<mixed> $filter channel, action, runid or since.
      * @param int $limit How many to return.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function entries(array $filter = [], int $limit = 200): array {
         global $DB;
@@ -410,9 +412,9 @@ class debug_trace {
      * parameters were already stored with the secrets removed, so there is
      * nothing to strip on the way out.
      *
-     * @param array $filter channel, runid or correlationid.
+     * @param array<mixed> $filter channel, runid or correlationid.
      * @param int $limit How many entries.
-     * @return array
+     * @return array<mixed>
      */
     public static function export(array $filter = [], int $limit = self::KEEP): array {
         global $CFG;
@@ -502,7 +504,7 @@ class debug_trace {
     /**
      * Parameters with the secrets taken out.
      *
-     * @param array $params What was submitted.
+     * @param array<mixed> $params What was submitted.
      * @return string|null
      */
     protected static function redact(array $params): ?string {
@@ -514,7 +516,8 @@ class debug_trace {
         foreach ($params as $key => $value) {
             $lower = \core_text::strtolower((string) $key);
 
-            $secret = false;
+            $secret = log_redactor::is_secret_name((string) $key)
+                || (is_string($value) && log_redactor::looks_like_email($value));
             foreach (self::SECRET as $needle) {
                 if (str_contains($lower, $needle)) {
                     $secret = true;
@@ -527,7 +530,7 @@ class debug_trace {
             $safe[$key] = $secret ? '(hidden)' : (is_scalar($value) ? $value : '(' . gettype($value) . ')');
         }
 
-        return json_encode($safe, JSON_UNESCAPED_SLASHES);
+        return (string) json_encode($safe, JSON_UNESCAPED_SLASHES);
     }
 
     /**

@@ -80,10 +80,10 @@ class person_generator {
     /**
      * Generate the ground-truth profiles for a run's persons.
      *
-     * @param array $definition The (per-cell) experiment definition.
+     * @param array<mixed> $definition The (per-cell) experiment definition.
      * @param int $seed Seed of the base twins; identical seeds yield identical global abilities.
-     * @param array $options 'deviationseed' for the local deviations, 'replication' for the twin key.
-     * @return array List of person descriptors (stratum, abilityglobal, twinid, label, profile).
+     * @param array<mixed> $options 'deviationseed' for the local deviations, 'replication' for the twin key.
+     * @return array<mixed> List of person descriptors (stratum, abilityglobal, twinid, label, profile).
      */
     public static function generate(array $definition, int $seed, array $options = []): array {
         $params = self::read_params($definition);
@@ -158,7 +158,7 @@ class person_generator {
      * Set explicitly in persons.variation, or the stratum's base scaled by the
      * severity factor — the same rule the generator draws with.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return array{category: float, subscale: float, explicit: bool}
      */
     public static function deviation_sds(array $definition): array {
@@ -176,7 +176,7 @@ class person_generator {
      * The multiplier a severity level applies to the stratum's base deviation.
      *
      * @param string $severity One of none, mild, medium, strong.
-     * @param array $scale Optional overrides from persons.severityscale.
+     * @param array<mixed> $scale Optional overrides from persons.severityscale.
      * @return float
      */
     public static function severity_factor(string $severity, array $scale = []): float {
@@ -193,9 +193,9 @@ class person_generator {
      * Generate profiles and persist them to the lab store in one call.
      *
      * @param int $runid The run the persons belong to.
-     * @param array $definition The (per-cell) experiment definition.
+     * @param array<mixed> $definition The (per-cell) experiment definition.
      * @param int $seed Seed of the base twins.
-     * @param array $options Options passed through to {@see self::generate()}.
+     * @param array<mixed> $options Options passed through to {@see self::generate()}.
      * @return int The number of persons written.
      */
     public static function generate_and_persist(int $runid, array $definition, int $seed, array $options = []): int {
@@ -226,7 +226,7 @@ class person_generator {
      * Persist generated person profiles as ground-truth rows.
      *
      * @param int $runid The run the persons belong to.
-     * @param array $persons Person descriptors from {@see self::generate()}.
+     * @param array<mixed> $persons Person descriptors from {@see self::generate()}.
      * @return int The number of persons written.
      */
     public static function persist(int $runid, array $persons): int {
@@ -235,6 +235,7 @@ class person_generator {
         $now = time();
         $count = 0;
         $transaction = $DB->start_delegated_transaction();
+        $claims = null;
         foreach ($persons as $person) {
             $twinid = (string) ($person['twinid'] ?? '');
             $record = (object) [
@@ -260,12 +261,23 @@ class person_generator {
             // Each twin once in a run (#116). Claimed first: the claim table's
             // unique index refuses a second claim of the same twin, whichever
             // process makes it, so not even two setups at once can store it twice.
-            $claim = $DB->get_record('local_catquizlab_twinclaim', ['runid' => $runid, 'twinid' => $twinid]);
-            if ($claim) {
+            // The run's claims are read once, not once per twin (incident 2026-11-09: 2000 extra queries a run).
+            if ($claims === null) {
+                $claims = $DB->get_records_menu('local_catquizlab_twinclaim', ['runid' => $runid], '', 'twinid, personid');
+            }
+            $claim = isset($claims[$twinid]) ? (object) ['personid' => (int) $claims[$twinid]] : null;
+            $existing = $claim ? $DB->get_record('local_catquizlab_person', ['id' => $claim->personid]) : null;
+            if ($claim && !$existing) {
+                // A claim whose person is gone (left by a reset before 0.7.71) claims nothing: it goes, and the twin
+                // is stored again below, instead of being counted as provisioned while no person exists.
+                $DB->delete_records('local_catquizlab_twinclaim', ['runid' => $runid, 'twinid' => $twinid]);
+                unset($claims[$twinid]);
+                $claim = null;
+            }
+            if ($claim && $existing instanceof \stdClass) {
                 // Provisioned before: the same person is used again — if it is
                 // the same person. Ground truth is never changed silently.
-                $existing = $DB->get_record('local_catquizlab_person', ['id' => $claim->personid]);
-                if ($existing && !self::same_truth($existing, $record)) {
+                if (!self::same_truth($existing, $record)) {
                     throw new \moodle_exception('twinmismatch', 'local_catquizlab', '', (object) [
                         'twin' => $twinid, 'run' => $runid,
                     ]);
@@ -273,11 +285,14 @@ class person_generator {
                 $count++;
                 continue;
             }
-            $claimid = $DB->insert_record('local_catquizlab_twinclaim', (object) [
-                'runid' => $runid, 'twinid' => $twinid, 'personid' => 0, 'timecreated' => $now,
-            ]);
+            // Person and claim in the same transaction: should another process have claimed the twin meanwhile,
+            // the claim's unique index refuses this one and the person goes with it. One write fewer than
+            // claiming first with a placeholder and correcting it afterwards.
             $personid = $DB->insert_record('local_catquizlab_person', $record);
-            $DB->set_field('local_catquizlab_twinclaim', 'personid', $personid, ['id' => $claimid]);
+            $DB->insert_record('local_catquizlab_twinclaim', (object) [
+                'runid' => $runid, 'twinid' => $twinid, 'personid' => $personid, 'timecreated' => $now,
+            ]);
+            $claims[$twinid] = $personid;
             $count++;
         }
         $transaction->allow_commit();
@@ -300,7 +315,7 @@ class person_generator {
     /**
      * How many people a run of this definition is to have (#116).
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return int
      */
     public static function planned_count(array $definition): int {
@@ -310,8 +325,8 @@ class person_generator {
     /**
      * Read the generation parameters from the definition, applying defaults.
      *
-     * @param array $definition The experiment definition.
-     * @return array Normalised generation parameters.
+     * @param array<mixed> $definition The experiment definition.
+     * @return array<mixed> Normalised generation parameters.
      */
     protected static function read_params(array $definition): array {
         $persons = ($definition['persons'] ?? []) + [
@@ -364,8 +379,8 @@ class person_generator {
      * Build the category/subscale θ tree for one person.
      *
      * @param float $global The person's global ability.
-     * @param array $params Normalised generation parameters.
-     * @return array The categories, each with its θ and subscale θ values.
+     * @param array<mixed> $params Normalised generation parameters.
+     * @return array<mixed> The categories, each with its θ and subscale θ values.
      */
     protected static function build_categories(float $global, array $params): array {
         $independent = $params['mode'] === self::MODE_INDEPENDENT;

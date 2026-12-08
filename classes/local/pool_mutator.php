@@ -74,7 +74,7 @@ class pool_mutator {
         'combined'         => ['steps' => []],
     ];
 
-    /** @var string[] Variants whose recipe a publication run must state explicitly. */
+    /** @var array<string, string[]> Variants whose recipe a publication run must state explicitly. */
     protected const PUBLICATION_REQUIRED = [
         'shifted'          => ['shift'],
         'stretched'        => ['factor'],
@@ -88,7 +88,7 @@ class pool_mutator {
      * Validate a variant recipe.
      *
      * @param string $variant The pool variant.
-     * @param array $recipe The recipe as written in the definition.
+     * @param array<mixed> $recipe The recipe as written in the definition.
      * @param bool $publication Whether this is a publication run.
      * @return string[] Human-readable errors; empty when the recipe is valid.
      */
@@ -177,8 +177,8 @@ class pool_mutator {
      * Fill a recipe with the documented defaults of its variant.
      *
      * @param string $variant The pool variant.
-     * @param array $recipe The recipe from the definition.
-     * @return array
+     * @param array<mixed> $recipe The recipe from the definition.
+     * @return array<mixed>
      */
     public static function apply_recipe_defaults(string $variant, array $recipe): array {
         return $recipe + (self::RECIPE_DEFAULTS[$variant] ?? []);
@@ -188,7 +188,7 @@ class pool_mutator {
      * The documented default recipe of a variant.
      *
      * @param string $variant The pool variant.
-     * @return array
+     * @return array<mixed>
      */
     public static function recipe_defaults(string $variant): array {
         return self::RECIPE_DEFAULTS[$variant] ?? [];
@@ -211,8 +211,8 @@ class pool_mutator {
      * pipeline can read one pair of fields for every item, instead of guessing
      * which annotation a particular variant happens to have written.
      *
-     * @param array $blueprint The mutated blueprint.
-     * @return array
+     * @param array<mixed> $blueprint The mutated blueprint.
+     * @return array<mixed>
      */
     protected static function finalise_views(array $blueprint): array {
         foreach ($blueprint['categories'] as &$category) {
@@ -242,11 +242,11 @@ class pool_mutator {
     /**
      * Apply a named variant to an ideal blueprint.
      *
-     * @param array $blueprint The ideal blueprint from {@see pool_planner::plan()}.
+     * @param array<mixed> $blueprint The ideal blueprint from {@see pool_planner::plan()}.
      * @param string $variant One of the variant names (ideal, shifted, ...).
-     * @param array $recipe Variant parameters.
+     * @param array<mixed> $recipe Variant parameters.
      * @param int $seed Seed for the deterministic draws some variants use.
-     * @return array The mutated blueprint (totals recomputed).
+     * @return array<mixed> The mutated blueprint (totals recomputed).
      * @throws \invalid_parameter_exception On an unknown variant.
      */
     public static function mutate(array $blueprint, string $variant, array $recipe, int $seed): array {
@@ -267,9 +267,9 @@ class pool_mutator {
     /**
      * Identity variant: the ideal pool unchanged.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Unused.
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Unused.
+     * @return array<mixed>
      */
     protected static function variant_ideal(array $blueprint, array $recipe): array {
         unset($recipe);
@@ -279,9 +279,9 @@ class pool_mutator {
     /**
      * Shift every true difficulty by a constant.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'shift' (default +1.0 logit, the study value).
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'shift' (default +1.0 logit, the study value).
+     * @return array<mixed>
      */
     protected static function variant_shifted(array $blueprint, array $recipe): array {
         $shift = (float) ($recipe['shift'] ?? self::DEFAULT_SHIFT);
@@ -294,9 +294,9 @@ class pool_mutator {
     /**
      * Stretch true difficulties around the pool mean by a factor.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'factor' (default x1.25, the study value).
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'factor' (default x1.25, the study value).
+     * @return array<mixed>
      */
     protected static function variant_stretched(array $blueprint, array $recipe): array {
         $factor = (float) ($recipe['factor'] ?? self::DEFAULT_STRETCH);
@@ -320,9 +320,9 @@ class pool_mutator {
      * Setting 'mode' to 'remove' restores the older, N-reducing behaviour for
      * anyone who needs it; the design does not use it.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'gapmin', 'gapmax' and 'mode' (fixedn|remove).
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'gapmin', 'gapmax' and 'mode' (fixedn|remove).
+     * @return array<mixed>
      */
     protected static function variant_gappy(array $blueprint, array $recipe): array {
         $gapmin = (float) ($recipe['gapmin'] ?? -0.5);
@@ -349,9 +349,9 @@ class pool_mutator {
     /**
      * Deterministically drop a fraction of the items.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'fraction' (default 0.5), the share removed.
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'fraction' (default 0.5), the share removed.
+     * @return array<mixed>
      */
     protected static function variant_depleted(array $blueprint, array $recipe): array {
         $fraction = min(1.0, max(0.0, (float) ($recipe['fraction'] ?? 0.5)));
@@ -366,9 +366,9 @@ class pool_mutator {
      * The true difficulty is preserved; a 'calibrated' value (true + noise) is
      * added for the affected items, modelling a wrong stored item parameter.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'fraction' (default 0.1) and 'sd' (default 0.5).
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'fraction' (default 0.1) and 'sd' (default 0.5).
+     * @return array<mixed>
      */
     protected static function variant_calibrationerror(array $blueprint, array $recipe): array {
         $fraction = min(1.0, max(0.0, (float) ($recipe['fraction'] ?? 0.1)));
@@ -394,9 +394,9 @@ class pool_mutator {
      * The true scale placement is preserved in the tree; 'assignedcategory' and
      * 'assignedsubscale' record the (possibly wrong) tag used at import.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'fraction' (default 0.1).
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'fraction' (default 0.1).
+     * @return array<mixed>
      */
     protected static function variant_taggingerror(array $blueprint, array $recipe): array {
         $fraction = min(1.0, max(0.0, (float) ($recipe['fraction'] ?? 0.1)));
@@ -429,9 +429,9 @@ class pool_mutator {
     /**
      * Apply a sequence of variants in order.
      *
-     * @param array $blueprint The blueprint.
-     * @param array $recipe Uses 'steps': a list of ['variant' => ..., 'recipe' => ...].
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @param array<mixed> $recipe Uses 'steps': a list of ['variant' => ..., 'recipe' => ...].
+     * @return array<mixed>
      */
     protected static function variant_combined(array $blueprint, array $recipe): array {
         foreach (($recipe['steps'] ?? []) as $step) {
@@ -447,9 +447,9 @@ class pool_mutator {
     /**
      * Map a callback over every item, dropping items for which it returns null.
      *
-     * @param array $blueprint The blueprint.
+     * @param array<mixed> $blueprint The blueprint.
      * @param callable $callback fn(array $item): ?array
-     * @return array The blueprint with items transformed/filtered.
+     * @return array<mixed> The blueprint with items transformed/filtered.
      */
     protected static function map_items(array $blueprint, callable $callback): array {
         foreach ($blueprint['categories'] as &$category) {
@@ -472,7 +472,7 @@ class pool_mutator {
     /**
      * The mean true difficulty across all items.
      *
-     * @param array $blueprint The blueprint.
+     * @param array<mixed> $blueprint The blueprint.
      * @return float
      */
     protected static function pool_mean(array $blueprint): float {
@@ -492,8 +492,8 @@ class pool_mutator {
     /**
      * Recompute the totals block after items may have been added or removed.
      *
-     * @param array $blueprint The blueprint.
-     * @return array
+     * @param array<mixed> $blueprint The blueprint.
+     * @return array<mixed>
      */
     protected static function retotal(array $blueprint): array {
         $subscales = 0;

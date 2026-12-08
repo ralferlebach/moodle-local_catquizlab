@@ -27,6 +27,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\result_aggregator;
 use local_catquizlab\local\subscale_evaluator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_aggregator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\subscale_evaluator::class)]
 /**
  * Outcome-pipeline tests.
  *
@@ -107,6 +109,7 @@ final class outcome_pipeline_test extends \advanced_testcase {
                     'finaltheta' => $attempt['est'],
                     'finalse'    => 0.3,
                     'items'      => [101, 102, 103 + $index],
+                    'responses'  => [101 => 1.0, 102 => 0.0, 103 + $index => 1.0],
                     'nitems'     => 3,
                     'stopreason' => $attempt['stop'],
                 ]),

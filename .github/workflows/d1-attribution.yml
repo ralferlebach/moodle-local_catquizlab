@@ -1,0 +1,611 @@
+# D1 — the one-off attribution campaign (R2 §5 D1; #177 AK01/AK03/DoD01/DoD02, #183 AK04/AK05/DoD03).
+#
+# Started by hand only (workflow_dispatch): a measurement campaign, not a gate (the operator's decision of 01.10.2026:
+# no regular E2E jobs), dispatched once for the cells still missing (order of 08.12.2026; analyse/d1-zellen.md says
+# which existing measurement carries what, and why no D1 cell is measured yet).
+#
+# The matrix of #183 DoD03: PostgreSQL 16 and MariaDB 10.11; 1, 5, 20 and 30 worker slots (above 30 only with the
+# operator's approval); classical sittings of 25, 100, 625 and 2500 answers; before and after, paired cell by cell on
+# the same commit, engine set, Moodle 4.5, runner image and service images, Apache + PHP-FPM (64 processes, 512M):
+#   labbase  the lab before its optimisation — the oracle's question lookup as before #183 AK01 (the whole question
+#            usage loaded per answer, scripts/d1-lab-baseline.py), everything else as dispatched;
+#   release  the lab as dispatched.
+# The pair differs by the lab's optimisation alone; previous against release engine set with the same lab (variant
+# engprev) measured the engine's change instead and is a cell of its own now, played only when listed (cells input).
+# scripts/d1_cells.py plans the cells: up to 625 answers, and 2500 at 1 or 5 workers, are steps of one job per database,
+# variant and answer count (cli/load_matrix.sh); 2500 answers at 20 or 30 workers are played in up to four segments, as
+# the long run of #172 (scripts/d1-segment.sh, its checkpoint between the segments).
+#
+# Telemetry per step, all of it required (scripts/d1_telemetry_check.py — a step without any part of it is red, never a
+# PASS): every request (request_trace: page, status, duration, PHP peak, queries, the database's time, reads and writes;
+# raw CSV), the engine's traces and spans (the selector's time per request, the phases), load_sampler (web server
+# processes and memory, database connections, CPU), vmstat, db_health, and the database's statement statistics per SQL
+# fingerprint (scripts/d1-db.sh: pg_stat_statements / performance_schema — calls, rows, time, bytes as the server
+# counts them). No step continues past a failed telemetry command: no continue-on-error, no "|| true" around a
+# measurement, pipefail everywhere. The comparison (scripts/d1_compare.py) pairs the legs cell by cell, says the ratio
+# of the medians with a bootstrap interval, the throughput and the persisted answers, and fails on any planned cell
+# without data or without its pair.
+name: D1 attribution campaign (one-off)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cells:
+        description: >-
+          Cells to play: "missing" (the original matrix without the cells already measured, d1_cells.py), "all", or a
+          list of DB:VARIANT:ANSWERS:WORKERS (pgsql|mariadb, labbase|release|engprev, 25|100|625|2500, 1|5|20|30; * for
+          any) — every leg with its pair
+        default: 'missing'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-attribution
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: "D1 — the cells"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      steps: ${{ steps.plan.outputs.steps }}
+      chains: ${{ steps.plan.outputs.chains }}
+      hassteps: ${{ steps.plan.outputs.hassteps }}
+      haschains: ${{ steps.plan.outputs.haschains }}
+      cells: ${{ steps.plan.outputs.cells }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - name: The campaign's own tools, checked
+        env:
+          D1_PLUGIN_DIR: ${{ github.workspace }}/plugin
+        run: |
+          set -euo pipefail
+          python3 plugin/.github/scripts/d1_cells.py self-test
+          python3 plugin/.github/scripts/d1-lab-baseline.py --self-test
+          python3 plugin/.github/scripts/d1_telemetry_check.py --self-test
+          python3 plugin/.github/scripts/d1_compare.py --self-test
+      - name: Plan
+        id: plan
+        env:
+          CELLS: ${{ inputs.cells }}
+        run: |
+          set -euo pipefail
+          python3 plugin/.github/scripts/d1_cells.py plan --cells "$CELLS" --github-output "$GITHUB_OUTPUT" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  measure:
+    name: "D1 — ${{ matrix.db }}, ${{ matrix.variant }}, ${{ matrix.answers }} answers, workers ${{ matrix.workers }}"
+    needs: [plan]
+    if: ${{ needs.plan.outputs.hassteps == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.steps) }}
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: The lab before #183 AK01 (labbase)
+        if: ${{ matrix.variant == 'labbase' }}
+        run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
+      - name: Statement statistics of ${{ matrix.db }}
+        run: bash plugin/.github/scripts/d1-db.sh "${{ matrix.db }}" enable
+      - name: Moodle 4.5, ${{ matrix.variant == 'engprev' && 'the previous' || 'the release' }} engine set, ${{ matrix.db }}, Apache + PHP-FPM (64, 512M)
+        env:
+          MOODLE_BRANCH: MOODLE_405_STABLE
+          PINS: ${{ matrix.variant == 'engprev' && 'previous' || 'release' }}
+          DB: ${{ matrix.db }}
+          WEB: apache
+          FPM_CHILDREN: '64'
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on (the selector's times and the phases)
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: D1 — ${{ matrix.cells }}
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 330
+        env:
+          WORKERS: ${{ matrix.workers }}
+          MODES: classic
+          PER: '1'
+          MINANSWERS: ${{ matrix.answers }}
+          MINUTES: ${{ matrix.minutes }}
+          # A measurement: every step is recorded, CAPACITY included (said in the comparison); a FAIL step is red.
+          REQUIRED_SAFE: '1'
+          GATE: '1'
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+          OUT: ${{ github.workspace }}/evidence/d1
+          STEP_HOOK: bash ${{ github.workspace }}/plugin/.github/scripts/d1-db.sh ${{ matrix.db }}
+        run: |
+          set -euo pipefail
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)'); do
+            sudo choom -n -1000 -p "$pid"
+            sudo renice -n -5 -p "$pid" > /dev/null
+          done
+          echo 500 > /proc/self/oom_score_adj
+          mkdir -p "$OUT"
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" &
+          vm=$!
+          trap 'kill "$vm"' EXIT
+          nice -n 10 bash local/catquizlab/cli/load_matrix.sh | tee "$GITHUB_WORKSPACE/evidence/d1-matrix.txt"
+          steps=""
+          for w in $WORKERS; do steps="$steps classic-w$w"; done
+          # shellcheck disable=SC2086
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/d1_telemetry_check.py" "$OUT" $steps \
+            | tee "$GITHUB_WORKSPACE/evidence/telemetry.txt"
+      - name: Release manifest of this job
+        if: ${{ always() }}
+        env:
+          JOB_NAME: "d1 ${{ matrix.db }} ${{ matrix.variant }} ${{ matrix.answers }}"
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
+          cp engine-manifest.txt installed-versions.txt evidence/
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}
+          path: evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  # 2500 answers at 20 or 30 workers: up to four segments of one cell, each a job (d1-segment.sh). A segment hands its
+  # state on only when it ended green; the next one verifies it before restoring anything, or ends red. A cell that
+  # ended in an earlier segment carries its done.json on and plays nothing.
+  segment-1:
+    name: "D1 — ${{ matrix.cell }}, segment 1"
+    needs: [plan]
+    if: ${{ needs.plan.outputs.haschains == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.chains) }}
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: The lab before #183 AK01 (labbase)
+        if: ${{ matrix.variant == 'labbase' }}
+        run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
+      - name: Statement statistics of ${{ matrix.db }}
+        run: bash plugin/.github/scripts/d1-db.sh "${{ matrix.db }}" enable
+      - name: Moodle 4.5, the engine set of the variant, ${{ matrix.db }}, Apache + PHP-FPM (64, 512M)
+        env:
+          MOODLE_BRANCH: MOODLE_405_STABLE
+          PINS: ${{ matrix.variant == 'engprev' && 'previous' || 'release' }}
+          DB: ${{ matrix.db }}
+          WEB: apache
+          FPM_CHILDREN: '64'
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: Play segment 1
+        timeout-minutes: 330
+        env:
+          DB: ${{ matrix.db }}
+          ANSWERS: ${{ matrix.answers }}
+          WORKERS: ${{ matrix.workers }}
+          SEG: '1'
+          LINE: ${{ matrix.line }}
+          STATE: ${{ github.workspace }}/state
+          OUT: ${{ github.workspace }}/evidence/d1
+          SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" &
+          vm=$!
+          trap 'kill "$vm"' EXIT
+          bash "$SCRIPTS/d1-segment.sh"
+      - uses: actions/upload-artifact@v6
+        if: ${{ success() }}
+        with:
+          name: d1-state-${{ matrix.line }}-1
+          path: state
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+      - name: Release manifest of this job
+        if: ${{ always() }}
+        env:
+          JOB_NAME: "d1 ${{ matrix.cell }} segment 1"
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
+          cp engine-manifest.txt installed-versions.txt evidence/
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg1
+          path: evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  segment-2:
+    name: "D1 — ${{ matrix.cell }}, segment 2"
+    needs: [plan, segment-1]
+    if: ${{ !cancelled() && needs.plan.outputs.haschains == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.chains) }}
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      # No state of segment 1 (it was red): this download fails, and the segment is red — nothing older is played.
+      - uses: actions/download-artifact@v7
+        with:
+          name: d1-state-${{ matrix.line }}-1
+          path: state
+      - name: Anything left to play
+        id: todo
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/d1
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 2 --line "$LINE" \
+            | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
+      - uses: actions/setup-node@v5
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        with:
+          node-version: '22'
+      - name: The lab before #183 AK01 (labbase)
+        if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
+        run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
+      - name: Statement statistics of ${{ matrix.db }}
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        run: bash plugin/.github/scripts/d1-db.sh "${{ matrix.db }}" enable
+      - name: Moodle 4.5, the engine set of the variant, ${{ matrix.db }}, Apache + PHP-FPM (64, 512M)
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        env:
+          MOODLE_BRANCH: MOODLE_405_STABLE
+          PINS: ${{ matrix.variant == 'engprev' && 'previous' || 'release' }}
+          DB: ${{ matrix.db }}
+          WEB: apache
+          FPM_CHILDREN: '64'
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: Play segment 2
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        timeout-minutes: 330
+        env:
+          DB: ${{ matrix.db }}
+          ANSWERS: ${{ matrix.answers }}
+          WORKERS: ${{ matrix.workers }}
+          SEG: '2'
+          LINE: ${{ matrix.line }}
+          STATE: ${{ github.workspace }}/state
+          OUT: ${{ github.workspace }}/evidence/d1
+          SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+        run: |
+          set -euo pipefail
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" &
+          vm=$!
+          trap 'kill "$vm"' EXIT
+          bash "$SCRIPTS/d1-segment.sh"
+      - uses: actions/upload-artifact@v6
+        if: ${{ success() }}
+        with:
+          name: d1-state-${{ matrix.line }}-2
+          path: state
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+      - name: Release manifest of this job
+        if: ${{ always() && steps.todo.outputs.todo == 'true' }}
+        env:
+          JOB_NAME: "d1 ${{ matrix.cell }} segment 2"
+        run: |
+          set -euo pipefail
+          bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
+          cp engine-manifest.txt installed-versions.txt evidence/
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg2
+          path: evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  segment-3:
+    name: "D1 — ${{ matrix.cell }}, segment 3"
+    needs: [plan, segment-2]
+    if: ${{ !cancelled() && needs.plan.outputs.haschains == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.chains) }}
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          name: d1-state-${{ matrix.line }}-2
+          path: state
+      - name: Anything left to play
+        id: todo
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/d1
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 3 --line "$LINE" \
+            | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
+      - uses: actions/setup-node@v5
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        with:
+          node-version: '22'
+      - name: The lab before #183 AK01 (labbase)
+        if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
+        run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
+      - name: Statement statistics of ${{ matrix.db }}
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        run: bash plugin/.github/scripts/d1-db.sh "${{ matrix.db }}" enable
+      - name: Moodle 4.5, the engine set of the variant, ${{ matrix.db }}, Apache + PHP-FPM (64, 512M)
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        env:
+          MOODLE_BRANCH: MOODLE_405_STABLE
+          PINS: ${{ matrix.variant == 'engprev' && 'previous' || 'release' }}
+          DB: ${{ matrix.db }}
+          WEB: apache
+          FPM_CHILDREN: '64'
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: Play segment 3
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        timeout-minutes: 330
+        env:
+          DB: ${{ matrix.db }}
+          ANSWERS: ${{ matrix.answers }}
+          WORKERS: ${{ matrix.workers }}
+          SEG: '3'
+          LINE: ${{ matrix.line }}
+          STATE: ${{ github.workspace }}/state
+          OUT: ${{ github.workspace }}/evidence/d1
+          SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+        run: |
+          set -euo pipefail
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" &
+          vm=$!
+          trap 'kill "$vm"' EXIT
+          bash "$SCRIPTS/d1-segment.sh"
+      - uses: actions/upload-artifact@v6
+        if: ${{ success() }}
+        with:
+          name: d1-state-${{ matrix.line }}-3
+          path: state
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 5
+      - name: Release manifest of this job
+        if: ${{ always() && steps.todo.outputs.todo == 'true' }}
+        env:
+          JOB_NAME: "d1 ${{ matrix.cell }} segment 3"
+        run: |
+          set -euo pipefail
+          bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
+          cp engine-manifest.txt installed-versions.txt evidence/
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg3
+          path: evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  segment-4:
+    name: "D1 — ${{ matrix.cell }}, segment 4 (the last)"
+    needs: [plan, segment-3]
+    if: ${{ !cancelled() && needs.plan.outputs.haschains == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.chains) }}
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root, MARIADB_DATABASE: moodle }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          name: d1-state-${{ matrix.line }}-3
+          path: state
+      - name: Anything left to play
+        id: todo
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/d1
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 4 --line "$LINE" \
+            | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
+      - uses: actions/setup-node@v5
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        with:
+          node-version: '22'
+      - name: The lab before #183 AK01 (labbase)
+        if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
+        run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
+      - name: Statement statistics of ${{ matrix.db }}
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        run: bash plugin/.github/scripts/d1-db.sh "${{ matrix.db }}" enable
+      - name: Moodle 4.5, the engine set of the variant, ${{ matrix.db }}, Apache + PHP-FPM (64, 512M)
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        env:
+          MOODLE_BRANCH: MOODLE_405_STABLE
+          PINS: ${{ matrix.variant == 'engprev' && 'previous' || 'release' }}
+          DB: ${{ matrix.db }}
+          WEB: apache
+          FPM_CHILDREN: '64'
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: Play segment 4 — a cell not finished in it is red
+        if: ${{ steps.todo.outputs.todo == 'true' }}
+        timeout-minutes: 330
+        env:
+          DB: ${{ matrix.db }}
+          ANSWERS: ${{ matrix.answers }}
+          WORKERS: ${{ matrix.workers }}
+          SEG: '4'
+          SEG_MAX: '4'
+          LINE: ${{ matrix.line }}
+          STATE: ${{ github.workspace }}/state
+          OUT: ${{ github.workspace }}/evidence/d1
+          SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+        run: |
+          set -euo pipefail
+          vmstat -t -w 10 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" &
+          vm=$!
+          trap 'kill "$vm"' EXIT
+          bash "$SCRIPTS/d1-segment.sh"
+      - name: Release manifest of this job
+        if: ${{ always() && steps.todo.outputs.todo == 'true' }}
+        env:
+          JOB_NAME: "d1 ${{ matrix.cell }} segment 4"
+        run: |
+          set -euo pipefail
+          bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
+          cp engine-manifest.txt installed-versions.txt evidence/
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg4
+          path: evidence
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  compare:
+    name: "D1 — the legs paired, cell by cell"
+    runs-on: ubuntu-24.04
+    needs: [plan, measure, segment-4]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: d1-pgsql-*
+          path: d1
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: d1-mariadb-*
+          path: d1
+      - name: Paired comparison (a planned cell without data or pair is red)
+        env:
+          CELLS: ${{ needs.plan.outputs.cells }}
+        run: |
+          set -euo pipefail
+          python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" | tee d1-comparison.txt
+      - uses: actions/upload-artifact@v6
+        if: ${{ always() }}
+        with:
+          name: d1-comparison
+          path: d1-comparison.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

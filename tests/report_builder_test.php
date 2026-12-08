@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\report_builder;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\report_builder::class)]
 /**
  * Report builder tests.
  *
@@ -156,5 +157,38 @@ final class report_builder_test extends \advanced_testcase {
 
         $this->assertEqualsWithDelta(0.31, $reported['strategy=fastest']['stability']['mean'], 1e-6);
         $this->assertEqualsWithDelta(0.91, $reported['strategy=lowestsub']['stability']['mean'], 1e-6);
+    }
+
+    /**
+     * The experiment report's table has a row per metric and cell, each with that cell's dispersion (#190 AK01: found
+     * by the static analysis — report.php read a metric-wide "stability" the report no longer has, so every row showed
+     * "—" and no number of runs).
+     *
+     * @covers \local_catquizlab\local\report_builder::experiment_table_rows
+     */
+    public function test_experiment_table_has_a_row_per_cell(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $experiment = $generator->create_experiment();
+        foreach (['strategy=fastest' => [0.30, 0.31, 0.32], 'strategy=lowestsub' => [0.90, 0.91, 0.92]] as $cellkey => $values) {
+            foreach ($values as $index => $rmse) {
+                $run = $generator->create_run(['experimentid' => $experiment->id, 'cellkey' => $cellkey,
+                    'replication' => $index + 1]);
+                $DB->insert_record('local_catquizlab_result', (object) ['runid' => $run->id, 'metric' => 'rmse',
+                    'scope' => 'run', 'value' => $rmse, 'timecreated' => time()]);
+            }
+        }
+
+        $rows = report_builder::experiment_table_rows(report_builder::experiment_report($experiment->id, ['rmse']));
+
+        $this->assertCount(2, $rows);
+        $this->assertSame(['rmse', 'rmse'], array_column($rows, 'metric'));
+        $this->assertSame(['strategy=fastest', 'strategy=lowestsub'], array_column($rows, 'cell'));
+        $this->assertEqualsWithDelta(0.31, $rows[0]['stability']['mean'], 1e-6);
+        $this->assertSame(3, $rows[1]['stability']['n']);
     }
 }

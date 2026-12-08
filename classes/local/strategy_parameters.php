@@ -68,7 +68,7 @@ class strategy_parameters {
      *
      * The chosen strategy and every level of a swept one.
      *
-     * @param array $def The definition.
+     * @param array<mixed> $def The definition.
      * @return string[]
      */
     public static function strategies_in_play(array $def): array {
@@ -88,7 +88,7 @@ class strategy_parameters {
     /**
      * Whether any strategy a definition would run uses a parameter.
      *
-     * @param array $def The definition.
+     * @param array<mixed> $def The definition.
      * @param string $capability One of the strategy_catalog::CAPABILITIES columns.
      * @return bool
      */
@@ -109,10 +109,10 @@ class strategy_parameters {
      * that neither the experiment nor a run stores a limit nothing reads. For a
      * run — one strategy — that means exactly what its strategy uses.
      *
-     * @param array $def The definition.
+     * @param array<mixed> $def The definition.
      * @param string|null $only For one run: its strategy alone, whatever the
      *     definition's sweep still lists.
-     * @return array
+     * @return array<mixed>
      */
     public static function strip(array $def, ?string $only = null): array {
         $probe = $only === null ? $def : ['strategy' => $only];
@@ -151,10 +151,10 @@ class strategy_parameters {
      * strategies (#104). Its maximum is therefore unlimited by default; a
      * maximum given for it in its own budgets still applies.
      *
-     * @param array $definition A run's definition, before its per-strategy
+     * @param array<mixed> $definition A run's definition, before its per-strategy
      *     budgets are removed.
-     * @param array $overrides The experiment's per-strategy budgets.
-     * @return array
+     * @param array<mixed> $overrides The experiment's per-strategy budgets.
+     * @return array<mixed>
      */
     public static function fixed_form_default(array $definition, array $overrides): array {
         $strategy = (string) ($definition['strategy'] ?? '');
@@ -178,7 +178,7 @@ class strategy_parameters {
      * What the engine receives for one strategy, and which of it is a stand-in.
      *
      * @param string $strategy The strategy key.
-     * @param array $budgets The budgets block of the run's definition.
+     * @param array<mixed> $budgets The budgets block of the run's definition.
      * @return array{subscalemin: int, subscalemax: int, semin: float, semax: float, na: array<string, bool>}
      */
     public static function engine_values(string $strategy, array $budgets): array {
@@ -215,7 +215,7 @@ class strategy_parameters {
      * no precision target to report, and "at most 4 per subscale" means nothing
      * to a strategy that does not count by subscale.
      *
-     * @param array $effective What test_provisioner::effective_parameters() returned.
+     * @param array<mixed> $effective What test_provisioner::effective_parameters() returned.
      * @return string[]
      */
     public static function stop_rules(array $effective): array {

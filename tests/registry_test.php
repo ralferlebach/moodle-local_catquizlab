@@ -28,6 +28,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\sweep;
 use local_catquizlab\local\experiment_definition;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\registry::class)]
 /**
  * Registry persistence tests.
  *

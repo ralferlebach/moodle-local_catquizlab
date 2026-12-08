@@ -27,12 +27,23 @@ namespace local_catquizlab;
 use local_catquizlab\local\test_binder;
 use local_catquizlab\local\environment;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_binder::class)]
 /**
  * Test binder tests.
  *
  * @covers \local_catquizlab\local\test_binder
  */
 final class test_binder_test extends \advanced_testcase {
+    /**
+     * The components as installed again after a test that simulated their absence.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        \local_catquizlab\local\environment::reset();
+        parent::tearDown();
+    }
+
     /**
      * Without the engine and host activity, binding is a no-op and leaves the run alone.
      *
@@ -42,9 +53,8 @@ final class test_binder_test extends \advanced_testcase {
         global $DB;
         $this->resetAfterTest();
 
-        if (environment::engine_available() && environment::adaptivequiz_available()) {
-            $this->markTestSkipped('Engine present; the guard path is not exercised.');
-        }
+        // Where the engine is installed, as in CI, the guard runs against a simulated absence instead of being skipped (#140).
+        \local_catquizlab\local\environment::simulate_absent(['local_catquiz', 'mod_adaptivequiz']);
 
         /** @var \local_catquizlab_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');

@@ -1,0 +1,16 @@
+{
+    "comment": "The required status checks of the ruleset of main (operator: ruleset 29006012), exact GitHub Actions check names. Every name is a mandatory cell of release-policy.json that runs on each pull request to main (checked by test_release_policy.py, test_the_required_checks_of_main_run_on_every_pull_request); docs/dev/release-gate.md section 1 lists them.",
+    "source": "GitHub Actions",
+    "checks": [
+        "CI complete (release)",
+        "Static analysis (MOODLE_405_STABLE / PHP 8.2)",
+        "Static analysis (MOODLE_503_STABLE / PHP 8.3)",
+        "Worker toolchain and unit tests",
+        "Worker end-to-end (legacy, release engine set)",
+        "Worker end-to-end (moodle5, release engine set)",
+        "Worker end-to-end (moodle53, release engine set)",
+        "Interface end-to-end (legacy, release engine set)",
+        "Interface end-to-end (moodle5, release engine set)",
+        "Interface end-to-end (moodle53, release engine set)"
+    ]
+}

@@ -72,9 +72,9 @@ function local_catquizlab_render_navbar_output(\renderer_base $renderer): string
  * @param stdClass $cm The course module.
  * @param context $context The context.
  * @param string $filearea The file area.
- * @param array $args The remaining path arguments.
+ * @param array<mixed> $args The remaining path arguments.
  * @param bool $forcedownload Whether to force download.
- * @param array $options Serving options.
+ * @param array<mixed> $options Serving options.
  * @return bool False when the file is not served.
  */
 function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []): bool {
@@ -83,13 +83,25 @@ function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $
     }
     require_login();
     require_capability('local/catquizlab:view', $context);
+    // These files are exports of results; whoever may not download an export from the results page may not
+    // fetch one here either (#121).
+    require_capability('local/catquizlab:export', $context);
 
     $filename = array_pop($args);
     $fs = get_file_storage();
     $file = $fs->get_file($context->id, 'local_catquizlab', 'export', 0, '/', $filename);
-    if (!$file || $file->is_directory()) {
+    if (!$file instanceof \stored_file || $file->is_directory()) {
         return false;
     }
     send_stored_file($file, 0, 0, $forcedownload, $options);
     return true;
+}
+
+/**
+ * Performance checks of this plugin (#182): the database readiness, read-only.
+ *
+ * @return \core\check\check[]
+ */
+function local_catquizlab_performance_checks(): array {
+    return [new \local_catquizlab\check\db_readiness()];
 }

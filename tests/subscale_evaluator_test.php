@@ -28,6 +28,7 @@ use local_catquizlab\local\subscale_evaluator;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\subscale_evaluator::class)]
 /**
  * Subscale evaluator tests.
  *

@@ -82,7 +82,7 @@ if ($hassiteconfig) {
         $component . '/enabled',
         get_string('setting:enabled', $component),
         get_string('setting:enabled_desc', $component),
-        0
+        '0'
     ));
 
     // Instance role: node (runs experiments, collects data) or hub (central
@@ -112,20 +112,20 @@ if ($hassiteconfig) {
         $component . '/artefact_retention_days',
         get_string('setting:artefactretention', $component),
         get_string('setting:artefactretention_desc', $component),
-        14,
+        '14',
         PARAM_INT
     ));
     $settings->add(new admin_setting_configcheckbox(
         $component . '/artefacts_include_html',
         get_string('setting:artefactshtml', $component),
         get_string('setting:artefactshtml_desc', $component),
-        1
+        '1'
     ));
     $settings->add(new admin_setting_configcheckbox(
         $component . '/artefacts_capture_all',
         get_string('setting:artefactsall', $component),
         get_string('setting:artefactsall_desc', $component),
-        0
+        '0'
     ));
 
     $settings->add(new admin_setting_configduration(
@@ -138,7 +138,7 @@ if ($hassiteconfig) {
         $component . '/worker_exec_enabled',
         get_string('setting:worker_exec_enabled', $component),
         get_string('setting:worker_exec_enabled_desc', $component),
-        0
+        '0'
     ));
     $settings->add(new admin_setting_configexecutable(
         $component . '/worker_node_path',
@@ -181,14 +181,96 @@ if ($hassiteconfig) {
         $component . '/worker_max_jobs',
         get_string('setting:worker_max_jobs', $component),
         get_string('setting:worker_max_jobs_desc', $component),
-        0,
+        '0',
         PARAM_INT
     ));
-    $settings->add(new admin_setting_configtext(
+    $concurrency = new admin_setting_configtext(
         $component . '/worker_concurrency',
         get_string('setting:worker_concurrency', $component),
         get_string('setting:worker_concurrency_desc', $component),
-        1,
+        '1',
+        PARAM_INT
+    );
+    // A lowered limit drains at once, and the change is logged (#124). A class method: lib.php is not loaded when the
+    // settings are saved (#190 AK01).
+    $concurrency->set_updatedcallback([\local_catquizlab\local\worker_capacity::class, 'settings_updated']);
+    $settings->add($concurrency);
+    $cap = new admin_setting_configtext(
+        $component . '/worker_safety_cap',
+        get_string('setting:worker_safety_cap', $component),
+        get_string('setting:worker_safety_cap_desc', $component),
+        '0',
+        PARAM_INT
+    );
+    $cap->set_updatedcallback([\local_catquizlab\local\worker_capacity::class, 'settings_updated']);
+    $settings->add($cap);
+    // The database readiness check's references (#182): this site's, not universal minimums.
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_coverage',
+        get_string('setting:dbreadiness_coverage', $component),
+        get_string('setting:dbreadiness_coverage_desc', $component),
+        '25',
+        PARAM_INT
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_reserve',
+        get_string('setting:dbreadiness_reserve', $component),
+        get_string('setting:dbreadiness_reserve_desc', $component),
+        '20',
+        PARAM_INT
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_profile',
+        get_string('setting:dbreadiness_profile', $component),
+        get_string('setting:dbreadiness_profile_desc', $component),
+        '',
+        PARAM_RAW_TRIMMED
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/dbreadiness_hostmemory',
+        get_string('setting:dbreadiness_hostmemory', $component),
+        get_string('setting:dbreadiness_hostmemory_desc', $component),
+        '',
+        PARAM_INT
+    ));
+
+    // Load spread out (#120): workers one after another, retries scattered.
+    // Starting all at once, and retrying a whole cohort in the same minute,
+    // drove the server into thermal throttling on 28.09. and 02.10.
+    $settings->add(new admin_setting_configtext(
+        $component . '/worker_start_stagger',
+        get_string('setting:worker_start_stagger', $component),
+        get_string('setting:worker_start_stagger_desc', $component),
+        '20',
+        PARAM_INT
+    ));
+    $settings->add(new admin_setting_configtext(
+        $component . '/retry_spread',
+        get_string('setting:retry_spread', $component),
+        get_string('setting:retry_spread_desc', $component),
+        '300',
+        PARAM_INT
+    ));
+
+    // The load guard (#124): when rising 5xx and connection failures halve the worker limit, and for how long.
+    // Running sittings finish either way; only new claims are held back.
+    $guard = [['loadguard_window', 300], ['loadguard_minfailures', 5], ['loadguard_share', 20], ['loadguard_cooldown', 600]];
+    foreach ($guard as [$name, $default]) {
+        $settings->add(new admin_setting_configtext(
+            $component . '/' . $name,
+            get_string('setting:' . $name, $component),
+            get_string('setting:' . $name . '_desc', $component),
+            (string) $default,
+            PARAM_INT
+        ));
+    }
+
+    // Results: below which share of the design a loss is said (#115).
+    $settings->add(new admin_setting_configtext(
+        $component . '/coverage_warning',
+        get_string('setting:coverage_warning', $component),
+        get_string('setting:coverage_warning_desc', $component),
+        '80',
         PARAM_INT
     ));
 

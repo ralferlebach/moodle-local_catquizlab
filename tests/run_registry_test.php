@@ -29,6 +29,7 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_registry::class)]
 /**
  * Run-registry tests.
  *

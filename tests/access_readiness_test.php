@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\access_readiness;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\access_readiness::class)]
 /**
  * Access readiness tests.
  *

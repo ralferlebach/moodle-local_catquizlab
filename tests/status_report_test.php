@@ -29,6 +29,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\status_report;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\status_report::class)]
 /**
  * Status report tests.
  *

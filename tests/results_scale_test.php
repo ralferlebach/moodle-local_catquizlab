@@ -21,6 +21,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * The results pages at the size of a real experiment (#99).
  *
@@ -35,21 +37,36 @@ use local_catquizlab\local\results_query;
  * @covers     \local_catquizlab\local\results_export
  */
 final class results_scale_test extends \advanced_testcase {
+    /** @var float[] Seconds per step of the smaller size, to judge how the larger one grows. */
+    protected static array $smaller = [];
+
+    /** @var int Sittings of the smaller size measured. */
+    protected static int $smallern = 0;
+
     /**
      * The sizes, and what each may cost.
      *
      * Limits are for this test's work alone, measured from a reset peak, and
      * leave a Moodle page's own overhead room inside the default 128 MB.
      *
+     * The time limits are ceilings against the pathological, not benchmarks.
+     * PHP 8.4 on the CI runners writes the same CSV about 45 % slower than
+     * PHP 8.3 (step csv on 50000 sittings: 68 s against 47 s), growing just
+     * as linearly; with a 60 s ceiling that was a red build about the runtime,
+     * not about the code. What this test guards — that the cost grows with the
+     * number of sittings and not faster — is asserted directly below: the
+     * larger size may take at most 3 times its linear share of the smaller.
+     *
      * @return array[]
      */
     public static function sizes(): array {
         return [
-            'nine thousand'  => [9000, 48, 20],
-            'fifty thousand' => [50000, 64, 60],
+            'nine thousand'  => [9000, 48, 30],
+            'fifty thousand' => [50000, 64, 90],
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('sizes')]
     /**
      * Overview, raw data, export count and CSV stay within bounds.
      *
@@ -75,7 +92,10 @@ final class results_scale_test extends \advanced_testcase {
 
         /** @var \local_catquizlab_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
-        $run = $generator->create_run();
+        // An adaptive run: a sitting need not play the whole pool, as a fixed form must (#112).
+        $experiment = $generator->create_experiment(['strategy' => 'fastest',
+            'definition' => ['budgets' => ['global' => ['minitems' => 1, 'maxitems' => 100]]]]);
+        $run = $generator->create_run(['experimentid' => $experiment->id]);
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FINISHED, ['id' => $run->id]);
 
         // A real scale map — three categories of four subscales — and people
@@ -111,6 +131,17 @@ final class results_scale_test extends \advanced_testcase {
             $persons[] = (int) $person->id;
         }
         $scaleabilities = array_fill_keys(array_keys($scales), 0.1);
+        // Each scale's standard error, as the engine stores it: the run's rules ask for one (#112).
+        $scaleses = array_fill_keys(array_keys($scales), 0.4);
+        // The pool: questions 1 to 85 spread over the twelve subscales, so that
+        // validity per scale is measured as for a real sitting (#112).
+        $leaves = array_keys($scales);
+        $items = [];
+        for ($q = 1; $q <= 85; $q++) {
+            $items[] = (object) ['runid' => $run->id, 'questionid' => $q, 'assignedcatscaleid' => $leaves[$q % 12],
+                'truecatscaleid' => $leaves[$q % 12], 'itemname' => 'q' . $q, 'timecreated' => time()];
+        }
+        $DB->insert_records('local_catquizlab_item', $items);
 
         // Sittings of thirty-five items and twelve subscales each: the item
         // and subscale levels multiply by those, which is where memory went.
@@ -123,8 +154,13 @@ final class results_scale_test extends \advanced_testcase {
                 'runtimems' => 4000 + $i % 900, 'timecreated' => time(), 'timemodified' => time(),
                 'tracejson' => json_encode([
                     'finaltheta' => sin($i), 'finalse' => 0.3 + ($i % 7) / 100, 'items' => $items,
+                    'responses' => array_combine($items, array_map(
+                        static fn(int $q): float => (float) (intdiv($q, 12) % 2),
+                        $items
+                    )),
                     'nitems' => 35, 'steps' => 35, 'stopreason' => 'se',
                     'scaleabilities' => $scaleabilities,
+                    'scalestandarderrors' => $scaleses,
                 ]),
             ];
             if (count($rows) === 2500) {
@@ -135,11 +171,40 @@ final class results_scale_test extends \advanced_testcase {
         if ($rows) {
             $DB->insert_records('local_catquizlab_attempt', $rows);
         }
+        // D2 (#185 AK02): the planner's statistics of the tables just seeded brought up to date before measuring, on
+        // PostgreSQL. Tens of thousands of rows inserted a moment ago are rows the planner has not seen: on the GitHub
+        // runners every one of the ~600 queries of the larger size took ~25 ms instead of ~2 ms (database 18 of 22 s
+        // for the global tab, every other step alike, PHP unchanged; 5.2, 5.3 and 4.5 on PostgreSQL, 0.7.94 and
+        // 0.7.95), while MariaDB keeps its statistics up to date by itself. On an installation autovacuum analyses a
+        // table after such an insert within a minute; the test measures right after it. So the statistics are brought
+        // up to date as autovacuum would, by default; CATQUIZLAB_D2_ANALYZE=0 measures without, for the A/B. Nothing
+        // of the test's limits or steps changes with it.
+        if (getenv('CATQUIZLAB_D2_ANALYZE') !== '0' && $DB->get_dbfamily() === 'postgres') {
+            foreach (['local_catquizlab_attempt', 'local_catquizlab_item', 'local_catquizlab_run'] as $table) {
+                $DB->execute('ANALYZE {' . $table . '}');
+            }
+            fwrite(STDERR, "  benchmark  (statistics of the seeded tables brought up to date: ANALYZE)\n");
+        }
 
         $PAGE->set_url('/local/catquizlab/results.php');
         $filter = ['experimentid' => (int) $run->experimentid];
 
         $steps = [
+            // What the page renders before the tab (#147): the filter bar and the analysis basis. They were never
+            // measured here, and on a live installation the page ran out of memory right after the tabs.
+            'filter bar' => function () use ($filter): void {
+                (new \local_catquizlab\output\results_page(new results_query($filter), 'overview', $filter))
+                    ->render_filter_bar();
+            },
+            'analysis basis' => function () use ($filter): void {
+                (new \local_catquizlab\output\results_page(new results_query($filter), 'overview', $filter))
+                    ->render_provenance((int) $filter['experimentid']);
+            },
+            'all experiments' => function (): void {
+                $page = new \local_catquizlab\output\results_page(new results_query([]), 'overview', []);
+                $page->render_filter_bar();
+                $page->render_provenance(0);
+            },
             'overview' => function () use ($filter): void {
                 (new \local_catquizlab\output\results_page(new results_query($filter), 'overview', $filter))->render_tab();
             },
@@ -200,13 +265,16 @@ final class results_scale_test extends \advanced_testcase {
                     $size += strlen($chunk);
                     hash_update($hash, $chunk);
                     $head = $head === '' ? substr($chunk, 0, 200) : $head;
-                    $tail = substr($tail . $chunk, -200);
+                    $tail = substr($tail . $chunk, -4000);
                     return '';
                 }, 8192);
                 results_export::stream(new results_query($filter), results_export::LEVEL_ATTEMPT, 'json');
                 ob_end_clean();
-                $this->assertStringStartsWith('{"metadata":', $head);
-                $this->assertStringEndsWith(']}', $tail);
+                // The metadata last since 0.7.31, counted in the pass that wrote
+                // the rows instead of a pass of its own beforehand.
+                $this->assertStringStartsWith('{"columns":', $head);
+                $this->assertStringEndsWith('}}', $tail);
+                $this->assertStringContainsString('"attempts":' . $n . ',', $tail, 'the provenance counts every sitting');
                 $this->assertGreaterThan($n * 100, $size, 'every sitting written');
             },
             'subscale json' => function () use ($filter, $n): void {
@@ -231,17 +299,57 @@ final class results_scale_test extends \advanced_testcase {
             gc_collect_cycles();
             $before = memory_get_usage();
             memory_reset_peak_usage();
+            $queries = $DB->perf_get_queries();
+            $dbtime = $DB->perf_get_queries_time();
             $started = microtime(true);
 
             $step();
 
             $used = (memory_get_peak_usage() - $before) / 1048576;
             $took = microtime(true) - $started;
+            // Where the time went (#185 AK02, D2): the database's share as Moodle's driver times its statements (from
+            // sending to the answer; rows fetched later from a recordset count with the fetch), the rest is PHP.
+            $dbtook = $DB->perf_get_queries_time() - $dbtime;
 
             // The measurements themselves, not only "below the bound".
-            fwrite(STDERR, sprintf("  benchmark %6d sittings  %-15s %6.1f MB  %5.1f s\n", $n, $label, $used, $took));
+            fwrite(STDERR, sprintf(
+                "  benchmark %6d sittings  %-15s %6.1f MB  %5.1f s  db %5.1f s  php %5.1f s  %5d queries\n",
+                $n,
+                $label,
+                $used,
+                $took,
+                $dbtook,
+                $took - $dbtook,
+                $DB->perf_get_queries() - $queries
+            ));
             $this->assertLessThan($megabytes, $used, sprintf('%s on %d sittings used %.1f MB', $label, $n, $used));
             $this->assertLessThan($seconds, $took, sprintf('%s on %d sittings took %.1f s', $label, $n, $took));
+
+            // Growth: against the smaller size, where it was measured and long
+            // enough (1 s) for the ratio to mean something.
+            if (self::$smallern === 0 || self::$smallern === $n) {
+                self::$smaller[$label] = $took;
+            } else if ($n > self::$smallern && (self::$smaller[$label] ?? 0) >= 1.0) {
+                $linear = $n / self::$smallern;
+                $ratio = $took / self::$smaller[$label];
+                $this->assertLessThan(
+                    3.0 * $linear,
+                    $ratio,
+                    sprintf(
+                        '%s grows faster than the sittings: %.1f s for %d, %.1f s for %d (factor %.1f, linear %.1f)',
+                        $label,
+                        self::$smaller[$label],
+                        self::$smallern,
+                        $took,
+                        $n,
+                        $ratio,
+                        $linear
+                    )
+                );
+            }
+        }
+        if (self::$smallern === 0) {
+            self::$smallern = $n;
         }
     }
 }

@@ -92,13 +92,103 @@ class results_export {
         return ['steps' => array_sum($steps), 'items' => $items, 'seconds' => $work * self::SECONDS_PER_ITEM_STEP];
     }
 
+    /**
+     * The row counts of every level that is counted from the sittings, and the cost of TI@n, in one pass (#147).
+     *
+     * The export tab used to read the whole selection once per level: four passes for four numbers, and a fifth
+     * for the cost estimate.
+     *
+     * @param results_query $query The selection.
+     * @return array{counts: array<string, int>, cost: array{steps: int, items: int, seconds: float}}
+     */
+    public static function all_row_counts(results_query $query): array {
+        global $DB;
+
+        $runs = [];
+        $steps = [];
+        $subscales = 0;
+        $sittings = 0;
+        foreach ($query->each_observation() as $row) {
+            $sittings++;
+            $runid = (int) $row['runid'];
+            $runs[$runid] = true;
+            $steps[$runid] = ($steps[$runid] ?? 0) + (int) ($row['nitems'] ?? 0);
+            $subscales += (int) ($row['nscales'] ?? 0);
+        }
+        $work = 0.0;
+        $pool = 0;
+        foreach ($steps as $runid => $count) {
+            $size = $DB->count_records('local_catquizlab_item', ['runid' => $runid]);
+            $pool = max($pool, $size);
+            $work += $count * $size;
+        }
+        // The run and item downloads are per run of the selection, whatever validity its sittings have: one row per
+        // run (with its count of sittings, 0 included) and one per materialised item of those runs. The tab counted
+        // runs with a sitting of the chosen validity and item uses of sittings - 605 000 for a download of 1 250 rows
+        // (provenance snapshot, audit 11.11.2026, #115).
+        $selectionruns = array_keys($query->runs());
+        $itemrows = 0;
+        if ($selectionruns !== []) {
+            [$inruns, $runparams] = $DB->get_in_or_equal($selectionruns, SQL_PARAMS_NAMED, 'run');
+            $itemrows = $DB->count_records_select('local_catquizlab_item', 'runid ' . $inruns, $runparams);
+        }
+        $counts = [
+            self::LEVEL_RUN => count($selectionruns),
+            // The rows the export of this selection has: one per sitting of the chosen validity. The size check
+            // counts every sitting with a trace, valid or not, and the table said so for an export of fewer rows.
+            self::LEVEL_ATTEMPT => $sittings,
+            self::LEVEL_STEP => array_sum($steps),
+            self::LEVEL_SUBSCALE => $subscales,
+            self::LEVEL_ITEM => $itemrows,
+        ];
+        foreach (array_keys(self::levels()) as $level) {
+            if (!array_key_exists($level, $counts)) {
+                $counts[$level] = self::row_count($query, $level);
+            }
+        }
+
+        return ['counts' => $counts, 'cost' => ['steps' => array_sum($steps), 'items' => $pool,
+            'seconds' => $work * self::SECONDS_PER_ITEM_STEP]];
+    }
+
     /** @var string One row per step of every sitting (#106). */
     public const LEVEL_STEP = 'step';
+
+    /** @var string Export level: mode-specific detection, one row per scale result (#114). */
+    public const LEVEL_DETECTION = 'detection';
+
+    /** @var string Export level: mode-specific detection, the summary per mode and baseline (#114). */
+    public const LEVEL_DETECTIONSUMMARY = 'detectionsummary';
+
+    /** @var string Export level: mode-specific detection, the plotted points — one per twin and common subscale (#144). */
+    public const LEVEL_DETECTIONPOINTS = 'detectionpoints';
+
+    /** @var string Export level: one row per execution of a sitting, failed ones included, with its cause (#134). */
+    public const LEVEL_EXECUTION = 'execution';
+
+    /** @var string[] The columns of the execution level. */
+    public const EXECUTION_COLUMNS = [
+        'attemptid', 'runid', 'tryno', 'outcome', 'reasoncode', 'reasonlabel', 'workerid', 'correlationid',
+        'engineattemptid', 'runtimems', 'time', 'detail',
+    ];
 
     /** @var string[] The columns of the step level. */
     public const STEP_COLUMNS = [
         'attemptid', 'runid', 'strategy', 'step', 'questionid', 'subscaleid', 'score',
         'esttheta', 'se', 'ti_played', 'ti_at_n', 'ti_remaining_min', 'ti_remaining_max', 'scales_estimated',
+        // After the step, from the engine's record of every change (#106): empty where it kept none.
+        'scales_active', 'scales_locked', 'scales_dropped',
+        // The pairing keys (#155 AK5): the same twin and the same canonical item in every strategy cell of a
+        // replication, and the RNG schema the answer was drawn under (1: per run; 2: common per twin and item).
+        'replication', 'twinid', 'itemkey', 'rngschema',
+        // How the answer was drawn, for runs under RNG schema 2 (#155 AK5), empty for runs before: the seed, the
+        // common random number u from it, the true ability the item asked for, the true category probabilities
+        // ("p0;p1;…"), the category drawn and its score fraction. Dichotomous: correct when u < p1; polytomous:
+        // the smallest k with u < p0 + … + pk. score is what the engine recorded; oraclefraction what was drawn.
+        'rngseed', 'uniform', 'trueability', 'trueprobs', 'responsecategory', 'oraclefraction',
+        // The engine's record of the answer (#156 AK4), empty where it kept none: the question's slot in the
+        // sitting, when the answer was stored (Unix time), the question state after it, and what was answered.
+        'slot', 'steptime', 'responsestate', 'responsesummary',
     ];
 
     /**
@@ -113,6 +203,10 @@ class results_export {
             self::LEVEL_SUBSCALE => 'export:levelsubscale',
             self::LEVEL_ITEM     => 'export:levelitem',
             self::LEVEL_STEP     => 'export:levelstep',
+            self::LEVEL_DETECTION => 'export:leveldetection',
+            self::LEVEL_DETECTIONSUMMARY => 'export:leveldetectionsummary',
+            self::LEVEL_DETECTIONPOINTS => 'export:leveldetectionpoints',
+            self::LEVEL_EXECUTION => 'export:levelexecution',
         ];
     }
 
@@ -129,20 +223,17 @@ class results_export {
      * @return int
      */
     public static function row_count(results_query $query, string $level): int {
+        global $DB;
+
         // Counted from the stream, never from a materialised selection.
         $observations = $query->each_observation();
 
         switch ($level) {
             case self::LEVEL_RUN:
-                // One row per run in the selection.
-                $runs = [];
-                foreach ($observations as $row) {
-                    $runs[(int) $row['runid']] = true;
-                }
-                return count($runs);
-
+            case self::LEVEL_ITEM:
             case self::LEVEL_ATTEMPT:
-                return (int) $query->size_check()['count'];
+                // As the download has them (#115): all_row_counts() counts them so.
+                return self::all_row_counts($query)['counts'][$level];
 
             case self::LEVEL_STEP:
                 // One row per question each sitting was asked.
@@ -154,20 +245,23 @@ class results_export {
                 return $total;
 
             case self::LEVEL_SUBSCALE:
-            case self::LEVEL_ITEM:
-                // These expand per observation, and the factor is the number
-                // of subscales or of items the sitting used. Counted from the
-                // observations rather than by building the rows.
+                // One row per subscale a sitting reports on, which each observation carries as a count.
                 $total = 0;
                 foreach ($observations as $row) {
-                    $total += $level === self::LEVEL_ITEM
-                        ? count((array) ($row['items'] ?? []))
-                        : (int) ($row['nscales'] ?? 0);
+                    $total += (int) ($row['nscales'] ?? 0);
                 }
 
-                // Subscale rows are one per subscale a sitting reports on,
-                // which each observation now carries as a count.
                 return $total;
+
+            case self::LEVEL_DETECTION:
+            case self::LEVEL_DETECTIONSUMMARY:
+            case self::LEVEL_DETECTIONPOINTS:
+                // Known once it is computed: every sitting of every validity is read for it.
+                return -1;
+
+            case self::LEVEL_EXECUTION:
+                [$where, $params] = self::execution_select($query);
+                return $where === '' ? 0 : $DB->count_records_select('local_catquizlab_attemptlog', $where, $params);
 
             default:
                 return 0;
@@ -183,7 +277,7 @@ class results_export {
      *
      * @param results_query $query The selection.
      * @param string $level One of the LEVEL_ constants.
-     * @return array{columns: string[], rows: iterable}
+     * @return array{columns: string[], rows: iterable<mixed>}
      */
     public static function iterate(results_query $query, string $level): array {
         switch ($level) {
@@ -193,8 +287,71 @@ class results_export {
                 return ['columns' => self::ATTEMPT_COLUMNS, 'rows' => self::attempt_rows($query->each_observation())];
             case self::LEVEL_SUBSCALE:
                 return self::subscales($query, true);
+            case self::LEVEL_DETECTION:
+                return mode_detection::export($query);
+            case self::LEVEL_EXECUTION:
+                return ['columns' => self::EXECUTION_COLUMNS, 'rows' => self::execution_rows($query)];
             default:
                 return self::dataset($query, $level);
+        }
+    }
+
+    /**
+     * The executions of the selection's runs, as a condition on local_catquizlab_attemptlog.
+     *
+     * Every execution, whatever became of it: a failed one is the point of this level.
+     *
+     * @param results_query $query The selection.
+     * @return array<mixed> [string $where, array $params]; '' where the selection has no run.
+     */
+    protected static function execution_select(results_query $query): array {
+        global $DB;
+
+        $runids = array_map('intval', array_keys($query->runs()));
+        if ($runids === []) {
+            return ['', []];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'exrun');
+
+        return ['runid ' . $insql, $params];
+    }
+
+    /**
+     * One row per execution: when, by whom, how it ended and why (#134).
+     *
+     * @param results_query $query The selection.
+     * @return \Generator<array<mixed>>
+     */
+    protected static function execution_rows(results_query $query): \Generator {
+        global $DB;
+
+        [$where, $params] = self::execution_select($query);
+        if ($where === '') {
+            return;
+        }
+        $labels = [];
+        $records = $DB->get_recordset_select('local_catquizlab_attemptlog', $where, $params, 'runid ASC, attemptid ASC, id ASC');
+        try {
+            foreach ($records as $record) {
+                $code = (string) ($record->reasoncode ?? '');
+                $labels[$code] ??= $code === '' ? '' : reason_catalog::label($code);
+                yield [
+                    'attemptid' => (int) $record->attemptid,
+                    'runid' => (int) $record->runid,
+                    'tryno' => (int) $record->tryno,
+                    'outcome' => (string) $record->outcome,
+                    'reasoncode' => $code,
+                    'reasonlabel' => $labels[$code],
+                    'workerid' => (string) ($record->workerid ?? ''),
+                    'correlationid' => (string) ($record->correlationid ?? ''),
+                    'engineattemptid' => (int) ($record->engineattemptid ?? 0),
+                    'runtimems' => (int) ($record->runtimems ?? 0),
+                    'time' => date('c', (int) $record->timecreated),
+                    'detail' => attempt_history::redact((string) ($record->detail ?? '')),
+                ];
+            }
+        } finally {
+            $records->close();
         }
     }
 
@@ -217,15 +374,62 @@ class results_export {
         // Three things kept apart (#118): did the engine finish, did it end as
         // the design planned, may it go into the figures — and why not.
         'valid', 'validityreason', 'enginefinished', 'designstopreached',
+        // Both verdicts (#112): the engine's definitions for every strategy, and
+        // the engine's own verdict word for word (empty where it gave none).
+        'uniformvalid', 'enginevalid',
+        // The limits of its test this sitting broke, as rule keys (#123): empty where none.
+        'contractviolations',
+        // Valid, invalid or unknown under the rule in force, and the engine's verdict in the same three
+        // words, with why it gave none (re-audit 16.10., AK 7). Appended: no column moves.
+        'validitystate', 'engineverdict', 'engineunknownreason',
+        // The engine's productive item count beside nitems (#123), and whether the engine gave a verdict at all
+        // (#112) — each separately checkable. Appended: no column moves.
+        'productiveitems', 'engineverdictavailable',
+        // The statistical rules alone, apart from the end of the test (#112). Appended: no column moves.
+        'statisticalvalid',
+        // Three levels of how a sitting ended, kept apart (#134, audit 11.11.2026): the terminal code from the
+        // history (the collected row's; the last failure's only where nothing was collected), the transport events
+        // of executions that failed and were retried, the answer submissions reconciled and continued, and how
+        // many executions it took. Appended: no column moves.
+        'terminalreasoncode', 'transportevents', 'recoveredevents', 'executions',
     ];
 
-    /** @var array<int, array> Ability distribution and range by run, for this request. */
+    /** @var string[] One row per subscale of a sitting. */
+    public const SUBSCALE_COLUMNS = [
+        'attemptid', 'runid', 'personid', 'twinid', 'strategy', 'variant',
+        'stratum', 'severity', 'category', 'subscale',
+        'truetheta', 'esttheta', 'truedelta', 'estdelta', 'error',
+        'localse', 'items', 'within1se', 'within2se',
+        // Validity per scale (#112): by the engine's definitions, why not,
+        // and the engine's own verdict.
+        'fraction', 'scalevalid', 'scalereasons', 'enginescalevalid', 'enginescalereasons',
+        // The column 'items' is what was administered on the scale, from the
+        // sitting's own steps (#113): empty where that is not known, 0 only where it
+        // is certain. Where it is from, why it is not known, its diagnostic
+        // class, and the engine's count of answered items beside it.
+        'itemssource', 'itemsreason', 'itemclass', 'itemsanswered',
+        // In the figures or not (#115): a valid scale result of a valid sitting; and its state, by which the filters
+        // "invalid" and "unknown" select (#157, 0.7.71).
+        'valid', 'validitystate',
+    ];
+
+    /**
+     * @var array<int, array{distribution: string, mean: float, sd: ?float, min: float, max: float}> Ability distribution
+     *     and range by run, for this request.
+     */
     protected static array $abilities = [];
+
+    /**
+     * @var array<int, array{replication: int, rngschema: int, items: array<mixed>, run: ?\stdClass,
+     *     truth: array<int, \stdClass>}> The run in hand: replication, RNG schema, its items' keys and ground truth by
+     *     question.
+     */
+    protected static array $pairing = [];
 
     /**
      * TI@n at the end of a sitting, from the engine; null where its pool is not there.
      *
-     * @param array $observation The observation.
+     * @param array<mixed> $observation The observation.
      * @return float|null
      */
     protected static function final_ti_at_n(array $observation): ?float {
@@ -266,6 +470,8 @@ class results_export {
     public static function reset_caches(): void {
         self::$abilities = [];
         self::$finalpools = [];
+        self::$pairing = [];
+        test_flow::reset_caches();
     }
 
     /**
@@ -301,8 +507,11 @@ class results_export {
      * @return \Generator
      */
     protected static function step_rows(results_query $query): \Generator {
+        // Every sitting's steps: whole traces, in batches, not one query per sitting (#147).
+        $query->whole_traces();
         foreach ($query->each_observation() as $observation) {
-            $detail = $observation + results_query::detail($observation);
+            // Step by step: the whole trace.
+            $detail = $observation + results_query::detail($observation, true);
             $flow = test_flow::steps($detail);
             if (self::$engineinfo) {
                 $flow = test_flow::with_engine_information(
@@ -312,7 +521,12 @@ class results_export {
                     results_query::run_maxitems((int) $observation['runid'])
                 );
             }
+            $pairing = self::run_pairing((int) $observation['runid']);
+            $person = (object) ['id' => (int) ($observation['personid'] ?? 0),
+                'twinid' => (string) ($observation['twinid'] ?? '')];
             foreach ($flow['steps'] as $step) {
+                $questionid = (int) $step['questionid'];
+                $drawn = self::drawn($pairing, $person, (array) ($detail['profile'] ?? []), $questionid);
                 yield [
                     'attemptid'        => (int) $observation['attemptid'],
                     'runid'            => (int) $observation['runid'],
@@ -330,16 +544,96 @@ class results_export {
                     'ti_remaining_min' => $step['tiremainingmin'] ?? null,
                     'ti_remaining_max' => $step['tiremaining'] ?? null,
                     'scales_estimated' => $step['scalesestimated'],
+                    'scales_active'    => $step['activescales'] ?? null,
+                    'scales_locked'    => $step['lockedscales'] ?? null,
+                    'scales_dropped'   => $step['droppedscales'] ?? null,
+                    'replication'      => $pairing['replication'],
+                    'twinid'           => (string) ($observation['twinid'] ?? ''),
+                    'itemkey'          => (string) ($pairing['items'][$questionid]['itemkey'] ?? ''),
+                    'rngschema'        => $pairing['rngschema'],
+                ] + $drawn + [
+                    'slot'             => $step['slot'] ?? null,
+                    'steptime'         => $step['time'] ?? null,
+                    'responsestate'    => $step['state'] ?? null,
+                    'responsesummary'  => $step['responsesummary'] ?? null,
                 ];
             }
         }
     }
 
     /**
+     * The run in hand's replication, RNG schema, item keys and, under schema 2, its items' ground truth.
+     *
+     * One run at a time: the observations come run by run, and every run's pool held at once would grow with the
+     * experiment.
+     *
+     * @param int $runid The run.
+     * @return array{replication: int, rngschema: int, items: array<mixed>, run: ?\stdClass, truth: array<int, \stdClass>}
+     */
+    protected static function run_pairing(int $runid): array {
+        global $DB;
+
+        if (!isset(self::$pairing[$runid])) {
+            $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, masterseed, replication, manifestjson');
+            $schema = $run ? seed_domains::rng_schema(json_decode((string) $run->manifestjson, true) ?: []) : 1;
+            $truth = [];
+            if ($schema >= 2) {
+                $rows = $DB->get_recordset('local_catquizlab_item', ['runid' => $runid], '', 'id, questionid, itemkey, '
+                    . 'model, truedifficulty, discrimination, guessing, stepsjson, truecategory, truesubscale');
+                foreach ($rows as $row) {
+                    $truth[(int) $row->questionid] = $row;
+                }
+                $rows->close();
+            }
+            self::$pairing = [$runid => [
+                'replication' => $run ? (int) $run->replication : 0,
+                'rngschema' => $schema,
+                'items' => item_identity::for_runs([$runid])[$runid] ?? [],
+                'run' => $run ?: null,
+                'truth' => $truth,
+            ]];
+        }
+
+        return self::$pairing[$runid];
+    }
+
+    /**
+     * How a step's answer was drawn (#155 AK5), recomputed by the function that drew it: only under RNG schema 2 and
+     * for items with their ground truth. Runs from before keep empty cells — their answers are not reconstructed.
+     *
+     * @param array<mixed> $pairing From run_pairing().
+     * @param \stdClass $person The person (id, twinid).
+     * @param array<mixed> $profile The person's profile.
+     * @param int $questionid The question.
+     * @return array<mixed> rngseed, uniform, trueability, trueprobs, responsecategory, oraclefraction.
+     */
+    protected static function drawn(array $pairing, \stdClass $person, array $profile, int $questionid): array {
+        $truth = $pairing['truth'][$questionid] ?? null;
+        // Lab items always know their true category; without it the oracle would look the scale up, a query a step.
+        if (
+            $pairing['rngschema'] < 2 || $truth === null || $pairing['run'] === null || (string) $truth->itemkey === ''
+                || (int) $truth->truecategory <= 0 || $person->twinid === '' || $profile === []
+        ) {
+            return ['rngseed' => '', 'uniform' => '', 'trueability' => '', 'trueprobs' => '', 'responsecategory' => '',
+                'oraclefraction' => ''];
+        }
+        $draw = twin_response::draw($pairing['run'], $person, $profile, $truth, [], $questionid);
+
+        return [
+            'rngseed' => $draw['seed'],
+            'uniform' => round($draw['uniform'], 9),
+            'trueability' => round($draw['ability'], 6),
+            'trueprobs' => implode(';', array_map(static fn(float $p): string => sprintf('%.6f', $p), $draw['probabilities'])),
+            'responsecategory' => $draw['category'],
+            'oraclefraction' => $draw['fraction'],
+        ];
+    }
+
+    /**
      * Sitting-level export rows from observations.
      *
-     * @param iterable $observations Rows or a stream of rows.
-     * @return \Generator<array>
+     * @param iterable<mixed> $observations Rows or a stream of rows.
+     * @return \Generator<array<mixed>>
      */
     protected static function attempt_rows(iterable $observations): \Generator {
         foreach ($observations as $observation) {
@@ -355,12 +649,27 @@ class results_export {
             $row['validityreason'] = (string) ($observation['validityreason'] ?? '');
             $row['enginefinished'] = !empty($observation['enginefinished']) ? 1 : 0;
             $row['designstopreached'] = !empty($observation['designstopreached']) ? 1 : 0;
+            $row['uniformvalid'] = !empty($observation['uniformvalid']) ? 1 : 0;
+            $row['enginevalid'] = $observation['enginevalid'] === null ? '' : ((int) $observation['enginevalid']);
             $ability = self::run_ability((int) $observation['runid']);
             $row['abilitydistribution'] = $ability['distribution'];
             $row['abilitymean'] = $ability['mean'];
             $row['abilitysd'] = $ability['sd'];
             $row['abilitymin'] = $ability['min'];
             $row['abilitymax'] = $ability['max'];
+            $row['contractviolations'] = implode(' ', run_contract::check_observation($observation));
+            $row['validitystate'] = (string) ($observation['validitystate'] ?? '');
+            $row['engineverdict'] = $observation['enginevalid'] === null ? result_validity::UNKNOWN
+                : ($observation['enginevalid'] ? result_validity::VALID : result_validity::INVALID);
+            $row['engineunknownreason'] = (string) ($observation['engineunknownreason'] ?? '');
+            $productive = $observation['productiveitems'] ?? null;
+            $row['productiveitems'] = $productive === null ? '' : (int) $productive;
+            $row['engineverdictavailable'] = $observation['enginevalid'] === null ? 0 : 1;
+            $row['statisticalvalid'] = !empty($observation['statisticalvalid']) ? 1 : 0;
+            $row['terminalreasoncode'] = (string) ($observation['storedreasoncode'] ?? '');
+            $row['transportevents'] = (string) ($observation['transportevents'] ?? '');
+            $row['recoveredevents'] = (string) ($observation['recoveredevents'] ?? '');
+            $row['executions'] = (int) ($observation['executions'] ?? 0);
             yield $row;
         }
     }
@@ -370,7 +679,7 @@ class results_export {
      *
      * @param results_query $query The filtered data source.
      * @param string $level One of the LEVEL_* constants.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      * @throws \coding_exception If the level is unknown.
      */
     public static function dataset(results_query $query, string $level): array {
@@ -385,6 +694,15 @@ class results_export {
                 return self::items($query);
             case self::LEVEL_STEP:
                 return ['columns' => self::STEP_COLUMNS, 'rows' => iterator_to_array(self::step_rows($query), false)];
+            case self::LEVEL_DETECTION:
+                $detection = mode_detection::export($query);
+                return ['columns' => $detection['columns'], 'rows' => iterator_to_array($detection['rows'], false)];
+            case self::LEVEL_DETECTIONSUMMARY:
+                return mode_detection::summary_rows(mode_detection::analyse(mode_detection::sittings($query)));
+            case self::LEVEL_DETECTIONPOINTS:
+                return mode_detection::point_rows(mode_detection::analyse(mode_detection::sittings($query)));
+            case self::LEVEL_EXECUTION:
+                return ['columns' => self::EXECUTION_COLUMNS, 'rows' => iterator_to_array(self::execution_rows($query), false)];
             default:
                 throw new \coding_exception('Unknown export level: ' . $level);
         }
@@ -394,7 +712,7 @@ class results_export {
      * One row per run, with its coordinates and aggregate outcomes.
      *
      * @param results_query $query The data source.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     protected static function runs(results_query $query): array {
         $columns = [
@@ -404,8 +722,11 @@ class results_export {
             'stopsuccess', 'meanruntimems',
         ];
 
+        // Streamed, without the item lists no figure here reads (#147): the whole selection with every item of every
+        // sitting was most of this export's memory.
         $byrun = [];
-        foreach ($query->observations() as $observation) {
+        foreach ($query->each_observation() as $observation) {
+            unset($observation['items']);
             $byrun[$observation['runid']][] = $observation;
         }
 
@@ -444,7 +765,7 @@ class results_export {
      * One row per attempt.
      *
      * @param results_query $query The data source.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     protected static function attempts(results_query $query): array {
         // One column list for both paths, streamed and built: a second copy of
@@ -460,19 +781,19 @@ class results_export {
      *
      * @param results_query $query The data source.
      * @param bool $stream Rows as a stream rather than an array.
-     * @return array{columns: string[], rows: array[]}
+     * @return ($stream is true ? array{columns: string[], rows: \Generator<array<mixed>>}
+     *     : array{columns: string[], rows: list<array<mixed>>})
      */
     protected static function subscales(results_query $query, bool $stream = false): array {
-        $columns = [
-            'attemptid', 'runid', 'personid', 'twinid', 'strategy', 'variant',
-            'stratum', 'severity', 'category', 'subscale',
-            'truetheta', 'esttheta', 'truedelta', 'estdelta', 'error',
-            'localse', 'items', 'within1se', 'within2se',
-        ];
+        $columns = self::SUBSCALE_COLUMNS;
 
+        // The rows of the analysis itself, by its rule (#115): a valid scale
+        // result of a valid sitting, unless the invalid ones or all are asked
+        // for — which then come with their reasons, the certain zeros included.
         $rows = (static function () use ($query, $columns): \Generator {
-            $source = local_analysis::each_row($query->each_observation(), $query->scale_maps());
-            foreach ($source as $observation) {
+            foreach ($query->each_subscale_observation(true) as $observation) {
+                $observation['scalereasons'] = implode(',', (array) $observation['scalereasons']);
+                $observation['enginescalereasons'] = implode(',', (array) ($observation['enginescalereasons'] ?? []));
                 $row = [];
                 foreach ($columns as $column) {
                     $value = $observation[$column] ?? null;
@@ -489,7 +810,7 @@ class results_export {
      * One row per materialised item: the ground truth beside the engine's view.
      *
      * @param results_query $query The data source.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     protected static function items(results_query $query): array {
         return export_dataset::items(array_keys($query->runs()));
@@ -505,23 +826,31 @@ class results_export {
      *
      * @param results_query $query The data source.
      * @param string $level The export level.
-     * @return array The metadata block.
+     * @param bool $afterrows Written after the rows: the provenance is taken from the pass that read them.
+     * @param int|null $rows The rows already written and counted; null to count them here.
+     * @return array<mixed> The metadata block.
      */
-    public static function metadata(results_query $query, string $level): array {
+    public static function metadata(results_query $query, string $level, bool $afterrows = false, ?int $rows = null): array {
         global $CFG, $USER;
 
         $plugin = new \stdClass();
         require($CFG->dirroot . '/local/catquizlab/version.php');
 
-        $provenance = $query->provenance();
+        // After the rows of a level that reads every sitting, from that pass.
+        $provenance = $query->provenance($afterrows && in_array($level, [self::LEVEL_ATTEMPT, self::LEVEL_SUBSCALE], true));
 
         // The columns and the count, not the dataset: metadata used to build
         // the whole export to say how many rows it had, and the JSON download
         // then built it a second time to write them.
+        // Counted while they were written, where they were: counting them here
+        // read the whole level once more — every sitting and every scale of it.
         $stream = self::iterate($query, $level);
-        $count = 0;
-        foreach ($stream['rows'] as $unused) {
-            $count++;
+        $count = $rows;
+        if ($count === null) {
+            $count = 0;
+            foreach ($stream['rows'] as $unused) {
+                $count++;
+            }
         }
         $dataset = ['columns' => $stream['columns']];
 
@@ -534,13 +863,29 @@ class results_export {
             'runs'          => $provenance['runs'],
             'attempts'      => $provenance['attempts'],
             'replications'  => $provenance['replications'],
+            'people'        => $provenance['people'],
+            'cells'         => $provenance['cells'],
             'rows'          => $count,
             'columns'       => $dataset['columns'],
             'dispersion'    => $provenance['dispersion'],
+            // How the intervals were computed and over which unit (#127).
+            'uncertainty'   => [
+                'interval' => get_string('dispersion:interval', 'local_catquizlab'),
+                'unit' => get_string('dispersion:unit', 'local_catquizlab'),
+                'se' => get_string('dispersion:se', 'local_catquizlab'),
+                'rmse' => get_string('dispersion:rmse', 'local_catquizlab'),
+                'description' => get_string('dispersion:ci95', 'local_catquizlab'),
+            ],
             // Per run: the distribution of the true abilities, its parameters,
             // the share expected outside the range, and the range written to
             // the engine's root scale (#102) — as the manifest records them.
             'ability'       => self::ability_by_run($query),
+            // What the rows are made of, from the plan down (#115): sittings
+            // planned, started, failed, collected, valid; why the others are
+            // not; where the design lost something — and, for a level made of
+            // scale results, the same for those. Counted by the pass that
+            // wrote the rows, so the two cannot differ.
+            'population'    => analysis_population::metadata($query, $query->scale_coverage_if_read()),
             'exported'      => date('c'),
             'exportedby'    => (int) ($USER->id ?? 0),
             'plugin'        => [
@@ -563,7 +908,7 @@ class results_export {
      * The ability block of every run in the selection, as in its manifest (#102).
      *
      * @param results_query $query The selection.
-     * @return array<int, array>
+     * @return array<int, array<mixed>>
      */
     protected static function ability_by_run(results_query $query): array {
         global $DB;
@@ -582,7 +927,7 @@ class results_export {
     /**
      * Render a dataset as CSV.
      *
-     * @param array $dataset A dataset from {@see self::dataset()}.
+     * @param array<mixed> $dataset A dataset from {@see self::dataset()}.
      * @return string
      */
     public static function to_csv(array $dataset): string {
@@ -629,7 +974,9 @@ class results_export {
                 'metadata' => self::metadata($query, $level),
                 'data'     => $dataset['rows'],
             ],
+            // What cannot be encoded is an error, not an empty export.
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
+                | JSON_THROW_ON_ERROR
         );
     }
 
@@ -657,28 +1004,39 @@ class results_export {
         $dataset = self::iterate($query, $level);
 
         $out = fopen('php://output', 'w');
+        if ($out === false) {
+            throw new \coding_exception('The output stream cannot be opened for the export');
+        }
 
         if ($format === 'csv') {
-            fputcsv($out, $dataset['columns']);
+            // The escape character is given, as an empty string: RFC 4180 CSV,
+            // quotes doubled. PHP 8.4 deprecates leaving it to the default and
+            // raises the deprecation for every line written.
+            fputcsv($out, $dataset['columns'], ',', '"', '');
             foreach ($dataset['rows'] as $row) {
                 $line = [];
                 foreach ($dataset['columns'] as $column) {
                     $line[] = $row[$column] ?? '';
                 }
-                fputcsv($out, $line);
+                fputcsv($out, $line, ',', '"', '');
             }
         } else {
             // Written by hand rather than json_encode() on the whole thing,
             // which would build the very string this exists to avoid.
-            fwrite($out, '{"metadata":' . json_encode(self::metadata($query, $level), JSON_UNESCAPED_SLASHES));
-            fwrite($out, ',"columns":' . json_encode($dataset['columns']));
+            // The metadata last: it counts the sittings, and the rows have just
+            // been read — written first, it read every sitting once more
+            // beforehand. The order of keys means nothing in JSON.
+            fwrite($out, '{"columns":' . json_encode($dataset['columns']));
             fwrite($out, ',"rows":[');
             $first = true;
+            $written = 0;
             foreach ($dataset['rows'] as $row) {
                 fwrite($out, ($first ? '' : ',') . json_encode($row, JSON_UNESCAPED_SLASHES));
                 $first = false;
+                $written++;
             }
-            fwrite($out, ']}');
+            fwrite($out, '],"metadata":' . json_encode(self::metadata($query, $level, true, $written), JSON_UNESCAPED_SLASHES)
+                . '}');
         }
 
         fclose($out);

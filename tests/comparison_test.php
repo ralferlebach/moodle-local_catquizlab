@@ -21,6 +21,9 @@ use local_catquizlab\local\test_flow;
 use local_catquizlab\output\histogram_chart;
 use local_catquizlab\output\scatter_chart;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_flow::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\scatter_chart::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\output\histogram_chart::class)]
 /**
  * Comparing related tests, and the simulated people (#109).
  *

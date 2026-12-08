@@ -40,16 +40,20 @@ class metrics {
     /**
      * Ability recovery: how well the estimate tracks the true ability.
      *
-     * @param array $attempts Attempts, each with 'truetheta' and 'esttheta'.
-     * @return array The recovery statistics (n, bias, rmse, mae, correlation).
+     * @param array<mixed> $attempts Attempts, each with 'truetheta' and 'esttheta'.
+     * @return array<mixed> The recovery statistics (n, bias, rmse, mae, correlation).
      */
     public static function ability_recovery(array $attempts): array {
         $true = [];
         $est = [];
         $errors = [];
         foreach ($attempts as $attempt) {
+            // No estimate, no error: left out, never counted as an estimate of 0 (#156 AK7, #157 AK3).
+            if (!isset($attempt['esttheta']) || !is_numeric($attempt['esttheta'])) {
+                continue;
+            }
             $t = (float) ($attempt['truetheta'] ?? 0.0);
-            $e = (float) ($attempt['esttheta'] ?? 0.0);
+            $e = (float) $attempt['esttheta'];
             $true[] = $t;
             $est[] = $e;
             $errors[] = $e - $t;
@@ -76,8 +80,8 @@ class metrics {
     /**
      * Efficiency: test length and final precision.
      *
-     * @param array $attempts Attempts, each optionally with 'nitems' and 'se'.
-     * @return array The efficiency statistics.
+     * @param array<mixed> $attempts Attempts, each optionally with 'nitems' and 'se'.
+     * @return array<mixed> The efficiency statistics.
      */
     public static function efficiency(array $attempts): array {
         $lengths = [];
@@ -103,9 +107,9 @@ class metrics {
     /**
      * Item exposure across the attempts.
      *
-     * @param array $attempts Attempts, each optionally with an 'items' list.
+     * @param array<mixed> $attempts Attempts, each optionally with an 'items' list.
      * @param int|null $poolsize Total items available, to report unused items.
-     * @return array The exposure statistics (counts, rates, itemsused, maxrate, unused).
+     * @return array<mixed> The exposure statistics (counts, rates, itemsused, maxrate, unused).
      */
     public static function exposure(array $attempts, ?int $poolsize = null): array {
         $counts = [];
@@ -125,10 +129,10 @@ class metrics {
      * The same figures as {@see exposure()}, for a caller that counted items
      * while streaming the sittings and never held their item lists.
      *
-     * @param array $counts Item => number of sittings it appeared in.
+     * @param array<mixed> $counts Item => number of sittings it appeared in.
      * @param int $nattempts How many sittings were counted.
      * @param int|null $poolsize The pool size, when known.
-     * @return array The exposure statistics.
+     * @return array<mixed> The exposure statistics.
      */
     public static function exposure_from_counts(array $counts, int $nattempts, ?int $poolsize = null): array {
         arsort($counts);
@@ -165,7 +169,7 @@ class metrics {
      * informative. Items never shown count as zero exposure, so a large unused
      * remainder raises the concentration rather than being ignored.
      *
-     * @param array $rates Exposure rate per item.
+     * @param array<mixed> $rates Exposure rate per item.
      * @param int|null $poolsize Total items available, including unused ones.
      * @return array{n: int, gini: float|null, hhi: float|null, max: float, mean: float, above: float}
      */
@@ -218,7 +222,7 @@ class metrics {
             'n'    => $n,
             'gini' => $gini === null ? null : round($gini, 6),
             'hhi'  => $hhi === null ? null : round($hhi, 6),
-            'max'  => round(max($values), 6),
+            'max'  => round($values === [] ? 0.0 : (float) max($values), 6),
             'mean' => round($mean, 6),
             'above' => round($above / $n, 6),
         ];
@@ -227,9 +231,9 @@ class metrics {
     /**
      * Full metric summary of a run's attempts.
      *
-     * @param array $attempts The collected attempts.
+     * @param array<mixed> $attempts The collected attempts.
      * @param int|null $poolsize Total items available, for exposure.
-     * @return array The composed summary (abilityrecovery, efficiency, exposure).
+     * @return array<mixed> The composed summary (abilityrecovery, efficiency, exposure).
      */
     public static function summarise(array $attempts, ?int $poolsize = null): array {
         return [

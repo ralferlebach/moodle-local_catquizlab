@@ -42,6 +42,31 @@ namespace local_catquizlab\local;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class worker_registry {
+    /**
+     * @var array<string, callable> Faults a test injects (order of 01.12.2026 §2.2): 'afterread' runs in reap() after
+     *     a dead worker's row was read and before it is marked (a process that registers again in between);
+     *     'deadafterread' the same in reap_dead_processes() (#184, re-audit 08.12.2026).
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault, for a test. Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'afterread' or 'deadafterread'.
+     * @param callable|null $fn What happens there; null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+
     /** @var int The worker has registered but not yet reported working. */
     public const STATUS_STARTING = 0;
 
@@ -115,6 +140,42 @@ class worker_registry {
         }
 
         $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+        // What held this slot before (R2 #184 AK06): another identity, in whatever state the registry has it.
+        $before = $DB->get_records_select(
+            'local_catquizlab_worker',
+            'slot = :slot AND workerid <> :self',
+            ['slot' => $slot, 'self' => $workerid],
+            'timemodified DESC',
+            'id, workerid, status, heartbeat',
+            0,
+            1
+        );
+        $before = $before === [] ? null : reset($before);
+        // The new process's generation, made once: written below and said, as its fingerprint, in the event.
+        $generation = random_string(32);
+        $registered = static function (
+            int $id,
+            bool $restart
+        ) use (
+            $slot,
+            $workerid,
+            $pid,
+            $now,
+            $existing,
+            $before,
+            $generation
+        ): void {
+            run_log::record(0, run_log::WORKER_REGISTERED, [
+                'workerid' => $workerid, 'slot' => $slot, 'row' => $id, 'process' => $now, 'pid' => $pid,
+                'generation' => self::fingerprint($generation),
+                'previousgeneration' => $restart && $existing ? self::fingerprint((string) ($existing->generation ?? '')) : null,
+                'restart' => $restart,
+                'previousprocess' => $restart && $existing ? (int) $existing->timestarted : null,
+                'previousstatus' => $restart && $existing ? (int) $existing->status : null,
+                'replaces' => $before === null ? null : ['workerid' => (string) $before->workerid,
+                    'status' => (int) $before->status, 'heartbeatage' => $now - (int) $before->heartbeat],
+            ]);
+        };
         if ($existing) {
             // The same identity restarting. Reuse the row rather than failing,
             // so a restarted worker does not need a different name each time.
@@ -123,7 +184,7 @@ class worker_registry {
                 'slot'         => $slot,
                 'status'        => self::STATUS_STARTING,
                 'pid'           => $pid,
-                'hostname'      => gethostname() ?: null,
+                'hostname'      => self::host(),
                 'lasterror'     => null,
                 // Everything that belonged to the process that used this
                 // identity before. A stop asked of it is not a stop asked of
@@ -134,27 +195,42 @@ class worker_registry {
                 'currentattempt' => 0,
                 'workerstate'   => 'starting',
                 'heartbeat'     => $now,
+                // A new process: its uptime starts here, not at the identity's
+                // first appearance (#124).
+                'timestarted'   => $now,
+                // And its own generation (#184): every call of the process before it is refused from now on.
+                'generation'    => $generation,
                 'timemodified'  => $now,
             ]);
+            $registered((int) $existing->id, true);
+            // What the process before held under this identity is not this process's (#184): a sitting it was playing
+            // goes back to the queue now, its execution void, rather than being renewed by the new process's
+            // heartbeat under the same worker id.
+            attempt_scheduler::release_lease($workerid, $now);
 
             return (int) $existing->id;
         }
 
         try {
-            return (int) $DB->insert_record('local_catquizlab_worker', (object) [
+            $id = (int) $DB->insert_record('local_catquizlab_worker', (object) [
                 'workerid'     => $workerid,
                 'slot'         => $slot,
                 'status'       => self::STATUS_STARTING,
                 'pid'          => $pid,
-                'hostname'     => gethostname() ?: null,
+                'hostname'     => self::host(),
                 'jobsdone'      => 0,
                 'stoprequested' => 0,
                 'currentattempt' => 0,
                 'workerstate'   => 'starting',
                 'heartbeat'     => $now,
+                'timestarted'   => $now,
+                'generation'    => $generation,
                 'timecreated'   => $now,
                 'timemodified'  => $now,
             ]);
+            $registered($id, false);
+
+            return $id;
         } catch (\dml_exception $e) {
             // The unique index refused it: another process filled this identity
             // between the check and the insert. Losing that race is the correct
@@ -195,26 +271,126 @@ class worker_registry {
      *
      * @param string $workerid The instance.
      * @param int $jobsdone Jobs completed since the last report.
-     * @return bool Whether the worker is registered.
+     * @param string|null $generation The process's generation (#184); null when the caller has checked it already.
+     * @return bool Whether the worker is registered (and, with a generation, the call is its current process's).
      */
-    public static function heartbeat(string $workerid, int $jobsdone = 0): bool {
+    public static function heartbeat(string $workerid, int $jobsdone = 0, ?string $generation = null): bool {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return false;
+        return self::fenced($workerid, $generation, static function (\stdClass $worker) use ($DB, $jobsdone): bool {
+            $now = time();
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => self::STATUS_RUNNING,
+                'jobsdone'     => (int) $worker->jobsdone + max(0, $jobsdone),
+                'heartbeat'    => $now,
+                'timemodified' => $now,
+            ]);
+
+            return true;
+        });
+    }
+
+    /**
+     * Whether the registry has a row for a worker id.
+     *
+     * @param string $workerid The worker.
+     * @return bool
+     */
+    public static function exists(string $workerid): bool {
+        global $DB;
+
+        return $DB->record_exists('local_catquizlab_worker', ['workerid' => $workerid]);
+    }
+
+    /**
+     * A generation as the diagnostics say it (#184 AK05/AK06, re-audit 08.12.2026): a short fingerprint, the same for
+     * the same process in every event, page and export — never the generation itself, which a worker presents as its
+     * credential to the server, and never the operating system's pid, which the next process may reuse.
+     *
+     * @param string $generation The generation; '' for a process registered before 0.7.98.
+     * @return string 12 hexadecimal characters, or '' for none.
+     */
+    public static function fingerprint(string $generation): string {
+        return $generation === '' ? '' : substr(hash('sha256', 'catquizlab-generation:' . $generation), 0, 12);
+    }
+
+    /**
+     * The generation of the process that holds a worker identity now (#184): '' for none, or for a process registered
+     * before 0.7.98.
+     *
+     * @param string $workerid The worker.
+     * @return string
+     */
+    public static function generation_of(string $workerid): string {
+        global $DB;
+
+        return (string) ($DB->get_field('local_catquizlab_worker', 'generation', ['workerid' => $workerid]) ?: '');
+    }
+
+    /**
+     * Change a worker's row only for its current process (#184, re-audit 05.12.2026): the row is locked first — an
+     * update that changes nothing takes the row lock, held to the end of the outermost transaction —, then its
+     * generation is compared, then the change is made. A call of an earlier process of the same worker id, or one
+     * that names no generation where the row has one, changes nothing.
+     *
+     * @param string $workerid The worker.
+     * @param string|null $generation The caller's generation; null for a caller that is not a worker process (the
+     *     server's own reaper, launcher and stop), which acts on whichever process holds the row.
+     * @param \Closure $change Given the locked row; returns what the caller returns.
+     * @return bool false when the row is missing or the generation is not the current one.
+     */
+    public static function fenced(string $workerid, ?string $generation, \Closure $change): bool {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $DB->execute(
+                'UPDATE {local_catquizlab_worker} SET status = status WHERE workerid = :workerid',
+                ['workerid' => $workerid]
+            );
+            $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+            if (!$worker || ($generation !== null && (string) ($worker->generation ?? '') !== $generation)) {
+                $transaction->allow_commit();
+
+                return false;
+            }
+            $result = (bool) $change($worker);
+            $transaction->allow_commit();
+
+            return $result;
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+            throw $e;
         }
+    }
 
-        $now = time();
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => self::STATUS_RUNNING,
-            'jobsdone'     => (int) $worker->jobsdone + max(0, $jobsdone),
-            'heartbeat'    => $now,
-            'timemodified' => $now,
-        ]);
+    /**
+     * Ask one worker process to finish its sitting and stop (an explicit scale-down, worker_capacity::drain()), only if
+     * the row still holds the process read: its generation and its process start unchanged, live, and not asked yet
+     * (#184, re-audit 08.12.2026 — until 0.7.98 the request was written by row id, and a process registered under the
+     * same worker id in between was asked instead).
+     *
+     * @param \stdClass $worker The row as read (id, generation, timestarted).
+     * @param int $now The clock.
+     * @return bool Whether this call asked it.
+     */
+    public static function ask_to_stop(\stdClass $worker, int $now): bool {
+        global $DB;
 
-        return true;
+        $DB->execute(
+            "UPDATE {local_catquizlab_worker}
+                SET stoprequested = :now, timemodified = :modified
+              WHERE id = :id AND stoprequested = 0 AND timestarted = :started AND COALESCE(generation, '') = :generation
+                    AND status IN (:starting, :running)",
+            ['now' => $now, 'modified' => $now, 'id' => $worker->id, 'started' => (int) ($worker->timestarted ?? 0),
+                'generation' => (string) ($worker->generation ?? ''),
+                'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
+        );
+        $row = $DB->get_record('local_catquizlab_worker', ['id' => $worker->id], 'id, stoprequested, timestarted, generation');
+
+        return $row && (int) $row->stoprequested === $now && (int) $row->timestarted === (int) ($worker->timestarted ?? 0)
+            && (string) ($row->generation ?? '') === (string) ($worker->generation ?? '');
     }
 
     /**
@@ -233,7 +409,7 @@ class worker_registry {
             return 0;
         }
 
-        $host = gethostname() ?: '';
+        $host = self::host() ?? '';
         if ($host === '') {
             return 0;
         }
@@ -263,14 +439,37 @@ class worker_registry {
                 continue;
             }
 
-            $DB->update_record('local_catquizlab_worker', (object) [
-                'id'           => $row->id,
-                'status'       => self::STATUS_CRASHED,
-                'workerstate'  => 'stopped:process-gone',
-                'lasterror'    => get_string('worker:processgone', 'local_catquizlab', $row->pid),
-                'timemodified' => time(),
-            ]);
+            if (isset(self::$faults['deadafterread'])) {
+                (self::$faults['deadafterread'])($row);
+            }
+            // Only the process read (#184, re-audit 08.12.2026): the row, its pid, its process start and its generation
+            // as they were read. Until 0.7.98 the update named the row id alone, so a process registered under the same
+            // worker id between the read and the write — a new pid, a new generation — was marked crashed instead.
+            $DB->execute(
+                "UPDATE {local_catquizlab_worker}
+                    SET status = :crashed, workerstate = :state, lasterror = :error, currentattempt = 0,
+                        timemodified = :now
+                  WHERE id = :id AND pid = :pid AND timestarted = :started
+                        AND COALESCE(generation, '') = :generation
+                        AND status IN (:starting, :running)",
+                ['crashed' => self::STATUS_CRASHED, 'state' => 'stopped:process-gone',
+                    'error' => get_string('worker:processgone', 'local_catquizlab', $row->pid), 'now' => time(),
+                    'id' => $row->id, 'pid' => (int) $row->pid, 'started' => (int) ($row->timestarted ?? 0),
+                    'generation' => (string) ($row->generation ?? ''),
+                    'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
+            );
+            $after = $DB->get_record('local_catquizlab_worker', ['id' => $row->id], 'id, status, pid, timestarted');
+            if (
+                !$after || (int) $after->status !== self::STATUS_CRASHED || (int) $after->pid !== (int) $row->pid
+                || (int) $after->timestarted !== (int) ($row->timestarted ?? 0)
+            ) {
+                continue;
+            }
             $released++;
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $row->workerid, 'slot' => (int) $row->slot,
+                'process' => (int) ($row->timestarted ?? 0), 'generation' => self::fingerprint((string) ($row->generation ?? '')),
+                'why' => 'process-gone', 'pid' => (int) $row->pid,
+                'heartbeatage' => time() - (int) $row->heartbeat, 'leases' => 0]);
         }
 
         return $released;
@@ -283,10 +482,35 @@ class worker_registry {
      * @return bool Whether a slot was free for it.
      */
     public static function adopt(string $workerid): bool {
-        $concurrency = max(1, (int) get_config('local_catquizlab', 'worker_concurrency'));
+        global $DB;
+
+        // Not the identity of a live process (#184 AK01/AK02, re-audit 08.12.2026): a call without a generation — an
+        // earlier process, a pre-0.7.98 worker, a direct API call — registering under a worker id whose current
+        // process is live and has a generation would have been given a new generation of its own, the live process
+        // fenced out and its lease voided. Refused; the live process goes on. Only a free identity is adopted.
+        $holder = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, status, heartbeat, generation');
+        if (
+            $holder && (string) ($holder->generation ?? '') !== ''
+            && in_array((int) $holder->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
+            && (int) $holder->heartbeat >= time() - self::HEARTBEAT_TIMEOUT
+        ) {
+            debug_trace::record(debug_trace::WORKER, 'adoption_refused', ['workerid' => $workerid,
+                'why' => 'live-generation'], 'refused');
+            run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => 'live-generation',
+                'slot' => (int) ($DB->get_field('local_catquizlab_worker', 'slot', ['id' => $holder->id]) ?: 0),
+                'generation' => self::fingerprint((string) $holder->generation)]);
+
+            return false;
+        }
+
+        // Within the effective limit (#124): a worker started by hand is not a
+        // way past the safety cap or the load guard.
+        $concurrency = worker_capacity::effective()['limit'];
 
         for ($slot = 1; $slot <= $concurrency; $slot++) {
             if (self::acquire_slot($slot, $workerid) !== null) {
+                // Admitted now, and said so (#184 AK01): its planned start is this moment, not "none".
+                $DB->set_field('local_catquizlab_worker', 'startsat', time(), ['workerid' => $workerid]);
                 self::report($workerid, 0, 'starting');
                 return true;
             }
@@ -304,25 +528,41 @@ class worker_registry {
      *
      * @param string $workerid The worker.
      * @param string $reason queue-empty, max-jobs, stop-requested or fatal-error.
+     * @param string|null $generation The stopping process's generation (#184); null for the server's own record.
      * @return void
      */
-    public static function record_stop(string $workerid, string $reason): void {
+    public static function record_stop(string $workerid, string $reason, ?string $generation = null): void {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
+        $fatal = $reason === 'fatal-error';
+        // An earlier process saying it stops does not stop the current one (#184).
+        $stop = static function (\stdClass $worker) use ($DB, $fatal, $reason): bool {
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => $fatal ? self::STATUS_CRASHED : self::STATUS_STOPPED,
+                'workerstate'  => 'stopped' . ($reason !== '' ? ':' . $reason : ''),
+                'lasterror'    => $fatal ? 'fatal-error' : $worker->lasterror,
+                'currentattempt' => 0,
+                'timemodified' => time(),
+            ]);
+
+            return true;
+        };
+        $stopped = null;
+        $stop = static function (\stdClass $worker) use ($stop, &$stopped): bool {
+            $stopped = $worker;
+
+            return $stop($worker);
+        };
+        if (!self::fenced($workerid, $generation, $stop) || $stopped === null) {
             return;
         }
-
-        $fatal = $reason === 'fatal-error';
-
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => $fatal ? self::STATUS_CRASHED : self::STATUS_STOPPED,
-            'workerstate'  => 'stopped' . ($reason !== '' ? ':' . $reason : ''),
-            'lasterror'    => $fatal ? 'fatal-error' : $worker->lasterror,
-            'timemodified' => time(),
-        ]);
+        // Machine-readable (#184 AK06, re-audit 08.12.2026): which process stopped, why, after how long, in which slot.
+        run_log::record(0, run_log::WORKER_STOPPED, ['workerid' => $workerid, 'slot' => (int) $stopped->slot,
+            'process' => (int) ($stopped->timestarted ?? 0),
+            'generation' => self::fingerprint((string) ($stopped->generation ?? '')),
+            'reason' => $reason, 'fatal' => $fatal, 'uptime' => time() - (int) ($stopped->timestarted ?? time()),
+            'jobsdone' => (int) ($stopped->jobsdone ?? 0), 'asked' => (int) ($stopped->stoprequested ?? 0) > 0]);
 
         debug_trace::record(
             debug_trace::WORKER,
@@ -359,15 +599,30 @@ class worker_registry {
      * @param string $workerid The instance.
      * @param int $attemptid The attempt being played, or 0.
      * @param string $state working, idle or stopping.
-     * @return bool Whether the registry knows this worker.
+     * @param string|null $generation The reporting process's generation (#184); null for the server's own report.
+     * @return bool Whether the registry knows this worker (and, with a generation, this is its current process).
      */
-    public static function report(string $workerid, int $attemptid = 0, string $state = 'working'): bool {
-        global $DB;
+    public static function report(
+        string $workerid,
+        int $attemptid = 0,
+        string $state = 'working',
+        ?string $generation = null
+    ): bool {
+        return self::fenced($workerid, $generation, static function (\stdClass $worker) use ($attemptid, $state): bool {
+            return self::report_locked($worker, $attemptid, $state);
+        });
+    }
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return false;
-        }
+    /**
+     * A worker's report, written to its locked row.
+     *
+     * @param \stdClass $worker The row.
+     * @param int $attemptid The attempt being played, or 0.
+     * @param string $state working, idle or stopping.
+     * @return bool true.
+     */
+    protected static function report_locked(\stdClass $worker, int $attemptid, string $state): bool {
+        global $DB;
 
         $now = time();
         $DB->update_record('local_catquizlab_worker', (object) [
@@ -436,24 +691,26 @@ class worker_registry {
      *
      * @param string $workerid The instance.
      * @param string $error The reason, when it stopped because of one.
+     * @param string|null $generation Only this process's slot (#184): a launcher releasing the slot of a process that never
+     *     reported does not release a process that registered under the same id meanwhile. null for any.
      * @return void
      */
-    public static function release(string $workerid, string $error = ''): void {
+    public static function release(string $workerid, string $error = '', ?string $generation = null): void {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return;
-        }
+        self::fenced($workerid, $generation, static function (\stdClass $worker) use ($DB, $error): bool {
+            $now = time();
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => $error !== '' ? self::STATUS_CRASHED : self::STATUS_STOPPED,
+                'lasterror'    => $error !== '' ? $error : null,
+                'currentattempt' => 0,
+                'heartbeat'    => $now,
+                'timemodified' => $now,
+            ]);
 
-        $now = time();
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => $error !== '' ? self::STATUS_CRASHED : self::STATUS_STOPPED,
-            'lasterror'    => $error !== '' ? $error : null,
-            'heartbeat'    => $now,
-            'timemodified' => $now,
-        ]);
+            return true;
+        });
     }
 
     /**
@@ -485,23 +742,60 @@ class worker_registry {
             'status ' . $insql . ' AND heartbeat < :cutoff',
             $params,
             '',
-            'id, workerid'
+            'id, workerid, heartbeat, slot, timestarted, generation'
         );
 
         $attempts = 0;
         foreach ($dead as $worker) {
-            $DB->update_record('local_catquizlab_worker', (object) [
-                'id'           => $worker->id,
-                'status'       => self::STATUS_CRASHED,
-                'lasterror'    => 'worker stopped reporting',
-                'timemodified' => $now,
-            ]);
+            if (isset(self::$faults['afterread'])) {
+                (self::$faults['afterread'])($worker);
+            }
+            // Only the row as it was read (order of 01.12.2026 §2.2, 0.7.93): a process that registered again under
+            // the same worker id since, with a fresh heartbeat, is not marked crashed, and nothing of it is released.
+            $DB->execute(
+                "UPDATE {local_catquizlab_worker}
+                    SET status = :crashed, lasterror = :error, currentattempt = 0, timemodified = :now
+                  WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started AND status IN (:starting, :running)",
+                ['crashed' => self::STATUS_CRASHED, 'error' => get_string('history:workerstopped', 'local_catquizlab'),
+                    'now' => $now, 'id' => $worker->id, 'heartbeat' => (int) $worker->heartbeat,
+                    'started' => (int) $worker->timestarted,
+                    'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
+            );
+            $row = $DB->get_record('local_catquizlab_worker', ['id' => $worker->id], 'id, status, heartbeat, timestarted');
+            if (
+                !$row || (int) $row->status !== self::STATUS_CRASHED || (int) $row->heartbeat !== (int) $worker->heartbeat
+                || (int) $row->timestarted !== (int) $worker->timestarted
+            ) {
+                continue;
+            }
 
             // Whatever it was holding goes back into the queue. A claim whose
             // holder is gone is not in progress, and leaving it as running is
-            // how a queue stops draining with nobody able to say why.
-            $attempts += attempt_scheduler::release_lease((string) $worker->workerid);
+            // how a queue stops draining with nobody able to say why. Only the
+            // executions it started: one started after its last heartbeat is a
+            // new process's under the same worker id.
+            $released = attempt_scheduler::release_lease((string) $worker->workerid, (int) $worker->heartbeat);
+            $attempts += $released;
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $worker->workerid, 'slot' => (int) $worker->slot,
+                'process' => (int) $worker->timestarted, 'generation' => self::fingerprint((string) ($worker->generation ?? '')),
+                'why' => 'heartbeat', 'heartbeatage' => $now - (int) $worker->heartbeat,
+                'limit' => self::HEARTBEAT_TIMEOUT, 'leases' => $released]);
         }
+
+        // A stopped or crashed worker plays nothing. Rows that stopped before 0.7.69 kept the sitting they last held
+        // (#124: six crashed workers on CLARA, no sitting running anywhere); the interface read them as working.
+        [$stoppedsql, $stoppedparams] = $DB->get_in_or_equal(
+            [self::STATUS_STOPPED, self::STATUS_CRASHED],
+            SQL_PARAMS_NAMED,
+            'gone'
+        );
+        $DB->set_field_select(
+            'local_catquizlab_worker',
+            'currentattempt',
+            0,
+            'status ' . $stoppedsql . ' AND currentattempt <> 0',
+            $stoppedparams
+        );
 
         return ['workers' => count($dead), 'attempts' => $attempts];
     }
@@ -576,6 +870,77 @@ class worker_registry {
     }
 
     /**
+     * When the last worker still coming up is planned to begin (#120).
+     *
+     * A second press of "start workers", or the pipeline's next tick, continues
+     * the stagger after the workers already waiting rather than beside them.
+     *
+     * @return int Unix time, or 0 where no live worker has a planned start.
+     */
+    public static function last_planned_start(): int {
+        $latest = 0;
+        foreach (self::live() as $worker) {
+            $latest = max($latest, (int) ($worker->startsat ?? 0));
+        }
+
+        return $latest;
+    }
+
+    /**
+     * The starts still planned: of live workers that have not begun (#184).
+     *
+     * @param int|null $now The clock (a test clock, R2 #184 DoD01).
+     * @return int[] Unix times.
+     */
+    public static function planned_starts(?int $now = null): array {
+        $now = $now ?? time();
+        $out = [];
+        foreach (self::live() as $worker) {
+            // A worker asked to stop before it began will not begin: its window is free (R2, #184 AK03).
+            if (
+                (int) ($worker->startsat ?? 0) > $now && (int) ($worker->currentattempt ?? 0) === 0
+                    && (int) ($worker->stoprequested ?? 0) === 0
+            ) {
+                $out[] = (int) $worker->startsat;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Note when a worker will begin to claim work (#120).
+     *
+     * @param string $workerid The instance.
+     * @param int $startsat Unix time; 0 for at once.
+     * @return void
+     */
+    public static function plan_start(string $workerid, int $startsat): void {
+        global $DB;
+
+        $DB->set_field('local_catquizlab_worker', 'startsat', max(0, $startsat), ['workerid' => $workerid]);
+    }
+
+    /**
+     * How long a worker still waits for its staggered start (#120).
+     *
+     * @param \stdClass $worker A registry row.
+     * @param int|null $now The time to measure from; now by default.
+     * @return int Seconds; 0 once it has begun, or where it is not live.
+     */
+    public static function waits_for(\stdClass $worker, ?int $now = null): int {
+        $now = $now ?? time();
+        if (!in_array((int) $worker->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)) {
+            return 0;
+        }
+        if ((int) ($worker->currentattempt ?? 0) > 0 || (int) $worker->heartbeat < $now - self::HEARTBEAT_TIMEOUT) {
+            return 0;
+        }
+
+        return max(0, (int) ($worker->startsat ?? 0) - $now);
+    }
+
+    /**
      * How many slots are free for the configured concurrency.
      *
      * @param int $concurrency The configured number of slots.
@@ -597,13 +962,26 @@ class worker_registry {
     /**
      * A summary of the worker fleet, for the operations view.
      *
-     * @return array{live: int, crashed: int, stopped: int, jobsdone: int, lasterror: string|null}
+     * The states apart (order of 01.12.2026 §2.2, #184): playing (holds a sitting), waiting (its planned start ahead,
+     * which the server holds), draining (asked to stop — above the limit too, note_change() asks it — finishing what it
+     * plays), ready (may claim now), stale (registered as up but no heartbeat for HEARTBEAT_TIMEOUT: not counted as a
+     * worker, not yet reaped) — and when the next waiting worker may claim, and the oldest heartbeat of the live ones.
+     * Until 0.7.92 a stale row was counted with the crashed ones and the playing ones were not said apart. One read of
+     * the registry, no configuration read.
+     *
+     * @param int|null $now The clock (default: now).
+     * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: ?string,
+     *     playing: int, ready: int, guardwaiting: int, draining: int, stale: int, nextadmission: int, heartbeatage: int,
+     *     lastplanned: int, playingdraining: int, early: int, orphanleases: int}
      */
-    public static function summary(): array {
+    public static function summary(?int $now = null): array {
         global $DB;
 
         $rows = $DB->get_records('local_catquizlab_worker');
-        $cutoff = time() - self::HEARTBEAT_TIMEOUT;
+        $now = $now ?? time();
+        $cutoff = $now - self::HEARTBEAT_TIMEOUT;
+        // The limit in force, once: the same reading admission() decides by.
+        $limit = worker_capacity::effective($now)['limit'];
 
         // Starting is counted separately from live so a caller can tell a
         // worker coming up from one already playing — the difference between a
@@ -611,22 +989,67 @@ class worker_registry {
         $summary = [
             'live'      => 0,
             'starting'  => 0,
+            // Up, but not yet claiming: the staggered start is still ahead (#120).
+            'waiting'   => 0,
             'crashed'   => 0,
             'stopped'   => 0,
             'jobsdone'  => 0,
             'lasterror' => null,
+            'playing'   => 0,
+            'ready'     => 0,
+            // Live, not playing, not asked to stop, start reached — but in a slot above a throttle of the load guard: it
+            // waits for the guard (admission "guard"), it is not ready (#184 AK05, re-audit 08.12.2026).
+            'guardwaiting' => 0,
+            'draining'  => 0,
+            'stale'     => 0,
+            // Seconds until the next waiting worker may claim (0: none waiting); the oldest live heartbeat's age.
+            'nextadmission' => 0,
+            'heartbeatage' => 0,
+            // The last planned start of a waiting worker (Unix time, 0: none) (#184 AK05).
+            'lastplanned' => 0,
+            // Overlaps said as such (R2, #184 AK03): of the playing, those asked to stop (they finish their sitting
+            // first) and those that began before their planned start (a worker of before 0.7.93, CLARA 30.11.2026).
+            'playingdraining' => 0,
+            'early' => 0,
+            // Sittings in play whose lease holder is no live worker: held by a process the registry no longer knows
+            // (CLARA 30.11.2026: 18); the reaper or the lease's end hands them back.
+            'orphanleases' => 0,
         ];
         foreach ($rows as $row) {
             $summary['jobsdone'] += (int) $row->jobsdone;
-            $alive = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
-                && (int) $row->heartbeat >= $cutoff;
+            $up = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true);
+            $alive = $up && (int) $row->heartbeat >= $cutoff;
 
             if ($alive) {
                 $summary['live']++;
+                $summary['heartbeatage'] = max($summary['heartbeatage'], $now - (int) $row->heartbeat);
 
                 if ((int) $row->status === self::STATUS_STARTING) {
                     $summary['starting']++;
                 }
+                // Each live worker in one state (R2, #184 AK03): playing, draining (asked to stop, not playing),
+                // waiting for its start, or ready; the overlaps of the playing (asked to stop, begun early) counted apart.
+                $wait = self::waits_for($row, $now);
+                if ((int) ($row->currentattempt ?? 0) > 0) {
+                    $summary['playing']++;
+                    $summary['playingdraining'] += (int) ($row->stoprequested ?? 0) > 0 ? 1 : 0;
+                    $summary['early'] += (int) ($row->startsat ?? 0) > $now ? 1 : 0;
+                } else if ((int) ($row->stoprequested ?? 0) > 0) {
+                    // Asked to stop — by a person, or by note_change() for a slot above the limit (#124).
+                    $summary['draining']++;
+                } else if ($wait > 0) {
+                    $summary['waiting']++;
+                    $summary['nextadmission'] = $summary['nextadmission'] === 0 ? $wait : min($summary['nextadmission'], $wait);
+                    $summary['lastplanned'] = max($summary['lastplanned'], (int) ($row->startsat ?? 0));
+                } else if ((int) $row->slot > $limit) {
+                    $summary['guardwaiting']++;
+                } else {
+                    $summary['ready']++;
+                }
+            } else if ($up) {
+                // Registered as up, no sign of life: not a worker any more, not reaped yet.
+                $summary['stale']++;
+                $summary['crashed']++;
             } else if ((int) $row->status === self::STATUS_STOPPED) {
                 $summary['stopped']++;
             } else {
@@ -637,7 +1060,39 @@ class worker_registry {
                 $summary['lasterror'] = (string) $row->lasterror;
             }
         }
+        $live = [];
+        foreach ($rows as $row) {
+            $up = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true);
+            if ($up && (int) $row->heartbeat >= $cutoff) {
+                $live[] = (string) $row->workerid;
+            }
+        }
+        if ($live === []) {
+            $summary['orphanleases'] = $DB->count_records_select(
+                'local_catquizlab_attempt',
+                'status = :running AND leaseowner IS NOT NULL',
+                ['running' => attempt_scheduler::STATUS_RUNNING]
+            );
+        } else {
+            [$insql, $params] = $DB->get_in_or_equal($live, SQL_PARAMS_NAMED, 'lw', false);
+            $summary['orphanleases'] = $DB->count_records_select(
+                'local_catquizlab_attempt',
+                "status = :running AND leaseowner IS NOT NULL AND leaseowner {$insql}",
+                $params + ['running' => attempt_scheduler::STATUS_RUNNING]
+            );
+        }
 
         return $summary;
+    }
+
+    /**
+     * This machine's name, as the registry keeps it: null where the system does not say one.
+     *
+     * @return string|null
+     */
+    protected static function host(): ?string {
+        $host = gethostname();
+
+        return $host === false || $host === '' ? null : $host;
     }
 }

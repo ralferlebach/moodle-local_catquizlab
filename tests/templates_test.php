@@ -33,6 +33,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Template tests.
  *
@@ -58,6 +59,7 @@ final class templates_test extends \advanced_testcase {
         return $cases;
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('template_provider')]
     /**
      * A template renders from its example context without empty links or actions.
      *
@@ -100,6 +102,7 @@ final class templates_test extends \advanced_testcase {
         );
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('template_provider')]
     /**
      * A template renders from its example context.
      *
@@ -189,6 +192,7 @@ final class templates_test extends \advanced_testcase {
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('template_provider')]
     /**
      * No form posts an empty sesskey.
      *
@@ -225,6 +229,7 @@ final class templates_test extends \advanced_testcase {
         }
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('template_provider')]
     /**
      * No state change sits behind a link.
      *

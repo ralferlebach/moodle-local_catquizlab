@@ -61,7 +61,7 @@ class worker_access {
      * Read-only: this runs on page loads, and a check that changes the site is
      * not a check.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
         global $DB;
@@ -126,13 +126,13 @@ class worker_access {
         $assigned = $role && $user && $DB->record_exists('role_assignments', [
             'roleid' => $role->id, 'userid' => $user->id, 'contextid' => $context->id,
         ]);
-        $steps[] = self::step('assignment', get_string('access:assignment', $component), (bool) $assigned);
+        $steps[] = self::step('assignment', get_string('access:assignment', $component), $assigned);
 
         $authorised = $service && $user && ((int) $service->restrictedusers !== 1
             || $DB->record_exists('external_services_users', [
                 'externalserviceid' => $service->id, 'userid' => $user->id,
             ]));
-        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), (bool) $authorised);
+        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), $authorised);
 
         // The token has to belong to this user *and* this service. A token for
         // the right service and the wrong account fails with the same silence
@@ -171,7 +171,7 @@ class worker_access {
      * it twice is the same as running it once, and running it after a partial
      * manual setup completes that setup rather than duplicating it.
      *
-     * @return array{ok: bool, changed: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $DB, $CFG;
@@ -279,8 +279,8 @@ class worker_access {
 
         $new = new \stdClass();
         $new->username = self::USERNAME;
-        $new->firstname = 'CATLab';
-        $new->lastname = 'Worker';
+        $new->firstname = get_string('naming:workerfirstname', 'local_catquizlab');
+        $new->lastname = get_string('naming:workerlastname', 'local_catquizlab');
         // A dedicated technical account: the token it carries is worth exactly
         // the three functions the worker calls, where an administrator's token
         // is worth the administrator.
@@ -295,10 +295,10 @@ class worker_access {
         $new->policyagreed = 1;
         $new->description = get_string('access:userdescription', 'local_catquizlab');
 
-        $id = user_create_user($new, false, false);
+        $id = core_compat::create_user($new, false, false);
         $changed[] = 'user';
 
-        return $DB->get_record('user', ['id' => $id]);
+        return $DB->get_record('user', ['id' => $id]) ?: null;
     }
 
     /**
@@ -329,7 +329,7 @@ class worker_access {
             $existing = $DB->get_record('role_capabilities', [
                 'roleid' => $role->id, 'capability' => $capability, 'contextid' => $context->id,
             ]);
-            if (!$existing || (int) $existing->permission !== CAP_ALLOW) {
+            if ($existing === false || (int) $existing->permission !== CAP_ALLOW) {
                 assign_capability($capability, CAP_ALLOW, $role->id, $context->id, true);
                 $changed[] = 'capabilities';
             }
@@ -372,7 +372,7 @@ class worker_access {
                 $context,
                 0,
                 '',
-                'CATLab worker'
+                get_string('naming:workertoken', 'local_catquizlab')
             );
             $changed[] = 'token';
         }
@@ -392,7 +392,7 @@ class worker_access {
      * @param string $id Stable identifier.
      * @param string $label What it checks.
      * @param bool $ok Whether it holds.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok];

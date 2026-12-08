@@ -88,8 +88,9 @@ class test_flow {
     /**
      * The step series of one attempt.
      *
-     * @param array $observation One row from {@see results_query::observations()}.
-     * @return array{source: string, steps: array[], scales: array}
+     * @param array<mixed> $observation One row from {@see results_query::observations()}.
+     * @return array{source: string, steps: array<array<mixed>>, scales: array<mixed>, final: array<mixed>,
+     *     scalestates: array<array<mixed>>|null}
      */
     public static function steps(array $observation): array {
         $trace = (array) ($observation['trace'] ?? []);
@@ -102,27 +103,45 @@ class test_flow {
         $items = array_values((array) ($trace['items'] ?? []));
 
         if ($played === [] && $items === []) {
-            return ['source' => self::SOURCE_NONE, 'steps' => [], 'scales' => []];
+            return ['source' => self::SOURCE_NONE, 'steps' => [], 'scales' => [], 'final' => [], 'scalestates' => null];
         }
 
         $count = $played !== [] ? count($played) : count($items);
+        // Which scales were active, locked or dropped after each step — where
+        // the engine recorded their changes (#106); null where it did not.
+        $states = scale_states::by_step($trace, $count);
+        // The responses by question, once (#147): looked up for every step, they were searched for every step.
+        $responseindex = self::response_index((array) ($progress['responses'] ?? []));
         $steps = [];
         for ($index = 0; $index < $count; $index++) {
             $question = $played[$index] ?? null;
+            $counts = $states === null ? null : scale_states::counts($states[$index + 1] ?? []);
+            $questionid = $question !== null
+                ? (int) ($question['id'] ?? $question['questionid'] ?? 0)
+                : (int) ($items[$index] ?? 0);
+            // The engine's record of the answer, where it kept one: slot, time, state and what was answered (#156).
+            $response = $responseindex[(string) $questionid] ?? null;
+            $response = is_array($response) ? $response : [];
             $steps[] = [
                 'step'       => $index + 1,
-                'questionid' => $question !== null
-                    ? (int) ($question['id'] ?? $question['questionid'] ?? 0)
-                    : (int) ($items[$index] ?? 0),
+                'questionid' => $questionid,
+                'slot'       => isset($response['slot']) && is_numeric($response['slot']) ? (int) $response['slot'] : null,
+                'time'       => isset($response['timecreated']) && is_numeric($response['timecreated'])
+                    ? (int) $response['timecreated'] : null,
+                'state'      => isset($response['state']) ? (string) $response['state'] : null,
+                'responsesummary' => isset($response['responsesummary']) ? (string) $response['responsesummary'] : null,
                 'scaleid'    => $question !== null ? (int) ($question['catscaleid'] ?? 0) : 0,
                 // The score is kept with the responses, not with the question:
                 // read from the question alone, it was always empty (#106).
-                'fraction'   => self::score_of($question, $progress),
+                'fraction'   => self::score_of($question, $progress, $responseindex),
                 'ability'    => self::ability_at($path, $index),
                 // How many scales had an estimate after this step: what the
-                // engine's ability path records. Which were active, dropped or
-                // locked at that moment it does not record — only at the end.
+                // engine's ability path records.
                 'scalesestimated' => isset($path[$index]['abilities']) ? count((array) $path[$index]['abilities']) : null,
+                // And how many were active, locked or dropped after it.
+                'activescales'  => $counts === null ? null : $counts[scale_states::ACTIVE],
+                'lockedscales'  => $counts === null ? null : $counts[scale_states::LOCKED],
+                'droppedscales' => $counts === null ? null : $counts[scale_states::DROPPED],
             ];
         }
         $metrics = self::information_path($steps, $played, $trace);
@@ -133,7 +152,15 @@ class test_flow {
                 'active'  => array_values((array) ($progress['activescales'] ?? [])),
                 'dropped' => array_values((array) ($progress['droppedscales'] ?? [])),
                 'locked'  => array_values((array) ($progress['lockedscales'] ?? [])),
-                'peritem' => (array) ($progress['playedquestionsbyscale'] ?? []),
+                // Question ids per scale. Since local_catquiz#143 (progressformat 2) the engine
+                // stores the ids itself; older snapshots hold the full questions.
+                'peritem' => array_map(
+                    static fn($entries): array => array_map(
+                        static fn($entry): int => (int) (is_array($entry) ? ($entry['id'] ?? 0) : $entry),
+                        array_values((array) $entries)
+                    ),
+                    (array) ($progress['playedquestionsbyscale'] ?? [])
+                ),
             ];
         } else {
             $scales = ['peritem' => (array) ($trace['questionsperscale'] ?? [])];
@@ -145,12 +172,26 @@ class test_flow {
             'source' => $path !== [] ? self::SOURCE_PROGRESS : self::SOURCE_DEBUG,
             'steps'  => $metrics['steps'],
             'scales' => $scales,
+            // Step => scale => state, or null where the engine recorded no changes.
+            'scalestates' => $states,
             'final'  => $metrics['final'],
         ];
     }
 
+    /** @var array<int, int> Root engine scale by run, for this request. */
+    protected static array $roots = [];
+
+    /**
+     * Forget what this request read.
+     *
+     * @return void
+     */
+    public static function reset_caches(): void {
+        self::$roots = [];
+    }
+
     /** @var string[] The metrics a trace can be compared by (#109). */
-    public const METRICS = ['ability', 'se', 'ti', 'tiatn', 'tiremainingmin', 'tiremaining', 'scales'];
+    public const METRICS = ['ability', 'se', 'ti', 'tiatn', 'tiremainingmin', 'tiremaining', 'scales', 'activescales'];
 
     /**
      * TI@n and the remaining potential per step, from the engine.
@@ -163,22 +204,27 @@ class test_flow {
      * test-information filter computes it. Both null where the engine or the
      * pool is not there.
      *
-     * @param array $flow What steps() returned.
-     * @param array $trace The collected trace.
+     * @param array<mixed> $flow What steps() returned.
+     * @param array<mixed> $trace The collected trace.
      * @param int $runid The run.
      * @param int $maxitems The run's maximum number of questions, -1 for none.
-     * @return array The flow, its steps with tiatn and tiremaining.
+     * @return array<mixed> The flow, its steps with tiatn and tiremaining.
      */
     public static function with_engine_information(array $flow, array $trace, int $runid, int $maxitems = -1): array {
         global $DB;
 
         $played = array_values((array) ($trace['progress']['playedquestions'] ?? []));
         $model = (string) ($played[0]['model'] ?? '');
-        $root = (int) $DB->get_field_sql(
-            'SELECT catscaleid FROM {local_catquizlab_scalemap} WHERE runid = ? AND parentcatscaleid = 0 ORDER BY generation DESC',
-            [$runid],
-            IGNORE_MULTIPLE
-        );
+        // Once per run, not once per sitting (#156 DoD3): an export of nine thousand sittings asked nine thousand times.
+        if (!array_key_exists($runid, self::$roots)) {
+            self::$roots[$runid] = (int) $DB->get_field_sql(
+                'SELECT catscaleid FROM {local_catquizlab_scalemap} WHERE runid = ? AND parentcatscaleid = 0
+              ORDER BY generation DESC',
+                [$runid],
+                IGNORE_MULTIPLE
+            );
+        }
+        $root = self::$roots[$runid];
         $pool = engine_information::pool($runid, $root, $model);
         $poolsize = $pool === null ? 0 : count($pool);
 
@@ -223,14 +269,15 @@ class test_flow {
      * step the engine does not record: that metric has no per-step values for
      * a scale.
      *
-     * @param array $flow What steps() returned.
-     * @param array $trace The collected trace.
+     * @param array<mixed> $flow What steps() returned.
+     * @param array<mixed> $trace The collected trace.
      * @param string $metric One of METRICS.
      * @param int $scaleid 0 for the global ability, else a catscale id.
      * @param int[] $subtree The scale and every scale below it.
      * @param int $runid The run, for the engine's item pool (TI@n of a scale).
      * @param int $subscalemax The run's questions per subscale, -1 for no limit.
-     * @return array{points: array[], consistent: bool, status: string}
+     * @return array{points: array<array<mixed>>, consistent: bool, status: string, course: array<mixed>|null}
+     *     course: the scale's state step by step (null for the global ability, or where the engine recorded none).
      */
     public static function series(
         array $flow,
@@ -245,11 +292,12 @@ class test_flow {
         if ($scaleid === 0) {
             $field = ['ability' => 'ability', 'se' => 'se', 'ti' => 'ti', 'tiatn' => 'tiatn',
                 'tiremainingmin' => 'tiremainingmin', 'tiremaining' => 'tiremaining',
-                'scales' => 'scalesestimated'][$metric] ?? 'ability';
+                'scales' => 'scalesestimated', 'activescales' => 'activescales'][$metric] ?? 'ability';
             foreach ($flow['steps'] as $step) {
                 $points[] = ['x' => $step['step'], 'y' => $step[$field] ?? null];
             }
-            return ['points' => $points, 'consistent' => (bool) ($flow['final']['consistent'] ?? false), 'status' => ''];
+            return ['points' => $points, 'consistent' => (bool) ($flow['final']['consistent'] ?? false), 'status' => '',
+                'course' => null];
         }
 
         $path = array_values((array) ($trace['abilitypath'] ?? []));
@@ -300,7 +348,7 @@ class test_flow {
             }
             $metrics = ($scalepool !== null && $value['theta'] !== null && $inscale > 0)
                 ? engine_information::step(
-                    (float) $value['theta'],
+                    $value['theta'],
                     $scalepool,
                     $inscale,
                     $scaleplayed,
@@ -315,13 +363,18 @@ class test_flow {
         foreach ($values as $value) {
             $y = null;
             if (in_array($metric, ['tiatn', 'tiremaining', 'tiremainingmin'], true)) {
-                $y = $value[$metric];
+                $y = $value[$metric] ?? null;
             } else if ($metric === 'ability') {
                 $y = $value['theta'];
             } else if ($metric === 'se' && $consistent) {
                 $y = $value['se'];
             } else if ($metric === 'ti' && $consistent) {
                 $y = $value['ti'];
+            }
+            // For one scale, "active scales" is whether it was active after the step.
+            if ($metric === 'activescales') {
+                $states = $flow['scalestates'][$value['step']] ?? null;
+                $y = $states === null ? null : (int) (($states[$scaleid] ?? '') === scale_states::ACTIVE);
             }
             $points[] = ['x' => $value['step'], 'y' => $y];
         }
@@ -334,17 +387,43 @@ class test_flow {
             }
         }
 
-        return ['points' => $points, 'consistent' => $consistent, 'status' => $status];
+        return ['points' => $points, 'consistent' => $consistent, 'status' => $status,
+            // The scale's state from step to step, where the engine recorded it.
+            'course' => isset($flow['scalestates']) && is_array($flow['scalestates'])
+                ? scale_states::course($flow['scalestates'], $scaleid)
+                : null];
+    }
+
+    /**
+     * The engine's responses by question id, the first one found for each — as {@see score_of()} finds them by
+     * searching: by the response's key, or by its questionid.
+     *
+     * @param array<mixed> $responses The engine's responses.
+     * @return array<string, mixed>
+     */
+    protected static function response_index(array $responses): array {
+        $index = [];
+        foreach ($responses as $key => $response) {
+            $ids = array_unique([(string) $key, (string) (is_array($response) ? ($response['questionid'] ?? '') : '')]);
+            foreach ($ids as $id) {
+                if ($id !== '' && !array_key_exists($id, $index)) {
+                    $index[$id] = $response;
+                }
+            }
+        }
+
+        return $index;
     }
 
     /**
      * The score of a played question, from wherever the engine kept it.
      *
-     * @param array|null $question The played question.
-     * @param array $progress The progress snapshot.
+     * @param array<mixed>|null $question The played question.
+     * @param array<mixed> $progress The progress snapshot.
+     * @param array<mixed>|null $responseindex Its responses by question id, from {@see response_index()}.
      * @return float|null
      */
-    protected static function score_of(?array $question, array $progress): ?float {
+    protected static function score_of(?array $question, array $progress, ?array $responseindex = null): ?float {
         if ($question === null) {
             return null;
         }
@@ -352,6 +431,10 @@ class test_flow {
             return (float) $question['fraction'];
         }
         $id = (string) ($question['id'] ?? $question['questionid'] ?? '');
+        if ($responseindex !== null) {
+            $response = $responseindex[$id] ?? null;
+            return isset($response['fraction']) && is_numeric($response['fraction']) ? (float) $response['fraction'] : null;
+        }
         foreach ((array) ($progress['responses'] ?? []) as $key => $response) {
             if ((string) $key === $id || (string) ($response['questionid'] ?? '') === $id) {
                 return isset($response['fraction']) && is_numeric($response['fraction']) ? (float) $response['fraction'] : null;
@@ -374,26 +457,36 @@ class test_flow {
      * estimate — every computed value is withheld (null, shown as N/A) rather
      * than shown unconfirmed.
      *
-     * @param array[] $steps The steps built so far.
-     * @param array[] $played The played questions, in order, with their parameters.
-     * @param array $trace The collected trace.
-     * @return array{steps: array[], final: array}
+     * @param array<array<mixed>> $steps The steps built so far.
+     * @param array<array<mixed>> $played The played questions, in order, with their parameters.
+     * @param array<mixed> $trace The collected trace.
+     * @return array{steps: array<array<mixed>>, final: array<mixed>}
      */
     public static function information_path(array $steps, array $played, array $trace): array {
         $enginetime = isset($trace['information']) && is_numeric($trace['information']) ? (float) $trace['information'] : null;
         $enginese = isset($trace['finalse']) && is_numeric($trace['finalse']) ? (float) $trace['finalse'] : null;
 
+        // Each item's parameters read once (#147): the sum below is over every item played so far at every step's
+        // ability, six hundred times six hundred for a long sitting, and reading them each time was most of a step
+        // export's time. The same arithmetic, in the same order.
+        $parameters = [];
+        foreach ($played as $j => $question) {
+            $parameters[$j] = self::item_parameters((array) $question);
+        }
         foreach ($steps as $index => $step) {
             $ti = null;
             if ($step['ability'] !== null && count($played) > $index) {
                 $ti = 0.0;
+                $theta = (float) $step['ability'];
                 for ($j = 0; $j <= $index; $j++) {
-                    $information = self::item_information((array) $played[$j], (float) $step['ability']);
-                    if ($information === null) {
+                    if ($parameters[$j] === null) {
                         $ti = null;
                         break;
                     }
-                    $ti += $information;
+                    // The arithmetic of information_at(), written out: called a few hundred thousand times per sitting.
+                    [$a, $b, $c] = $parameters[$j];
+                    $p = $c + (1.0 - $c) / (1.0 + exp(-$a * ($theta - $b)));
+                    $ti += ($p <= 0.0 || $p >= 1.0) ? 0.0 : $a * $a * (($p - $c) ** 2 / (1.0 - $c) ** 2) * ((1.0 - $p) / $p);
                 }
             }
             $steps[$index]['ti'] = $ti;
@@ -431,11 +524,24 @@ class test_flow {
      * and their three-parameter form: I = a² · ((P − c)² / (1 − c)²) · (1 − P) / P.
      * Anything else returns null and is not guessed at.
      *
-     * @param array $question A played question with model, discrimination, difficulty, guessing.
+     * @param array<mixed> $question A played question with model, discrimination, difficulty, guessing.
      * @param float $theta The ability.
      * @return float|null
      */
     public static function item_information(array $question, float $theta): ?float {
+        $parameters = self::item_parameters($question);
+
+        return $parameters === null ? null : self::information_at($parameters, $theta);
+    }
+
+    /**
+     * An item's discrimination, difficulty and guessing, as {@see item_information()} reads them; null for a model it
+     * does not compute. Read once per item where the information is computed at many abilities (#147).
+     *
+     * @param array<mixed> $question A played question from the engine's progress.
+     * @return float[]|null [a, b, c].
+     */
+    public static function item_parameters(array $question): ?array {
         $model = (string) ($question['model'] ?? '');
         if (!in_array($model, ['rasch', 'raschbirnbaum', 'mixedraschbirnbaum'], true)) {
             return null;
@@ -446,6 +552,19 @@ class test_flow {
         if ($c < 0.0 || $c >= 1.0) {
             return null;
         }
+
+        return [$a, $b, $c];
+    }
+
+    /**
+     * An item's information at an ability, from {@see item_parameters()}.
+     *
+     * @param float[] $parameters [a, b, c].
+     * @param float $theta The ability.
+     * @return float
+     */
+    public static function information_at(array $parameters, float $theta): float {
+        [$a, $b, $c] = $parameters;
         $p = $c + (1.0 - $c) / (1.0 + exp(-$a * ($theta - $b)));
         if ($p <= 0.0 || $p >= 1.0) {
             return 0.0;
@@ -462,8 +581,8 @@ class test_flow {
      * a guess: declaring a target infeasible on no evidence would excuse a
      * strategy that simply chose badly.
      *
-     * @param array $observation One row from {@see results_query::observations()}.
-     * @param array $cat The run's effective CAT parameters from its manifest.
+     * @param array<mixed> $observation One row from {@see results_query::observations()}.
+     * @param array<mixed> $cat The run's effective CAT parameters from its manifest.
      * @return array{verdict: string, required: float|null, achieved: float|null,
      *               setarget: float|null, seachieved: float|null, maxitems: int|null}
      */
@@ -510,7 +629,7 @@ class test_flow {
     /**
      * Summarise the feasibility verdicts across a set of attempts.
      *
-     * @param array $verdicts Results of {@see self::feasibility()}.
+     * @param array<mixed> $verdicts Results of {@see self::feasibility()}.
      * @return array<string, int> Verdict => count, plus 'n'.
      */
     public static function summarise_feasibility(array $verdicts): array {
@@ -555,7 +674,7 @@ class test_flow {
      * The figure shown is the one for the broadest scale in that snapshot,
      * which is the global estimate the engine was working with at the time.
      *
-     * @param array $path The ability path from debug_info.
+     * @param array<mixed> $path The ability path from debug_info.
      * @param int $index The zero-based step index.
      * @return float|null Null when that step recorded nothing.
      */

@@ -18,8 +18,10 @@
     * tasks - scheduled, adhoc, hasadhoc, cron
     * population - text, problems, consistent (null without an experiment)
     * workers - hasany and rows of workerid, logurl, status, log
+    * loadspreading - text, off: how worker starts and retries are spread
+    * retrywindow - when the sittings waiting for a retry are due, or empty
     * queuestatus - the queue as a status card
-    * queue - claimable, notdue, blocked, paused, running, collected, failed
+    * queue - claimable, notdue, blocked, paused, waitingturn, running, collected, failed
     * pipelinestatus - the pipeline as a status card
     * formurl, sesskey - where recovery actions post
     * logsurl - the execution log, filtered to what is shown here
@@ -62,6 +64,11 @@
                 "hasany": false,
                 "rows": []
         },
+        "loadspreading": {
+                "text": "Load spreading: workers begin one after another, 20 s apart.",
+                "off": false
+        },
+        "retrywindow": "",
         "queuestatus": {
                 "level": "good",
                 "good": true,
@@ -76,12 +83,15 @@
                 "notdue": 0,
                 "blocked": 0,
                 "paused": 0,
+                "waitingturn": 0,
                 "running": 0,
                 "collected": 0,
                 "failed": 0,
+                "cancelled": 0,
                 "hasblocked": false,
                 "hasnotdue": false,
-                "haspaused": false
+                "haspaused": false,
+                "haswaitingturn": false
         },
         "pipelinestatus": {
                 "level": "good",
@@ -107,7 +117,7 @@
         <ul class="small mb-0">
             {{#ambiguous.rows}}
                 <li>
-                    <a href="{{url}}">#{{runid}}</a> {{cellkey}} — {{generations}}
+                    <a href="{{url}}">#{{runid}}</a>{{#runlabel}} (<a href="{{experimenturl}}" title="{{experimentfull}}">{{experimentname}}</a>{{#shortened}}<span class="sr-only">{{experimentfull}}</span>{{/shortened}}, {{strategylabel}}){{/runlabel}} {{cellkey}} — {{generations}}
                     {{#str}}scales:generations, local_catquizlab{{/str}}
                 </li>
             {{/ambiguous.rows}}
@@ -132,6 +142,9 @@
     What is happening, above everything about how it is arranged. Somebody who
     has just pressed "run" wants this and nothing else.
 }}
+{{#overview}}
+    {{> local_catquizlab/progress_overview }}
+{{/overview}}
 {{#progress}}
     <div class="card mb-3">
         <div class="card-body">
@@ -149,41 +162,88 @@
                      data-region="catquizlab-progress-bar"
                      style="width: {{percent}}%;"
                      aria-valuenow="{{percent}}" aria-valuemin="0" aria-valuemax="100"
+                     aria-valuetext="{{sittingstext}}"
                      aria-label="{{#str}}progress:overall, local_catquizlab{{/str}}"></div>
             </div>
+            {{! How many of the sittings processed are results (order of 01.12.2026 §4.1): a technical end is not one. }}
+            <p class="small mb-3" data-region="catquizlab-progress-results">{{resultstext}}</p>
 
-            {{#runs.length}}
-                <table class="table table-sm mb-3">
-                    <tbody>
-                        {{#runs}}
-                            <tr>
-                                <td style="width: 5rem;">#{{runid}}</td>
-                                <td class="small text-muted">{{cellkey}}</td>
-                                <td style="width: 40%;">
-                                    <div class="progress" style="height: 0.4rem;">
-                                        <div class="progress-bar{{#held}} bg-danger{{/held}}"
-                                             role="progressbar"
-                                             data-region="catquizlab-run-{{runid}}-bar"
-                                             style="width: {{percent}}%;"
-                                             aria-valuenow="{{percent}}" aria-valuemin="0" aria-valuemax="100"></div>
-                                    </div>
-                                </td>
-                                <td class="small text-right" style="width: 7rem;">
-                                    <span data-region="catquizlab-run-{{runid}}-progress">{{done}} / {{total}}</span>
-                                </td>
-                            </tr>
-                        {{/runs}}
-                    </tbody>
-                </table>
-            {{/runs.length}}
+            {{! Questions, not only sittings (#141): moves while a long sitting is played. }}
+            {{#questions}}
+                <div class="mb-3" data-region="catquizlab-questions" data-kind="{{kind}}" data-done="{{done}}">
+                    <div class="d-flex justify-content-between align-items-baseline small">
+                        <span>{{#str}}questions:heading, local_catquizlab{{/str}}</span>
+                        <span data-region="catquizlab-questions-text">{{text}}</span>
+                    </div>
+                    <div class="progress" style="height: 0.4rem;">
+                        <div class="progress-bar bg-info" role="progressbar"
+                             data-region="catquizlab-questions-bar"
+                             style="width: {{percent}}%;"
+                             aria-valuenow="{{percent}}" aria-valuemin="0" aria-valuemax="100"
+                             aria-valuetext="{{text}}"
+                             aria-label="{{#str}}questions:bar, local_catquizlab{{/str}}"></div>
+                    </div>
+                    <span class="small text-muted" data-region="catquizlab-questions-kind">{{kindlabel}}</span>
+                    <span class="small text-muted" data-region="catquizlab-questions-apart">{{aparttext}}</span>
+                </div>
+            {{/questions}}
+
+            {{! Started, elapsed, finish, remaining (#125). Recomputed on the server with every poll. }}
+            {{#time}}
+            <div class="mb-3" data-region="catquizlab-eta" data-reliability="{{reliability}}">
+                <dl class="row mx-0 small mb-1">
+                    <dt class="col-6 col-md-3 mb-0">{{#str}}eta:started, local_catquizlab{{/str}}</dt>
+                    <dt class="col-6 col-md-3 mb-0">{{#str}}eta:elapsed, local_catquizlab{{/str}}</dt>
+                    <dt class="col-6 col-md-3 mb-0 d-none d-md-block">{{#str}}eta:finish, local_catquizlab{{/str}}</dt>
+                    <dt class="col-6 col-md-3 mb-0 d-none d-md-block">{{#str}}eta:remaining, local_catquizlab{{/str}}</dt>
+                    <dd class="col-6 col-md-3" data-region="catquizlab-eta-started">{{text.started}}</dd>
+                    <dd class="col-6 col-md-3" data-region="catquizlab-eta-elapsed">{{text.elapsed}}</dd>
+                    <dt class="col-6 mb-0 d-md-none">{{#str}}eta:finish, local_catquizlab{{/str}}</dt>
+                    <dt class="col-6 mb-0 d-md-none">{{#str}}eta:remaining, local_catquizlab{{/str}}</dt>
+                    <dd class="col-6 col-md-3" data-region="catquizlab-eta-finish">{{text.finish}}</dd>
+                    <dd class="col-6 col-md-3" data-region="catquizlab-eta-remaining">{{text.remaining}}</dd>
+                    {{! The experiment's own work apart from when it will be done (#160). }}
+                    <dt class="col-12 col-md-3 mb-0">{{#str}}eta:own, local_catquizlab{{/str}}</dt>
+                    <dd class="col-12 col-md-9" data-region="catquizlab-eta-own">{{text.own}}</dd>
+                </dl>
+                <p class="small text-muted mb-0">
+                    <span class="badge badge-light" data-region="catquizlab-eta-status">{{text.status}}</span>
+                    <span data-region="catquizlab-eta-reason">{{text.reason}}</span>
+                    <span data-region="catquizlab-eta-asof">{{#str}}eta:asof, local_catquizlab, {{text.computed}}{{/str}}</span>
+                    <span class="text-warning" data-region="catquizlab-eta-stale" style="display: none;" role="status"></span>
+                </p>
+                <details class="small text-muted">
+                    <summary>{{#str}}eta:methodlabel, local_catquizlab{{/str}}</summary>
+                    <span data-region="catquizlab-eta-method">{{text.method}}</span>
+                </details>
+                <details class="small text-muted" data-region="catquizlab-eta-terms">
+                    <summary>{{#str}}eta:termsheading, local_catquizlab{{/str}}</summary>
+                    <dl class="mb-0">
+                        <dt>{{#str}}eta:own, local_catquizlab{{/str}}</dt>
+                        <dd>{{#str}}eta:termsown, local_catquizlab{{/str}}</dd>
+                        <dt>{{#str}}eta:owntime, local_catquizlab{{/str}}</dt>
+                        <dd>{{#str}}eta:termsowntime, local_catquizlab{{/str}}</dd>
+                        <dt>{{#str}}eta:doneby, local_catquizlab{{/str}}</dt>
+                        <dd>{{#str}}eta:termsdoneby, local_catquizlab{{/str}}</dd>
+                        <dt>{{#str}}eta:remaining, local_catquizlab{{/str}}</dt>
+                        <dd class="mb-0">{{#str}}eta:termsremaining, local_catquizlab{{/str}}</dd>
+                    </dl>
+                </details>
+            </div>
+            {{/time}}
+
+            {{> local_catquizlab/progress_runs }}
 
             <h4 class="h6">{{#str}}progress:nowheading, local_catquizlab{{/str}}</h4>
             <ul class="list-unstyled small mb-0" data-region="catquizlab-progress-now">
-                <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}</li>
+                <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}
+                    <span class="small text-muted" data-region="catquizlab-progress-workerstates">{{now.workerstates}}</span></li>
                 <li>{{#str}}progress:nowinflight, local_catquizlab, {{now.inflight}}{{/str}}</li>
                 <li>{{#str}}progress:nowqueued, local_catquizlab, {{now.queued}}{{/str}}</li>
                 <li>{{#str}}progress:nowcollected, local_catquizlab, {{now.collected}}{{/str}}</li>
                 <li>{{#str}}progress:nowfailed, local_catquizlab, {{now.failed}}{{/str}}</li>
+                {{#now.heldsittings}}<li data-region="catquizlab-progress-heldsittings">{{#str}}progress:nowheldsittings, local_catquizlab, {{now.heldsittings}}{{/str}}</li>{{/now.heldsittings}}
+                {{#now.cancelled}}<li data-region="catquizlab-progress-cancelled">{{#str}}progress:nowcancelled, local_catquizlab, {{now.cancelled}}{{/str}}</li>{{/now.cancelled}}
             </ul>
         </div>
     </div>
@@ -202,8 +262,8 @@
 {{/population}}
 {{#runner}}
     <div class="card mb-3">
-        <div class="card-body d-flex align-items-center justify-content-between">
-            <div>
+        <div class="card-body d-flex flex-wrap align-items-center justify-content-between">
+            <div class="mr-3 text-nowrap">
                 <strong data-region="catquizlab-experiment-state">{{label}}</strong>
                 <div class="small text-muted">
                     {{runs.finished}} / {{runs.total}} &middot;
@@ -221,6 +281,16 @@
                         </button>
                     </form>
                 {{/canprepare}}
+                {{#canstartruns}}
+                    <form method="post" action="{{formurl}}" class="d-inline">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="startruns">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-primary" data-action="catquizlab-startruns">
+                            {{#str}}runner:startruns, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                {{/canstartruns}}
                 {{#canstart}}
                     <form method="post" action="{{formurl}}" class="d-inline">
                         <input type="hidden" name="sesskey" value="{{sesskey}}">
@@ -231,11 +301,57 @@
                         </button>
                     </form>
                 {{/canstart}}
+                {{#canstop}}
+                    <form method="post" action="{{formurl}}" class="d-inline">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="stopexperiment">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-outline-danger" data-action="catquizlab-stopexperiment">
+                            {{#str}}runner:stop, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                {{/canstop}}
+                {{#cancontinue}}
+                    <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-continue">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="continueexperiment">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-primary" data-action="catquizlab-continueexperiment">
+                            {{#str}}runner:continue, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                    <p class="small text-muted mb-0 mt-1">{{#str}}runner:continuehint, local_catquizlab{{/str}}</p>
+                {{/cancontinue}}
+                {{#canresume}}
+                    <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-resume">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="resumeexperiment">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-primary" data-action="catquizlab-resumeexperiment">
+                            {{#str}}runner:resume, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                    <form method="post" action="{{formurl}}" class="d-inline">
+                        <input type="hidden" name="sesskey" value="{{sesskey}}">
+                        <input type="hidden" name="action" value="restartstopped">
+                        <input type="hidden" name="experimentid" value="{{experimentid}}">
+                        <button type="submit" class="btn btn-outline-danger" data-action="catquizlab-restartstopped">
+                            {{#str}}runner:restartstopped, local_catquizlab{{/str}}
+                        </button>
+                    </form>
+                    <p class="small text-muted mb-0 mt-1">{{#str}}runner:resumehint, local_catquizlab{{/str}}</p>
+                {{/canresume}}
                 {{#queued}}
                     <span class="badge badge-info">{{#str}}runner:queued, local_catquizlab{{/str}}</span>
                 {{/queued}}
             </div>
         </div>
+        {{#dbreadiness}}
+            <details class="card-footer" data-region="catquizlab-dbreadiness">
+                <summary>{{#str}}dbready:beforestart, local_catquizlab{{/str}}</summary>
+                {{{dbreadiness}}}
+            </details>
+        {{/dbreadiness}}
     </div>
 {{/runner}}
 
@@ -249,6 +365,7 @@
                         {{name}}
                         {{#running}}<span class="badge badge-success">{{#str}}runner:staterunning, local_catquizlab{{/str}}</span>{{/running}}
                         {{#waiting}}<span class="text-muted">{{queuedago}}</span>{{/waiting}}
+                        {{#note}}<span class="text-muted">— {{note}}</span>{{/note}}
                     </li>
                 {{/execqueue.rows}}
             </ol>
@@ -264,12 +381,20 @@
             <a href="{{logsurl}}">{{#str}}progress:openeventlog, local_catquizlab{{/str}}</a>
         </p>
         {{#runs.hasany}}
+            {{! Scrolls inside its box on a phone, the page does not (#150 AK7). }}
+            <div class="table-responsive">
             <table class="table table-sm">
                 <tbody>
                     {{#runs.rows}}
                         <tr>
-                            <td style="width: 9rem;">
+                            <td style="width: 14rem;">
                                 <a href="{{url}}">#{{id}}</a>
+                                {{#label}}
+                                    {{! Experiment, run and strategy together (#150). }}
+                                    <div class="small"><a href="{{experimenturl}}" title="{{experimentfull}}"
+                                        data-region="catquizlab-runlist-{{runid}}-experiment">{{experimentname}}</a>{{#shortened}}<span class="sr-only">{{experimentfull}}</span>{{/shortened}}</div>
+                                    <div class="small">{{strategylabel}}</div>
+                                {{/label}}
                                 <div class="small text-muted">{{cellkey}}</div>
                             </td>
                             {{!
@@ -285,6 +410,7 @@
                     {{/runs.rows}}
                 </tbody>
             </table>
+            </div>
         {{/runs.hasany}}
         {{^runs.hasany}}
             <p class="text-muted">{{#str}}progress:noruns, local_catquizlab{{/str}}</p>
@@ -299,6 +425,7 @@
             <div class="mb-3" data-card="pipeline">{{> local_catquizlab/statuscard }}</div>
         {{/pipelinestatus}}
 
+        <div class="table-responsive">
         <table class="table table-sm mb-2">
             {{!
                 Two times side by side with no headings: a reader had to guess
@@ -354,6 +481,7 @@
                 {{/tasks.adhoc}}
             </tbody>
         </table>
+        </div>
         {{^tasks.hasadhoc}}
             <p class="text-muted small mb-0">{{#str}}task:noadhoc, local_catquizlab{{/str}}</p>
         {{/tasks.hasadhoc}}
@@ -364,7 +492,73 @@
     <div class="card-body">
         <h3 class="h5">{{#str}}worker:heading, local_catquizlab{{/str}}</h3>
         <p class="small text-muted mb-2">{{#str}}worker:environmentheading, local_catquizlab{{/str}}</p>
+        {{! What may play, what does, and why less than configured (#124). }}
+        {{#capacity}}
+            <p class="mb-1" data-region="catquizlab-capacity" data-limit="{{limit}}" data-live="{{live}}" data-draining="{{draining}}">{{text.line}}</p>
+            {{#text.slots}}
+                <details class="small mb-1" data-region="catquizlab-capacity-slots">
+                    <summary>{{#str}}capacity:slotsheading, local_catquizlab{{/str}}</summary>
+                    <p class="mb-1">{{.}}</p>
+                </details>
+            {{/text.slots}}
+            {{#text.why}}
+                <p class="small text-warning mb-2" data-region="catquizlab-capacity-why" role="status">{{.}}</p>
+            {{/text.why}}
+            {{! The load guard as a person deciding about it needs to see it, and the one way to release it (#162). }}
+            {{#guardview}}
+                <details class="small mb-2" data-region="catquizlab-loadguard" {{#throttled}}open{{/throttled}}>
+                    <summary>{{#str}}loadguard:heading, local_catquizlab{{/str}} <span class="text-muted">({{asof}})</span></summary>
+                    <ul class="mb-1">
+                        <li>{{limits}}</li>
+                        <li>{{counted}}{{#causes}} · {{cause}}: {{n}}{{/causes}}</li>
+                        <li>{{thresholds}}</li>
+                        {{#throttled}}<li>{{#str}}loadguard:until, local_catquizlab, {{until}}{{/str}}</li>{{/throttled}}
+                        {{^enabled}}<li>{{#str}}loadguard:off, local_catquizlab{{/str}}</li>{{/enabled}}
+                        {{#released}}<li>{{.}}</li>{{/released}}
+                    </ul>
+                    <p class="text-muted mb-1">{{denominator}}</p>
+                    {{#native}}
+                        <section class="border-top pt-1 mb-1" data-region="catquizlab-native-load" aria-labelledby="catquizlab-native-heading">
+                            <h4 class="h6 mb-1" id="catquizlab-native-heading">{{#str}}native:heading, local_catquizlab{{/str}}</h4>
+                            <dl class="mb-1">
+                                <dt>{{#str}}native:guardcount, local_catquizlab{{/str}}</dt>
+                                <dd>{{events}}<br>{{executions}}{{#open}}<br>{{.}}{{/open}}{{#small}}<br>{{.}}{{/small}}<br>{{answers}}</dd>
+                                <dt>{{#str}}native:loadheading, local_catquizlab{{/str}}</dt>
+                                <dd>{{load}}</dd>
+                                <dt>{{#str}}native:dbheading, local_catquizlab{{/str}}</dt>
+                                <dd>{{db}}</dd>
+                                <dt>{{#str}}native:costheading, local_catquizlab{{/str}}</dt>
+                                <dd>{{cost}}</dd>
+                            </dl>
+                            <p class="text-muted mb-0">{{age}} {{#str}}native:diagnostic, local_catquizlab{{/str}}</p>
+                        </section>
+                    {{/native}}
+                    {{#refusal}}<p class="text-warning mb-1" role="status">{{.}}</p>{{/refusal}}
+                    {{#canrelease}}
+                        <form method="post" action="{{url}}" class="border rounded p-2 mb-1" data-region="catquizlab-loadguard-release">
+                            <input type="hidden" name="sesskey" value="{{sesskey}}">
+                            <input type="hidden" name="action" value="releaseguard">
+                            <p class="mb-1">{{#str}}loadguard:releaseexplain, local_catquizlab{{/str}}</p>
+                            <p class="mb-1">{{#str}}loadguard:alternative, local_catquizlab, {{settingsurl}}{{/str}}</p>
+                            <label class="d-block mb-1" for="catquizlab-loadguard-reason">{{#str}}loadguard:reason, local_catquizlab{{/str}}</label>
+                            <input type="text" class="form-control form-control-sm mb-1" id="catquizlab-loadguard-reason" name="reason" required maxlength="500">
+                            <div class="form-check mb-1">
+                                <input class="form-check-input" type="checkbox" id="catquizlab-loadguard-checked" name="checked" value="1" required>
+                                <label class="form-check-label" for="catquizlab-loadguard-checked">{{#str}}loadguard:checkedlabel, local_catquizlab{{/str}}</label>
+                            </div>
+                            <button type="submit" class="btn btn-sm btn-warning">{{#str}}loadguard:release, local_catquizlab{{/str}}</button>
+                        </form>
+                    {{/canrelease}}
+                </details>
+            {{/guardview}}
+        {{/capacity}}
+        {{#loadspreading}}
+            <p class="small mb-2 {{#off}}text-danger{{/off}}{{^off}}text-muted{{/off}}" data-region="catquizlab-load-spreading">{{text}}</p>
+        {{/loadspreading}}
         {{#workers.hasany}}
+            {{! Technical detail, on request: the experiment's progress is above (#125, #128). }}
+            <details data-region="catquizlab-worker-details">
+            <summary class="small">{{#str}}worker:details, local_catquizlab, {{workers.count}}{{/str}}</summary>
             {{#workers.rows}}
                 <div class="mb-2">
                     <div class="small text-muted">{{workerid}} — {{statename}}
@@ -373,7 +567,7 @@
                     <ul class="list-inline small text-muted mb-1 mt-1">
                         <li class="list-inline-item">{{#str}}worker:slot, local_catquizlab{{/str}}: {{slot}}</li>
                         <li class="list-inline-item">{{#str}}worker:playing, local_catquizlab{{/str}}:
-                            {{#attemptid}}#{{attemptid}}{{#runid}} ({{#str}}run:label, local_catquizlab{{/str}} {{runid}}){{/runid}}{{/attemptid}}{{^attemptid}}{{#str}}worker:nothingplaying, local_catquizlab{{/str}}{{/attemptid}}</li>
+                            {{#attemptid}}#{{attemptid}}{{#runlabel}} (<a href="{{runurl}}">{{#str}}run:label, local_catquizlab{{/str}} {{runid}}</a>, <a href="{{experimenturl}}" title="{{experimentfull}}">{{experimentname}}</a>, {{strategylabel}}){{/runlabel}}{{/attemptid}}{{^attemptid}}{{#str}}worker:nothingplaying, local_catquizlab{{/str}}{{/attemptid}}</li>
                         <li class="list-inline-item">{{#str}}worker:jobsdone, local_catquizlab{{/str}}: {{jobsdone}}</li>
                         <li class="list-inline-item">{{#str}}worker:lastheartbeat, local_catquizlab{{/str}}: {{heartbeatago}}</li>
                         <li class="list-inline-item">{{#str}}worker:uptime, local_catquizlab{{/str}}: {{uptime}}</li>
@@ -384,11 +578,12 @@
                     {{#log}}
                         <details class="ml-4">
                             <summary class="small">{{#str}}ops:workerlog, local_catquizlab{{/str}}</summary>
-                            <pre class="small mb-0">{{.}}</pre>
+                            <pre class="small mb-0" tabindex="0">{{.}}</pre>
                         </details>
                     {{/log}}
                 </div>
             {{/workers.rows}}
+            </details>
         {{/workers.hasany}}
         {{^workers.hasany}}
             <p class="text-muted mb-0">{{#str}}progress:noworkers, local_catquizlab{{/str}}</p>
@@ -411,14 +606,32 @@
                 <span data-region="catquizlab-collected">{{queue.collected}}</span></li>
             <li>{{#str}}queue:failedlabel, local_catquizlab{{/str}}
                 <span data-region="catquizlab-failed">{{queue.failed}}</span></li>
+            <li>{{#str}}queue:heldsittingslabel, local_catquizlab{{/str}}
+                <span data-region="catquizlab-heldsittings">{{queue.heldsittings}}</span></li>
+            <li>{{#str}}queue:cancelledlabel, local_catquizlab{{/str}}
+                <span data-region="catquizlab-cancelled">{{queue.cancelled}}</span></li>
             {{#queue.hasblocked}}
-                <li class="text-danger">{{#str}}queue:blocked, local_catquizlab{{/str}} {{queue.blocked}}</li>
+                <li class="text-danger">{{#str}}queue:blocked, local_catquizlab{{/str}} {{queue.blocked}}
+                    <ul class="small mb-0" data-region="catquizlab-blockcauses">
+                        {{#queue.blockcauses}}<li>{{line}}</li>{{/queue.blockcauses}}
+                    </ul>
+                </li>
             {{/queue.hasblocked}}
             {{#queue.hasnotdue}}
                 <li>{{#str}}queue:notdue, local_catquizlab{{/str}} {{queue.notdue}}</li>
             {{/queue.hasnotdue}}
+            {{#queue.haswaitingturn}}
+                <li data-region="catquizlab-waitingturn">{{#str}}queue:waitingturn, local_catquizlab{{/str}} {{queue.waitingturn}}</li>
+            {{/queue.haswaitingturn}}
+            {{#retrywindow}}
+                <li data-region="catquizlab-retry-window">{{retrywindow}}</li>
+            {{/retrywindow}}
             {{#queue.haspaused}}
-                <li>{{#str}}queue:paused, local_catquizlab{{/str}} {{queue.paused}}</li>
+                <li>{{#str}}queue:paused, local_catquizlab{{/str}} {{queue.paused}}
+                    <ul class="small mb-0" data-region="catquizlab-pausecauses">
+                        {{#queue.pausecauses}}<li>{{line}}</li>{{/queue.pausecauses}}
+                    </ul>
+                </li>
             {{/queue.haspaused}}
         </ul>
     </div>
@@ -445,7 +658,7 @@
                                 <tr class="{{#failed}}table-danger{{/failed}}{{#refused}}table-warning{{/refused}}">
                                     <td>{{time}}</td>
                                     <td>{{channel}}</td>
-                                    <td>{{action}}{{#runid}} <span class="text-muted">#{{.}}</span>{{/runid}}</td>
+                                    <td>{{action}}{{#runlabel}} <span class="text-muted" data-region="catquizlab-debug-run-{{runid}}">(<a href="{{runurl}}">{{#str}}run:label, local_catquizlab{{/str}} {{runid}}</a>, <a href="{{experimenturl}}" title="{{experimentfull}}">{{experimentname}}</a>{{#shortened}}<span class="sr-only">{{experimentfull}}</span>{{/shortened}}{{#strategylabel}}, {{.}}{{/strategylabel}})</span>{{/runlabel}}{{^runlabel}}{{#runid}} <span class="text-muted">#{{.}}</span>{{/runid}}{{/runlabel}}</td>
                                     <td><code>{{params}}</code></td>
                                     <td>{{outcome}} {{#detail}}<code>{{.}}</code>{{/detail}}</td>
                                 </tr>
@@ -484,7 +697,7 @@
         not a claim and which of the five applies today. Running an experiment
         should not require learning the plumbing.
     }}
-    <details class="card mb-3" {{#recovery}}open{{/recovery}}>
+    <details class="card mb-3" id="catquizlab-recovery" {{#recovery}}open{{/recovery}}>
         <summary class="card-body pb-0" style="cursor: pointer;">
             <span class="h5">{{#str}}recovery:heading, local_catquizlab{{/str}}</span>
         </summary>
@@ -500,6 +713,7 @@
                         <form method="post" action="{{url}}" class="d-inline">
                             <input type="hidden" name="sesskey" value="{{sesskey}}">
                             <input type="hidden" name="action" value="{{command}}">
+                            <input type="hidden" name="returnurl" value="{{returnurl}}">
                             <button type="submit" class="btn btn-sm btn-primary">{{label}}</button>
                         </form>
                     {{/command}}
@@ -522,6 +736,7 @@
                 <form method="post" action="{{formurl}}" class="d-inline">
                     <input type="hidden" name="sesskey" value="{{sesskey}}">
                     <input type="hidden" name="action" value="startworkers">
+                    <input type="hidden" name="returnurl" value="{{returnurl}}">
                     <button type="submit" class="btn btn-sm btn-primary">
                         {{#str}}ops:startworkers, local_catquizlab{{/str}}
                     </button>

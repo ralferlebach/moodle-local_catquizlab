@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\person_generator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
 /**
  * Person generator tests.
  *

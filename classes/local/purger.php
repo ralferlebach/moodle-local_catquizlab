@@ -42,6 +42,116 @@ namespace local_catquizlab\local;
  */
 class purger {
     /**
+     * @var array<string, callable> Faults a test injects (#161 DoD3): 'activity' runs instead of deleting the activity
+     *     (and may throw), 'afterengine' runs once the engine objects are gone (a host callback that took more).
+     */
+    protected static array $faults = [];
+
+    /**
+     * Inject a fault into deleting, for a test (#161 DoD3). Refused outside PHPUnit and Behat.
+     *
+     * @param string $fault 'activity' or 'afterengine'.
+     * @param callable|null $fn What happens there; null takes the fault away.
+     * @return void
+     */
+    public static function simulate(string $fault, ?callable $fn): void {
+        if (!(defined('PHPUNIT_TEST') && PHPUNIT_TEST) && !(defined('BEHAT_SITE_RUNNING') && BEHAT_SITE_RUNNING)) {
+            throw new \coding_exception('purger::simulate() is for tests only.');
+        }
+        if ($fn === null) {
+            unset(self::$faults[$fault]);
+        } else {
+            self::$faults[$fault] = $fn;
+        }
+    }
+
+    /**
+     * The lab's own tables that hold rows of a run, with the name each count goes by.
+     *
+     * One list for the preview and the delete (0.7.50): the delete had five tables and left the history of every
+     * sitting, the twin claims, the pool variants, the export records and the transfer log of a deleted run behind,
+     * rows pointing at a run that no longer existed.
+     */
+    protected const RUN_TABLES = [
+        'local_catquizlab_attempt'    => 'attempts',
+        'local_catquizlab_attemptlog' => 'history',
+        'local_catquizlab_person'     => 'people',
+        'local_catquizlab_twinclaim'  => 'twinclaims',
+        'local_catquizlab_item'       => 'items',
+        'local_catquizlab_scalemap'   => 'scales',
+        'local_catquizlab_pool'       => 'pools',
+        'local_catquizlab_result'     => 'results',
+        'local_catquizlab_exportlog'  => 'exports',
+        'local_catquizlab_transfer'   => 'transfers',
+    ];
+
+    /** @var array<string, string> The tables of a run's engine footprint, with the name each count goes by (#161). */
+    public const FOOTPRINT_LABELS = [
+        'course_modules'             => 'activities',
+        'adaptivequiz_attempt'       => 'hostattempts',
+        'question_usages'            => 'usages',
+        'local_catquiz_attempts'     => 'catattempts',
+        'local_catquiz_progress'     => 'progress',
+        // The engine's progress events (local_catquiz #177, 2026112700): they go with their head.
+        'local_catquiz_progress_steps' => 'progresssteps',
+        'local_catquiz_personparams' => 'abilities',
+        'local_catquiz_trace'        => 'enginetraces',
+        'local_catquiz_tests'        => 'enginetests',
+        'local_catquiz_catcontext'   => 'contexts',
+        'local_catquiz_catscales'    => 'enginescales',
+        'local_catquiz_items'        => 'engineitems',
+        'local_catquiz_itemparams'   => 'itemparams',
+        'question'                   => 'questions',
+    ];
+
+    /**
+     * The lab's own tables that hold rows of an experiment as a whole.
+     */
+    protected const EXPERIMENT_TABLES = [
+        'local_catquizlab_pool'      => 'pools',
+        'local_catquizlab_exportlog' => 'exports',
+        'local_catquizlab_execqueue' => 'queue',
+    ];
+    /**
+     * What is still left of an experiment and its runs in the lab's tables (#145).
+     *
+     * @param int $experimentid The experiment.
+     * @param int[] $runids Its runs, as they were before deleting began.
+     * @return array<string, int> Table => rows left; empty when nothing is.
+     */
+    public static function left_of(int $experimentid, array $runids): array {
+        global $DB;
+
+        $left = [];
+        $runs = $DB->count_records('local_catquizlab_run', ['experimentid' => $experimentid]);
+        if ($runs > 0) {
+            $left['local_catquizlab_run'] = $runs;
+        }
+        foreach (self::EXPERIMENT_TABLES as $table => $label) {
+            if ($DB->get_manager()->table_exists($table)) {
+                $count = $DB->count_records($table, ['experimentid' => $experimentid]);
+                if ($count > 0) {
+                    $left[$table] = $count;
+                }
+            }
+        }
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            foreach (self::RUN_TABLES as $table => $label) {
+                if (!$DB->get_manager()->table_exists($table)) {
+                    continue;
+                }
+                $count = $DB->count_records_select($table, 'runid ' . $insql, $params);
+                if ($count > 0) {
+                    $left[$table] = ($left[$table] ?? 0) + $count;
+                }
+            }
+        }
+
+        return $left;
+    }
+
+    /**
      * What deleting an experiment would remove, before it is removed.
      *
      * An irreversible action needs to be able to say what it will do, and in
@@ -50,65 +160,61 @@ class purger {
      *
      * @param int $experimentid The experiment.
      * @param bool $deep Whether the engine-side objects are included.
-     * @return array{ok: bool, name: string, counts: array, blockers: string[]}
+     * @return array{ok: bool, name: string, rawname?: string, counts: array<mixed>, blockers: string[], stopping: string[],
+     *     kept?: array<mixed>, atrisk?: int, warnings?: string[]}
      */
     public static function preview_experiment(int $experimentid, bool $deep = true): array {
         global $DB;
 
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid]);
         if (!$experiment) {
-            return ['ok' => false, 'name' => '', 'counts' => [], 'blockers' => ['experiment-not-found']];
+            return ['ok' => false, 'name' => '', 'counts' => [], 'blockers' => ['experiment-not-found'], 'stopping' => []];
         }
 
         $runids = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$experimentid]);
         $runids = array_map('intval', $runids);
 
         $counts = ['runs' => count($runids)];
-        $blockers = [];
 
         if ($runids === []) {
-            return ['ok' => true, 'name' => format_string($experiment->name), 'counts' => $counts, 'blockers' => []];
+            return ['ok' => true, 'name' => format_string($experiment->name), 'rawname' => (string) $experiment->name,
+                'counts' => $counts, 'blockers' => [], 'stopping' => [], 'kept' => [], 'atrisk' => 0, 'warnings' => []];
         }
 
         [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'r');
 
-        $tables = [
-            'local_catquizlab_attempt'  => 'attempts',
-            'local_catquizlab_person'   => 'people',
-            'local_catquizlab_item'     => 'items',
-            'local_catquizlab_scalemap' => 'scales',
-            'local_catquizlab_result'   => 'results',
-        ];
-
-        foreach ($tables as $table => $label) {
+        foreach (self::RUN_TABLES as $table => $label) {
             if ($DB->get_manager()->table_exists($table)) {
-                $counts[$label] = $DB->count_records_select($table, 'runid ' . $insql, $params);
+                $counts[$label] = ($counts[$label] ?? 0) + $DB->count_records_select($table, 'runid ' . $insql, $params);
             }
         }
 
-        // A run being played cannot be deleted from under its worker, and
-        // saying so before the button is pressed beats saying so after.
+        // Runs being played are stopped first (0.7.49); saying so before the
+        // button is pressed beats saying so after.
+        $stopping = [];
         foreach ($runids as $runid) {
             $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
             $playing = $status === registry::STATUS_RUNNING && run_lifecycle::has_open_attempts($runid);
             if ($playing) {
-                $blockers[] = get_string('purge:runbeingplayed', 'local_catquizlab', $runid);
+                $stopping[] = get_string('purge:runbeingplayed', 'local_catquizlab', $runid);
             }
         }
 
-        if ($deep) {
-            $counts['activities'] = $DB->count_records_select(
-                'local_catquizlab_run',
-                'id ' . $insql . ' AND testcmid > 0',
-                $params
-            );
-            if ($DB->get_manager()->table_exists('local_catquizlab_item')) {
-                $counts['questions'] = $DB->count_records_select(
-                    'local_catquizlab_item',
-                    'runid ' . $insql . ' AND questionid > 0',
-                    $params
-                );
+        // What of the engine, its activity and Moodle belongs to these runs alone (#161 AK1), from each run's footprint:
+        // deleted with a deep deletion, kept without. Rows of others that share an attempt number are named apart:
+        // they are not deleted, and are checked to be all there afterwards.
+        $engine = [];
+        $atrisk = 0;
+        foreach ($runids as $runid) {
+            $footprint = engine_footprint::of_run($runid);
+            foreach (self::FOOTPRINT_LABELS as $table => $label) {
+                $engine[$label] = ($engine[$label] ?? 0) + count($footprint['owned'][$table] ?? []);
             }
+            $atrisk += array_sum(array_map('count', $footprint['atrisk']));
+        }
+        $engine = array_filter($engine);
+        if ($deep) {
+            $counts += $engine;
         }
 
         // The log is the one thing deliberately not counted as a loss: it goes
@@ -117,11 +223,73 @@ class purger {
         $counts['tasks'] = self::count_tasks_for_runs($runids);
 
         return [
-            'ok'       => $blockers === [],
+            // Nothing of an existing experiment blocks its deletion: runs being played are stopped first (0.7.49).
+            'ok'       => true,
             'name'     => format_string($experiment->name),
+            'rawname'  => (string) $experiment->name,
             'counts'   => array_filter($counts),
-            'blockers' => $blockers,
+            'blockers' => [],
+            'stopping' => $stopping,
+            // Not a deep deletion: what stays in the engine, said as staying (#161 AK5).
+            'kept'     => $deep ? [] : $engine,
+            'atrisk'   => $deep ? $atrisk : 0,
+            'warnings' => $deep ? self::engine_warnings() : [],
         ];
+    }
+
+    /** @var int The first adaptivequizcatmodel_catquiz that deletes CAT progress by the CAT attempt (#161 AK7, its #11). */
+    public const CATMODEL_FIXED = 2026101701;
+
+    /**
+     * What a deep deletion should know about the installed engine before it starts (#161 AK7).
+     *
+     * An older adaptivequizcatmodel_catquiz deletes local_catquiz_progress by the activity's attempt numbers
+     * (adaptivequizcatmodel_catquiz #11): it leaves the run's own progress and takes others' with the same numbers. The
+     * lab does not repair that callback; its check after the deletion stops it and keeps the run.
+     *
+     * @return string[]
+     */
+    public static function engine_warnings(): array {
+        $installed = (int) (\core_plugin_manager::instance()->get_plugin_info('adaptivequizcatmodel_catquiz')->versiondb ?? 0);
+        if ($installed > 0 && $installed < self::CATMODEL_FIXED) {
+            return [get_string('purge:catmodelold', 'local_catquizlab', (object) ['installed' => $installed,
+                'fixed' => self::CATMODEL_FIXED])];
+        }
+
+        return [];
+    }
+
+    /**
+     * Whether a typed name confirms deleting an experiment (0.7.50).
+     *
+     * As a person reads a name, not byte for byte: whitespace of any kind and length counts as one space, tags
+     * and entities as the text they show, case does not count. Either the stored name or the shown one confirms.
+     *
+     * @param string $typed What was typed.
+     * @param string $stored The name as stored.
+     * @param string $shown The name as shown (through format_string()).
+     * @return bool
+     */
+    public static function name_confirms(string $typed, string $stored, string $shown): bool {
+        $normal = static function (string $name): string {
+            $name = html_entity_decode(strip_tags($name), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if (class_exists('\\Normalizer')) {
+                $normalised = \Normalizer::normalize($name, \Normalizer::FORM_KC);
+                $name = $normalised === false ? $name : $normalised;
+            }
+            // Invisible characters (zero-width spaces, soft hyphens) go, every kind of space becomes one.
+            $name = preg_replace('/[\x{00AD}\x{200B}-\x{200D}\x{2060}\x{FEFF}]/u', '', $name) ?? $name;
+            $name = preg_replace('/[\s\x{00A0}\x{1680}\x{2000}-\x{200A}\x{202F}\x{205F}\x{3000}]+/u', ' ', $name) ?? $name;
+
+            return \core_text::strtolower(trim($name));
+        };
+
+        $typed = $normal($typed);
+        if ($typed === '') {
+            return false;
+        }
+
+        return $typed === $normal($stored) || $typed === $normal($shown);
     }
 
     /**
@@ -152,7 +320,7 @@ class purger {
      * @param int $runid The run.
      * @param bool $deep Also remove the engine-side objects it created.
      * @param bool $force Delete even while an attempt is being played.
-     * @return array{ok: bool, removed: array, reason: string}
+     * @return array{ok: bool, removed: array<mixed>, reason: string}
      */
     public static function delete_run(int $runid, bool $deep = false, bool $force = false): array {
         global $DB;
@@ -175,11 +343,26 @@ class purger {
         $removed = [];
 
         if ($deep) {
+            // What the run has in the engine, its activity and Moodle, and the rows of others that share a number with
+            // it (#161): taken before anything goes, checked after. The run, its lab rows and its ids stay until the
+            // check passes — they are what a retry and the operator need to find what was left.
+            $before = engine_footprint::of_run($runid);
+            deletion_log::event((int) $run->experimentid, 'engine-before', ['runid' => $runid,
+                'owned' => engine_footprint::counts($before['owned']), 'atrisk' => engine_footprint::counts($before['atrisk'])]);
             $removed += self::delete_engine_objects($runid);
+            if (isset(self::$faults['afterengine'])) {
+                (self::$faults['afterengine'])($before);
+            }
             // The accounts and enrolments this run created. Deep deletion is the
             // one that promises to leave nothing, and leaving a hundred
             // simulated students in the user list is leaving something.
             $removed += self::delete_simulated_people($runid);
+            $check = engine_footprint::check($before);
+            deletion_log::event((int) $run->experimentid, 'engine-after', ['runid' => $runid, 'ok' => $check['ok'],
+                'left' => engine_footprint::counts($check['left']), 'lost' => engine_footprint::counts($check['lost'])]);
+            if (!$check['ok']) {
+                throw new purge_incomplete($runid, $check);
+            }
         }
 
         $removed += self::delete_lab_rows($runid);
@@ -208,12 +391,12 @@ class purger {
     }
 
     /**
-     * Delete an experiment with all of its runs.
+     * Delete an experiment with all of its runs, stopping it first.
      *
      * @param int $experimentid The experiment.
      * @param bool $deep Also remove the engine-side objects.
-     * @param bool $force Delete even while attempts are being played.
-     * @return array{ok: bool, removed: array, reason: string}
+     * @param bool $force Kept for callers; an experiment is always stopped before it is deleted now.
+     * @return array{ok: bool, removed: array<mixed>, reason: string, stopped?: array<mixed>}
      */
     public static function delete_experiment(int $experimentid, bool $deep = false, bool $force = false): array {
         global $DB;
@@ -222,71 +405,66 @@ class purger {
             return ['ok' => false, 'removed' => [], 'reason' => 'experiment-not-found'];
         }
 
-        // A worker mid-attempt is asked to finish and stop, not overruled.
-        // Forcing past it strands the claim it holds and leaves a browser
-        // playing a quiz whose questions are being deleted underneath it.
-        $stopping = self::ask_workers_to_stop($experimentid);
-        if ($stopping > 0 && !$force) {
-            return [
-                'ok'       => false,
-                'removed'  => [],
-                'reason'   => 'workers-stopping',
-                'stopping' => $stopping,
-            ];
-        }
+        // Stopped first, then deleted (0.7.49). Deleting used to ask the workers playing the experiment to
+        // finish and refuse until they had — while every tick started new workers for the sittings still
+        // waiting, so the next try found the same situation: an experiment that could be neither stopped nor
+        // deleted. The stop takes the work away instead: no run hands out a sitting any more, the ones being
+        // played are closed, and their workers stop before their next answer. No claim is left to strand.
+        $stopped = experiment_stop::stop($experimentid);
 
         $totals = ['runs' => 0];
+        // Its runs, named now: once they are gone, rows still carrying their ids are only found by these (#145).
+        $runids = array_map('intval', array_keys($DB->get_records(
+            'local_catquizlab_run',
+            ['experimentid' => $experimentid],
+            '',
+            'id'
+        )));
         foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id') as $run) {
-            $result = self::delete_run((int) $run->id, $deep, $force);
+            $result = self::delete_run((int) $run->id, $deep, true);
             if (!$result['ok']) {
                 // Stopping rather than leaving half an experiment: a partial
                 // delete is harder to reason about than none.
                 return ['ok' => false, 'removed' => $totals, 'reason' => $result['reason']];
             }
+            // Each run's own "1 run" is counted once, as runs: the line said "1 run(s) … 1 run" before (0.7.50).
+            unset($result['removed']['run']);
             foreach ($result['removed'] as $key => $count) {
                 $totals[$key] = ($totals[$key] ?? 0) + $count;
             }
             $totals['runs']++;
         }
 
-        $DB->delete_records('local_catquizlab_experiment', ['id' => $experimentid]);
-        $totals['experiment'] = 1;
-
-        return ['ok' => true, 'removed' => array_filter($totals), 'reason' => ''];
-    }
-
-    /**
-     * Ask any worker playing this experiment to finish and stop.
-     *
-     * @param int $experimentid The experiment.
-     * @return int How many workers were asked.
-     */
-    protected static function ask_workers_to_stop(int $experimentid): int {
-        global $DB;
-
-        $owners = $DB->get_fieldset_sql(
-            'SELECT DISTINCT a.leaseowner
-               FROM {local_catquizlab_attempt} a
-               JOIN {local_catquizlab_run} r ON r.id = a.runid
-              WHERE r.experimentid = :experimentid
-                AND a.status = :running
-                AND a.leaseexpires > :now
-                AND a.leaseowner IS NOT NULL',
-            [
-                'experimentid' => $experimentid,
-                'running'      => attempt_scheduler::STATUS_RUNNING,
-                'now'          => time(),
-            ]
-        );
-
-        $asked = 0;
-        foreach (array_filter($owners) as $workerid) {
-            if (worker_registry::request_stop((string) $workerid)) {
-                $asked++;
+        // What belongs to the experiment as a whole (0.7.50): its pool definitions, its export records and its
+        // entries in the execution queue, which outlived it before.
+        foreach (self::EXPERIMENT_TABLES as $table => $label) {
+            if (!$DB->get_manager()->table_exists($table)) {
+                continue;
+            }
+            $count = $DB->count_records($table, ['experimentid' => $experimentid]);
+            if ($count > 0) {
+                $DB->delete_records($table, ['experimentid' => $experimentid]);
+                $totals[$label] = ($totals[$label] ?? 0) + $count;
             }
         }
 
-        return $asked;
+        // The experiment goes last, and only when nothing of it is left (#145, AK1): "gone" in the list is the end of
+        // a complete deletion, never of a partial one. Anything left stops it here; the task is retried, and the list
+        // shows the experiment as being deleted, with this message, until a retry finds nothing left.
+        $left = self::left_of($experimentid, $runids);
+        if ($left !== []) {
+            $parts = [];
+            foreach ($left as $table => $count) {
+                $parts[] = $table . ' ' . $count;
+            }
+            throw new \moodle_exception('purge:incomplete', 'local_catquizlab', '', implode(', ', $parts));
+        }
+        $DB->delete_records('local_catquizlab_experiment', ['id' => $experimentid]);
+        $totals['experiment'] = 1;
+        deletion_log::event($experimentid, 'finished', ['deep' => $deep, 'runs' => count($runids), 'left' => $left,
+            'removed' => array_filter($totals)]);
+
+        return ['ok' => true, 'removed' => array_filter($totals), 'reason' => '', 'stopped' => $stopped];
     }
 
     /**
@@ -356,6 +534,12 @@ class purger {
         return ['workers' => $workers, 'attempts' => $attempts];
     }
 
+    /** @var string Why kill_pipeline() closed a sitting, as stored with it (#166). */
+    public const PIPELINE_STOPPED = 'pipeline_stopped_by_operator';
+
+    /** @var string[] What 0.7.x before 2026111501 stored instead (`history:pipelinestopped`, English and German). */
+    public const LEGACY_PIPELINE_TEXTS = ['pipeline stopped by an operator', 'Pipeline von einer Person angehalten'];
+
     /**
      * Stop everything: tasks, workers, and every queued attempt.
      *
@@ -372,18 +556,32 @@ class purger {
         $workers = self::kill_workers();
 
         $queued = $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_QUEUED]);
+        $closing = $DB->get_fieldset_select(
+            'local_catquizlab_attempt',
+            'id',
+            'status IN (:queued, :running)',
+            ['queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING]
+        );
+        // Closed by an operator, not failed (#166): the reason in the same words in every language.
         $DB->execute(
             'UPDATE {local_catquizlab_attempt}
-                SET status = :failed, lasterror = :reason, leaseowner = NULL, leaseexpires = 0,
+                SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0,
                     timemodified = :now
               WHERE status IN (:queued, :running)',
             [
-                'failed' => attempt_scheduler::STATUS_FAILED,
-                'reason' => 'pipeline stopped by an operator',
+                'cancelled' => attempt_scheduler::STATUS_CANCELLED,
+                'reason' => self::PIPELINE_STOPPED,
                 'now'    => time(),
                 'queued' => attempt_scheduler::STATUS_QUEUED,
                 'running' => attempt_scheduler::STATUS_RUNNING,
             ]
+        );
+
+        attempt_history::record_many(
+            $closing,
+            attempt_history::CANCELLED,
+            self::PIPELINE_STOPPED,
+            get_string('history:pipelinestopped', 'local_catquizlab')
         );
 
         return ['tasks' => $tasks, 'workers' => $workers['workers'], 'attempts' => $queued];
@@ -399,15 +597,7 @@ class purger {
         global $DB;
 
         $removed = [];
-        foreach (
-            [
-            'local_catquizlab_attempt'  => 'attempts',
-            'local_catquizlab_person'   => 'people',
-            'local_catquizlab_item'     => 'items',
-            'local_catquizlab_scalemap' => 'scales',
-            'local_catquizlab_result'   => 'results',
-            ] as $table => $label
-        ) {
+        foreach (self::RUN_TABLES as $table => $label) {
             if (!$DB->get_manager()->table_exists($table)) {
                 continue;
             }
@@ -415,6 +605,16 @@ class purger {
             if ($count > 0) {
                 $DB->delete_records($table, ['runid' => $runid]);
                 $removed[$label] = $count;
+            }
+        }
+
+        // The files a background export wrote for the run (#121) go with their records.
+        $fs = get_file_storage();
+        $context = \context_system::instance();
+        foreach ($fs->get_area_files($context->id, 'local_catquizlab', 'export', 0, 'id', false) as $file) {
+            if (strpos($file->get_filename(), 'run-' . $runid . '-') === 0) {
+                $file->delete();
+                $removed['exportfiles'] = ($removed['exportfiles'] ?? 0) + 1;
             }
         }
 
@@ -429,53 +629,68 @@ class purger {
      * to be enrolled in an experiment course would be unforgivable.
      *
      * @param int $runid The run.
-     * @return array What went.
+     * @return array<mixed> What went.
      */
     public static function delete_simulated_people(int $runid): array {
         global $DB, $CFG;
         require_once($CFG->dirroot . '/user/lib.php');
         require_once($CFG->libdir . '/enrollib.php');
 
-        $people = $DB->get_records('local_catquizlab_person', ['runid' => $runid]);
-        if ($people === []) {
+        $userids = array_values(array_unique(array_map('intval', $DB->get_fieldset_select(
+            'local_catquizlab_person',
+            'moodleuserid',
+            'runid = ? AND moodleuserid > 0',
+            [$runid]
+        ))));
+        if ($userids === []) {
             return [];
         }
 
-        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $courseid = $run ? (int) $run->courseid : 0;
-
+        $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $runid]);
         $removed = ['enrolments' => 0, 'users' => 0];
-        foreach ($people as $person) {
-            $userid = (int) $person->moodleuserid;
-            if ($userid === 0) {
-                continue;
-            }
 
-            if ($courseid > 0) {
-                $coursecontext = \context_course::instance($courseid);
-                $enrolled = is_enrolled($coursecontext, (object) ['id' => $userid], '', false);
+        // Read once per chunk, not once per person (0.7.49): the course's enrolment instances, the enrolments and the
+        // accounts were each fetched per person, and every person was unenrolled one by one before delete_user(),
+        // which unenrols anyway. That saved little — measured, about 3 of some 125 queries a person costs; the rest
+        // is delete_user() itself, which is why deleting runs in the background now (task\delete_experiment).
+        $instances = $courseid > 0 ? enrol_get_instances($courseid, true) : [];
+        foreach (array_chunk($userids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'u');
+            $enrolled = $courseid > 0 ? $DB->get_records_sql_menu(
+                "SELECT ue.userid, COUNT(1)
+                   FROM {user_enrolments} ue
+                   JOIN {enrol} e ON e.id = ue.enrolid
+                  WHERE e.courseid = :courseid AND ue.userid {$insql}
+               GROUP BY ue.userid",
+                $params + ['courseid' => $courseid]
+            ) : [];
+            $users = $DB->get_records_select('user', "id {$insql} AND deleted = 0", $params);
 
-                foreach (enrol_get_instances($courseid, true) as $instance) {
-                    $plugin = enrol_get_plugin($instance->enrol);
-                    if ($plugin && $enrolled) {
-                        $plugin->unenrol_user($instance, $userid);
-                        $removed['enrolments']++;
+            foreach ($users as $user) {
+                // The run number in the username is what this plugin stamps on the
+                // accounts it creates, and it names the run being deleted. An
+                // account without it belongs to somebody else, and deleting a real
+                // user because they happened to be enrolled in an experiment course
+                // would be unforgivable.
+                $ours = str_contains((string) $user->username, '_r' . $runid . '_');
+                $removed['enrolments'] += (int) ($enrolled[$user->id] ?? 0);
+
+                if ($ours) {
+                    // Takes the enrolments, role assignments and group memberships with it.
+                    delete_user($user);
+                    $removed['users']++;
+                    continue;
+                }
+
+                // Somebody else's account: only out of the experiment course.
+                if (!empty($enrolled[$user->id])) {
+                    foreach ($instances as $instance) {
+                        $plugin = enrol_get_plugin($instance->enrol);
+                        if ($plugin) {
+                            $plugin->unenrol_user($instance, (int) $user->id);
+                        }
                     }
                 }
-            }
-
-            $user = $DB->get_record('user', ['id' => $userid, 'deleted' => 0]);
-
-            // The run number in the username is what this plugin stamps on the
-            // accounts it creates, and it names the run being deleted. An
-            // account without it belongs to somebody else, and deleting a real
-            // user because they happened to be enrolled in an experiment course
-            // would be unforgivable.
-            $ours = $user && str_contains((string) $user->username, '_r' . $runid . '_');
-
-            if ($ours) {
-                delete_user($user);
-                $removed['users']++;
             }
         }
 
@@ -504,13 +719,14 @@ class purger {
             ? get_string($key, 'local_catquizlab')
             : $label;
 
-        return $count . ' ' . $name;
+        // Count and name placed by the language, not glued in English order.
+        return get_string('purge:countline', 'local_catquizlab', (object) ['count' => $count, 'name' => $name]);
     }
 
     /**
      * A whole set of counts as one line.
      *
-     * @param array $counts Label => count.
+     * @param array<mixed> $counts Label => count.
      * @return string
      */
     public static function counts_line(array $counts): string {
@@ -522,6 +738,149 @@ class purger {
         }
 
         return $parts === [] ? '-' : implode(', ', $parts);
+    }
+
+    /**
+     * The CAT rows of a run whose activity is gone (#161): deleted through the adapter's contract
+     * (adaptivequizcatmodel_catquiz attempt_cleanup::delete_for_instance()), never by the lab's own DML on the engine's
+     * tables.
+     *
+     * Only the run's own activity (re-audit 08.12.2026): the adaptive quiz instance persisted when the run was bound to
+     * it (local_catquizlab_run.testinstance), never one derived from the CAT attempts of its accounts — a CAT attempt's
+     * instance id is the engine's to name, and a crossing id names another activity. Every row the adapter's cleanup of
+     * that instance takes is checked before anything goes (orphaned_scope()): the activity's host attempts and their
+     * trace, the CAT attempts of the instance and of those host attempts, their person parameters and progress — one
+     * row of another account, and nothing is deleted.
+     *
+     * Blocked, with the reason, not retried (a retry finds the same rows; the operator decides):
+     * - instance-not-recorded: CAT rows of the run's accounts name a gone activity, and the run has no persisted
+     *   instance, or they name another than its own;
+     * - instance-not-exclusive: a row of the cleanup belongs to another account;
+     * - adapter-without-instance-cleanup: the adapter has no instance cleanup.
+     *
+     * Check and deletion hold one lock per instance, so that two deletions or resets of the lab do not interleave. The
+     * engine itself creates no row for an activity that is gone: its attempts start from the activity.
+     *
+     * @param int $runid The run.
+     * @return array<string, int>
+     */
+    protected static function delete_orphaned_cat_rows(int $runid): array {
+        global $DB;
+
+        $dbman = $DB->get_manager();
+        $users = engine_footprint::users($runid);
+        if ($users === [] || !$dbman->table_exists('local_catquiz_attempts')) {
+            return [];
+        }
+        $own = (int) $DB->get_field('local_catquizlab_run', 'testinstance', ['id' => $runid]);
+        [$usql, $uparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'u');
+        [$csql, $cparams] = $DB->get_in_or_equal(engine_footprint::COMPONENTS, SQL_PARAMS_NAMED, 'c');
+        // The gone activities the run's accounts have CAT rows of: only its own is its to clean.
+        $named = array_map('intval', $DB->get_fieldset_sql(
+            "SELECT DISTINCT a.instanceid FROM {local_catquiz_attempts} a
+              WHERE a.userid {$usql} AND a.component {$csql} AND a.instanceid > 0
+                AND NOT EXISTS (SELECT 1 FROM {adaptivequiz} q WHERE q.id = a.instanceid)",
+            $uparams + $cparams
+        ));
+        $others = array_values(array_diff($named, [$own]));
+        if ($others !== []) {
+            throw new purge_blocked($runid, 'instance-not-recorded', $others);
+        }
+        if ($own <= 0 || $DB->record_exists('adaptivequiz', ['id' => $own])) {
+            return [];
+        }
+        $scope = self::orphaned_scope($own, $users);
+        if ($scope['total'] === 0) {
+            return [];
+        }
+        $cleanup = \adaptivequizcatmodel_catquiz\local\attempt_cleanup::class;
+        if (!class_exists($cleanup) || !method_exists($cleanup, 'delete_for_instance')) {
+            throw new purge_blocked($runid, 'adapter-without-instance-cleanup', [$own]);
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_purge')->get_lock('instance' . $own, 30);
+        if (!$lock) {
+            throw new purge_incomplete($runid, ['left' => ['local_catquiz_attempts' => $scope['cat']], 'lost' => [],
+                'ok' => false], 'instance ' . $own . ' is being cleaned by another deletion');
+        }
+        try {
+            // Read again under the lock: what was checked is what goes.
+            $scope = self::orphaned_scope($own, $users);
+            if ($scope['foreign'] !== []) {
+                throw new purge_blocked($runid, 'instance-not-exclusive', [$own]);
+            }
+            if (isset(self::$faults['orphaned'])) {
+                (self::$faults['orphaned'])($own);
+            }
+            $cleanup::delete_for_instance($own);
+        } finally {
+            $lock->release();
+        }
+
+        return ['orphanedcat' => count($scope['cat'])];
+    }
+
+    /**
+     * What attempt_cleanup::delete_for_instance() of an instance takes, as the pinned adapters do it (legacy 4b23376d
+     * and v-3.0 bdb34b5b, the same in the previous pins): the activity's host attempts with their trace, the CAT
+     * attempts of the instance and of those host attempts, and the person parameters and progress of those CAT
+     * attempts. Each row of an account other than the run's is named in foreign, by table.
+     *
+     * @param int $instanceid The adaptive quiz instance.
+     * @param int[] $users The run's accounts.
+     * @return array{cat: int[], total: int, foreign: array<string, int>}
+     */
+    public static function orphaned_scope(int $instanceid, array $users): array {
+        global $DB;
+
+        $dbman = $DB->get_manager();
+        $mine = array_flip(array_map('intval', $users));
+        $foreign = [];
+        $count = static function (string $table, array $rows) use ($mine, &$foreign): void {
+            foreach ($rows as $userid) {
+                if (!isset($mine[(int) $userid])) {
+                    $foreign[$table] = ($foreign[$table] ?? 0) + 1;
+                }
+            }
+        };
+        $host = $DB->get_records_menu('adaptivequiz_attempt', ['instance' => $instanceid], '', 'id, userid');
+        $count('adaptivequiz_attempt', $host);
+        [$csql, $cparams] = $DB->get_in_or_equal(engine_footprint::COMPONENTS, SQL_PARAMS_NAMED, 'oc');
+        $cat = $DB->get_records_select_menu(
+            'local_catquiz_attempts',
+            "instanceid = :instanceid AND component {$csql}",
+            ['instanceid' => $instanceid] + $cparams,
+            '',
+            'id, userid'
+        );
+        foreach (array_chunk(array_keys($host), 500) as $chunk) {
+            [$hsql, $hparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'oh');
+            $cat += $DB->get_records_select_menu(
+                'local_catquiz_attempts',
+                "attemptid {$hsql} AND component {$csql}",
+                $hparams + $cparams,
+                '',
+                'id, userid'
+            );
+            if ($dbman->table_exists('local_catquiz_trace')) {
+                $count('local_catquiz_trace', $DB->get_fieldset_select(
+                    'local_catquiz_trace',
+                    'userid',
+                    "adaptiveattemptid {$hsql}",
+                    $hparams
+                ));
+            }
+        }
+        $count('local_catquiz_attempts', $cat);
+        foreach (array_chunk(array_keys($cat), 500) as $chunk) {
+            [$asql, $aparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'oa');
+            foreach (['local_catquiz_personparams', 'local_catquiz_progress'] as $table) {
+                if ($dbman->table_exists($table)) {
+                    $count($table, $DB->get_fieldset_select($table, 'userid', "attemptid {$asql}", $aparams));
+                }
+            }
+        }
+
+        return ['cat' => array_map('intval', array_keys($cat)), 'total' => count($host) + count($cat), 'foreign' => $foreign];
     }
 
     /**
@@ -552,34 +911,115 @@ class purger {
         if ($run && (int) $run->testcmid > 0) {
             $cm = get_coursemodule_from_id('adaptivequiz', (int) $run->testcmid, 0, false, IGNORE_MISSING);
             if ($cm) {
+                // The question usages of the activity's attempts: the run's own, read before the activity goes.
+                $usages = array_values(array_filter(array_map('intval', $DB->get_fieldset_select(
+                    'adaptivequiz_attempt',
+                    'uniqueid',
+                    'instance = ?',
+                    [(int) $cm->instance]
+                ))));
                 try {
-                    course_delete_module($cm->id);
+                    if (isset(self::$faults['activity'])) {
+                        (self::$faults['activity'])($cm);
+                    } else {
+                        core_compat::delete_module((int) $cm->id);
+                    }
                     $removed['activity'] = 1;
+                    // Moodle's question engine deletes a usage on MySQL and MariaDB only together with its question
+                    // attempts (question_engine_data_mapper::delete_usage_records_for_mysql(), an inner join): the
+                    // usage of an attempt that never got its first question stays. These are the run's own, of its
+                    // activity's attempts, and empty; they go here (#161, seen on the MariaDB mirror).
+                    $empty = [];
+                    foreach (array_chunk($usages, 500) as $chunk) {
+                        [$usql, $uparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'qu');
+                        $empty = array_merge($empty, $DB->get_fieldset_select(
+                            'question_usages',
+                            'id',
+                            "id {$usql} AND NOT EXISTS (SELECT 1 FROM {question_attempts} qa WHERE qa.questionusageid = "
+                                . "{question_usages}.id)",
+                            $uparams
+                        ));
+                    }
+                    if ($empty !== []) {
+                        $DB->delete_records_list('question_usages', 'id', array_map('intval', $empty));
+                        $removed['usages'] = count($empty);
+                    }
                 } catch (\Throwable $e) {
-                    // Reported by its absence from the tally rather than by
-                    // failing the whole delete: the lab rows still have to go.
-                    $removed['activityfailed'] = 1;
+                    // Nothing else goes (#161 AK2): the questions, scales and lab rows are what leads to the activity's
+                    // attempts and to whatever its deletion left. Deleting them anyway counted an "adaptive quiz that
+                    // could not be deleted" and reported the rest deleted. The run stays as it is; a retry starts over.
+                    throw new purge_incomplete($runid, ['left' => ['course_modules' => [(int) $cm->id]], 'lost' => [],
+                        'ok' => false], $e->getMessage());
                 }
+            } else {
+                // The activity is gone already, its CAT rows are not (#161, CLARA 05.12.2026: five experiments "being
+                // deleted" for days). The host's delete callback never ran for them, and every retry ended in the same
+                // check. They go through the adapter's own contract, only where they are this run's beyond doubt.
+                $removed += self::delete_orphaned_cat_rows($runid);
             }
         }
 
-        // The questions this run generated, through the lab's own item record.
-        if ($DB->get_manager()->table_exists('local_catquizlab_item')) {
-            $questionids = $DB->get_fieldset_select('local_catquizlab_item', 'questionid', 'runid = ?', [$runid]);
-            $removed['questions'] = self::delete_questions(array_filter(array_map('intval', $questionids)));
-        }
-
         // Engine items and their parameters, for the scales this run owns.
-        $scaleids = $DB->get_fieldset_select('local_catquizlab_scalemap', 'catscaleid', 'runid = ?', [$runid]);
-        $scaleids = array_values(array_filter(array_map('intval', $scaleids)));
-        if ($scaleids !== [] && $DB->get_manager()->table_exists('local_catquiz_items')) {
+        $dbman = $DB->get_manager();
+        $map = $DB->get_records('local_catquizlab_scalemap', ['runid' => $runid], '', 'id, catscaleid, contextid');
+        $scaleids = array_values(array_unique(array_filter(array_map(static fn($m): int => (int) $m->catscaleid, $map))));
+        $contextids = array_values(array_unique(array_filter(array_map(static fn($m): int => (int) $m->contextid, $map))));
+        if ($scaleids !== [] && $dbman->table_exists('local_catquiz_items')) {
             [$insql, $params] = $DB->get_in_or_equal($scaleids, SQL_PARAMS_NAMED, 'sc');
+            // The items' parameters first (#161): deleting only the items left every parameter row behind, pointing at
+            // an item that no longer existed.
+            $items = engine_footprint::ids_in('local_catquiz_items', 'catscaleid', $scaleids);
+            if ($items !== [] && $dbman->table_exists('local_catquiz_itemparams')) {
+                foreach (array_chunk($items, 500) as $chunk) {
+                    [$itemsql, $itemparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'it');
+                    $removed['itemparams'] = ($removed['itemparams'] ?? 0)
+                        + $DB->count_records_select('local_catquiz_itemparams', 'itemid ' . $itemsql, $itemparams);
+                    $DB->delete_records_select('local_catquiz_itemparams', 'itemid ' . $itemsql, $itemparams);
+                }
+            }
             $removed['engineitems'] = $DB->count_records_select('local_catquiz_items', 'catscaleid ' . $insql, $params);
             $DB->delete_records_select('local_catquiz_items', 'catscaleid ' . $insql, $params);
 
-            if ($DB->get_manager()->table_exists('local_catquiz_catscales')) {
+            if ($dbman->table_exists('local_catquiz_catscales')) {
                 $DB->delete_records_select('local_catquiz_catscales', 'id ' . $insql, $params);
                 $removed['enginescales'] = count($scaleids);
+            }
+        }
+
+        // The questions this run generated, through the lab's own item record — after the engine's items and their
+        // parameters (#161): deleting a question makes the engine drop its item and leave the item's parameters.
+        if ($DB->get_manager()->table_exists('local_catquizlab_item')) {
+            $questionids = $DB->get_fieldset_select('local_catquizlab_item', 'questionid', 'runid = ?', [$runid]);
+            // And those a failed materialisation created without recording an item (#186 AK02): left, a setup after the
+            // reset found the run's ID numbers taken and the category held the pool's first half twice.
+            $questionids = array_merge(array_map('intval', $questionids), materialiser::unrecorded_questions($runid));
+            $removed['questions'] = self::delete_questions(array_values(array_unique(array_filter($questionids))));
+        }
+
+        // The abilities the engine still holds for the run's own simulated accounts (#161): the activity's deletion
+        // takes those of its attempts; any others of these accounts are the lab's alone. Found by account, never by an
+        // attempt number.
+        $users = engine_footprint::users($runid);
+        if ($users !== [] && $dbman->table_exists('local_catquiz_personparams')) {
+            $ids = engine_footprint::ids_in('local_catquiz_personparams', 'userid', $users);
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $DB->delete_records_list('local_catquiz_personparams', 'id', $chunk);
+            }
+            if ($ids !== []) {
+                $removed['abilities'] = count($ids);
+            }
+        }
+
+        // The run's engine contexts, once no scale is left in them (#161): a reset or a deep deletion left them.
+        if ($contextids !== [] && $dbman->table_exists('local_catquiz_catcontext')) {
+            foreach ($contextids as $contextid) {
+                if (
+                    !$DB->record_exists('local_catquiz_catscales', ['contextid' => $contextid])
+                        && $DB->record_exists('local_catquiz_catcontext', ['id' => $contextid])
+                ) {
+                    $DB->delete_records('local_catquiz_catcontext', ['id' => $contextid]);
+                    $removed['contexts'] = ($removed['contexts'] ?? 0) + 1;
+                }
             }
         }
 

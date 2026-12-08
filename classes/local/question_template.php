@@ -33,29 +33,33 @@ namespace local_catquizlab\local;
  * of option templates each carrying a grading fraction (1.0 correct, 0 for a
  * distractor, k/m for the k-th of m graded categories). Both the
  * question text and each option text may use placeholders — {scalename},
- * {scalenumber}, {itemname}, {itemnumber}, {itemid}, {difficulty},
- * {discrimination}, {guessing} — which are filled from the item spec. Rendering
- * is pure and testable; the engine-side question and item creation consume its
- * output.
+ * {scalelabel}, {scalenumber}, {itemname}, {itemnumber}, {itemid}, {itemkey},
+ * {difficulty}, {discrimination}, {guessing} — which are filled from the item
+ * spec. Rendering is pure and testable; the engine-side question and item
+ * creation consume its output.
+ *
+ * The defaults name the scale by its label in the blueprint (K1.2) and the item
+ * by its canonical key, not by the engine scale's name, which carries the run:
+ * the same item reads the same in every run of a replication (#154). They are
+ * rendered in the site's language, whoever triggers the provisioning, for the
+ * same reason. {scalename} stays available to own templates.
  */
 class question_template {
     /**
      * Default single-choice (dichotomous) template: 1 correct of 4.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function default_dichotomous(): array {
         return [
-            'name'         => '{itemname} — {scalename}',
-            'questiontext' => 'Skala: {scalename} (#{scalenumber}) — Item {itemname} '
-                . '(#{itemnumber}, ID {itemid}). Parameter: Schwierigkeit b={difficulty}, '
-                . 'Trennschärfe a={discrimination}. Wählen Sie die korrekte Option.',
+            'name'         => '{itemname} — {scalelabel}',
+            'questiontext' => self::text('question:text_single'),
             'single'       => true,
             'options'      => [
-                ['text' => 'Korrekte Antwort ({scalename} #{itemnumber})', 'fraction' => 1.0],
-                ['text' => 'Distraktor A ({scalename} #{itemnumber})', 'fraction' => 0.0],
-                ['text' => 'Distraktor B ({scalename} #{itemnumber})', 'fraction' => 0.0],
-                ['text' => 'Distraktor C ({scalename} #{itemnumber})', 'fraction' => 0.0],
+                ['text' => self::text('question:correct'), 'fraction' => 1.0],
+                ['text' => self::text('question:distractor', 'A'), 'fraction' => 0.0],
+                ['text' => self::text('question:distractor', 'B'), 'fraction' => 0.0],
+                ['text' => self::text('question:distractor', 'C'), 'fraction' => 0.0],
             ],
         ];
     }
@@ -64,7 +68,7 @@ class question_template {
      * Default ordered-category (polytomous) template.
      *
      * @param int $categories The number of response categories the model declares.
-     * @return array
+     * @return array<mixed>
      */
     public static function default_polytomous(int $categories = 4): array {
         $categories = max(2, $categories);
@@ -75,28 +79,24 @@ class question_template {
         // categories follows the model, because a GPCM item with five
         // categories cannot be answered on a four-option question — the fifth
         // category would be unreachable and the item silently truncated.
-        $labels = [
-            0 => 'keine',
-            1 => 'teilweise',
-            2 => 'überwiegend',
-            3 => 'weitgehend',
-            4 => 'nahezu vollständig',
-        ];
+        $labels = [];
+        foreach ([0, 1, 2, 3, 4] as $k) {
+            $labels[$k] = self::text('question:level_' . $k);
+        }
 
         $options = [];
         for ($k = 0; $k <= $top; $k++) {
-            $label = $k === $top ? 'vollständig' : ($labels[$k] ?? ('Stufe ' . $k));
+            $label = $k === $top ? self::text('question:level_full')
+                : ($labels[$k] ?? self::text('question:levelplain', $k));
             $options[] = [
-                'text'     => 'Stufe ' . $k . ' — ' . $label . ' ({scalename} #{itemnumber})',
+                'text'     => self::text('question:leveloption', (object) ['k' => $k, 'label' => $label]),
                 'fraction' => $top > 0 ? round($k / $top, 7) : 0.0,
             ];
         }
 
         return [
-            'name'         => '{itemname} — {scalename} (poly)',
-            'questiontext' => 'Skala: {scalename} (#{scalenumber}) — Item {itemname} '
-                . '(#{itemnumber}, ID {itemid}). Parameter: Schwierigkeit b={difficulty}, '
-                . 'Trennschärfe a={discrimination}. Wählen Sie die zutreffende Antwortstufe.',
+            'name'         => self::text('question:name_poly'),
+            'questiontext' => self::text('question:text_poly'),
             // Shuffling is disabled on save, so the definition order is the
             // on-screen order and category k stays the k-th option.
             'single'       => true,
@@ -107,11 +107,12 @@ class question_template {
     /**
      * Render a question from an item spec and a template.
      *
-     * @param array $item The item spec (scalename, scalenumber, itemname, itemnumber,
+     * @param array<mixed> $item The item spec (scalename, scalenumber, itemname, itemnumber,
      *                    itemid, difficulty, discrimination, guessing).
-     * @param array|null $template The template; defaults to dichotomous, or polytomous
+     * @param array<mixed>|null $template The template; defaults to dichotomous, or polytomous
      *                    when $item['polytomous'] is truthy.
-     * @return array{name: string, questiontext: string, single: bool, answers: array}
+     * @return array{name: string, questiontext: string, single: bool, idnumber: string,
+     *     answers: list<array{fraction: float, text: string}>}
      */
     public static function render(array $item, ?array $template = null): array {
         if ($template === null) {
@@ -159,7 +160,7 @@ class question_template {
      * The run id is part of it because several runs share one question
      * category and an ID number has to be unique within it.
      *
-     * @param array $item The item spec.
+     * @param array<mixed> $item The item spec.
      * @return string Empty when the item has no name to identify it by.
      */
     public static function idnumber(array $item): string {
@@ -176,11 +177,11 @@ class question_template {
      * Replace {placeholder} tokens in a string from the item spec.
      *
      * @param string $text The template text.
-     * @param array $item The item spec.
+     * @param array<mixed> $item The item spec.
      * @return string
      */
     protected static function substitute(string $text, array $item): string {
-        $keys = ['scalename', 'scalenumber', 'itemname', 'itemnumber', 'itemid',
+        $keys = ['scalename', 'scalelabel', 'scalenumber', 'itemname', 'itemnumber', 'itemid', 'itemkey',
             'difficulty', 'discrimination', 'guessing'];
 
         $replacements = [];
@@ -189,6 +190,19 @@ class question_template {
         }
 
         return strtr($text, $replacements);
+    }
+
+    /**
+     * A string of the plugin in the site's language: the same question text whoever provisions the run (#154).
+     *
+     * @param string $key The string key.
+     * @param mixed $a Its argument.
+     * @return string
+     */
+    protected static function text(string $key, $a = null): string {
+        global $CFG;
+
+        return get_string_manager()->get_string($key, 'local_catquizlab', $a, (string) ($CFG->lang ?? 'en'));
     }
 
     /**

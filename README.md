@@ -1,6 +1,19 @@
 # moodle-local_catquizlab
 
 [![Moodle Plugin CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-ci.yml/badge.svg?branch=development)](https://github.com/ralferlebach/moodle-local_catquizlab/actions?query=workflow%3A%22Moodle+Plugin+CI%22)
+[![Moodle Plugin Release CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml?query=branch%3Amain)
+[![Worker CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml?query=branch%3Amain)
+[![Interface end-to-end](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml?query=branch%3Amain)
+<!--
+  Badges that exist only once the repository owner has done one step each (docs/dev/betreiberaufgaben-190.md, #190).
+  They are left out until then rather than shown as a placeholder:
+  - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main:
+    [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ralferlebach/moodle-local_catquizlab/badge)](https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab)
+  - Coveralls, after the repository was added on coveralls.io and the first upload of coverage-publish.yml:
+    [![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-local_catquizlab/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-local_catquizlab?branch=main)
+  - OpenSSF Best Practices, after the project was registered on bestpractices.dev (its ID replaces PROJECT_ID):
+    [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/PROJECT_ID/badge)](https://www.bestpractices.dev/projects/PROJECT_ID)
+-->
 
 The **CAT experiment suite** (`local_catquizlab`) is a Moodle local plugin
 that manages the complete lifecycle of simulation experiments for the
@@ -46,7 +59,7 @@ tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
 
 ## Status
 
-**0.6.0** (`MATURITY_BETA`). The whole chain — definition, sweep expansion,
+**0.7.99** (`MATURITY_BETA`, version 2026120801). The whole chain — definition, sweep expansion,
 provisioning, engine materialisation, played attempt, trace collection,
 evaluation and export — has been exercised end to end **against a real CAT
 engine**, not only against guard paths: a simulated person sits an adaptive
@@ -70,14 +83,11 @@ compare cells, and exchange settings as JSON. The command line
 (`cli/sweep.php`) and the web interface use the same service layer, so an
 identical definition expands to identical cells either way.
 
-What remains instance-dependent is the first real run against an installed
-engine: the four engine-facing points (materialisation, test creation, attempt,
-trace collection) are so far exercised only with the engine absent.
-
 ## Requirements
 
-- Moodle **4.5+** (developed and CI-tested against 4.5 and 5.2 on
-  PHP 8.1–8.3 with MariaDB and PostgreSQL).
+- Moodle **4.5+** (developed and CI-tested against 4.5, 5.2 and 5.3 on
+  PHP 8.2–8.4 with MariaDB and PostgreSQL; PHP 8.4 with Moodle 5.3).
+  PHP 8.1 is no longer tested: it has been out of support since 31.12.2025.
 - For actual experiment runs (not needed to install the plugin):
   [`local_catquiz`](https://github.com/Wunderbyte-GmbH/moodle-local_catquiz)
   and the Wunderbyte fork of `mod_adaptivequiz` including the
@@ -133,6 +143,43 @@ Four capabilities separate what a user may do: `:view` reads, `:edit` creates
 and changes definitions, `:execute` starts and cancels runs, `:export` takes
 data off the instance. Every state-changing action is a POST guarded by
 `sesskey` and the capability belonging to that specific action.
+
+## Server logs for worker requests
+
+Every request the worker makes carries two headers: `X-CatQuizLab-Correlation`
+(the execution's correlation id, from `job_claim`) and `X-CatQuizLab-Attempt`
+(`attemptid.execution`). Two logs use them.
+
+**The plugin's own line per request.** For every request carrying the header,
+the plugin writes one JSON line to `moodledata/catquizlab/requests/YYYY-MM-DD.jsonl`:
+time, method, path (session keys and tokens redacted), HTTP status, duration in
+milliseconds, what became of the connection (`normal`, `aborted`, `timeout`),
+peak memory, process id, correlation id, sitting and execution — and what the
+web server cannot know: the exception Moodle turned into an error page (class,
+message, error code, debug info, file, line, first frames), or a PHP fatal
+error. A file, not the database, since a failing request most often fails at
+the database. The logs page shows these lines as the source `request`, filtered
+by experiment, run or sitting like every other source. They are kept as long
+as the artefacts (`artefact_retention_days`). Requests without the header —
+every real user's — are not touched.
+
+Not caught there: an exception thrown before Moodle's configuration is
+complete (a database that cannot be reached, a session that cannot be
+started), since the plugin's hook runs after it. For those, set Moodle's
+debugging to NORMAL with *Display debug messages* off, and see the web
+server's error log.
+
+**The web server's access log.** Its default format knows neither the
+duration nor the correlation. With Apache:
+
+```apache
+LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\" %D %X %{X-CatQuizLab-Correlation}i %{X-CatQuizLab-Attempt}i" catquizlab
+CustomLog ${APACHE_LOG_DIR}/access.log catquizlab
+```
+
+`%D` is the duration in microseconds; `%X` what became of the connection when
+the response was done: `X` aborted before the response completed, `+` kept
+alive, `-` closed. The last two fields tie a line to the sitting.
 
 ## Repository layout
 
@@ -239,6 +286,33 @@ token, plays one attempt through the real `mod_adaptivequiz` interface and
 verifies the queue afterwards. The preparation lives in
 `cli/e2e_prepare.php`, so the end-to-end path uses the same provisioning an
 operator does.
+
+## Feedback and contributing
+
+- **Bug reports and enhancement requests**: GitHub issues,
+  <https://github.com/ralferlebach/moodle-local_catquizlab/issues>. Please name the plugin version
+  (`$plugin->release`), Moodle, PHP and database, and the steps that show the problem. Reports in English or German
+  are welcome. Security problems: not as an issue, see [SECURITY.md](SECURITY.md).
+- **Contributions**: pull requests against `main`. The CI must be green on the pull request: the Moodle coding style
+  (moodle-plugin-ci PHPCS and PHPDoc, no warnings), the static analysis (PHPStan level 8, Psalm level 2 with taint
+  analysis, Semgrep — no new finding), PHPUnit and Behat on the Moodle/PHP/database matrix.
+- **Tests with every change**: new or changed functionality comes with tests that show it (PHPUnit; Behat or
+  Playwright for the interface; Node tests for the worker), and a fixed defect with a test that fails without the fix.
+  How the plugin is tested: [`docs/dev/testen.md`](docs/dev/testen.md).
+- **Obtaining it**: the source from this repository (`git clone`, or GitHub's ZIP of `main`); installation as
+  described above.
+
+## Quality and security
+
+- **Static analysis** (every push and pull request, release CI before PHPUnit): PHPStan level 8, Psalm error level 2
+  with a taint analysis of Moodle's request, SQL, HTML, JavaScript, header and shell APIs, and Semgrep. Configuration
+  and limits: [`.github/static-analysis/README.md`](.github/static-analysis/README.md).
+- **Coverage**: PHP coverage of the plugin's productive files from one PHPUnit cell of the release CI (artifact
+  `coverage-php`); the worker's JavaScript coverage separately (artifact `coverage-js-worker`). Publication to
+  Coveralls after each green release CI on `main`.
+- **OpenSSF Scorecard**: on every push to `main` and weekly —
+  <https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab>.
+- **Reporting a vulnerability**: privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 

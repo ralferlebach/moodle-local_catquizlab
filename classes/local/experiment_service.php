@@ -38,6 +38,12 @@ namespace local_catquizlab\local;
  * behind this class and is reached the same way from every direction.
  */
 class experiment_service {
+    /** @var array<int, int> missing_sittings() of this request, per experiment. */
+    protected static array $missingmemo = [];
+
+    /** @var array<int, array{sittings: int, runs: int, rows: bool}> absent() of this request, per experiment. */
+    protected static array $absentmemo = [];
+
     /** @var int Draft: editable, never executed. */
     public const STATUS_DRAFT = 0;
 
@@ -73,8 +79,8 @@ class experiment_service {
     /**
      * Validate a definition without storing anything.
      *
-     * @param array $definition The definition as written.
-     * @return array{valid: bool, errors: string[], warnings: string[], normalised: array}
+     * @param array<mixed> $definition The definition as written.
+     * @return array{valid: bool, errors: string[], warnings: string[], normalised: array<mixed>}
      */
     public static function validate(array $definition): array {
         $object = new experiment_definition($definition);
@@ -91,10 +97,10 @@ class experiment_service {
      * record of what those runs actually did, and rewriting it would make the
      * stored results describe a configuration that never ran.
      *
-     * @param array $definition The definition as written.
+     * @param array<mixed> $definition The definition as written.
      * @param int|null $id The experiment to update, or null to create.
      * @param bool $force Allow updating an experiment that already has runs.
-     * @return array{id: int, created: bool, valid: bool, errors: string[], warnings: string[]}
+     * @return array{id: int, created: bool, valid: bool, errors: string[], warnings: string[], normalised: array<mixed>}
      * @throws \moodle_exception If the experiment has runs and $force is not set.
      */
     public static function save(array $definition, ?int $id = null, bool $force = false): array {
@@ -137,13 +143,13 @@ class experiment_service {
         }
         $DB->update_record('local_catquizlab_experiment', $record);
 
-        return ['id' => (int) $id, 'created' => false] + $result;
+        return ['id' => $id, 'created' => false] + $result;
     }
 
     /**
      * A cell's factors in words: "strategy fastest · model 2pl".
      *
-     * @param array $factors Factor => level.
+     * @param array<mixed> $factors Factor => level.
      * @return string
      */
     public static function factor_text(array $factors): string {
@@ -158,10 +164,10 @@ class experiment_service {
     /**
      * The effective budgets of every planned run, one row each.
      *
-     * @param array $expansion What sweep::expand() returned.
-     * @param array $overrides The experiment's per-strategy budgets.
-     * @param array $cellbudgets The experiment's per-cell budgets.
-     * @return array[]
+     * @param array<mixed> $expansion What sweep::expand() returned.
+     * @param array<mixed> $overrides The experiment's per-strategy budgets.
+     * @param array<mixed> $cellbudgets The experiment's per-cell budgets.
+     * @return array<array<mixed>>
      */
     protected static function budget_preview(array $expansion, array $overrides = [], array $cellbudgets = []): array {
         $rows = [];
@@ -249,7 +255,7 @@ class experiment_service {
 
         $source = $DB->get_record('local_catquizlab_experiment', ['id' => $id], '*', MUST_EXIST);
         $definition = json_decode((string) $source->configjson, true) ?: [];
-        $definition['name'] = $name ?? ($source->name . ' ' . get_string('experiment:copysuffix', 'local_catquizlab'));
+        $definition['name'] = $name ?? get_string('experiment:copyname', 'local_catquizlab', $source->name);
 
         return (int) self::save($definition)['id'];
     }
@@ -280,6 +286,9 @@ class experiment_service {
         if (self::run_count($id) > 0) {
             throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', (string) $id);
         }
+        // Out of the execution queue too: an entry for an experiment that no longer exists held the line for
+        // everything queued after it (incident 2026-11-09).
+        execution_queue::forget($id, 'orphaned: experiment deleted');
         $DB->delete_records('local_catquizlab_experiment', ['id' => $id]);
     }
 
@@ -289,9 +298,10 @@ class experiment_service {
      * The counts come from the same expansion the sweep itself uses, so what
      * the preview promises is what gets created.
      *
-     * @param array $definition The definition as written.
+     * @param array<mixed> $definition The definition as written.
      * @return array{cells: int, replications: int, runs: int, attempts: int, large: bool,
-     *               excluded: int, errors: string[], warnings: string[], factors: array}
+     *               excluded: int, errors: string[], warnings: string[], factors: array<mixed>, twins: int|null,
+     *               twinsvary: bool, runpersons: int, sittings: int, budgetrows: array<array<mixed>>}
      */
     public static function preview(array $definition): array {
         $validation = self::validate($definition);
@@ -306,6 +316,12 @@ class experiment_service {
                 'errors'       => $validation['errors'],
                 'warnings'     => $validation['warnings'],
                 'factors'      => [],
+                // The same fields as a valid preview, empty: a caller reads one shape (#190 AK01, from Psalm).
+                'twins'        => null,
+                'twinsvary'    => false,
+                'runpersons'   => 0,
+                'sittings'     => 0,
+                'budgetrows'   => [],
             ];
         }
 
@@ -355,6 +371,305 @@ class experiment_service {
     }
 
     /**
+     * The row of one planned run, as the expansion gives it.
+     *
+     * @param int $experimentid The experiment.
+     * @param array<mixed> $run One run of sweep::expand().
+     * @param array<mixed> $normalised The normalised definition.
+     * @param int $master The master seed.
+     * @param int $now The clock.
+     * @return \stdClass
+     */
+    protected static function run_row(int $experimentid, array $run, array $normalised, int $master, int $now): \stdClass {
+        return (object) [
+            'experimentid' => $experimentid,
+            'cellkey'      => (string) ($run['cellkey'] ?? ''),
+            'masterseed'   => $master,
+            'seed'         => (int) ($run['seed'] ?? $master),
+            'replication'  => (int) ($run['replication'] ?? 1),
+            'status'       => registry::STATUS_DRAFT,
+            'manifestjson' => json_encode(
+                manifest::build_for_run((array) ($run['definition'] ?? $normalised), [
+                    'cellkey'     => (string) ($run['cellkey'] ?? ''),
+                    'replication' => (int) ($run['replication'] ?? 1),
+                    'seeds'       => seed_domains::manifest_block(
+                        $master,
+                        (int) ($run['replication'] ?? 1),
+                        (string) ($run['definition']['persons']['stratum'] ?? 'conforming'),
+                        (string) ($run['definition']['persons']['severity'] ?? 'none'),
+                        (string) ($run['definition']['pool']['variant'] ?? 'ideal'),
+                        (string) ($run['definition']['model'] ?? '2pl')
+                    ),
+                ]),
+                JSON_UNESCAPED_SLASHES
+            ),
+            'courseid'     => null,
+            'testcmid'     => null,
+            'usermodified' => 0,
+            'timecreated'  => $now,
+            'timemodified' => $now,
+        ];
+    }
+
+    /**
+     * The runs the experiment's stored definition plans (#186 AK01/AK05, re-audit 03.12.2026 §3.5): the authoritative
+     * plan, cell and replication each, with the sittings each plans — whatever rows exist.
+     *
+     * @param int $experimentid The experiment.
+     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int,
+     *     definition: array<mixed>}>}
+     *     Keyed by "cellkey|replication". Not ok: no such experiment, or a definition that does not validate.
+     */
+    public static function planned_runs(int $experimentid): array {
+        global $DB;
+
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, configjson');
+        if (!$experiment) {
+            return ['ok' => false, 'cells' => []];
+        }
+
+        return self::plan_of((string) $experiment->configjson);
+    }
+
+    /**
+     * The plan of an experiment's stored definition: its cells and the sittings each plans.
+     *
+     * @param string $configjson The experiment's configjson.
+     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int,
+     *     definition: array<mixed>}>}
+     */
+    protected static function plan_of(string $configjson): array {
+        $validation = self::validate(json_decode($configjson, true) ?: []);
+        if (!$validation['valid']) {
+            return ['ok' => false, 'cells' => []];
+        }
+        $normalised = $validation['normalised'];
+        $cells = [];
+        foreach (sweep::expand(self::sweep_spec($normalised))['runs'] ?? [] as $run) {
+            $definition = (array) ($run['definition'] ?? $normalised);
+            $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
+            $cells[$key] = ['cellkey' => (string) ($run['cellkey'] ?? ''), 'replication' => (int) ($run['replication'] ?? 1),
+                'sittings' => self::planned_sittings($definition), 'definition' => $definition];
+        }
+
+        return ['ok' => true, 'cells' => $cells];
+    }
+
+    /**
+     * The planned runs whose rows are missing (#186 AK01): the plan's cells no row has. Only where the plan is this
+     * experiment's plan — every existing row one of its cells; rows of another plan (a definition edited since, an
+     * import, a copy) make it no authority, and nothing is said missing then.
+     *
+     * @param int $experimentid The experiment.
+     * @param \stdClass[] $runs Its run rows (cellkey, replication).
+     * @return array<string, array{cellkey: string, replication: int, sittings: int, definition: array<mixed>}> Keyed by
+     *     "cellkey|replication".
+     */
+    public static function missing_runs(int $experimentid, array $runs): array {
+        if ($runs === []) {
+            return [];
+        }
+
+        return self::missing_of(self::planned_runs($experimentid), $runs);
+    }
+
+    /**
+     * The planned sittings of the planned runs whose rows are missing, for many experiments (#186 AK01/AK05, found by
+     * the setup-recovery E2E on 04.12.2026: the status said "2 of 10" for a plan of 12): two queries for the list,
+     * remembered for the request, so that a page of many experiments and each experiment's own snapshot ask once.
+     *
+     * @param int[] $experimentids The experiments.
+     * @return array<int, int> Per experiment, the sittings its missing runs plan (0 when none is missing).
+     */
+    public static function missing_sittings(array $experimentids): array {
+        global $DB;
+
+        $ask = array_values(array_diff(array_map('intval', $experimentids), array_keys(self::$missingmemo)));
+        if ($ask !== []) {
+            [$insql, $params] = $DB->get_in_or_equal($ask, SQL_PARAMS_NAMED, 'ms');
+            $configs = $DB->get_records_select_menu(
+                'local_catquizlab_experiment',
+                "id {$insql}",
+                $params,
+                '',
+                'id, configjson'
+            );
+            $byexperiment = [];
+            $rows = $DB->get_recordset_select(
+                'local_catquizlab_run',
+                "experimentid {$insql}",
+                $params,
+                '',
+                'id, experimentid, cellkey, replication'
+            );
+            foreach ($rows as $row) {
+                $byexperiment[(int) $row->experimentid][(int) $row->id] = $row;
+            }
+            $rows->close();
+            foreach ($ask as $id) {
+                $runs = $byexperiment[$id] ?? [];
+                $plan = isset($configs[$id]) ? self::plan_of((string) $configs[$id]) : ['ok' => false, 'cells' => []];
+                $missing = $runs === [] ? [] : self::missing_of($plan, $runs);
+                self::$missingmemo[$id] = (int) array_sum(array_column($missing, 'sittings'));
+                // Before the first row (#186 AK05, re-audit 08.12.2026): every planned cell is planned, not yet created.
+                $absent = $runs === [] ? ($plan['ok'] ? $plan['cells'] : []) : $missing;
+                self::$absentmemo[$id] = ['sittings' => (int) array_sum(array_column($absent, 'sittings')),
+                    'runs' => count($absent), 'rows' => $runs !== []];
+            }
+        }
+
+        return array_intersect_key(self::$missingmemo, array_flip(array_map('intval', $experimentids)));
+    }
+
+    /**
+     * The planned cells without a row, for many experiments, as shown and counted (#186 AK05, re-audit 08.12.2026):
+     * the missing runs of missing_sittings() and, for an experiment without any run row yet, every planned cell —
+     * planned, not created yet (the line creates them at the experiment's turn). 1 of 6 runs and 0 of 6 before the
+     * first are both a planned denominator; 0/0 is never what a valid plan shows.
+     *
+     * @param int[] $experimentids The experiments.
+     * @return array<int, array{sittings: int, runs: int, rows: bool}> Per experiment: the sittings and runs planned
+     *     without a row, and whether it has any run row.
+     */
+    public static function absent(array $experimentids): array {
+        $ids = array_map('intval', $experimentids);
+        if (array_diff($ids, array_keys(self::$absentmemo)) !== []) {
+            // Asked again for the ones not remembered: missing_sittings() fills both.
+            foreach (array_diff($ids, array_keys(self::$absentmemo)) as $id) {
+                unset(self::$missingmemo[$id]);
+            }
+            self::missing_sittings($ids);
+        }
+
+        return array_intersect_key(self::$absentmemo, array_flip($ids));
+    }
+
+    /**
+     * The planned cells that have no row, for what is shown and counted (#186 AK05, re-audit 08.12.2026): those
+     * missing_runs() names and, for an experiment without any run row yet, every planned cell. Not for what is
+     * created: create_missing_runs() keeps to missing_runs(), and an experiment without runs gets them from
+     * create_sweep() at its turn in the line.
+     *
+     * @param int $experimentid The experiment.
+     * @param \stdClass[] $runs Its run rows (cellkey, replication).
+     * @return array<string, array{cellkey: string, replication: int, sittings: int, definition: array<mixed>}> Keyed by
+     *     "cellkey|replication".
+     */
+    public static function planned_without_rows(int $experimentid, array $runs): array {
+        if ($runs !== []) {
+            return self::missing_runs($experimentid, $runs);
+        }
+        $plan = self::planned_runs($experimentid);
+
+        return $plan['ok'] ? $plan['cells'] : [];
+    }
+
+    /**
+     * Forget what missing_sittings() remembered for this request.
+     *
+     * @return void
+     */
+    public static function reset_caches(): void {
+        self::$missingmemo = [];
+        self::$absentmemo = [];
+    }
+
+    /**
+     * The plan's cells no row has, where the plan is the experiment's (see missing_runs()).
+     *
+     * @param array<mixed> $plan planned_runs() or plan_of().
+     * @param \stdClass[] $runs The run rows (cellkey, replication).
+     * @return array<string, array{cellkey: string, replication: int, sittings: int, definition: array<mixed>}>
+     */
+    protected static function missing_of(array $plan, array $runs): array {
+        if (!$plan['ok']) {
+            return [];
+        }
+        $have = [];
+        foreach ($runs as $run) {
+            $key = (string) $run->cellkey . '|' . (int) ($run->replication ?? 1);
+            if (!isset($plan['cells'][$key])) {
+                return [];
+            }
+            $have[$key] = true;
+        }
+
+        return array_diff_key((array) ($plan['cells'] ?? []), $have);
+    }
+
+    /**
+     * The sittings one run of a definition plans: one per run-person (population_plan, person_generator).
+     *
+     * @param array<mixed> $definition The run's definition.
+     * @return int
+     */
+    public static function planned_sittings(array $definition): int {
+        return max(0, person_generator::planned_count($definition));
+    }
+
+    /**
+     * Create, once, the runs the definition plans and the experiment does not have (#186 AK01): a cell whose row is
+     * missing — never written, or lost — is added as a draft with the cell's seed and manifest; every existing row, in
+     * whatever state, is left as it is. Only where the plan is the experiment's (missing_runs()); an experiment without
+     * runs gets them from create_sweep(). Under a lock per experiment, so that two presses add each run once.
+     *
+     * @param int $experimentid The experiment.
+     * @return array{ok: bool, created: int[], reason: string}
+     */
+    public static function create_missing_runs(int $experimentid): array {
+        global $DB;
+
+        self::$missingmemo = [];
+        self::$absentmemo = [];
+
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $experimentid, 10);
+        if (!$lock) {
+            return ['ok' => false, 'created' => [], 'reason' => 'busy'];
+        }
+        try {
+            $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*');
+            if (!$experiment) {
+                return ['ok' => false, 'created' => [], 'reason' => 'noexperiment'];
+            }
+            $validation = self::validate(json_decode((string) $experiment->configjson, true) ?: []);
+            if (!$validation['valid']) {
+                return ['ok' => false, 'created' => [], 'reason' => 'invalid'];
+            }
+            $normalised = $validation['normalised'];
+            $missing = self::missing_runs($experimentid, $DB->get_records(
+                'local_catquizlab_run',
+                ['experimentid' => $experimentid],
+                '',
+                'id, cellkey, replication'
+            ));
+            $master = (int) ($normalised['seed'] ?? 42);
+            $now = time();
+            $created = [];
+            foreach (sweep::expand(self::sweep_spec($normalised))['runs'] ?? [] as $run) {
+                $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
+                if (!isset($missing[$key])) {
+                    continue;
+                }
+                $created[] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
+                    $experimentid,
+                    $run,
+                    $normalised,
+                    $master,
+                    $now
+                ));
+                unset($missing[$key]);
+            }
+            if ($created !== []) {
+                run_lifecycle::refresh_experiment_by_id($experimentid);
+            }
+
+            return ['ok' => true, 'created' => $created, 'reason' => ''];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
      * Expand an experiment into runs and persist them.
      *
      * @param int $experimentid The experiment.
@@ -363,6 +678,9 @@ class experiment_service {
      */
     public static function create_sweep(int $experimentid): array {
         global $DB;
+
+        self::$missingmemo = [];
+        self::$absentmemo = [];
 
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
         $definition = json_decode((string) $experiment->configjson, true) ?: [];
@@ -384,34 +702,13 @@ class experiment_service {
         $runids = [];
         $transaction = $DB->start_delegated_transaction();
         foreach ($expansion['runs'] ?? [] as $run) {
-            $runids[] = (int) $DB->insert_record('local_catquizlab_run', (object) [
-                'experimentid' => $experimentid,
-                'cellkey'      => (string) ($run['cellkey'] ?? ''),
-                'masterseed'   => $master,
-                'seed'         => (int) ($run['seed'] ?? $master),
-                'replication'  => (int) ($run['replication'] ?? 1),
-                'status'       => registry::STATUS_DRAFT,
-                'manifestjson' => json_encode(
-                    manifest::build_for_run((array) ($run['definition'] ?? $normalised), [
-                        'cellkey'     => (string) ($run['cellkey'] ?? ''),
-                        'replication' => (int) ($run['replication'] ?? 1),
-                        'seeds'       => seed_domains::manifest_block(
-                            $master,
-                            (int) ($run['replication'] ?? 1),
-                            (string) ($run['definition']['persons']['stratum'] ?? 'conforming'),
-                            (string) ($run['definition']['persons']['severity'] ?? 'none'),
-                            (string) ($run['definition']['pool']['variant'] ?? 'ideal'),
-                            (string) ($run['definition']['model'] ?? '2pl')
-                        ),
-                    ]),
-                    JSON_UNESCAPED_SLASHES
-                ),
-                'courseid'     => null,
-                'testcmid'     => null,
-                'usermodified' => 0,
-                'timecreated'  => $now,
-                'timemodified' => $now,
-            ]);
+            $runids[] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
+                $experimentid,
+                $run,
+                $normalised,
+                $master,
+                $now
+            ));
         }
         // Expanded, not executed: the runs exist, none of them has run. The
         // status is then kept in step with the runs by run_lifecycle, so the
@@ -442,8 +739,8 @@ class experiment_service {
      * needs is the definition itself as the non-swept base. Keeping this in one
      * place is what guarantees the UI and the CLI expand to the same cells.
      *
-     * @param array $normalised The normalised experiment definition.
-     * @return array The sweep specification.
+     * @param array<mixed> $normalised The normalised experiment definition.
+     * @return array<mixed> The sweep specification.
      */
     public static function sweep_spec(array $normalised): array {
         $sweep = (array) ($normalised['sweep'] ?? []);
@@ -474,8 +771,8 @@ class experiment_service {
     /**
      * A summary row per experiment, for the overview table.
      *
-     * @param array $conditions Optional field conditions.
-     * @return array[] One row per experiment.
+     * @param array<mixed> $conditions Optional field conditions.
+     * @return array<array<mixed>> One row per experiment.
      */
     public static function overview(array $conditions = []): array {
         global $DB;
@@ -518,7 +815,7 @@ class experiment_service {
      * Expanding can fail on an invalid definition, and a draft is allowed to be
      * invalid, so the overview reports a dash rather than refusing to render.
      *
-     * @param array $normalised The normalised definition.
+     * @param array<mixed> $normalised The normalised definition.
      * @return int|string The cell count, or an em dash when it cannot be determined.
      */
     public static function cell_count(array $normalised) {

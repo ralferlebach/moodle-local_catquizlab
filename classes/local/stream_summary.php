@@ -48,17 +48,26 @@ class stream_summary {
     /** @var int Sittings added. */
     protected int $n = 0;
 
+    /** @var array<string, string> Field => the packed index of each value's person (#127). */
+    protected array $units = [];
+
+    /** @var array<string, int> Person key => its index. */
+    protected array $unitindex = [];
+
+    /** @var array<int, true> The runs the sittings came from. */
+    protected array $runs = [];
+
     /** @var int Sittings whose stopping rule was met. */
     protected int $stopped = 0;
 
-    /** @var array Running sums for ability recovery. */
+    /** @var array<mixed> Running sums for ability recovery. */
     protected array $sums = ['n' => 0, 't' => 0.0, 'e' => 0.0, 'tt' => 0.0, 'ee' => 0.0, 'te' => 0.0,
         'err' => 0.0, 'errsq' => 0.0, 'abserr' => 0.0];
 
     /**
      * Add one sitting.
      *
-     * @param array $row An observation, or any array with the same fields.
+     * @param array<mixed> $row An observation, or any array with the same fields.
      * @return void
      */
     public function add(array $row): void {
@@ -68,15 +77,32 @@ class stream_summary {
             $this->stopped++;
         }
 
+        if (isset($row['runid'])) {
+            $this->runs[(int) $row['runid']] = true;
+        }
+        $key = results_query::unit_key($row);
+        $unit = $this->unitindex[$key] ??= count($this->unitindex);
         foreach (self::FIELDS as $field) {
             if (isset($row[$field]) && is_numeric($row[$field])) {
-                $this->values[$field] = ($this->values[$field] ?? '') . pack('e', (float) $row[$field]);
+                // Appended in place. "$a = ($a ?? '') . $b" built a new string and copied the whole buffer on every
+                // sitting — quadratic: 0.7 s for 9,000 sittings, 18 s for 50,000 (re-audit 2026-11-09).
+                $this->values[$field] ??= '';
+                $this->values[$field] .= pack('e', (float) $row[$field]);
+                $this->units[$field] ??= '';
+                $this->units[$field] .= pack('V', $unit);
             }
         }
 
-        // The same pairs metrics::ability_recovery() uses.
-        $t = (float) ($row['truetheta'] ?? 0.0);
-        $e = (float) ($row['esttheta'] ?? 0.0);
+        // The same pairs metrics::ability_recovery() uses. A sitting without an estimate has no error: it is left
+        // out of RMSE and correlation, not counted as an estimate of 0 (#156 AK7, #157 AK3).
+        if (
+            !isset($row['truetheta'], $row['esttheta']) || !is_numeric($row['truetheta'])
+                || !is_numeric($row['esttheta'])
+        ) {
+            return;
+        }
+        $t = (float) $row['truetheta'];
+        $e = (float) $row['esttheta'];
         $err = $e - $t;
         $this->sums['n']++;
         $this->sums['t'] += $t;
@@ -111,13 +137,32 @@ class stream_summary {
      * The distribution of one field, as results_query::summarise() reports it.
      *
      * @param string $field One of FIELDS.
-     * @return array
+     * @return array<mixed>
      */
     public function describe(string $field): array {
         $packed = $this->values[$field] ?? '';
-        $values = $packed === '' ? [] : array_values(unpack('e*', $packed));
+        $values = $packed === '' ? [] : self::unpacked('e*', $packed);
+        $units = ($this->units[$field] ?? '') === '' ? [] : self::unpacked('V*', $this->units[$field]);
 
-        return results_query::describe_values($values);
+        return results_query::describe_values($values, $units);
+    }
+
+    /**
+     * How many runs the sittings came from (#127).
+     *
+     * @return int
+     */
+    public function runs(): int {
+        return count($this->runs);
+    }
+
+    /**
+     * How many simulated people — the independent units — the sittings came from (#127).
+     *
+     * @return int
+     */
+    public function people(): int {
+        return count($this->unitindex);
     }
 
     /**
@@ -149,5 +194,18 @@ class stream_summary {
         }
 
         return round($cov / sqrt($vt * $ve), 6);
+    }
+
+    /**
+     * A packed string's values, in order; none where it cannot be unpacked.
+     *
+     * @param string $format The unpack() format.
+     * @param string $packed The packed string.
+     * @return array<mixed>
+     */
+    protected static function unpacked(string $format, string $packed): array {
+        $values = unpack($format, $packed);
+
+        return $values === false ? [] : array_values($values);
     }
 }

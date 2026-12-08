@@ -1,0 +1,166 @@
+# Semgrep rules for Moodle code in local_catquizlab (#190 AK01-AK03), beside the pinned registry rules for PHP,
+# JavaScript and secrets (run.sh semgrep). Each rule has positive and negative fixtures in fixtures/semgrep/, checked by
+# run.sh fixtures. A finding is fixed, or listed with its reason in semgrep-exceptions.json (one site each, no
+# nosemgrep comments in the code); semgrep-report.php fails on any other finding and on an exception that no longer
+# matches.
+rules:
+  - id: moodle-sql-from-request
+    message: >-
+      A request value reaches SQL text or an SQL fragment of the DML API (also through intermediate variables).
+      Pass it as a bound parameter, through get_in_or_equal() or an sql_*() builder, or choose the SQL from an
+      allowlist. PARAM_RAW and PARAM_TEXT values are not SQL-safe.
+    severity: ERROR
+    languages: [php]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|INTEGER|FLOAT|NUMBER|LOCALISEDFLOAT|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA|ACTION|FORMAT|THEME)$)
+      - pattern: data_submitted()
+      - pattern: $FORM->get_data()
+      - pattern: $FORM->get_submitted_data()
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - pattern: (float) $X
+      - pattern: (bool) $X
+      - pattern: intval($X)
+      - pattern: floatval($X)
+      - patterns:
+          - pattern: clean_param($X, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^PARAM_(INT|INTEGER|FLOAT|NUMBER|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(execute|get_records_sql|get_records_sql_menu|get_recordset_sql|get_record_sql|get_field_sql|get_fieldset_sql|count_records_sql|record_exists_sql|get_counted_records_sql|get_counted_recordset_sql)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_records_select|get_records_select_menu|get_recordset_select|get_record_select|count_records_select|record_exists_select|delete_records_select|get_fieldset_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $RETURN, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_field_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $FIELD, $VALUE, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(set_field_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $CONDITIONS, $SORT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_records|get_recordset|get_records_menu)$
+          - focus-metavariable: $SORT
+
+  - id: moodle-html-from-request
+    message: >-
+      A request value is written into the page without escaping. Escape it with s(), format_string() or
+      format_text(), or let a Mustache template with {{ }} print it. PARAM_TEXT and PARAM_NOTAGS are not HTML-safe.
+    severity: ERROR
+    languages: [php]
+    mode: taint
+    # Within a page script: a value handed to a function (a renderer, a query) is followed by Psalm's taint run, which
+    # analyses the functions themselves; this rule catches what is written out on the page directly.
+    options:
+      taint_assume_safe_functions: true
+      taint_assume_safe_indexes: false
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|INTEGER|FLOAT|NUMBER|LOCALISEDFLOAT|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA|ACTION|FORMAT|THEME)$)
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+    pattern-sanitizers:
+      - pattern: s($X)
+      - pattern: format_string($X, ...)
+      - pattern: format_text($X, ...)
+      - pattern: htmlspecialchars($X, ...)
+      - pattern: (int) $X
+      - pattern: json_encode($X, ...)
+    pattern-sinks:
+      - pattern: echo $X;
+      - pattern: print($X)
+      - pattern: html_writer::tag($T, $X, ...)
+      - pattern: \html_writer::tag($T, $X, ...)
+      - pattern: html_writer::div($X, ...)
+      - pattern: \html_writer::div($X, ...)
+      - pattern: html_writer::span($X, ...)
+      - pattern: \html_writer::span($X, ...)
+
+  - id: mustache-unescaped-output
+    message: >-
+      Unescaped Mustache output ({{{ }}} or {{& }}). Allowed only for HTML that a renderer or a Moodle form produced
+      and escaped itself; such a site is listed with that reason in semgrep-exceptions.json.
+    severity: WARNING
+    languages: [generic]
+    paths:
+      include:
+        - "*.mustache"
+    pattern-regex: '\{\{\{\s*[^}]+\}\}\}|\{\{&\s*[^}]+\}\}'
+
+  - id: js-dom-html-from-value
+    message: >-
+      HTML from a non-literal value is written into the DOM (innerHTML, outerHTML, insertAdjacentHTML,
+      document.write, jQuery .html()). Use textContent, or Moodle's Templates to render; a server-rendered fragment
+      is listed with its reason in semgrep-exceptions.json.
+    severity: ERROR
+    languages: [javascript]
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $V
+          - pattern: $EL.outerHTML = $V
+          - pattern: $EL.insertAdjacentHTML($POS, $V)
+          - pattern: document.write($V)
+          - pattern: $Q.html($V)
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+      - pattern-not: $EL.insertAdjacentHTML($POS, "...")
+      - pattern-not: document.write("...")
+      - pattern-not: $Q.html("...")
+
+  - id: moodle-exec-use
+    message: >-
+      Executing a non-constant command. Pass the command as an argument array to proc_open(), or quote every variable
+      part with escapeshellarg(); list the site with its reason in semgrep-exceptions.json. This rule replaces the
+      registry's php.lang.security.exec-use, whose unanchored name pattern also matches any function or class whose
+      name merely contains "exec" or "system" (execution_queue::, system_health::).
+    severity: ERROR
+    languages: [php]
+    patterns:
+      - pattern: $FUNC(...);
+      - pattern-not: $FUNC('...', ...);
+      - metavariable-regex:
+          metavariable: $FUNC
+          regex: ^(?i)(exec|passthru|proc_open|popen|shell_exec|system|pcntl_exec)$

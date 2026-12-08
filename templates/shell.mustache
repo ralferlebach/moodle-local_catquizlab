@@ -9,8 +9,10 @@
 
     Classes required for JS: none.
     Data attributes required for JS:
-    * data-region="catquizlab-situation" - the state line, kept current by the
-      livestatus module.
+    * data-region="catquizlab-situation" - the installation's state line.
+    * data-region="catquizlab-status" (data-phase, data-next) and its
+      catquizlab-status-* regions - the experiment's status bar (#128), kept
+      current by the livestatus module.
 
     Context variables required for this template:
     * title - the plugin name
@@ -20,7 +22,9 @@
     * experimentid - the one in context, or 0
     * selecturl - where the selector posts
     * newurl - where a new experiment is started
-    * situation - state, reason and action for the installation
+    * situation - headline, detail, ok/warn/problem and action (label, url, post, params: an action with a session key is a POST form) for the installation (no experiment chosen)
+    * status - the experiment's status (experiment_status::snapshot): name, phase, label, badge,
+      runstext, sittings, problemtext, hasproblems, reason, computedtext, technical, next, shownext
     * settingsurl - where settings live
 
     Example context (json):
@@ -35,7 +39,12 @@
         "newurl": "/local/catquizlab/experiment.php",
         "experimentid": 1,
         "selecturl": "/local/catquizlab/index.php",
-        "situation": {"level": "good", "good": true, "watch": false, "bad": false, "state": "Nothing queued", "reason": "", "action": null},
+        "situation": null,
+        "status": {"name": "Smoke Test 2", "phase": "collecting", "label": "Collecting sittings", "badge": "info",
+            "runstext": "1 of 2 runs finished", "sittings": "28 of 40 sittings (70 %)", "problemtext": "No problems", "hasproblems": false, "reason": "",
+            "computedtext": "As of 13:20", "technical": "Workers: 2 live, 2 sittings in progress, 10 waiting",
+            "shownext": false, "next": {"kind": "progress", "label": "View progress", "url": "/local/catquizlab/runs.php", "post": false}
+        },
         "settingsurl": "/local/catquizlab/index.php?tab=settings"
     }
 }}
@@ -61,21 +70,51 @@
     tabs it read as a filter on the whole plugin, which it is not.
 }}
     {{#hasexperiments}}
-        <form method="get" action="{{selecturl}}" class="form-inline mb-2">
+        {{!
+            Chosen with the mouse, shown at once; chosen with the keyboard, shown on Enter or "Apply" (#153 AK8). The
+            arrow keys of a closed drop-down change its value at every press on Windows, and a page that left on the
+            first press was a page a keyboard or screen reader user could not choose in (WCAG 3.2.2).
+        }}
+        <form method="get" action="{{selecturl}}" class="form-inline mb-2" data-region="catquizlab-experiment-selector">
             <label for="catquizlab-experiment" class="mr-2">
                 {{#str}}shell:experiment, local_catquizlab{{/str}}
             </label>
             <select name="experimentid" id="catquizlab-experiment" class="custom-select mr-2"
-                    onchange="this.form.submit()">
+                    aria-describedby="catquizlab-experiment-hint">
                 <option value="0">{{#str}}shell:allexperiments, local_catquizlab{{/str}}</option>
                 {{#experiments}}
                     <option value="{{id}}" {{#selected}}selected{{/selected}}>{{name}}</option>
                 {{/experiments}}
             </select>
-            <noscript><button type="submit" class="btn btn-sm btn-secondary">
+            <button type="submit" class="btn btn-sm btn-secondary" data-region="catquizlab-experiment-apply">
                 {{#str}}shell:apply, local_catquizlab{{/str}}
-            </button></noscript>
+            </button>
+            <span id="catquizlab-experiment-hint" class="sr-only">{{#str}}shell:experimenthint, local_catquizlab{{/str}}</span>
         </form>
+        {{#js}}
+            (function() {
+                var select = document.getElementById('catquizlab-experiment');
+                if (!select || select.dataset.catquizlabBound) {
+                    return;
+                }
+                select.dataset.catquizlabBound = '1';
+                var keyed = 0;
+                select.addEventListener('keydown', function(e) {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        select.form.submit();
+                        return;
+                    }
+                    keyed = Date.now();
+                });
+                select.addEventListener('change', function() {
+                    if (Date.now() - keyed < 1000) {
+                        return;
+                    }
+                    select.form.submit();
+                });
+            })();
+        {{/js}}
 
         {{!
             Beside the selector, because creating one is the other thing a
@@ -92,21 +131,67 @@
         whole job is to start them.
     }}
     {{#newurl}}
-        <a href="{{.}}" class="small">{{#str}}shell:newexperiment, local_catquizlab{{/str}}</a>
+        <a href="{{.}}" class="btn btn-sm btn-primary mb-2" data-region="catquizlab-new-experiment">{{#str}}shell:newexperiment, local_catquizlab{{/str}}</a>
     {{/newurl}}
 
+    {{! The installation, where no experiment is chosen. The template read
+        fields the verdict never had (state, reason, good/watch/bad): the bar
+        showed the internal word "working" or "failing" and nothing else (#128). }}
     {{#situation}}
-        <div class="alert {{#good}}alert-info{{/good}}{{#watch}}alert-warning{{/watch}}{{#bad}}alert-danger{{/bad}} py-2 mb-2"
+        <div class="alert {{#ok}}alert-info{{/ok}}{{#warn}}alert-warning{{/warn}}{{#problem}}alert-danger{{/problem}} py-2 mb-2"
              role="status" data-region="catquizlab-situation">
-            <div class="d-flex align-items-center justify-content-between">
+            <div class="d-flex align-items-center justify-content-between flex-wrap">
                 <div>
-                    <strong data-region="catquizlab-situation-state">{{state}}</strong>
-                    <span class="small" data-region="catquizlab-situation-reason">{{reason}}</span>
+                    <strong data-region="catquizlab-situation-state">{{headline}}</strong>
+                    <span class="small" data-region="catquizlab-situation-reason">{{detail}}</span>
                 </div>
-                {{#action}}<a href="{{url}}" class="btn btn-sm btn-primary ml-2">{{label}}</a>{{/action}}
+                {{#action}}
+                    {{#post}}
+                        <form method="post" action="{{url}}" class="d-inline ml-2">
+                            {{#params}}<input type="hidden" name="{{name}}" value="{{value}}">{{/params}}
+                            <button type="submit" class="btn btn-sm btn-primary text-white">{{label}}</button>
+                        </form>
+                    {{/post}}
+                    {{^post}}<a href="{{url}}" class="btn btn-sm btn-primary text-white ml-2">{{label}}</a>{{/post}}
+                {{/action}}
             </div>
         </div>
     {{/situation}}
+
+    {{! The experiment in view (#128): name, phase, sittings, problems, the one next step. }}
+    {{#status}}
+        <section class="card mb-2 border-{{badge}}" data-region="catquizlab-status" data-phase="{{phase}}"
+                 data-next="{{next.kind}}" aria-labelledby="catquizlab-status-name">
+            <div class="card-body py-2 d-flex flex-wrap align-items-center justify-content-between">
+                <div class="mr-2">
+                    <h3 class="h6 d-inline mb-0" id="catquizlab-status-name">{{name}}</h3>
+                    <span class="badge badge-{{badge}} ml-1" data-region="catquizlab-status-label" role="status">{{label}}</span>
+                    <span class="ml-2" data-region="catquizlab-status-runs">{{runstext}}</span>
+                    <span class="ml-2" data-region="catquizlab-status-sittings">{{sittings}}</span>
+                    <span class="ml-2 {{#hasproblems}}text-danger{{/hasproblems}}{{^hasproblems}}text-muted{{/hasproblems}}"
+                          data-region="catquizlab-status-problems">{{problemtext}}</span>
+                    <div class="small text-muted">
+                        <span data-region="catquizlab-status-reason">{{reason}}</span>
+                        <span data-region="catquizlab-status-asof">{{computedtext}}</span>
+                        <span class="ml-2" data-region="catquizlab-status-technical">{{technical}}</span>
+                    </div>
+                </div>
+                {{#shownext}}
+                    {{#next.post}}
+                        <form method="post" action="{{next.url}}" class="d-inline" data-region="catquizlab-status-next">
+                            <input type="hidden" name="sesskey" value="{{next.sesskey}}">
+                            <input type="hidden" name="action" value="{{next.action}}">
+                            <input type="hidden" name="experimentid" value="{{next.experimentid}}">
+                            <button type="submit" class="btn btn-sm btn-primary">{{next.label}}</button>
+                        </form>
+                    {{/next.post}}
+                    {{^next.post}}
+                        <a href="{{next.url}}" class="btn btn-sm btn-primary" data-region="catquizlab-status-next">{{next.label}}</a>
+                    {{/next.post}}
+                {{/shownext}}
+            </div>
+        </section>
+    {{/status}}
 
 
 </div>

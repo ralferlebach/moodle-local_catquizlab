@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\external\live_status;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\live_status::class)]
 /**
  * Live status tests.
  *

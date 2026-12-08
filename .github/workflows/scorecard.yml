@@ -1,0 +1,91 @@
+##############################################################################
+# OpenSSF Scorecard – local_catquizlab (#190 AK06)
+#
+# The official ossf/scorecard-action, as its documentation (v2.6.0) asks for publishing:
+# - triggers: every push to main (so every release merge is scored), weekly, and when a branch protection rule
+#   changes; push and schedule are the supported triggers on the default branch, a fork does not run it;
+# - no top-level env or defaults, no write permission at the workflow level; only the analysis job has
+#   id-token: write (OIDC, for publish_results) and security-events: write (SARIF to code scanning);
+# - the analysis job runs only allowed actions (checkout, scorecard-action, upload-artifact, upload-sarif), each by
+#   its full commit SHA, and checks out without persisting credentials; it runs no code of the repository.
+# The score never decides the release gate (moodle-release.yml does not wait for it). A failed analysis or a result
+# the Scorecard API rejects (fail_on_publish_error) is red here, and the report job says whether the results were
+# published — no badge that claims a run that did not publish. Results: the SARIF artifact, the repository's code
+# scanning alerts, https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab
+##############################################################################
+
+name: OpenSSF Scorecard
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 4 * * 1'
+  branch_protection_rule:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    name: "Scorecard analysis"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      security-events: write   # SARIF to code scanning
+      id-token: write          # publish_results: OIDC to the Scorecard API
+      contents: read
+      actions: read
+    outputs:
+      results-published: ${{ steps.scorecard.outputs.results_published }}
+      publication-status: ${{ steps.scorecard.outputs.publication_status }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Scorecard analysis
+        id: scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          fail_on_publish_error: true
+
+      - name: Keep the SARIF file
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 90
+
+      - name: Upload to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
+
+  report:
+    name: "Scorecard publication"
+    needs: analysis
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Whether the results were published, and of which commit
+        env:
+          RESULTS_PUBLISHED: ${{ needs.analysis.outputs.results-published }}
+          PUBLICATION_STATUS: ${{ needs.analysis.outputs.publication-status }}
+          ANALYSIS: ${{ needs.analysis.result }}
+          SHA: ${{ github.sha }}
+        run: |
+          {
+            echo "### OpenSSF Scorecard"
+            echo "Commit: $SHA — analysis: $ANALYSIS — published: ${RESULTS_PUBLISHED:-no} (${PUBLICATION_STATUS:-none})"
+            echo "Viewer: https://scorecard.dev/viewer/?uri=github.com/${GITHUB_REPOSITORY}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ANALYSIS" != success ] || [ "$RESULTS_PUBLISHED" != true ]; then
+            echo "::error::Scorecard results of $SHA not published ($ANALYSIS, ${PUBLICATION_STATUS:-no status})"
+            exit 1
+          fi

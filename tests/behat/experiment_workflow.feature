@@ -61,6 +61,31 @@ Feature: Defining and running CAT experiments from the web interface
     And I press "Create sweep"
     Then I should see "Sweep created with"
 
+  Scenario: The preview computes from the form before anything is saved (#126)
+    Given I navigate to "Reports > CAT experiment suite" in site administration
+    When I follow "New experiment"
+    And I set the following fields to these values:
+      | Name                                | Behat unsaved preview |
+      | Simulated DigiTwins per replication | 7                     |
+    And I press "Preview without saving"
+    Then I should see "Sweep preview"
+    And I should see "nothing has been saved" in the "[data-region='catquizlab-preview-unsaved']" "css_element"
+    And I should see "7" in the "[data-region='catquizlab-plan-twins']" "css_element"
+    And the field "Name" matches value "Behat unsaved preview"
+    And "Create sweep" "button" should not exist
+    When I navigate to "Reports > CAT experiment suite" in site administration
+    Then I should not see "Behat unsaved preview"
+
+  Scenario: Saving and creating the runs is the one primary action (#126)
+    Given I navigate to "Reports > CAT experiment suite" in site administration
+    When I follow "New experiment"
+    And I set the following fields to these values:
+      | Name                                | Behat save and sweep |
+      | Simulated DigiTwins per replication | 3                    |
+    And I press "Save and create runs"
+    Then I should see "Experiment saved."
+    And I should see "Sweep created with"
+
   Scenario: The experiment overview shows publication labels
     Given the following "local_catquizlab > experiment" exists:
       | name     | Behat labelled |
@@ -143,7 +168,7 @@ Feature: Defining and running CAT experiments from the web interface
     And the experiment "Behat locked" has been expanded into runs
     And I navigate to "Reports > CAT experiment suite" in site administration
     When I follow "Behat locked"
-    Then I should see "cannot be changed here"
+    Then I should see "experimental design documents what those runs did and is locked"
 
   Scenario: The results page offers the filter bar and the tabs
     Given the following "local_catquizlab > experiment" exists:
@@ -172,8 +197,9 @@ Feature: Defining and running CAT experiments from the web interface
     When I follow "Subscales"
     Then I should see "Local diagnostic performance"
     And I should see "No subscale-level data under this filter."
-    When I follow "Deficit detection"
-    Then I should see "No subscale-level data under this filter."
+    When I follow "Mode-specific detection"
+    Then I should see "Each targeted mode on its own"
+    And I should see "No targeted mode"
 
   Scenario: The robustness tab explains its reference even with nothing to compare
     Given the following "local_catquizlab > experiment" exists:
@@ -257,6 +283,46 @@ Feature: Defining and running CAT experiments from the web interface
     And I press "Create sweep"
     Then I should not see "Executed"
     And I should see "Runs created, not started"
+    # Incident 2026-11-09: runs created and not started offered no way on. Since #151 the way on is the one start.
+    And I follow "View progress"
+    And I should see "Runs created, not started"
+    And "Start experiment" "button" should exist
+    And "Start runs" "button" should not exist
+
+  Scenario: A running experiment is stopped at once and says so
+    # Reported 2026-11-09: deleting did not stop an experiment, and there was no other way.
+    Given the following "local_catquizlab > experiment" exists:
+      | name | Stoppable |
+    And the experiment "Stoppable" has been expanded into runs
+    And the runs of "Stoppable" are being played
+    And I log in as "admin"
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    And I follow "View progress"
+    When I press "Stop experiment"
+    Then I should see "Stop this experiment now?"
+    And I press "Continue"
+    And I should see "Experiment stopped:"
+    And I should see "Stopped"
+    And "Stop experiment" "button" should not exist
+
+  Scenario: Deleting a running experiment stops it at once and deletes it in the background
+    Given the following "local_catquizlab > experiment" exists:
+      | name | Deletable |
+    And the experiment "Deletable" has been expanded into runs
+    And the runs of "Deletable" are being played
+    And I log in as "admin"
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    When I follow "Delete…"
+    Then I should see "Deleting stops the experiment first"
+    And I set the field "Type the experiment name to confirm" to "Deletable"
+    And I press "Delete experiment"
+    And I should see "Experiment stopped"
+    And I should see "Deleting it runs in the background"
+    And I should see "Being deleted"
+    And "Delete…" "link" should not exist
+    And I run all adhoc tasks
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    And I should not see "Deletable"
 
   Scenario: Draft runs can be started from the web interface
     Given the following "local_catquizlab > experiment" exists:
@@ -378,10 +444,13 @@ Feature: Defining and running CAT experiments from the web interface
     And the experiment "Behat frozen" has been expanded into runs
     And I navigate to "Reports > CAT experiment suite" in site administration
     When I follow "Behat frozen"
-    Then I should see "cannot be changed here"
+    Then I should see "experimental design documents what those runs did and is locked"
     And "Save experiment" "button" should not exist
     # Frozen fields are shown read-only, not removed: visible, not editable.
-    And the "name" "field" should be disabled
+    And the "id_name" "field" should be disabled
+    # Name and description stay editable in their own form (#152).
+    And the "metadataname" "field" should be enabled
+    And "Save name and description" "button" should exist
     When I press "Duplicate and change settings"
     Then "Save experiment" "button" should exist
     And the "name" "field" should be enabled
@@ -426,6 +495,46 @@ Feature: Defining and running CAT experiments from the web interface
     And "Download debug ZIP (run)" "button" should not exist
     And "Download debug ZIP (failed sittings)" "button" should not exist
     And "Download debug ZIP" "button" should not exist
+
+  Scenario: Without the purge capability the library offers no delete (#129)
+    Given the following "users" exist:
+      | username | firstname | lastname | email               |
+      | nopurge  | No        | Purge    | nopurge@example.com |
+    And the following "role assigns" exist:
+      | user    | role    | contextlevel | reference |
+      | nopurge | manager | System       |           |
+    And the following "permission overrides" exist:
+      | capability              | permission | role    | contextlevel | reference |
+      | local/catquizlab:purge  | Prohibit   | manager | System       |           |
+    And the following "local_catquizlab > experiment" exists:
+      | name | Behat keep me |
+    And I log out
+    And I log in as "nopurge"
+    When I navigate to "Reports > CAT experiment suite" in site administration
+    Then I should see "Behat keep me"
+    And "[data-region='catquizlab-library-delete']" "css_element" should not exist
+    And I log out
+    # With it, the same row has its delete.
+    And I log in as "admin"
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    And "[data-region='catquizlab-library-delete']" "css_element" should exist
+
+  Scenario: An experiment being deleted says so and offers no second delete until the task has run (#145)
+    # Without cron the task waits: the state between the confirmation and the task, which the browser test can only
+    # catch where no cron runs in the background.
+    Given the following "local_catquizlab > experiment" exists:
+      | name | Behat doomed |
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    And I click on "[data-experiment] [data-region='catquizlab-library-delete']" "css_element"
+    And I set the field "Type the experiment name to confirm" to "Behat doomed"
+    When I press "Delete experiment"
+    Then I should see "Deleting it runs in the background"
+    And I should see "Being deleted" in the "tr[data-phase='deleting']" "css_element"
+    And I should see "Behat doomed" in the "tr[data-phase='deleting']" "css_element"
+    And "tr[data-phase='deleting'] [data-region='catquizlab-library-delete']" "css_element" should not exist
+    When I run all adhoc tasks
+    And I navigate to "Reports > CAT experiment suite" in site administration
+    Then I should not see "Behat doomed"
 
   @javascript
   Scenario: The simulated abilities are set explicitly, and an unbounded distribution is warned about
@@ -570,6 +679,12 @@ Feature: Defining and running CAT experiments from the web interface
     And the "perstrategy_classic_globalmax" "field" should be disabled
     And the "perstrategy_allsubs_globalmax" "field" should be enabled
     And I should see "Budgets per cell"
+    # A pool allsubs can cover: 2 × 2 subscales at 3 questions each fit in 25.
+    # The default pool of 10 × 10 does not (300 questions), and since the form
+    # checks budgets against the pool (0.7.30) it is refused.
+    And I set the following fields to these values:
+      | Domains               | 2 |
+      | Subscales per domain  | 2 |
     When I set cell budget "globalmax" of "allsubs" in "Behat cells" to "25"
     And I set cell budget "semin" of "allsubs" in "Behat cells" to "0.3"
     And I press "Save experiment"

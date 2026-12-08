@@ -88,7 +88,7 @@ class trend_analysis {
      * @param int $experimentid The experiment.
      * @param string $metric The metric key.
      * @param string $scope The result scope.
-     * @return array<string, array> Cell key => the statistics from {@see self::stability()}.
+     * @return array<string, array<mixed>> Cell key => the statistics from {@see self::stability()}.
      */
     public static function stability_by_cell(int $experimentid, string $metric, string $scope = 'run'): array {
         $out = [];
@@ -126,15 +126,15 @@ class trend_analysis {
     /**
      * Dispersion of a metric across replications (reproducibility).
      *
-     * @param array $values The metric values.
-     * @return array n, mean, sd (sample), cv, min, max and range.
+     * @param array<mixed> $values The metric values.
+     * @return array<mixed> n, mean, sd (sample), cv, min, max and range.
      */
     public static function stability(array $values): array {
         $values = array_values(array_map('floatval', $values));
-        $n = count($values);
-        if ($n === 0) {
+        if ($values === []) {
             return ['n' => 0, 'mean' => null, 'sd' => null, 'cv' => null, 'min' => null, 'max' => null, 'range' => null];
         }
+        $n = count($values);
 
         $mean = array_sum($values) / $n;
         $variance = 0.0;
@@ -158,9 +158,9 @@ class trend_analysis {
     /**
      * Linear trend of a metric against an ordered parameter.
      *
-     * @param array $xs The parameter values (e.g. degradation levels).
-     * @param array $ys The metric values, aligned with $xs.
-     * @return array n, slope, intercept, correlation and r-squared.
+     * @param array<mixed> $xs The parameter values (e.g. degradation levels).
+     * @param array<mixed> $ys The metric values, aligned with $xs.
+     * @return array<mixed> n, slope, intercept, correlation and r-squared.
      */
     public static function linear_trend(array $xs, array $ys): array {
         $xs = array_values(array_map('floatval', $xs));
@@ -200,9 +200,9 @@ class trend_analysis {
     /**
      * Convergence of the running mean of a value sequence.
      *
-     * @param array $values The values in order (e.g. per replication).
+     * @param array<mixed> $values The values in order (e.g. per replication).
      * @param float $tolerance The step change under which the running mean counts as settled.
-     * @return array n, the running-mean series, whether it converged and at which index.
+     * @return array<mixed> n, the running-mean series, whether it converged and at which index.
      */
     public static function convergence(array $values, float $tolerance = 0.01): array {
         $values = array_values(array_map('floatval', $values));

@@ -588,7 +588,8 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
            GROUP BY runid, twinid"
         );
         foreach ($groups as $group) {
-            if (!$DB->record_exists('local_catquizlab_twinclaim', ['runid' => $group->runid, 'twinid' => $group->twinid])) {
+            $claimed = $DB->record_exists('local_catquizlab_twinclaim', ['runid' => $group->runid, 'twinid' => $group->twinid]);
+            if ($claimed === false) {
                 $DB->insert_record('local_catquizlab_twinclaim', (object) [
                     'runid' => $group->runid, 'twinid' => $group->twinid,
                     'personid' => $group->personid, 'timecreated' => time(),
@@ -599,7 +600,310 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026100100, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026100106) {
+        // When a staggered worker begins to claim work (#120).
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('startsat', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'heartbeat');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026100106, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026101301) {
+        // Runs the circuit breaker held as failed become runs held as paused
+        // (#133): not terminal, resumable after a readiness check, with their cause.
+        \local_catquizlab\local\circuit_breaker::migrate_failed_held();
+        upgrade_plugin_savepoint(true, 2026101301, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026101302) {
+        // The process's own start (#124): the registry row is reused when a
+        // worker identity restarts, and its age is not the process's uptime.
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('timestarted', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'startsat');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026101302, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026101303) {
+        // The load guard counts the last minutes over the whole installation (#124).
+        $log = new xmldb_table('local_catquizlab_attemptlog');
+        $index = new xmldb_index('timecreated-outcome', XMLDB_INDEX_NOTUNIQUE, ['timecreated', 'outcome']);
+        if (!$dbman->index_exists($log, $index)) {
+            $dbman->add_index($log, $index);
+        }
+        upgrade_plugin_savepoint(true, 2026101303, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026110902) {
+        // Deleting is a state of the experiment (0.7.50), not something read off the task queue: a delete whose
+        // task failed or vanished had left the experiment looking untouched.
+        $table = new xmldb_table('local_catquizlab_experiment');
+        $fields = [
+            new xmldb_field('timedeleting', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'timemodified'),
+            new xmldb_field('deleteerror', XMLDB_TYPE_TEXT, null, null, null, null, null, 'timedeleting'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        upgrade_plugin_savepoint(true, 2026110902, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026111001) {
+        // The size of each trace, kept beside it (#147): the results read traces in batches bounded by bytes, and
+        // measuring every trace on every page would read them all twice.
+        $table = new xmldb_table('local_catquizlab_attempt');
+        $field = new xmldb_field('tracebytes', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'tracejson');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        local_catquizlab_upgrade_measure_traces();
+        upgrade_plugin_savepoint(true, 2026111001, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026111101) {
+        // The digest of each trace beside it (#147): the results read the end of a sitting, its items and responses,
+        // not the engine's record of every step, which is nine tenths of a long trace. Filled in by a task for the
+        // sittings collected before; until then the results take the digest from the trace as they read it.
+        $table = new xmldb_table('local_catquizlab_attempt');
+        $fields = [
+            new xmldb_field('digestjson', XMLDB_TYPE_TEXT, null, null, null, null, null, 'tracebytes'),
+            new xmldb_field('digestbytes', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'digestjson'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        \core\task\manager::queue_adhoc_task(new \local_catquizlab\task\build_trace_digests(), true);
+        upgrade_plugin_savepoint(true, 2026111101, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026111500) {
+        // The canonical item across runs and the fingerprints of items and pools (#154). Filled in when a pool is
+        // materialised from now on; items and pools from before stay without, said as such, never guessed.
+        $table = new xmldb_table('local_catquizlab_item');
+        $fields = [
+            new xmldb_field('itemkey', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'mistagged'),
+            new xmldb_field('contentfp', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'itemkey'),
+            new xmldb_field('fingerprint', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'contentfp'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        $index = new xmldb_index('runid-itemkey', XMLDB_INDEX_NOTUNIQUE, ['runid', 'itemkey']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+        $pool = new xmldb_table('local_catquizlab_pool');
+        $field = new xmldb_field('fingerprint', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'questioncategoryid');
+        if (!$dbman->field_exists($pool, $field)) {
+            $dbman->add_field($pool, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026111500, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026111501) {
+        // Sittings an operator closed are cancelled, not failed (#166). From 0.7.49 a stopped experiment, and the
+        // operations page's "stop the pipeline", closed the open sittings as failed with a fixed text as their error;
+        // the progress pages counted them as failures (CLARA: 4982 "failed for good" of 6000 after a stop). Exactly
+        // those are reclassified, by that text, which nothing else writes: from a stop, only in runs that are
+        // cancelled. A sitting that failed for any other reason stays failed. Nothing else of the row changes.
+        local_catquizlab_upgrade_reclassify_cancelled();
+        upgrade_plugin_savepoint(true, 2026111501, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026112102) {
+        // Decisions on whose engine progress a sitting carries (#168).
+        if (!$dbman->table_exists('local_catquizlab_provenance')) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_provenance'
+            );
+        }
+        upgrade_plugin_savepoint(true, 2026112102, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026112701) {
+        // The execution's identity (#173, re-audit 27.11.2026): every call that changes a sitting names the execution
+        // holding its claim; the history keeps it. Try numbers are cleared by a reset — CLARA run 103 went 2, 3, 2 —
+        // so they cannot be it. Sittings of earlier versions have none (0): a call naming none is fenced, and a
+        // running sitting of an earlier version is handed back by the lease recovery as before.
+        $table = new xmldb_table('local_catquizlab_attempt');
+        $fields = [
+            new xmldb_field('executionid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'leaseexpires'),
+            new xmldb_field('completionjson', XMLDB_TYPE_TEXT, null, null, null, null, null, 'executionid'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        $log = new xmldb_table('local_catquizlab_attemptlog');
+        $field = new xmldb_field('executionid', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'tryno');
+        if (!$dbman->field_exists($log, $field)) {
+            $dbman->add_field($log, $field);
+        }
+        // Engine attempts an explicit recovery decision took out of a sitting.
+        if (!$dbman->table_exists('local_catquizlab_retired')) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_retired'
+            );
+        }
+        upgrade_plugin_savepoint(true, 2026112701, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026120103) {
+        // A cleanup of the person's engine parameters cut off after the trace was stored is resumed, not lost (order of
+        // 01.12.2026 §3.1, #174 AK02): the flag is set with the trace and cleared once the parameters are gone. Sittings
+        // collected before have 0: nothing historical is changed; cli/param_cleanup.php lists them, read-only.
+        $table = new xmldb_table('local_catquizlab_attempt');
+        $field = new xmldb_field('paramcleanup', XMLDB_TYPE_INTEGER, '1', null, XMLDB_NOTNULL, null, '0', 'completionjson');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $index = new xmldb_index('paramcleanup', XMLDB_INDEX_NOTUNIQUE, ['paramcleanup']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+        upgrade_plugin_savepoint(true, 2026120103, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026120502) {
+        // The worker process's generation (#184, re-audit 05.12.2026): written with every registration of a process, and
+        // every claim, heartbeat, report, stop and release must name it. Rows of processes registered before stay
+        // without one; such a process is refused work by its contract (job_claim::WORKER_CONTRACT) and can only stop.
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('generation', XMLDB_TYPE_CHAR, '32', null, null, null, null, 'timestarted');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        // The engine strategies' fingerprint moved to an application cache (#182 DoD02): the config value is gone.
+        unset_config('enginestrategyfingerprint', 'local_catquizlab');
+        upgrade_plugin_savepoint(true, 2026120502, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026120801) {
+        // The run's own adaptive quiz instance, persisted (#161 AK3/AK-CI-02/03, re-audit 08.12.2026): a deep deletion
+        // whose activity is gone cleans the CAT rows of that instance only, never of one it derives from CAT attempts.
+        // Filled from the course module where it still exists; a run whose module is gone already stays without one,
+        // and its leftover CAT rows block the deletion with the reason instead of being guessed.
+        $table = new xmldb_table('local_catquizlab_run');
+        $field = new xmldb_field('testinstance', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'testcmid');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $module = (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']);
+        if ($module > 0) {
+            $rows = $DB->get_recordset_sql(
+                'SELECT r.id, cm.instance FROM {local_catquizlab_run} r
+                   JOIN {course_modules} cm ON cm.id = r.testcmid AND cm.module = :module
+                  WHERE r.testcmid > 0 AND r.testinstance IS NULL',
+                ['module' => $module]
+            );
+            foreach ($rows as $row) {
+                $DB->set_field('local_catquizlab_run', 'testinstance', (int) $row->instance, ['id' => (int) $row->id]);
+            }
+            $rows->close();
+        }
+        upgrade_plugin_savepoint(true, 2026120801, 'local', 'catquizlab');
+    }
+
     return true;
+}
+
+/**
+ * Reclassify the sittings a stop closed as failed before 2026111501 as cancelled (#166).
+ *
+ * @return int How many.
+ */
+function local_catquizlab_upgrade_reclassify_cancelled(): int {
+    global $DB;
+
+    $error = $DB->sql_compare_text('a.lasterror', 255);
+    [$stopsql, $stopparams] = $DB->get_in_or_equal(
+        \local_catquizlab\local\experiment_stop::LEGACY_TEXTS,
+        SQL_PARAMS_NAMED,
+        'stoptext'
+    );
+    [$pipesql, $pipeparams] = $DB->get_in_or_equal(
+        \local_catquizlab\local\purger::LEGACY_PIPELINE_TEXTS,
+        SQL_PARAMS_NAMED,
+        'pipetext'
+    );
+    $ids = $DB->get_fieldset_sql(
+        "SELECT a.id
+           FROM {local_catquizlab_attempt} a
+           JOIN {local_catquizlab_run} r ON r.id = a.runid
+          WHERE a.status = :failed
+                AND (({$error} {$stopsql} AND r.status = :runcancelled) OR {$error} {$pipesql})",
+        $stopparams + $pipeparams + [
+            'failed' => \local_catquizlab\local\attempt_scheduler::STATUS_FAILED,
+            'runcancelled' => \local_catquizlab\local\registry::STATUS_CANCELLED,
+        ]
+    );
+    foreach (array_chunk($ids, 1000) as $chunk) {
+        [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'sitting');
+        $DB->set_field_select(
+            'local_catquizlab_attempt',
+            'status',
+            \local_catquizlab\local\attempt_scheduler::STATUS_CANCELLED,
+            "id {$insql}",
+            $params
+        );
+    }
+
+    return count($ids);
+}
+
+/**
+ * Write the size of every stored trace that has none yet (#147), a thousand sittings per statement.
+ *
+ * @return void
+ */
+function local_catquizlab_upgrade_measure_traces(): void {
+    global $DB;
+
+    $total = $DB->count_records_select('local_catquizlab_attempt', 'tracejson IS NOT NULL AND tracebytes IS NULL');
+    if ($total === 0) {
+        return;
+    }
+    $progress = new progress_bar('local_catquizlab_tracebytes', 500, true);
+    $done = 0;
+    $lastid = 0;
+    do {
+        $ids = array_keys($DB->get_records_select(
+            'local_catquizlab_attempt',
+            'id > :lastid AND tracejson IS NOT NULL AND tracebytes IS NULL',
+            ['lastid' => $lastid],
+            'id ASC',
+            'id',
+            0,
+            1000
+        ));
+        if ($ids === []) {
+            break;
+        }
+        upgrade_set_timeout();
+        [$in, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED);
+        $DB->execute(
+            'UPDATE {local_catquizlab_attempt} SET tracebytes = ' . $DB->sql_length('tracejson') . ' WHERE id ' . $in,
+            $params
+        );
+        $lastid = (int) end($ids);
+        $done += count($ids);
+        $progress->update(min($done, $total), $total, get_string('upgrade:tracebytes', 'local_catquizlab', (object) [
+            'done' => min($done, $total), 'total' => $total,
+        ]));
+    } while (count($ids) === 1000);
 }
 
 /**

@@ -92,7 +92,7 @@ class report_builder {
      *
      * @param int $experimentid The experiment.
      * @param string[]|null $metrics Which metrics (defaults to EXPERIMENT_METRICS).
-     * @return array<string, array{series: float[], cells: array, aggregationlevel: string}>
+     * @return array<string, array{series: float[], cells: array<mixed>, aggregationlevel: string}>
      */
     public static function experiment_report(int $experimentid, ?array $metrics = null): array {
         $metrics = $metrics ?? self::EXPERIMENT_METRICS;
@@ -124,5 +124,25 @@ class report_builder {
         }
 
         return $report;
+    }
+
+    /**
+     * The experiment report as the rows of its table: one per metric and cell, with that cell's dispersion — the only
+     * unit whose spread is replication noise (see experiment_report()).
+     *
+     * @param array<string, array{series: float[], cells: array<mixed>, aggregationlevel: string}> $report
+     *     experiment_report().
+     * @return list<array{metric: string, cell: string, stability: array<mixed>}>
+     */
+    public static function experiment_table_rows(array $report): array {
+        $rows = [];
+        foreach ($report as $metric => $data) {
+            foreach ($data['cells'] as $cellkey => $cell) {
+                $rows[] = ['metric' => (string) $metric, 'cell' => (string) $cellkey,
+                    'stability' => (array) ($cell['stability'] ?? [])];
+            }
+        }
+
+        return $rows;
     }
 }

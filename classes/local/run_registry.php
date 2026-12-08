@@ -51,10 +51,10 @@ class run_registry {
     /**
      * List runs, resolved and filtered.
      *
-     * @param array $filters Field => value, restricted to {@see self::FILTERS}.
+     * @param array<mixed> $filters Field => value, restricted to {@see self::FILTERS}.
      * @param int $page Zero-based page number.
      * @param int $perpage Rows per page.
-     * @return array{rows: array[], total: int} The page of rows and the filtered total.
+     * @return array{rows: array<array<mixed>>, total: int} The page of rows and the filtered total.
      */
     public static function listing(array $filters = [], int $page = 0, int $perpage = self::PER_PAGE): array {
         global $DB;
@@ -93,35 +93,44 @@ class run_registry {
      * Describe one run: its coordinates, status and progress.
      *
      * @param \stdClass $record The run record.
-     * @return array
+     * @param array<mixed>|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
+     * @return array<mixed>
      */
-    public static function describe(\stdClass $record): array {
+    public static function describe(\stdClass $record, ?array $known = null): array {
         global $DB;
 
         $definition = self::definition_for($record);
         $model = (string) ($definition['model'] ?? '');
         $strategy = (string) ($definition['strategy'] ?? '');
-        $attempts = $DB->count_records('local_catquizlab_attempt', ['runid' => $record->id]);
-        $done = $DB->count_records_select(
-            'local_catquizlab_attempt',
-            'runid = :runid AND status >= :status',
-            ['runid' => $record->id, 'status' => registry::STATUS_FINISHED]
-        );
+        if ($known !== null) {
+            $attempts = (int) ($known['attempts'] ?? 0);
+            $done = (int) ($known['done'] ?? 0);
+            $experiment = (string) ($known['experiment'] ?? '');
+        } else {
+            $attempts = $DB->count_records('local_catquizlab_attempt', ['runid' => $record->id]);
+            // Collected or validated (#141): the sitting statuses, not the run's. ">= run finished (30)" counted the
+            // validated, failed and cancelled sittings as done and the collected ones (20) not at all.
+            $done = $DB->count_records_select(
+                'local_catquizlab_attempt',
+                'runid = :runid AND status IN (:collected, :validated)',
+                ['runid' => $record->id, 'collected' => attempt_scheduler::STATUS_COLLECTED,
+                    'validated' => attempt_scheduler::STATUS_VALIDATED]
+            );
+            $experiment = (string) $DB->get_field('local_catquizlab_experiment', 'name', ['id' => $record->experimentid]);
+        }
 
         return [
             'id'            => (int) $record->id,
             'experimentid'  => (int) $record->experimentid,
-            'experiment'    => (string) $DB->get_field(
-                'local_catquizlab_experiment',
-                'name',
-                ['id' => $record->experimentid]
-            ),
+            'experiment'    => $experiment,
             'cellkey'       => (string) $record->cellkey,
             'replication'   => (int) $record->replication,
             'seed'          => (int) $record->seed,
             'masterseed'    => (int) ($record->masterseed ?? 0),
             'status'        => (int) $record->status,
-            'statuslabel'   => self::status_label((int) $record->status),
+            // Paused by the circuit breaker and finished with failures are not
+            // "running" and "finished" (#133): said with their cause and count.
+            'statuslabel'   => self::status_label_of($record, $attempts - $done, $known['failed'] ?? null),
             'actions'       => registry::allowed_actions((int) $record->status),
             'terminal'      => registry::is_terminal((int) $record->status),
             'strategy'      => $strategy,
@@ -139,11 +148,63 @@ class run_registry {
             'severity'      => (string) ($definition['persons']['severity'] ?? 'none'),
             'attempts'      => $attempts,
             'attemptsdone'  => $done,
-            'progress'      => $attempts > 0 ? (int) round(100 * $done / $attempts) : 0,
+            // Rounded down: 997 of 1000 is 99 %, not 100 % — only all of them is all (#141, #166).
+            'progress'      => $attempts > 0 ? (int) floor(100 * $done / $attempts) : 0,
             'timecreated'   => (int) $record->timecreated,
             'timemodified'  => (int) $record->timemodified,
             'duration'      => max(0, (int) $record->timemodified - (int) $record->timecreated),
         ];
+    }
+
+    /**
+     * Describe many runs, with what {@see describe()} counts per run read in three queries for all of them (#147):
+     * a selection of three hundred runs asked four questions per run before anything else.
+     *
+     * @param \stdClass[] $records The run records.
+     * @return array<int, array<mixed>> Run id => description, in the order given.
+     */
+    public static function describe_many(array $records): array {
+        global $DB;
+
+        if ($records === []) {
+            return [];
+        }
+        $runids = array_map(static fn(\stdClass $r): int => (int) $r->id, $records);
+        $known = array_fill_keys($runids, ['attempts' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'experiment' => '']);
+        foreach (array_chunk($runids, 1000) as $chunk) {
+            [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $counts = $DB->get_records_sql(
+                'SELECT runid, COUNT(1) AS attempts,
+                        SUM(CASE WHEN status IN (:collected, :validated) THEN 1 ELSE 0 END) AS done,
+                        SUM(CASE WHEN status = :failed THEN 1 ELSE 0 END) AS failed,
+                        SUM(CASE WHEN status = :cancelled THEN 1 ELSE 0 END) AS cancelled
+                   FROM {local_catquizlab_attempt}
+                  WHERE runid ' . $in . '
+               GROUP BY runid',
+                // The sitting statuses (#141), not the run's.
+                $params + ['collected' => attempt_scheduler::STATUS_COLLECTED,
+                    'validated' => attempt_scheduler::STATUS_VALIDATED, 'failed' => attempt_scheduler::STATUS_FAILED,
+                    'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+            );
+            foreach ($counts as $runid => $count) {
+                $known[(int) $runid] = ['attempts' => (int) $count->attempts, 'done' => (int) $count->done,
+                    'failed' => (int) $count->failed, 'cancelled' => (int) $count->cancelled, 'experiment' => ''];
+            }
+        }
+        $experimentids = array_values(array_unique(array_map(
+            static fn(\stdClass $r): int => (int) $r->experimentid,
+            $records
+        )));
+        [$in, $params] = $DB->get_in_or_equal($experimentids, SQL_PARAMS_NAMED, 'exp');
+        $names = $DB->get_records_select_menu('local_catquizlab_experiment', 'id ' . $in, $params, '', 'id, name');
+        $out = [];
+        foreach ($records as $record) {
+            $facts = $known[(int) $record->id];
+            $facts['experiment'] = (string) ($names[(int) $record->experimentid] ?? '');
+            $out[(int) $record->id] = self::describe($record, $facts);
+        }
+
+        return $out;
     }
 
     /**
@@ -153,7 +214,7 @@ class run_registry {
      * mean something together, so a filter has to offer the condition rather
      * than four separate numbers.
      *
-     * @param array $definition The normalised definition.
+     * @param array<mixed> $definition The normalised definition.
      * @return string
      */
     public static function budget_key(array $definition): string {
@@ -182,7 +243,7 @@ class run_registry {
      * variant, which is how the robustness view groups it.
      *
      * @param string $variant The pool variant.
-     * @param array $recipe The variant recipe.
+     * @param array<mixed> $recipe The variant recipe.
      * @return float|null The strength, or null for the ideal pool and unknown variants.
      */
     public static function disturbance_strength(string $variant, array $recipe): ?float {
@@ -232,7 +293,7 @@ class run_registry {
      * The full detail of one run, for its detail page.
      *
      * @param int $runid The run.
-     * @return array{run: array, manifest: array, metrics: array, failure: string|null}
+     * @return array{run: array<mixed>, manifest: array<mixed>, metrics: array<mixed>, failure: string|null}
      */
     public static function detail(int $runid): array {
         global $DB;
@@ -280,7 +341,7 @@ class run_registry {
      * @param string $metric The metric name, e.g. rmse.
      * @param string $groupby One of {@see self::FILTERS}, e.g. strategy.
      * @param string $scope The result scope, usually 'run'.
-     * @return array[] One row per group, sorted by group label.
+     * @return array<array<mixed>> One row per group, sorted by group label.
      */
     public static function compare(
         int $experimentid,
@@ -420,6 +481,38 @@ class run_registry {
     }
 
     /**
+     * A run's status as shown: with the circuit breaker's cause, or the failures it finished with (#133).
+     *
+     * @param \stdClass $record The run.
+     * @param int $notdone Sittings not finished.
+     * @param int|null $failed Failed sittings, where the caller counted them already.
+     * @return string
+     */
+    public static function status_label_of(\stdClass $record, int $notdone = 0, ?int $failed = null): string {
+        global $DB;
+
+        $status = (int) $record->status;
+        $manifest = json_decode((string) ($record->manifestjson ?? ''), true) ?: [];
+        $reason = (string) ($manifest['lifecycle']['pausedreason'] ?? '');
+        if (!empty($manifest['lifecycle']['paused']) && strpos($reason, circuit_breaker::PAUSE_REASON) === 0) {
+            $cause = substr($reason, strlen(circuit_breaker::PAUSE_REASON) + 1);
+
+            return get_string('status:pausedbreaker', 'local_catquizlab', reason_catalog::label($cause));
+        }
+        if ($status === registry::STATUS_FINISHED) {
+            $failed = $failed ?? $DB->count_records(
+                'local_catquizlab_attempt',
+                ['runid' => (int) $record->id, 'status' => attempt_scheduler::STATUS_FAILED]
+            );
+            if ($failed > 0) {
+                return get_string('status:finishedwithfailures', 'local_catquizlab', $failed);
+            }
+        }
+
+        return self::status_label($status);
+    }
+
+    /**
      * All statuses as a filter menu.
      *
      * @return array<int, string>
@@ -444,7 +537,7 @@ class run_registry {
      * The normalised definition a run was expanded from.
      *
      * @param \stdClass $record The run record.
-     * @return array
+     * @return array<mixed>
      */
     public static function definition_for(\stdClass $record): array {
         global $DB;
@@ -472,8 +565,8 @@ class run_registry {
     /**
      * Whether a described run satisfies the PHP-side filters.
      *
-     * @param array $row The described run.
-     * @param array $filters The requested filters.
+     * @param array<mixed> $row The described run.
+     * @param array<mixed> $filters The requested filters.
      * @return bool
      */
     protected static function matches(array $row, array $filters): bool {
@@ -483,5 +576,27 @@ class run_registry {
             }
         }
         return true;
+    }
+
+    /**
+     * Bind a run to its activity (#161 AK3, re-audit 08.12.2026): the course module and its adaptive quiz instance
+     * together. The instance is what the run owns in the engine — the CAT rows a deep deletion may clean once the
+     * course module is gone are those of this instance, never of one derived from CAT attempts.
+     *
+     * @param int $runid The run.
+     * @param int $cmid The adaptive quiz's course module.
+     * @return void
+     */
+    public static function bind_activity(int $runid, int $cmid): void {
+        global $DB;
+
+        $instance = $DB->get_field_sql(
+            "SELECT cm.instance FROM {course_modules} cm JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+              WHERE cm.id = ?",
+            [$cmid]
+        );
+        // Field by field: a run's status is written in one place only (run_status_log_test), not here.
+        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+        $DB->set_field('local_catquizlab_run', 'testinstance', $instance === false ? null : (int) $instance, ['id' => $runid]);
     }
 }

@@ -43,10 +43,30 @@ class worker_runtime {
         '/snap/bin/node',
     ];
 
+    /** @var bool|null Whether the runtime is in place, as a test declares it, or null to look and install. */
+    protected static $assumed = null;
+
+    /**
+     * Declare the runtime in place or not, for tests that must not depend on the network.
+     *
+     * Putting the runtime in place downloads Node packages and a browser and asks two hosts on the internet. A test
+     * of what the setup does around it then fails whenever the network of the machine it runs on does.
+     * Honoured only under PHPUnit or Behat. Production never reaches this.
+     *
+     * @param bool|null $ok What {@see ensure()} answers, or null to do the work again.
+     * @return void
+     */
+    public static function assume_for_testing(?bool $ok): void {
+        if (!defined('PHPUNIT_TEST') && !defined('BEHAT_SITE_RUNNING')) {
+            return;
+        }
+        self::$assumed = $ok;
+    }
+
     /**
      * Look at the runtime without touching it.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
         global $CFG;
@@ -130,7 +150,7 @@ class worker_runtime {
      * What the server must allow before anything can be installed.
      *
      * @param bool $network Whether to check the two download hosts as well.
-     * @return array[] Steps, in the same shape as verify()'s.
+     * @return array<array<mixed>> Steps, in the same shape as verify()'s.
      */
     public static function preflight(bool $network = true): array {
         $component = 'local_catquizlab';
@@ -307,12 +327,12 @@ class worker_runtime {
     public static function process_user(): string {
         if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
             $info = @posix_getpwuid(posix_geteuid());
-            if (is_array($info) && !empty($info['name'])) {
-                return (string) $info['name'];
+            if (is_array($info) && $info['name'] !== '') {
+                return $info['name'];
             }
         }
 
-        $name = (string) @get_current_user();
+        $name = @get_current_user();
 
         return $name !== '' ? $name : 'www-data';
     }
@@ -356,7 +376,7 @@ class worker_runtime {
     /**
      * Put the runtime in place as far as the plugin can.
      *
-     * @return array{ok: bool, changed: string[], log: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], log: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $CFG;
@@ -364,6 +384,16 @@ class worker_runtime {
         $component = 'local_catquizlab';
         $changed = [];
         $log = [];
+
+        if (self::$assumed !== null) {
+            // Only what needs the network is assumed; the plugin's own setting is made as always.
+            if (trim((string) get_config($component, 'worker_base_url')) === '') {
+                set_config('worker_base_url', $CFG->wwwroot, $component);
+                $changed[] = 'baseurl';
+            }
+
+            return ['ok' => self::$assumed, 'changed' => $changed, 'log' => [], 'steps' => []];
+        }
 
         // The server's side first, asked fresh. Starting an npm install that
         // cannot write or cannot reach the registry costs minutes and ends in
@@ -515,7 +545,7 @@ class worker_runtime {
         $exitcode = 0;
         @exec($command . ' 2>&1', $output, $exitcode);
 
-        return ['exitcode' => (int) $exitcode, 'output' => self::tail(implode("\n", $output))];
+        return ['exitcode' => $exitcode, 'output' => self::tail(implode("\n", $output))];
     }
 
     /**
@@ -599,9 +629,12 @@ class worker_runtime {
     public static function browser_present(): bool {
         $cache = null;
         foreach (worker_launcher::runtime_environment([]) as $pair) {
-            [$name, $value] = explode('=', $pair, 2);
-            if ($name === 'PUPPETEER_CACHE_DIR') {
-                $cache = $value;
+            $at = strpos($pair, '=');
+            if ($at === false) {
+                continue;
+            }
+            if (substr($pair, 0, $at) === 'PUPPETEER_CACHE_DIR') {
+                $cache = substr($pair, $at + 1);
             }
         }
 
@@ -611,7 +644,7 @@ class worker_runtime {
 
         // A directory is not a browser: an interrupted download leaves one
         // behind, and the worker then fails as if nothing were installed.
-        foreach (glob($cache . '/chrome/*/chrome-linux*/chrome') ?: [] as $binary) {
+        foreach (paths::glob($cache . '/chrome/*/chrome-linux*/chrome') as $binary) {
             if (is_executable($binary)) {
                 return true;
             }
@@ -640,7 +673,7 @@ class worker_runtime {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail What was found.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok, string $detail): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok, 'detail' => $detail];

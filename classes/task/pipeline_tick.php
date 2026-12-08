@@ -71,6 +71,11 @@ class pipeline_tick extends \core\task\scheduled_task {
 
         // Execution artefacts past their retention (#107).
         \local_catquizlab\local\artefact_store::cleanup();
+        // The worker requests' lines, kept as long as the artefacts (#110).
+        $days = (int) get_config('local_catquizlab', 'artefact_retention_days');
+        if ($days > 0) {
+            \local_catquizlab\local\request_trace::purge_older_than($days);
+        }
 
         // Old lifecycle entries go by the same retention as the debug log. They
         // were kept for ever: a year of runs is a table nobody reads and every
@@ -88,6 +93,24 @@ class pipeline_tick extends \core\task\scheduled_task {
         if ($advanced['started'] > 0) {
             mtrace('local_catquizlab: started queued experiment ' . $advanced['started'] . '.');
         }
+        // What the line did and why it stands, said every time it matters (incident 2026-11-09: held 48 days
+        // by an experiment without runs, and no line anywhere said so).
+        foreach ((array) ($advanced['closed'] ?? []) as $closed) {
+            $text = get_string('tick:queueclosed', 'local_catquizlab', (object) $closed);
+            mtrace('local_catquizlab: ' . $text . '.');
+            \local_catquizlab\local\debug_trace::record('task', 'queue_closed', $closed);
+        }
+        if (in_array((string) $advanced['reason'], ['busy', 'setup-incomplete', 'skipped-not-ready'], true)) {
+            mtrace('local_catquizlab: ' . get_string(
+                'tick:queue_' . str_replace('-', '', (string) $advanced['reason']),
+                'local_catquizlab',
+                (object) [
+                    'experimentid' => (int) ($advanced['holder'] ?? 0),
+                    'since' => ($advanced['since'] ?? 0) !== 0
+                        ? userdate($advanced['since'] ?? 0, get_string('strftimedatetimeshort')) : '–',
+                ]
+            ) . '.');
+        }
 
         // Dead workers first, then their claims, then the timeout fallback.
         // The order matters: reaping a worker hands its attempts back with a
@@ -99,11 +122,34 @@ class pipeline_tick extends \core\task\scheduled_task {
                 . "released {$reaped['attempts']} attempt(s).");
         }
 
-        // Engine attempts that never got a first question. Every retry of a
-        // failing attempt makes another, so they accumulate rather than appear.
-        $purged = \local_catquizlab\local\engine_hygiene::purge_empty_attempts();
-        if ($purged > 0) {
-            mtrace("local_catquizlab: removed {$purged} engine attempt(s) that never started.");
+        // Traces that were missing when their sitting finished (#138): looked for again, collected when they
+        // arrive, given up as a technical non-result when they do not.
+        $traces = \local_catquizlab\local\attempt_scheduler::retry_pending_traces();
+        if ($traces['collected'] + $traces['givenup'] > 0) {
+            mtrace("local_catquizlab: missing traces — {$traces['collected']} collected late, "
+                . "{$traces['givenup']} given up, {$traces['waiting']} still waiting.");
+        }
+
+        // Sittings failed or queued again while the host had completed their bound engine attempt (order of
+        // 01.12.2026 §3): collected by the server, not played again. Only those changed since the sweep was first
+        // armed; historical ones are left to cli/reconcile_hosts.php.
+        $reconciled = \local_catquizlab\local\host_reconciliation::sweep();
+        if ($reconciled['collected'] > 0) {
+            mtrace("local_catquizlab: {$reconciled['collected']} sitting(s) with a complete engine attempt collected by the "
+                . "server instead of being played again.");
+        }
+
+        // Open engine attempts the host's time limit will close soon (P0 "[ENGINE-LIFECYCLE]"): said, not acted on.
+        foreach (\local_catquizlab\local\host_time_limit::warn_near() as $runid => $said) {
+            mtrace("local_catquizlab: run {$runid}: {$said['near']} open engine attempt(s) near the host's time limit, "
+                . "{$said['past']} past it.");
+        }
+
+        // Engine attempts without a question usage: counted, never deleted (#178). Until 0.7.84 this deleted every one
+        // of them — also a start in progress, between the host's attempt and its question usage (CLARA run 120). One
+        // entry point for the scheduled tick, the ad-hoc one (kick_pipeline) and the race test (cli/identity_race.php).
+        foreach (\local_catquizlab\local\engine_hygiene::tick()['said'] as $line) {
+            mtrace('local_catquizlab: ' . $line);
         }
 
         $reclaimed = attempt_scheduler::reclaim_stale(null, self::STALE_SECONDS);
@@ -120,7 +166,23 @@ class pipeline_tick extends \core\task\scheduled_task {
             }
         }
 
+        self::dispatch_workers($advanced);
+    }
+
+    /**
+     * Start the workers the line's work needs now, and keep what was decided where the interface reads it.
+     *
+     * The tick's last step, and on its own the work a run that became ready asks for (kick_pipeline mode "workers",
+     * #186/#184, re-audit 05.12.2026 P04): starting workers does not wait for, nor go through, the tick's retention,
+     * hygiene and reconciliation sweeps.
+     *
+     * @param array<mixed> $advanced What the line did (execution_queue::advance()).
+     * @return void
+     */
+    public static function dispatch_workers(array $advanced): void {
         $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown();
+        $why = $result['launched'] === 0 ? worker_launcher::idle_reasons($breakdown, $advanced) : [];
 
         // Kept where the interface can read it. The tick's output goes to
         // cron's own log, which the person looking at a page that says nothing
@@ -128,17 +190,19 @@ class pipeline_tick extends \core\task\scheduled_task {
         // they need to know what the tick decided and why.
         set_config('lastdispatch', json_encode([
             'time'     => time(),
-            'launched' => (int) ($result['launched'] ?? 0),
-            'reason'   => (string) ($result['reason'] ?? ''),
-            'claimable' => (int) \local_catquizlab\local\attempt_scheduler::queue_breakdown()['claimable'],
+            'launched' => $result['launched'],
+            'reason'   => $result['reason'],
+            'claimable' => (int) $breakdown['claimable'],
+            // Why nothing was started, as codes and counts (incident 2026-11-09).
+            'why'      => $why,
+            'queue'    => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
         ]), 'local_catquizlab');
 
-        if ($result === null) {
-            mtrace('local_catquizlab: worker pool not dispatched.');
-        } else if ((int) $result['launched'] > 0) {
+        if ($result['launched'] > 0) {
             mtrace("local_catquizlab: dispatched worker pool ({$result['launched']}).");
         } else if ((string) $result['reason'] !== '') {
-            mtrace("local_catquizlab: no worker started: {$result['reason']}.");
+            $text = worker_launcher::idle_text($why);
+            mtrace("local_catquizlab: no worker started: {$result['reason']}" . ($text !== '' ? " — {$text}" : '') . '.');
         }
     }
 }

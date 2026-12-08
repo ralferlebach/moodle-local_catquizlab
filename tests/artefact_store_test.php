@@ -24,6 +24,8 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\artefact_store::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
 /**
  * Debug artefacts: reason codes, documentation, ZIP, retention (#107).
  *
@@ -56,6 +58,7 @@ final class artefact_store_test extends \advanced_testcase {
         ];
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('reports')]
     /**
      * A reported failure gets its normalised code.
      *
@@ -108,7 +111,11 @@ final class artefact_store_test extends \advanced_testcase {
             'tries' => 0, 'timecreated' => time(), 'timemodified' => time(),
         ]);
 
-        $claim = job_claim::execute('worker-z');
+        $claim = job_claim::execute(
+            'worker-z',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-z')
+        );
         $attemptid = (int) $claim['attemptid'];
 
         // What the worker writes before it reports.
@@ -130,7 +137,11 @@ final class artefact_store_test extends \advanced_testcase {
             0,
             0,
             'Execution context was destroyed, most likely because of a navigation.',
-            ''
+            '',
+            'worker-z',
+            '',
+            (int) $claim['executionid'],
+            \local_catquizlab\local\worker_registry::generation_of('worker-z')
         );
 
         return [(int) $run->id, $attemptid, $dir];

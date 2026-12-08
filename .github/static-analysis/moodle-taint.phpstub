@@ -1,0 +1,480 @@
+<?php
+// Psalm taint model of Moodle's request input and its SQL, HTML, JavaScript, header and output APIs (#190 AK02).
+// Loaded as a stub by the taint run only (run.sh taint), on top of the stubs of the normal run; a class here lists
+// only the methods the model annotates, Psalm takes the rest from Moodle's code. Limits: see README.md here.
+//
+// Sources (input): data_submitted(), a form's submitted data, the validated parameters of an external function (web
+// service); the request parameters (optional_param, required_param and their _array forms) are a source per call by
+// their PARAM_ type in MoodleParamTaintPlugin.php: PARAM_RAW, PARAM_TEXT, PARAM_NOTAGS, PARAM_CLEANHTML and the URL
+// types stay tainted for every sink; only a number, a boolean or a restricted identifier loses the taint.
+//
+// Sinks: every SQL text and SQL fragment argument of the DML API (sql, select, sort, fields, table, field, return...;
+// bound parameters and condition values are not sinks), echo/print (Psalm's own), inline JavaScript of the page
+// requirements, redirect targets (header), shell functions (Psalm's own).
+// Escapes: s(), format_string(), format_text() (HTML); the DML sql_*() builders and html_writer pass their text
+// arguments through, get_string its placeholders. Every function that passes taint through is specialised per call
+// (@psalm-taint-specialize): otherwise all its calls share one node, and a value from one page would reach the
+// output of another.
+
+
+namespace {
+    /**
+     * @psalm-taint-source input
+     */
+    function data_submitted() {}
+
+    /**
+     * Cleaning keeps the taint, except for the safe types (MoodleParamTaintPlugin).
+     *
+     * @psalm-flow ($param) -> return
+     * @psalm-taint-specialize
+     */
+    function clean_param($param, $type) {}
+
+    /**
+     * @psalm-taint-escape html
+     * @psalm-taint-escape has_quotes
+     * @psalm-flow ($var) -> return
+     * @psalm-taint-specialize
+     */
+    function s($var) {}
+
+    /**
+     * @psalm-taint-escape html
+     * @psalm-taint-escape has_quotes
+     * @psalm-flow ($string) -> return
+     * @psalm-taint-specialize
+     */
+    function format_string($string, $striplinks = true, $options = null) {}
+
+    /**
+     * Cleaned by HTML Purifier unless the options say noclean (a limit of the model, see README.md).
+     *
+     * @psalm-taint-escape html
+     * @psalm-taint-escape has_quotes
+     * @psalm-flow ($text) -> return
+     * @psalm-taint-specialize
+     */
+    function format_text($text, $format = FORMAT_MOODLE, $options = null, $courseiddonotuse = null) {}
+
+    /**
+     * The placeholders are filled in as they are.
+     *
+     * @psalm-flow ($a) -> return
+     * @psalm-taint-specialize
+     */
+    function get_string($identifier, $component = '', $a = null, $lazyload = false) {}
+
+    /**
+     * @psalm-taint-sink header $url
+     */
+    function redirect($url, $message = '', $delay = null, $messagetype = 'info') {}
+
+    abstract class moodleform {
+        /**
+         * @psalm-taint-source input
+         */
+        public function get_data() {}
+
+        /**
+         * @psalm-taint-source input
+         */
+        public function get_submitted_data() {}
+    }
+
+    abstract class moodle_database {
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function fix_sql_params($sql, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function get_indexes($table) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function get_columns($table, $usecache = true) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function change_database_structure($sql, $tablenames = null) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function execute($sql, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_recordset($table, $conditions = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $field
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_recordset_list($table, $field, $values, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_recordset_select($table, $select, $params = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_recordset_sql($sql, $params = null, $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function export_table_recordset($table) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_records($table, $conditions = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $field
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_records_list($table, $field, $values, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_records_select($table, $select, $params = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_records_sql($sql, $params = null, $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_records_menu($table, $conditions = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         * @psalm-taint-sink sql $sort
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_records_select_menu($table, $select, $params = null, $sort = '', $fields = '*', $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_records_sql_menu($sql, $params = null, $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_record($table, $conditions, $fields = '*', $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         * @psalm-taint-sink sql $fields
+         */
+        public function get_record_select($table, $select, $params = null, $fields = '*', $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_record_sql($sql, $params = null, $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $return
+         */
+        public function get_field($table, $return, $conditions, $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $return
+         * @psalm-taint-sink sql $select
+         */
+        public function get_field_select($table, $return, $select, $params = null, $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_field_sql($sql, $params = null, $strictness = 0) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $return
+         */
+        public function get_fieldset($table, $return, $conditions = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $return
+         * @psalm-taint-sink sql $select
+         */
+        public function get_fieldset_select($table, $return, $select, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function get_fieldset_sql($sql, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function insert_record_raw($table, $params, $returnid = true, $bulk = false, $customsequence = false) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function insert_record($table, $dataobject, $returnid = true, $bulk = false) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function insert_records($table, $dataobjects) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function import_record($table, $dataobject) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function update_record_raw($table, $params, $bulk = false) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function update_record($table, $dataobject, $bulk = false) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $newfield
+         */
+        public function set_field($table, $newfield, $newvalue, $conditions = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $newfield
+         * @psalm-taint-sink sql $select
+         */
+        public function set_field_select($table, $newfield, $newvalue, $select, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function count_records($table, $conditions = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         * @psalm-taint-sink sql $countitem
+         */
+        public function count_records_select($table, $select, $params = null, $countitem = 'COUNT(\'x\']') {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function count_records_sql($sql, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function record_exists($table, $conditions) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         */
+        public function record_exists_select($table, $select, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         */
+        public function record_exists_sql($sql, $params = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         */
+        public function delete_records($table, $conditions = null) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $field
+         */
+        public function delete_records_list($table, $field, $values) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $field
+         * @psalm-taint-sink sql $alias
+         * @psalm-taint-sink sql $subquery
+         */
+        public function delete_records_subquery($table, $field, $alias, $subquery, $params = []) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $select
+         */
+        public function delete_records_select($table, $select, $params = null) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_ceil($fieldname) {}
+        /**
+         * @psalm-flow ($field) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_cast_to_char($field) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_cast_char2int($fieldname, $text = false) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_cast_char2real($fieldname, $text = false) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_cast_2signed($fieldname) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_compare_text($fieldname, $numchars = 32) {}
+        /**
+         * @psalm-flow ($fieldname, $param) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_equal($fieldname, $param, $casesensitive = true, $accentsensitive = true, $notequal = false) {}
+        /**
+         * @psalm-flow ($fieldname, $param) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_like($fieldname, $param, $casesensitive = true, $accentsensitive = true, $notlike = false, $escapechar = '\\') {}
+        /**
+         * @psalm-flow ($separator) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_concat_join($separator = '\' \'', $elements = []) {}
+        /**
+         * @psalm-flow ($field, $separator, $sort) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_group_concat($field, $separator = ', ', $sort = '') {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_order_by_text($fieldname, $numchars = 32) {}
+        /**
+         * @psalm-flow ($fieldname, $sort) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_order_by_null($fieldname, $sort = 4) {}
+        /**
+         * @psalm-flow ($fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_length($fieldname) {}
+        /**
+         * @psalm-flow ($tablename, $fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_isempty($tablename, $fieldname, $nullablefield, $textfield) {}
+        /**
+         * @psalm-flow ($tablename, $fieldname) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_isnotempty($tablename, $fieldname, $nullablefield, $textfield) {}
+        /**
+         * @psalm-flow ($selects, $fields) -> return
+         * @psalm-taint-specialize
+         */
+        public function sql_intersect($selects, $fields) {}
+        /**
+         * @psalm-taint-sink sql $table
+         * @psalm-taint-sink sql $column
+         */
+        public function replace_all_text($table, $column, $search, $replace) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         * @psalm-taint-sink sql $fullcountcolumn
+         * @psalm-taint-sink sql $sort
+         */
+        public function get_counted_records_sql($sql, $fullcountcolumn, $sort = '', $params = null, $limitfrom = 0, $limitnum = 0) {}
+        /**
+         * @psalm-taint-sink sql $sql
+         * @psalm-taint-sink sql $fullcountcolumn
+         * @psalm-taint-sink sql $sort
+         */
+        public function get_counted_recordset_sql($sql, $fullcountcolumn, $sort = '', $params = null, $limitfrom = 0, $limitnum = 0) {}
+    }
+}
+
+namespace core_external {
+    class external_api {
+        /**
+         * The parameters of a web service call: validated by type, still input.
+         *
+         * @psalm-taint-source input
+         */
+        public static function validate_parameters(external_description $description, $params) {}
+    }
+}
+
+namespace core\output {
+    class html_writer {
+        /**
+         * The contents are not escaped (the attributes are).
+         *
+         * @psalm-flow ($contents) -> return
+         * @psalm-taint-specialize
+         */
+        public static function tag($tagname, $contents, ?array $attributes = null) {}
+
+        /**
+         * @psalm-flow ($contents) -> return
+         * @psalm-taint-specialize
+         */
+        public static function nonempty_tag($tagname, $contents, ?array $attributes = null) {}
+
+        /**
+         * @psalm-flow ($text) -> return
+         * @psalm-taint-specialize
+         */
+        public static function link($url, $text, ?array $attributes = null) {}
+
+        /**
+         * @psalm-flow ($content) -> return
+         * @psalm-taint-specialize
+         */
+        public static function div($content, $class = '', ?array $attributes = null) {}
+
+        /**
+         * @psalm-flow ($content) -> return
+         * @psalm-taint-specialize
+         */
+        public static function span($content, $class = '', ?array $attributes = null) {}
+
+        /**
+         * @psalm-flow ($text) -> return
+         * @psalm-taint-specialize
+         */
+        public static function label($text, $for, $colonize = true, array $attributes = []) {}
+
+        /**
+         * @psalm-taint-sink html $jscode
+         */
+        public static function script($jscode, $url = null) {}
+    }
+}
+
+namespace core\output\requirements {
+    class page_requirements_manager {
+        /**
+         * @psalm-taint-sink html $code
+         */
+        public function js_amd_inline($code) {}
+
+        /**
+         * @psalm-taint-sink html $jscode
+         */
+        public function js_init_code($jscode, $ondomready = false, ?array $module = null) {}
+
+        /**
+         * The function name is written into the page as it is; the arguments are JSON-encoded.
+         *
+         * @psalm-taint-sink html $function
+         */
+        public function js_init_call($function, ?array $extraarguments = null, $ondomready = false, ?array $module = null) {}
+    }
+}

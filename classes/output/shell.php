@@ -16,6 +16,8 @@
 
 namespace local_catquizlab\output;
 
+use local_catquizlab\local\experiment_order;
+use local_catquizlab\local\experiment_status;
 use local_catquizlab\local\situation;
 
 /**
@@ -137,7 +139,7 @@ class shell {
      *
      * @param string $current Which step this page belongs to.
      * @param int $experimentid The experiment in context, or 0.
-     * @return array
+     * @return array<mixed>
      */
     public static function context(string $current, int $experimentid = 0): array {
         global $DB;
@@ -167,16 +169,31 @@ class shell {
         // The selector is on every step, because the question "which
         // experiment" does not stop being relevant when the reader moves from
         // planning to watching.
+        // Every experiment A–Z (#153), not the 50 changed last: the one in view is always in it, and the list is
+        // searchable by typing (core/form-autocomplete), so length is no reason to cut it.
         $experiments = [];
-        foreach ($DB->get_records('local_catquizlab_experiment', null, 'timemodified DESC', 'id, name', 0, 50) as $row) {
+        $rows = experiment_order::sort($DB->get_records('local_catquizlab_experiment', null, '', 'id, name'));
+        foreach ($rows as $row) {
             $experiments[] = [
                 'id'       => (int) $row->id,
-                'name'     => format_string($row->name),
+                // Unescaped here: the template escapes, once (escaped twice, "&" showed as "&amp;", #152).
+                'name'     => format_string($row->name, true, ['escape' => false]),
                 'selected' => (int) $row->id === $experimentid,
             ];
         }
 
         $verdict = situation::assess();
+
+        // One status for the experiment in view, from one snapshot (#128): the
+        // same the progress card, the run summary and the live poll show.
+        $status = experiment_status::snapshot($experimentid);
+        if ($status !== null) {
+            $next = $status['next'];
+            // The next step, unless it is only "go to the page you are on".
+            $status['shownext'] = $next['post'] || $next['kind'] === 'problems' || $next['step'] !== $current;
+            $status['badge'] = ['ok' => 'success', 'active' => 'info', 'warn' => 'warning', 'problem' => 'danger'][$status['tone']];
+            unset($status['progress'], $status['runner']);
+        }
 
         return [
             'title'        => get_string('pluginname', $component),
@@ -192,7 +209,10 @@ class shell {
                 ? (new \moodle_url('/local/catquizlab/experiment.php'))->out(false)
                 : '',
             'currentstep'  => $current,
-            'situation'    => $verdict,
+            // The installation's verdict where no experiment is chosen; with
+            // one, its status bar says what matters about it.
+            'situation'    => $status === null ? $verdict : null,
+            'status'       => $status,
             'settingsurl'  => (new \moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']))->out(false),
         ];
     }

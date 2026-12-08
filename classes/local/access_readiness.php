@@ -75,7 +75,7 @@ class access_readiness {
      * first did not.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, checks: array[], code: string, summary: string}
+     * @return array{ok: bool, checks: array<array<mixed>>, code: string, summary: string}
      */
     public static function check(int $runid): array {
         global $DB, $CFG;
@@ -105,6 +105,10 @@ class access_readiness {
         }
 
         $course = $DB->get_record('course', ['id' => $cm->course]);
+        if (!$course) {
+            // An activity whose course is gone is no activity to reach.
+            return self::verdict(false, [], self::NO_ACTIVITY, $component);
+        }
         $checks = [];
         $code = '';
 
@@ -112,7 +116,8 @@ class access_readiness {
         $active = (int) $user->suspended === 0 && (int) $user->confirmed === 1 && (int) $user->deleted === 0;
         $checks[] = self::check_row('user', get_string('access:useractive', $component), $active);
         if (!$active) {
-            $code = $code ?: self::USER_INACTIVE;
+            // The first check: nothing failed before it.
+            $code = self::USER_INACTIVE;
         }
 
         // The course, as this user sees it. `visible = 0` is checked on its own
@@ -146,6 +151,9 @@ class access_readiness {
         $availability = '';
         try {
             $modinfo = get_fast_modinfo($course, $user->id);
+            if ($modinfo === null) {
+                throw new \coding_exception('No course information for course ' . $course->id);
+            }
             $cminfo = $modinfo->get_cm($cm->id);
             $uservisible = (bool) $cminfo->uservisible;
             $availability = (string) $cminfo->availableinfo;
@@ -247,10 +255,10 @@ class access_readiness {
      * Assemble the verdict.
      *
      * @param bool $ok Whether access holds.
-     * @param array[] $checks The individual checks.
+     * @param array<array<mixed>> $checks The individual checks.
      * @param string $code The first failing code.
      * @param string $component For the strings.
-     * @return array
+     * @return array{ok: bool, checks: array<array<mixed>>, code: string, summary: string}
      */
     protected static function verdict(bool $ok, array $checks, string $code, string $component): array {
         return [
@@ -270,7 +278,7 @@ class access_readiness {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail Extra information, where there is any.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_row(string $id, string $label, bool $ok, string $detail = ''): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'failed' => !$ok, 'detail' => $detail];

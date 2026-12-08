@@ -30,6 +30,9 @@ use local_catquizlab\local\materialiser;
 use local_catquizlab\local\run_orchestrator;
 use local_catquizlab\local\run_verifier;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\cat_item_provisioner::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_orchestrator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_verifier::class)]
 /**
  * Provisioning tests.
  *
@@ -45,6 +48,16 @@ use local_catquizlab\local\run_verifier;
  * @covers     \local_catquizlab\local\run_verifier
  */
 final class provisioning_test extends \advanced_testcase {
+    /**
+     * The components as installed again after a test that simulated their absence.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        \local_catquizlab\local\environment::reset();
+        parent::tearDown();
+    }
+
     /**
      * A materialisation result with the given counters.
      *
@@ -161,9 +174,8 @@ final class provisioning_test extends \advanced_testcase {
     public function test_provisioning_without_engine_is_explicit(): void {
         $this->resetAfterTest();
 
-        if (environment::engine_available()) {
-            $this->markTestSkipped('Engine present; the guard path is not exercised.');
-        }
+        // Where the engine is installed, as in CI, the guard runs against a simulated absence instead of being skipped (#140).
+        \local_catquizlab\local\environment::simulate_absent(['local_catquiz', 'mod_adaptivequiz']);
 
         $outcome = cat_item_provisioner::provision(1, 2, 3, ['difficulty' => 0.0]);
 
@@ -181,9 +193,8 @@ final class provisioning_test extends \advanced_testcase {
     public function test_visibility_without_engine(): void {
         $this->resetAfterTest();
 
-        if (environment::engine_available()) {
-            $this->markTestSkipped('Engine present; the guard path is not exercised.');
-        }
+        // Where the engine is installed, as in CI, the guard runs against a simulated absence instead of being skipped (#140).
+        \local_catquizlab\local\environment::simulate_absent(['local_catquiz', 'mod_adaptivequiz']);
 
         $this->assertSame([], cat_item_provisioner::visible_items(1, 2));
         $this->assertSame(0, cat_item_provisioner::visible_count(1, 2));
@@ -223,10 +234,8 @@ final class provisioning_test extends \advanced_testcase {
         $this->resetAfterTest();
 
         // Without the engine every stage is skipped, and setup() reports that
-        // rather than scheduling a run with no pool behind it.
-        if (environment::engine_available()) {
-            $this->markTestSkipped('Engine present; the guard path is not exercised.');
-        }
+        // Where the engine is installed, as in CI, the guard runs against a simulated absence instead of being skipped (#140).
+        \local_catquizlab\local\environment::simulate_absent(['local_catquiz', 'mod_adaptivequiz']);
 
         $experimentid = (int) $DB->insert_record('local_catquizlab_experiment', (object) [
             'name'         => 'Guard',
@@ -454,7 +463,11 @@ final class provisioning_test extends \advanced_testcase {
 
         $DB->set_field('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_READY, []);
 
-        $job = \local_catquizlab\external\job_claim::execute('unit-worker');
+        $job = \local_catquizlab\external\job_claim::execute(
+            'unit-worker',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('unit-worker')
+        );
 
         // The provisioner makes usernames unique per run, so any convention the
         // worker invented — it used catlab_user_<id> — could never match.
@@ -477,10 +490,14 @@ final class provisioning_test extends \advanced_testcase {
         $run = $generator->create_run();
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => 0, 'status' => 10,
-            'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
+            'tries' => 1, 'executionid' => 1, 'leaseowner' => 'w', 'leaseexpires' => time() + 300, 'timecreated' => time(),
+            'timemodified' => time(),
         ]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
 
-        \local_catquizlab\external\job_complete::execute($attemptid, 'finished', 1200, 0);
+        // From the lease holder (#173): a report of anybody else is not applied at all.
+        \local_catquizlab\external\job_complete::execute($attemptid, 'finished', 1200, 0, '', '', 'w', '', 1);
 
         // The mismatch is worth a developer notice: a worker reporting success
         // with nothing behind it is a bug in the worker, not routine.

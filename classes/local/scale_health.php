@@ -43,7 +43,7 @@ class scale_health {
      * Check one run's scale tree.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, checks: array[], summary: string, facts: array}
+     * @return array{ok: bool, checks: array<array<mixed>>, summary: string, facts: array<mixed>, codes: string[]}
      */
     public static function check(int $runid): array {
         global $DB;
@@ -106,7 +106,8 @@ class scale_health {
         // pointing at a deleted scale is worse than a missing row: everything
         // downstream materialises into a scale nobody can select from.
         $present = 0;
-        if ($DB->get_manager()->table_exists('local_catquiz_catscales') && $scaleids !== []) {
+        // A map with rows (above) names at least one scale.
+        if ($DB->get_manager()->table_exists('local_catquiz_catscales')) {
             [$insql, $params] = $DB->get_in_or_equal(array_unique($scaleids), SQL_PARAMS_NAMED, 'sc');
             $present = $DB->count_records_select('local_catquiz_catscales', 'id ' . $insql, $params);
         }
@@ -251,7 +252,7 @@ class scale_health {
     /**
      * Whether the parent references form a cycle.
      *
-     * @param array $rows The map rows.
+     * @param array<mixed> $rows The map rows.
      * @return bool
      */
     protected static function has_cycle(array $rows): bool {
@@ -350,7 +351,7 @@ class scale_health {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail What was found.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_row(string $id, string $label, bool $ok, string $detail): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'failed' => !$ok, 'detail' => $detail];

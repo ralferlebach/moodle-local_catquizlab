@@ -59,7 +59,7 @@ class dispatch_worker extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         if (!get_config('local_catquizlab', 'enabled')) {
@@ -67,8 +67,9 @@ class dispatch_worker extends \core\task\adhoc_task {
         }
 
         $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
-        if ($result === null) {
-            mtrace('local_catquizlab: exec worker not launched (disabled or not configured).');
+        if ($result['launched'] === 0 && $result['reason'] !== '') {
+            // Disabled, not configured or nothing to do: said, never a silent null (launch_pool()).
+            mtrace('local_catquizlab: exec worker not launched: ' . $result['reason'] . '.');
             return;
         }
         mtrace("local_catquizlab: exec worker pool ({$result['launched']}) finished; foreground exit code {$result['exitcode']}.");

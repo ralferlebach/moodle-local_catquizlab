@@ -27,6 +27,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\person_generator;
 use local_catquizlab\local\seed_domains;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\seed_domains::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
 /**
  * Seed-domain and digital-twin tests.
  *

@@ -1,0 +1,54 @@
+/* Links set in running text are told apart by more than their colour (WCAG 1.4.1; axe link-in-text-block). */
+.catquizlab-validity-switches a {
+    text-decoration: underline;
+}
+
+/* A primary button inside an alert keeps its own white text: the theme colours every link in an alert with the
+   alert's text colour, which left dark red on blue (contrast 3.15, axe color-contrast). The plugin's pages run
+   as administration pages, hence both body classes. */
+.path-local-catquizlab .alert a.btn-primary,
+.path-admin-local-catquizlab .alert a.btn-primary {
+    color: #fff;
+}
+
+/* Codes in the plugin's tables (engine stop codes, rule keys): the theme's pink on the striped rows reached 4.44,
+   below the 4.5 of WCAG AA. A darker shade of the same colour. */
+.path-local-catquizlab #region-main code,
+.path-admin-local-catquizlab #region-main code {
+    color: #a3134f;
+}
+
+/* Warnings set as text: the theme's amber on white reached 1.94 (WCAG AA asks 4.5). A dark amber says the same. */
+.path-local-catquizlab #region-main .text-warning,
+.path-admin-local-catquizlab #region-main .text-warning {
+    /* Bootstrap sets .text-warning with !important; only the same can replace its colour. */
+    /* stylelint-disable-next-line declaration-no-important */
+    color: #8a5300 !important;
+}
+
+/* Links inside running or muted text are underlined, not told apart by colour alone (WCAG 1.4.1). Buttons, tabs,
+   menu entries and pagination keep their own look. */
+.path-local-catquizlab #region-main :is(p, span, small, .small) > a:not(.btn, .nav-link, .dropdown-item, .page-link),
+.path-local-catquizlab #region-main :is(.text-muted, td, li, dd, div) > a:not(.btn, .nav-link, .dropdown-item, .page-link),
+.path-admin-local-catquizlab #region-main :is(p, span, small, .small) > a:not(.btn, .nav-link, .dropdown-item, .page-link),
+.path-admin-local-catquizlab #region-main :is(.text-muted, td, li, dd, div) > a:not(.btn, .nav-link, .dropdown-item, .page-link) {
+    text-decoration: underline;
+}
+
+/* A plot fits into the window below Moodle's fixed navigation bar (#146). Drawn at the full width of the page, a
+   plot of 640 by 380 grew to 1800 by 1070 pixels on a wide screen: taller than the window, so part of it always lay
+   under the navigation bar however it was scrolled. Its height is now bounded by the window; the drawing keeps its
+   proportions and stands centred. Jumps to a plot stop below the bar. */
+.local-catquizlab-chart {
+    width: 100%;
+    max-height: calc(100vh - 8rem);
+    scroll-margin-top: 5rem;
+}
+
+/* A plot's point markers take the keyboard focus (#143 AK7): the focused one is ringed, visibly on any colour. */
+.local-catquizlab-chart circle[data-region="point"]:focus {
+    stroke: #d35400;
+    stroke-width: 3px;
+    outline: 2px solid #d35400;
+    outline-offset: 2px;
+}

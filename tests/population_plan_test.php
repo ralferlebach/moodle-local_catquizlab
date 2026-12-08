@@ -26,6 +26,7 @@ use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_registry;
 use local_catquizlab\local\sweep;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_plan::class)]
 /**
  * People, digital twins and sittings: planned, materialised, compared (#117).
  *
@@ -142,7 +143,11 @@ final class population_plan_test extends \advanced_testcase {
         unset($copy->id);
         $DB->insert_record('local_catquizlab_person', $copy);
 
-        $job = \local_catquizlab\external\job_claim::execute('w-117');
+        $job = \local_catquizlab\external\job_claim::execute(
+            'w-117',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-117')
+        );
         $this->assertFalse($job['hasjob']);
         $this->assertSame(registry::STATUS_FAILED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $run->id]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['runid' => $run->id,

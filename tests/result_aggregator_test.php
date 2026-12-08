@@ -29,6 +29,7 @@ use local_catquizlab\local\person_generator;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\task\aggregate_results;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_aggregator::class)]
 /**
  * Result aggregator tests.
  *
@@ -71,6 +72,7 @@ final class result_aggregator_test extends \advanced_testcase {
                     'finaltheta' => $true + $offset,
                     'finalse'    => 0.30,
                     'items'      => ['q1', 'q2', 'q3'],
+                    'responses'  => [1 => 1.0, 2 => 0.0, 3 => 1.0],
                 ]),
                 'timecreated'  => $now,
                 'timemodified' => $now,
@@ -170,7 +172,8 @@ final class result_aggregator_test extends \advanced_testcase {
                 'runid'        => $run->id,
                 'personid'     => $person->id,
                 'status'       => attempt_scheduler::STATUS_COLLECTED,
-                'tracejson'    => json_encode(['finaltheta' => $global, 'finalse' => 0.3, 'items' => ['q1', 'q2']]),
+                'tracejson'    => json_encode(['finaltheta' => $global, 'finalse' => 0.3, 'items' => ['q1', 'q2'],
+                    'responses' => [1 => 1.0, 2 => 0.0]]),
                 'timecreated'  => $now,
                 'timemodified' => $now,
             ]);
@@ -243,5 +246,138 @@ final class result_aggregator_test extends \advanced_testcase {
         $this->assertNotEmpty($rows);
         $this->assertArrayHasKey('metric', $rows[0]);
         $this->assertArrayHasKey('value', $rows[0]);
+    }
+
+    /**
+     * Clear the aggregation task's seam after every test.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        aggregate_results::$beforecommit = null;
+        parent::tearDown();
+    }
+
+    /**
+     * A run whose last sitting ended: AGGREGATING, its one task with the run's aggregation generation.
+     *
+     * @return array{0: int, 1: object} The run and its task's custom data.
+     */
+    protected function aggregating_run(): array {
+        global $DB;
+
+        $this->resetAfterTest();
+        // The task's own transaction is the outermost one, as under cron: its rollback is a real one.
+        $this->preventResetByRollback();
+        $this->setAdminUser();
+        $runid = $this->run_with_traces(0.5);
+        \local_catquizlab\local\run_lifecycle::set_status($runid, \local_catquizlab\local\registry::STATUS_RUNNING, 'test');
+        $this->assertSame('aggregating', \local_catquizlab\local\run_lifecycle::attempt_finished($runid));
+        $tasks = \core\task\manager::get_adhoc_tasks(aggregate_results::class);
+        $this->assertCount(1, $tasks);
+        $data = reset($tasks)->get_custom_data();
+        $this->assertSame(\local_catquizlab\local\run_lifecycle::aggregation_generation($runid), $data->generation);
+        $this->assertSame(20, strlen($data->generation));
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\aggregate_results']);
+
+        return [$runid, $data];
+    }
+
+    /**
+     * Run one aggregation task, its output kept out of the test's.
+     *
+     * @param object $data The task's custom data.
+     * @return void
+     */
+    protected function run_aggregation($data): void {
+        $task = new aggregate_results();
+        $task->set_custom_data($data);
+        ob_start();
+        try {
+            $task->execute();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    /**
+     * An aggregation task of an earlier generation aggregates nothing; the current one finishes the run, and run
+     * again after that end it writes nothing again (re-audit 05.12.2026 P05).
+     *
+     * @covers \local_catquizlab\task\aggregate_results::execute
+     * @return void
+     */
+    public function test_only_the_current_aggregation_generation_aggregates(): void {
+        global $DB;
+        [$runid, $data] = $this->aggregating_run();
+        $stale = clone $data;
+        $stale->generation = 'an-earlier-one';
+        $this->run_aggregation($stale);
+        $legacy = (object) ['runid' => $runid, 'poolsize' => null];
+        $this->run_aggregation($legacy);
+        $this->assertSame(
+            \local_catquizlab\local\registry::STATUS_AGGREGATING,
+            (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid])
+        );
+        $this->assertSame(0, $DB->count_records('local_catquizlab_result', ['runid' => $runid]));
+
+        $this->run_aggregation($data);
+        $this->assertSame(
+            \local_catquizlab\local\registry::STATUS_FINISHED,
+            (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid])
+        );
+        $rows = $DB->get_fieldset_select('local_catquizlab_result', 'id', 'runid = ? ORDER BY id', [$runid]);
+        $this->assertNotEmpty($rows);
+
+        // The same task again — Moodle runs a task again that died after its commit: no second aggregation.
+        $this->run_aggregation($data);
+        $this->assertSame($rows, $DB->get_fieldset_select('local_catquizlab_result', 'id', 'runid = ? ORDER BY id', [$runid]));
+    }
+
+    /**
+     * Results and the run's end are one commit: an aggregation that dies before it leaves no results and no FINISHED
+     * (re-audit 05.12.2026 P05).
+     *
+     * @covers \local_catquizlab\task\aggregate_results::execute
+     * @return void
+     */
+    public function test_a_failure_before_the_commit_leaves_no_half_results(): void {
+        global $DB;
+        [$runid, $data] = $this->aggregating_run();
+        aggregate_results::$beforecommit = static function (): void {
+            throw new \coding_exception('dies before the commit');
+        };
+        $this->run_aggregation($data);
+        $this->assertSame(0, $DB->count_records('local_catquizlab_result', ['runid' => $runid]));
+        $this->assertSame(
+            \local_catquizlab\local\registry::STATUS_FAILED,
+            (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid])
+        );
+    }
+
+    /**
+     * An aggregation that finds the run's setup lock taken — a reset under way — is not ended as done (P05).
+     *
+     * @covers \local_catquizlab\task\aggregate_results::execute
+     * @return void
+     */
+    public function test_an_aggregation_that_finds_the_run_lock_taken_is_retried(): void {
+        global $CFG, $DB;
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        [$runid, $data] = $this->aggregating_run();
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_setup')->get_lock('run_' . $runid, 0);
+        $this->assertNotFalse($held);
+        try {
+            $this->run_aggregation($data);
+            $this->fail('An aggregation without the run lock must not end as done.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('aggregationbusy', $e->errorcode);
+        } finally {
+            $held->release();
+        }
+        $this->assertSame(
+            \local_catquizlab\local\registry::STATUS_AGGREGATING,
+            (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid])
+        );
     }
 }

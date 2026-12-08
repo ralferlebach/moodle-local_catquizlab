@@ -55,8 +55,8 @@ class tier_planner {
     /**
      * Sort experiment records by tier, then by id.
      *
-     * @param array $experiments Experiment records (each with ->tier and ->id).
-     * @return array The experiments in tier order.
+     * @param array<mixed> $experiments Experiment records (each with ->tier and ->id).
+     * @return array<mixed> The experiments in tier order.
      */
     public static function sort_experiments(array $experiments): array {
         $experiments = array_values($experiments);
@@ -74,7 +74,7 @@ class tier_planner {
     /**
      * All experiments from the registry in tier order.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function experiments_in_order(): array {
         global $DB;

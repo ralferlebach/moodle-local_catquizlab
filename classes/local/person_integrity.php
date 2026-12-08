@@ -48,7 +48,7 @@ class person_integrity {
      *
      * @param int $runid The run.
      * @param int|null $expected The planned number of people, or null to check uniqueness only.
-     * @return array{ok: bool, rows: int, distinct: int, untwinned: int, expected: ?int, duplicates: array[]}
+     * @return array{ok: bool, rows: int, distinct: int, untwinned: int, expected: ?int, duplicates: array<array<mixed>>}
      */
     public static function check_run(int $runid, ?int $expected = null): array {
         global $DB;
@@ -109,7 +109,7 @@ class person_integrity {
      * an operator's decision, and their sittings may already hold results.
      *
      * @param int $experimentid Restrict to one experiment, 0 for all.
-     * @return array[] Per run: runid, experimentid, groups, extrarows, sittings on the extra rows.
+     * @return array<array<mixed>> Per run: runid, experimentid, groups, extrarows, sittings on the extra rows.
      */
     public static function runs_with_duplicates(int $experimentid = 0): array {
         global $DB;

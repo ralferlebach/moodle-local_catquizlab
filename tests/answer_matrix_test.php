@@ -28,6 +28,7 @@ use local_catquizlab\local\answer_matrix;
 use local_catquizlab\local\exporter;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\answer_matrix::class)]
 /**
  * Answer matrix tests.
  *

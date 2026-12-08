@@ -40,11 +40,11 @@ class diagnostics {
     /**
      * Full diagnostic summary for one person's subscale profile.
      *
-     * @param array $truevalues True abilities per subscale (lower = larger deficit).
-     * @param array $estvalues Estimated abilities per subscale, aligned with $truevalues.
+     * @param array<mixed> $truevalues True abilities per subscale (lower = larger deficit).
+     * @param array<mixed> $estvalues Estimated abilities per subscale, aligned with $truevalues.
      * @param int $k The k for the Top-k and nDCG measures.
      * @param float $threshold Deficit threshold: a value below it counts as a deficit.
-     * @return array The composed diagnostics (spearman, topk, ndcg, confusion).
+     * @return array<mixed> The composed diagnostics (spearman, topk, ndcg, confusion).
      */
     public static function evaluate(array $truevalues, array $estvalues, int $k, float $threshold): array {
         return [
@@ -61,8 +61,8 @@ class diagnostics {
     /**
      * Spearman rank correlation between the true and estimated profiles.
      *
-     * @param array $truevalues True values.
-     * @param array $estvalues Estimated values.
+     * @param array<mixed> $truevalues True values.
+     * @param array<mixed> $estvalues Estimated values.
      * @return float|null The correlation, or null when undefined.
      */
     public static function spearman(array $truevalues, array $estvalues): ?float {
@@ -77,10 +77,10 @@ class diagnostics {
     /**
      * Overlap of the k most-deficient subscales between true and estimate.
      *
-     * @param array $truevalues True values.
-     * @param array $estvalues Estimated values.
+     * @param array<mixed> $truevalues True values.
+     * @param array<mixed> $estvalues Estimated values.
      * @param int $k The number of most-deficient subscales to compare.
-     * @return array The k, the overlap count and the overlap fraction.
+     * @return array<mixed> The k, the overlap count and the overlap fraction.
      */
     public static function topk_agreement(array $truevalues, array $estvalues, int $k): array {
         $kk = max(0, min($k, count($truevalues)));
@@ -101,8 +101,8 @@ class diagnostics {
      * Relevance grades come from the true deficit order (most deficient scores
      * highest); the estimated top-k ordering is scored against the ideal one.
      *
-     * @param array $truevalues True values.
-     * @param array $estvalues Estimated values.
+     * @param array<mixed> $truevalues True values.
+     * @param array<mixed> $estvalues Estimated values.
      * @param int $k The cut-off.
      * @return float nDCG@k in [0,1].
      */
@@ -116,7 +116,7 @@ class diagnostics {
         $trueorder = self::ascending_indices($truevalues);
         $relevance = array_fill(0, $n, 0.0);
         foreach ($trueorder as $position => $index) {
-            $relevance[$index] = (float) ($n - $position);
+            $relevance[$index] = (float) ($n - (int) $position);
         }
 
         $dcg = self::dcg(array_slice(self::ascending_indices($estvalues), 0, $kk), $relevance);
@@ -128,9 +128,9 @@ class diagnostics {
     /**
      * Confusion matrix of detected vs. true deficit labels.
      *
-     * @param array $truedeficit Boolean true-deficit labels per subscale.
-     * @param array $estdeficit Boolean detected-deficit labels, aligned.
-     * @return array tp, fp, fn, tn and the derived rates.
+     * @param array<mixed> $truedeficit Boolean true-deficit labels per subscale.
+     * @param array<mixed> $estdeficit Boolean detected-deficit labels, aligned.
+     * @return array<mixed> tp, fp, fn, tn and the derived rates.
      */
     public static function confusion(array $truedeficit, array $estdeficit): array {
         [$tp, $fp, $fn, $tn] = self::tally($truedeficit, $estdeficit);
@@ -143,9 +143,9 @@ class diagnostics {
      * A subscale is a deficit when its value is below the threshold (the person's
      * global ability, in the DPF sense).
      *
-     * @param array $values The values.
+     * @param array<mixed> $values The values.
      * @param float $threshold The threshold.
-     * @return array Boolean labels aligned with $values.
+     * @return array<mixed> Boolean labels aligned with $values.
      */
     public static function deficit_labels(array $values, float $threshold): array {
         $labels = [];
@@ -159,10 +159,10 @@ class diagnostics {
      * Precision@k and recall@k of the estimated deficit ranking against a
      * variable relevant set (the true deficit labels).
      *
-     * @param array $relevantlabels Boolean true-deficit labels per subscale.
-     * @param array $estvalues Estimated values, aligned; lower = more deficient.
+     * @param array<mixed> $relevantlabels Boolean true-deficit labels per subscale.
+     * @param array<mixed> $estvalues Estimated values, aligned; lower = more deficient.
      * @param int $k The cut-off for the retrieved set.
-     * @return array k, hits, relevant, retrieved, precision, recall.
+     * @return array<mixed> k, hits, relevant, retrieved, precision, recall.
      */
     public static function precision_recall_at_k(array $relevantlabels, array $estvalues, int $k): array {
         $relevantlabels = array_values($relevantlabels);
@@ -191,9 +191,9 @@ class diagnostics {
     /**
      * Count true/false positives and negatives.
      *
-     * @param array $truedeficit True labels.
-     * @param array $estdeficit Detected labels.
-     * @return array A list: [tp, fp, fn, tn].
+     * @param array<mixed> $truedeficit True labels.
+     * @param array<mixed> $estdeficit Detected labels.
+     * @return array<mixed> A list: [tp, fp, fn, tn].
      */
     protected static function tally(array $truedeficit, array $estdeficit): array {
         $tp = $fp = $fn = $tn = 0;
@@ -216,7 +216,7 @@ class diagnostics {
      * @param int $fp False positives.
      * @param int $fn False negatives.
      * @param int $tn True negatives.
-     * @return array The derived rates (null when undefined).
+     * @return array<mixed> The derived rates (null when undefined).
      */
     protected static function rates(int $tp, int $fp, int $fn, int $tn): array {
         $precision = self::safe_div($tp, $tp + $fp);
@@ -254,7 +254,7 @@ class diagnostics {
     /**
      * Positions of the values sorted ascending (lowest first).
      *
-     * @param array $values The values.
+     * @param array<mixed> $values The values.
      * @return int[] Indices ordered by ascending value.
      */
     protected static function ascending_indices(array $values): array {
@@ -267,7 +267,7 @@ class diagnostics {
     /**
      * Fractional ranks (1-based, averaged over ties) of the values.
      *
-     * @param array $values The values.
+     * @param array<mixed> $values The values.
      * @return float[] Ranks aligned with the input order.
      */
     protected static function ranks(array $values): array {

@@ -29,6 +29,7 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_export::class)]
 /**
  * Results-export tests.
  *
@@ -91,6 +92,7 @@ final class results_export_test extends \advanced_testcase {
                         'finaltheta' => $ability + 0.1,
                         'finalse'    => 0.32,
                         'items'      => [101, 102],
+                        'responses'  => [101 => 1.0, 102 => 0.0],
                         'nitems'     => 2,
                         'stopreason' => 'standarderror',
                     ]),

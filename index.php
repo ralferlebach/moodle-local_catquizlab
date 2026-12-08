@@ -80,61 +80,165 @@ function local_catquizlab_status_class(int $status): string {
     return $map[$status] ?? 'badge-secondary';
 }
 
-// Experiments, with the actions the viewer is actually allowed to perform.
+// The experiment library (#129): one row per experiment with where it stands,
+// one main action fitting that, the rest under "More", and deleting apart from
+// everything that keeps the experiment. Searchable and sortable by name, state
+// and last change, as plain GET parameters.
+$canpurge = has_capability('local/catquizlab:purge', $context);
+// A–Z by default (#153), "last change" and "state" on request. The choice and the search are kept for the next
+// visit: the sort as a preference, the search for the session.
+$sort = optional_param('sort', '', PARAM_ALPHA);
+if (in_array($sort, ['modified', 'name', 'state'], true)) {
+    set_user_preference('local_catquizlab_library_sort', $sort);
+} else {
+    $sort = (string) get_user_preferences('local_catquizlab_library_sort', 'name');
+    $sort = in_array($sort, ['modified', 'name', 'state'], true) ? $sort : 'name';
+}
+$search = optional_param('q', null, PARAM_TEXT);
+if ($search !== null) {
+    $SESSION->local_catquizlab_library_search = trim((string) $search);
+}
+$search = (string) ($SESSION->local_catquizlab_library_search ?? '');
+$allexperiments = experiment_service::overview();
+$library = \local_catquizlab\local\experiment_status::library(array_column($allexperiments, 'id'));
+$listed = array_values(array_filter($allexperiments, static fn(array $row): bool => $search === ''
+    || \core_text::strpos(\core_text::strtolower($row['name']), \core_text::strtolower($search)) !== false));
+$phaseorder = array_flip(\local_catquizlab\local\experiment_status::PHASES);
+usort($listed, static function (array $a, array $b) use ($sort, $library, $phaseorder): int {
+    // Every order ends A–Z and then by id: no two rows ever swap places between two loads (#153 AK2, AK4).
+    $byname = \local_catquizlab\local\experiment_order::compare(
+        (string) $a['name'],
+        (int) $a['id'],
+        (string) $b['name'],
+        (int) $b['id']
+    );
+    if ($sort === 'state') {
+        return ($phaseorder[$library[$a['id']]['phase']] <=> $phaseorder[$library[$b['id']]['phase']]) ?: $byname;
+    }
+    if ($sort === 'modified') {
+        return ($b['timemodified'] <=> $a['timemodified']) ?: $byname;
+    }
+    return $byname;
+});
 $experimentrows = [];
-foreach (experiment_service::overview() as $row) {
+// Being deleted in the background (0.7.49): said as such, and not offered for deleting again. The experiment
+// keeps that state itself (0.7.50); a delete whose task failed says why, one whose task is gone offers it again.
+$deleting = \local_catquizlab\task\delete_experiment::states();
+foreach ($listed as $row) {
     $editurl = new moodle_url('/local/catquizlab/experiment.php', ['id' => $row['id']]);
+    $state = $library[$row['id']];
+    $statedetail = '';
+    $deletestate = $deleting[$row['id']] ?? null;
+    if ($deletestate !== null) {
+        $since = $deletestate['since'] > 0 ? userdate($deletestate['since'], get_string('strftimetime', 'langconfig')) : '';
+        if ($deletestate['pending']) {
+            $state = ['phase' => 'deleting', 'label' => get_string('status:phasedeleting', $component), 'tone' => 'warn',
+                'total' => 0] + $state;
+            $statedetail = $deletestate['error'] !== ''
+                ? get_string('delete:retrying', $component, $deletestate['error'])
+                : ($since !== '' ? get_string('delete:since', $component, $since) : '');
+        } else {
+            $state = ['phase' => 'deletefailed', 'label' => get_string('status:phasedeletefailed', $component),
+                'tone' => 'problem', 'total' => 0] + $state;
+            $statedetail = $deletestate['error'] !== ''
+                ? get_string('delete:failed', $component, $deletestate['error'])
+                : get_string('delete:lost', $component);
+        }
+    }
 
-    $actions = [
-        html_writer::link(
-            new moodle_url('/local/catquizlab/results.php', ['experimentid' => $row['id']]),
-            get_string('manage:results', $component),
-            ['class' => 'mr-2']
-        ),
-        html_writer::link(
-            new moodle_url('/local/catquizlab/compare.php', ['experimentid' => $row['id']]),
-            get_string('manage:compare', $component),
-            ['class' => 'mr-2']
-        ),
+    // The one main action, by where the experiment stands.
+    if (in_array($state['phase'], ['complete', 'completefailures'], true)) {
+        $main = ['label' => get_string('status:nextresults', $component),
+            'url' => (new moodle_url('/local/catquizlab/results.php', ['experimentid' => $row['id']]))->out(false)];
+    } else if (
+        in_array(
+            $state['phase'],
+            ['collecting', 'starting', 'blocked', 'incomplete', 'preparing', 'created', 'stopped', 'queued'],
+            true
+        )
+    ) {
+        $main = ['label' => get_string('status:nextprogress', $component),
+            'url' => (new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $row['id']]))->out(false)];
+    } else {
+        $main = ['label' => get_string('manage:open', $component), 'url' => $editurl->out(false)];
+    }
+
+    // The others, under "More": links, and a form where something is created.
+    $more = [
+        ['label' => get_string('manage:results', $component), 'link' => true,
+            'url' => (new moodle_url('/local/catquizlab/results.php', ['experimentid' => $row['id']]))->out(false)],
+        ['label' => get_string('manage:compare', $component), 'link' => true,
+            'url' => (new moodle_url('/local/catquizlab/compare.php', ['experimentid' => $row['id']]))->out(false)],
     ];
+    // A stopped experiment goes on from the library too (#165): the preview comes first.
+    if ($state['phase'] === 'stopped' && $canexecute) {
+        $more[] = ['label' => get_string('runner:resume', $component), 'post' => true,
+            'url' => (new moodle_url('/local/catquizlab/runs.php'))->out(false),
+            'id' => $row['id'], 'action' => 'resumeexperiment', 'sesskey' => sesskey()];
+    }
+    // Blocked — a run whose setup failed or never happened, a held run (#186 AK01): one Continue, previewed first.
+    if ($state['phase'] === 'blocked' && $canexecute) {
+        $more[] = ['label' => get_string('runner:continue', $component), 'post' => true,
+            'url' => (new moodle_url('/local/catquizlab/runs.php'))->out(false),
+            'id' => $row['id'], 'action' => 'continueexperiment', 'sesskey' => sesskey()];
+    }
     if ($canedit) {
-        $actions[] = html_writer::link(
-            new moodle_url('/local/catquizlab/experiment.php', [
-                'id' => $row['id'], 'action' => 'duplicate', 'sesskey' => sesskey(),
-            ]),
-            get_string('manage:duplicate', $component),
-            ['class' => 'mr-2']
-        );
+        $more[] = ['label' => get_string('manage:duplicate', $component), 'post' => true,
+            'url' => (new moodle_url('/local/catquizlab/experiment.php'))->out(false),
+            'id' => $row['id'], 'action' => 'duplicate', 'sesskey' => sesskey()];
     }
     if ($canexport) {
-        $actions[] = html_writer::link(
-            new moodle_url('/local/catquizlab/experiment.php', [
-                'id' => $row['id'], 'action' => 'export',
-            ]),
-            get_string('manage:exportjson', $component)
-        );
+        $more[] = ['label' => get_string('manage:exportjson', $component), 'link' => true,
+            'url' => (new moodle_url('/local/catquizlab/experiment.php', ['id' => $row['id'], 'action' => 'export']))->out(false)];
     }
 
-    $status = (int) $row['status'];
     $experimentrows[] = array_merge($row, [
-        'status'       => $row['statuslabel'],
-        'statusclass'  => local_catquizlab_status_class($status),
+        'state'        => $state['label'],
+        'phase'        => $state['phase'],
+        'statebadge'   => ['ok' => 'badge-success', 'active' => 'badge-info', 'warn' => 'badge-warning',
+            'problem' => 'badge-danger'][$state['tone']],
+        // Running ones show how far, not how many workers (#129 AK 2).
+        // Runs apart from sittings (#186 AK05): "1 of 6 runs finished · 1000 of 6000 sittings".
+        'progress'     => $state['total'] > 0 ? (($state['runstotal'] ?? 0) > 0 ? get_string(
+            'status:runs',
+            $component,
+            (object) ['done' => $state['runsdone'], 'total' => $state['runstotal']]
+        ) . ' · ' : '')
+            . get_string('status:sittings', $component, (object) $state) : '',
+        'hasprogress'  => $state['total'] > 0,
+        'percent'      => $state['percent'],
         'tierlabel'    => get_string_manager()->string_exists('tier:' . $row['tier'], $component)
             ? get_string('tier:' . $row['tier'], $component)
             : $row['tier'],
         'cells'        => $row['cells'] ?? '—',
         'modified'     => userdate($row['timemodified'], get_string('strftimedatetimeshort')),
-        'candelete'    => has_capability('local/catquizlab:execute', $context),
         'editurl'      => $editurl->out(false),
-        // Deleting outright, distinct from anything that keeps the experiment:
-        // for test, development and mistaken experiments, which the archive is
-        // the wrong home for.
+        'main'         => $main,
+        'more'         => $more,
+        // Deleting outright, apart from everything that keeps the experiment; a
+        // page that shows what goes and asks for the name, then a POST (#129).
+        'candelete'    => $canpurge && empty($deletestate['pending']),
+        'deletelabel'  => $deletestate !== null ? get_string('delete:again', $component) : '',
+        'statedetail'  => $statedetail,
         'deleteurl'    => (new moodle_url('/local/catquizlab/experiment.php', [
-            'id' => $row['id'], 'action' => 'delete', 'sesskey' => sesskey(),
+            'id' => $row['id'], 'action' => 'delete',
         ]))->out(false),
-        'actions'      => implode('', $actions),
     ]);
 }
+$librarycontext = [
+    'q' => $search,
+    'hassearch' => $search !== '',
+    'sorts' => array_map(static fn(string $key): array => [
+        'key' => $key,
+        'label' => get_string('manage:sort' . $key, $component),
+        'selected' => $key === $sort,
+    ], ['modified', 'name', 'state']),
+    'actionurl' => (new moodle_url('/local/catquizlab/index.php'))->out(false),
+    // An empty q, not none: the search is kept for the session (#153), so leaving it out would keep it.
+    'reseturl' => (new moodle_url('/local/catquizlab/index.php', ['tab' => 'experiments', 'q' => '']))->out(false),
+    'total' => count($allexperiments),
+    'shown' => count($experimentrows),
+];
 
 // The most recent runs; the full, filterable listing lives on runs.php.
 $recent = run_registry::listing([], 0, 10);
@@ -160,7 +264,7 @@ foreach ($recent['rows'] as $row) {
 
 // The overview panel: how much is there, and how much of it is in trouble.
 $counts = [
-    'experiments' => count($experimentrows),
+    'experiments' => count($allexperiments),
     'running'     => $DB->count_records('local_catquizlab_run', ['status' => registry::STATUS_RUNNING]),
     'finished'    => $DB->count_records('local_catquizlab_run', ['status' => registry::STATUS_FINISHED]),
     'failed'      => $DB->count_records('local_catquizlab_run', ['status' => registry::STATUS_FAILED]),
@@ -257,7 +361,9 @@ $templatecontext = [
     'overview'    => $overview,
     'environment' => ['items' => $envitems],
     'disabled'    => !get_config($component, 'enabled'),
-    'experiments' => ['hasany' => $experimentrows !== [], 'rows' => $experimentrows],
+    'experiments' => ['hasany' => $experimentrows !== [], 'rows' => $experimentrows,
+        'library' => $librarycontext, 'none' => $allexperiments === [],
+        'nomatch' => $allexperiments !== [] && $experimentrows === []],
     'situation'   => $situation,
     // Superseded by the verdict above when it already says the installation is
     // not ready: two warnings about one thing is one too many.
@@ -266,7 +372,7 @@ $templatecontext = [
         : $setupnotice,
     'workers'     => $workers + ['queue' => $queue, 'hasslot' => $workers['live'] > 0],
     'queue'       => $queue,
-    'recenterrors' => $recenterrors === [] ? null : ['rows' => array_map(static function ($row): array {
+    'recenterrors' => $recenterrors === [] ? null : ['rows' => array_map(static function (\stdClass $row): array {
         return [
             'attemptid' => (int) $row->id,
             'runid'     => (int) $row->runid,
@@ -328,15 +434,26 @@ if ($tab === 'settings') {
         //
         // Taken from the form itself now, so a field that is added to the form
         // is saved without anybody remembering this list.
+        $before = \local_catquizlab\local\worker_capacity::configured();
         foreach (\local_catquizlab\form\settings_form::saved_fields() as $name) {
             if (isset($data->$name)) {
                 set_config($name, $data->$name, $component);
             }
         }
-        redirect(
-            new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']),
-            get_string('settingsform:saved', $component)
-        );
+        // A lowered limit takes effect now, by draining, and is logged (#124).
+        \local_catquizlab\local\worker_capacity::note_change();
+        // A raised one is checked against the database first (#182 AK06): a warning or an unread value is said on the
+        // page — the database findings below the form, again on every visit — never a dialogue to click away.
+        $notice = get_string('settingsform:saved', $component);
+        $type = \core\output\notification::NOTIFY_SUCCESS;
+        if (\local_catquizlab\local\worker_capacity::configured() > $before) {
+            $overall = \local_catquizlab\local\db_readiness::overall(\local_catquizlab\local\db_readiness::site_findings(true));
+            if (in_array($overall, ['warn', 'unknown'], true)) {
+                $notice .= ' ' . get_string('dbready:afterconcurrency_' . $overall, $component);
+                $type = \core\output\notification::NOTIFY_WARNING;
+            }
+        }
+        redirect(new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']), $notice, null, $type);
     }
 
     $current = [];
@@ -345,6 +462,7 @@ if ($tab === 'settings') {
     }
     // The two that need a value when nothing is stored yet.
     $current['worker_concurrency'] = (int) ($current['worker_concurrency'] ?: 1);
+    $current['worker_safety_cap'] = (int) ($current['worker_safety_cap'] ?: 0);
     $current['debuglevel'] = (string) ($current['debuglevel'] ?: 'off');
 
     $settingsform->set_data((object) $current);
@@ -376,7 +494,7 @@ if ($tab === 'experiments') {
     // Keeps the counters current while workers run, so watching a queue drain
     // does not mean reloading the page during exactly the minutes somebody is
     // watching it.
-    $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect'], 'local_catquizlab');
+    $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect', 'eta:asof', 'eta:stale'], 'local_catquizlab');
     $PAGE->requires->js_call_amd('local_catquizlab/livestatus', 'init', [
         \local_catquizlab\external\live_status::current_shape(),
         optional_param('experimentid', 0, PARAM_INT),
@@ -390,8 +508,25 @@ if ($tab === 'experiments') {
         'local_catquizlab/operations',
         \local_catquizlab\local\operations_view::context()
     );
-} else {
+} else if ($settingsform !== null) {
     $settingsform->display();
+    // The database's readiness for the workers configured and the experiments in the line (#182 AK06): kept and
+    // shown again on every visit; infrastructure details only for those who may run experiments.
+    if ($canexecute) {
+        $configured = \local_catquizlab\local\worker_capacity::configured();
+        echo html_writer::tag('h3', get_string('dbready:forconcurrency', $component, $configured));
+        // Read again on request (#182 AK06): it writes the kept snapshot, so only with the session key. Without the
+        // key the parameter is ignored and the kept findings are shown (confirm_sesskey() without one would throw).
+        $sesskey = optional_param('sesskey', '', PARAM_RAW);
+        $refresh = optional_param('dbrefresh', 0, PARAM_BOOL) && $sesskey !== '' && confirm_sesskey($sesskey);
+        $facts = \local_catquizlab\local\db_readiness::facts($refresh);
+        echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::site_findings());
+        echo html_writer::link(
+            new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings', 'dbrefresh' => 1, 'sesskey' => sesskey()]),
+            get_string('dbready:refresh', $component),
+            ['data-action' => 'catquizlab-dbrefresh']
+        );
+    }
 }
 
 echo $OUTPUT->footer();

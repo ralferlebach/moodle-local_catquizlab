@@ -21,6 +21,7 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\person_generator;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
 /**
  * Category and subscale SD, and severity factors, set by the experiment (#102).
  *

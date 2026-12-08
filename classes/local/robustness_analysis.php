@@ -78,14 +78,23 @@ class robustness_analysis {
         ];
     }
 
+    /** @var string The rule the local outcomes of the cells being computed are valid by. */
+    protected static string $rule = engine_validity::RULE_UNIFORM;
+
     /**
      * Compute the outcomes of every cell, and the deltas against its reference.
      *
-     * @param array $observations Rows from {@see results_query::observations()}.
-     * @param array $scalemaps Run id => scale map, for the local outcomes.
-     * @return array[] One row per cell, with 'outcomes', 'deltas' and 'reference'.
+     * @param array<mixed> $observations Rows from {@see results_query::observations()}.
+     * @param array<mixed> $scalemaps Run id => scale map, for the local outcomes.
+     * @param string $rule Which verdict decides a scale result's validity: uniform rules or the engine's own.
+     * @return array<array<mixed>> One row per cell, with 'outcomes', 'deltas' and 'reference'.
      */
-    public static function cells(array $observations, array $scalemaps = []): array {
+    public static function cells(
+        array $observations,
+        array $scalemaps = [],
+        string $rule = engine_validity::RULE_UNIFORM
+    ): array {
+        self::$rule = $rule;
         $grouped = [];
         foreach ($observations as $observation) {
             $grouped[self::cell_key($observation)][] = $observation;
@@ -139,15 +148,18 @@ class robustness_analysis {
     /**
      * The outcomes of one cell.
      *
-     * @param array $members The cell's observations.
-     * @param array $scalemaps Run id => scale map.
+     * @param array<mixed> $members The cell's observations.
+     * @param array<mixed> $scalemaps Run id => scale map.
      * @return array<string, float|null> Metric key => value.
      */
     public static function outcomes(array $members, array $scalemaps = []): array {
         $errors = [];
         $stopped = 0;
         foreach ($members as $member) {
-            $errors[] = (float) $member['error'];
+            // No estimate, no error (#156 AK7): never an error of minus the true ability.
+            if (isset($member['error']) && is_numeric($member['error'])) {
+                $errors[] = (float) $member['error'];
+            }
             $stopped += $member['stopreached'] ? 1 : 0;
         }
         $n = max(1, count($members));
@@ -171,12 +183,13 @@ class robustness_analysis {
     /**
      * The local outcomes of one cell.
      *
-     * @param array $members The cell's observations.
-     * @param array $scalemaps Run id => scale map.
+     * @param array<mixed> $members The cell's observations.
+     * @param array<mixed> $scalemaps Run id => scale map.
      * @return array<string, float|null>
      */
     protected static function local_outcomes(array $members, array $scalemaps): array {
         $empty = [
+            'localn' => 0,
             'localrmse' => null, 'localbias' => null,
             'within1se' => null, 'within2se' => null,
             'spearman'  => null, 'top3' => null, 'ndcg3' => null,
@@ -185,31 +198,39 @@ class robustness_analysis {
             return $empty;
         }
 
-        $subscalerows = [];
+        // Read as they are summarised, not held (#147): a cell of nine thousand sittings of twenty subscales held a
+        // hundred and eighty thousand rows. Their digests and profiles fetched two hundred sittings at a time, not one
+        // query each.
         $rankings = [];
-        foreach ($members as $member) {
-            $map = $scalemaps[$member['runid']] ?? [];
-            if ($map === []) {
-                continue;
+        $rows = (static function () use ($members, $scalemaps, &$rankings): \Generator {
+            foreach (array_chunk($members, 200) as $chunk) {
+                results_query::prefetch($chunk);
+                foreach ($chunk as $member) {
+                    $map = $scalemaps[$member['runid']] ?? [];
+                    if ($map === []) {
+                        continue;
+                    }
+                    // Valid scale results of valid sittings only, as every local figure (#112).
+                    $valid = local_analysis::valid_rows($member + results_query::detail($member), $map, self::$rule);
+                    yield from $valid;
+                    $ranking = local_analysis::ranking($valid, (string) $member['strategy']);
+                    if ($ranking !== null) {
+                        $rankings[] = $ranking;
+                    }
+                }
             }
-            $rows = local_analysis::subscale_rows($member + results_query::detail($member), $map);
-            foreach ($rows as $row) {
-                $subscalerows[] = $row;
-            }
-            $ranking = local_analysis::ranking($rows, (string) $member['strategy']);
-            if ($ranking !== null) {
-                $rankings[] = $ranking;
-            }
-        }
+            results_query::prefetch([]);
+        })();
+        $summary = local_analysis::summarise($rows);
 
-        if ($subscalerows === []) {
+        if ($summary['n'] === 0) {
             return $empty;
         }
-
-        $summary = local_analysis::summarise($subscalerows);
         $aggregate = local_analysis::aggregate_ranking($rankings);
 
         return [
+            // How many valid scale results the local figures of the cell are made of.
+            'localn'    => $summary['n'],
             'localrmse' => $summary['rmse'],
             'localbias' => $summary['bias'],
             'within1se' => $summary['within1se'],
@@ -223,8 +244,8 @@ class robustness_analysis {
     /**
      * The differences between a cell's outcomes and its reference's.
      *
-     * @param array $outcomes The cell's outcomes.
-     * @param array $reference The reference's outcomes.
+     * @param array<mixed> $outcomes The cell's outcomes.
+     * @param array<mixed> $reference The reference's outcomes.
      * @return array<string, float|null>
      */
     public static function deltas(array $outcomes, array $reference): array {
@@ -267,9 +288,9 @@ class robustness_analysis {
     /**
      * Cells of one variant, ordered by disturbance strength.
      *
-     * @param array $cells Rows from {@see self::cells()}.
+     * @param array<mixed> $cells Rows from {@see self::cells()}.
      * @param string $variant The variant.
-     * @return array[] The cells, ascending by strength.
+     * @return array<array<mixed>> The cells, ascending by strength.
      */
     public static function by_strength(array $cells, string $variant): array {
         $selected = array_values(array_filter(
@@ -284,7 +305,7 @@ class robustness_analysis {
     /**
      * The variants present, excluding the reference.
      *
-     * @param array $cells Rows from {@see self::cells()}.
+     * @param array<mixed> $cells Rows from {@see self::cells()}.
      * @return string[]
      */
     public static function variants(array $cells): array {
@@ -302,7 +323,7 @@ class robustness_analysis {
     /**
      * The identifying key of a cell.
      *
-     * @param array $observation An observation.
+     * @param array<mixed> $observation An observation.
      * @return string
      */
     protected static function cell_key(array $observation): string {
@@ -319,7 +340,7 @@ class robustness_analysis {
     /**
      * The key a cell looks its reference up by: everything but the disturbance.
      *
-     * @param array $cell A cell.
+     * @param array<mixed> $cell A cell.
      * @return string
      */
     protected static function reference_key(array $cell): string {

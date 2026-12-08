@@ -56,7 +56,7 @@ class orchestrate_run extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         $data = $this->get_custom_data();
@@ -66,7 +66,16 @@ class orchestrate_run extends \core\task\adhoc_task {
         }
         $options = isset($data->options) ? (array) $data->options : [];
 
-        $result = run_orchestrator::setup($runid, $options);
+        // The generation of the start that queued this task (P03); '' for a task queued before 0.7.98.
+        $generation = (string) ($data->generation ?? '');
+        $result = run_orchestrator::setup($runid, $options, $generation);
+        if (($result['reason'] ?? '') === run_orchestrator::REASON_SETUP_IN_PROGRESS) {
+            // Another process holds the setup lock (P03): this task's work is not done, so it is not ended as done.
+            // Moodle runs it again with its own bounded retry; the next run finds the run set up, stopped, reset or
+            // still being set up, and decides from that.
+            mtrace("local_catquizlab: run {$runid} is being set up by another process; retried later.");
+            throw new \moodle_exception('setupbusy', 'local_catquizlab', '', $runid);
+        }
         if (!empty($result['concurrent'])) {
             // Another process holds or finished this run's setup: its outcome is
             // that one's to report, not this task's (#116).
@@ -74,14 +83,31 @@ class orchestrate_run extends \core\task\adhoc_task {
             return;
         }
 
-        // One place decides what the run's state is now; the task only reports
-        // what happened.
-        \local_catquizlab\local\run_lifecycle::provisioned(
-            $runid,
-            !empty($result['ok']),
-            (string) ($result['reason'] ?? '')
-        );
-        $status = $result['ok'] ? 'ok' : ('skipped: ' . ($result['reason'] ?? 'unknown'));
+        if (!empty($result['transient'])) {
+            // The engine could not answer, for now (#186 AK03): the setup is asked again later, a bounded number of
+            // times (run_orchestrator::TRANSIENT_SETUP_RETRIES); the run stays scheduled and its pool is checked again,
+            // not built again. Distinct custom data, so that this task's own row does not count as the copy.
+            // A transient answer always carries both (run_orchestrator::setup_locked()).
+            $retry = (int) ($result['retry'] ?? 0);
+            $retryin = (int) ($result['retryin'] ?? 0);
+            self::queue($runid, $options, $retry, time() + $retryin, $generation);
+            mtrace("local_catquizlab: run {$runid} setup: transient engine answer, retry {$retry} in {$retryin} s.");
+
+            return;
+        }
+
+        // One place decides what the run's state is now — run_lifecycle::provisioned(), called by the setup under its
+        // lock (P03); the task only reports what happened.
+        if (empty($result['published'])) {
+            \local_catquizlab\local\run_lifecycle::provisioned(
+                $runid,
+                !empty($result['ok']),
+                (string) ($result['reason'] ?? '')
+            );
+        }
+        // The task's end apart from the setup's (#186): a task that ends normally may report a failed setup, never a
+        // setup that did not happen as "skipped".
+        $status = $result['ok'] ? 'ok' : ('FAILED (not retried automatically): ' . ($result['reason'] ?? 'unknown'));
         mtrace("local_catquizlab: run {$runid} setup {$status}.");
     }
 
@@ -89,12 +115,19 @@ class orchestrate_run extends \core\task\adhoc_task {
      * Queue a setup for a run.
      *
      * @param int $runid The run.
-     * @param array $options Setup options.
+     * @param array<mixed> $options Setup options.
+     * @param int $retry The transient retry this is, 0 for a first setup.
+     * @param int $at When, 0 for now.
+     * @param string $generation The run's setup generation (run_lifecycle::setup_generation()), P03.
      * @return void
      */
-    public static function queue(int $runid, array $options = []): void {
+    public static function queue(int $runid, array $options = [], int $retry = 0, int $at = 0, string $generation = ''): void {
         $task = new self();
-        $task->set_custom_data(['runid' => $runid, 'options' => $options]);
+        $task->set_custom_data(['runid' => $runid, 'options' => $options, 'generation' => $generation]
+            + ($retry > 0 ? ['retry' => $retry] : []));
+        if ($at > 0) {
+            $task->set_next_run_time($at);
+        }
         \core\task\manager::queue_adhoc_task($task, true);
     }
 }

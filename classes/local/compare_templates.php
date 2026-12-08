@@ -44,7 +44,7 @@ class compare_templates {
     /**
      * The user's templates.
      *
-     * @return array<string, array>
+     * @return array<string, array<mixed>>
      */
     public static function mine(): array {
         $stored = json_decode((string) get_user_preferences(self::PREFERENCE, '{}'), true);
@@ -56,7 +56,7 @@ class compare_templates {
      * Save a template.
      *
      * @param string $name Its name.
-     * @param array $settings What to keep.
+     * @param array<mixed> $settings What to keep.
      * @return void
      */
     public static function save(string $name, array $settings): void {

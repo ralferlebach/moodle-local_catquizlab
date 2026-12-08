@@ -57,8 +57,9 @@ class population_plan {
     /**
      * What an expansion plans, before anything is created.
      *
-     * @param array $expansion What sweep::expand() returned.
-     * @return array{twins: ?int, twinspercell: array, cells: int, replications: int, runs: int, runpersons: int, sittings: int}
+     * @param array<mixed> $expansion What sweep::expand() returned.
+     * @return array{twins: ?int, twinspercell: array<mixed>, cells: int, replications: int, runs: int, runpersons: int,
+     *     sittings: int}
      */
     public static function plan(array $expansion): array {
         $percell = [];
@@ -89,8 +90,8 @@ class population_plan {
      * What was materialised for an experiment, run by run, against its plan.
      *
      * @param int $experimentid The experiment.
-     * @return array{consistent: bool, twins: int, runs: array[], expected: int, materialised: int, sittings: int,
-     *               started: int, collected: int, failed: int}
+     * @return array{consistent: bool, twins: int, runs: array<array<mixed>>, expected: int, materialised: int,
+     *     sittings: int, started: int, collected: int, failed: int, cancelled: int}
      */
     public static function actual(int $experimentid): array {
         global $DB;
@@ -139,12 +140,20 @@ class population_plan {
             + (int) ($bystatus[attempt_scheduler::STATUS_VALIDATED] ?? 0);
         $failed = (int) ($bystatus[attempt_scheduler::STATUS_FAILED] ?? 0);
         $queued = (int) ($bystatus[attempt_scheduler::STATUS_QUEUED] ?? 0);
+        // Closed by an operator (#166); those closed while still queued never started.
+        $cancelled = (int) ($bystatus[attempt_scheduler::STATUS_CANCELLED] ?? 0);
+        $neverstarted = $cancelled > 0 ? $DB->count_records_select(
+            'local_catquizlab_attempt',
+            "runid {$in} AND status = :cancelled AND tries = 0",
+            $params + ['cancelled' => attempt_scheduler::STATUS_CANCELLED]
+        ) : 0;
 
         return [
             'consistent' => $consistent, 'twins' => $twins, 'runs' => $runs,
             'expected' => $totals['expected'], 'materialised' => $totals['materialised'], 'sittings' => $totals['sittings'],
-            // Started: every sitting that has left the queue.
-            'started' => $totals['sittings'] - $queued, 'collected' => $collected, 'failed' => $failed,
+            // Started: every sitting that has left the queue to be played.
+            'started' => $totals['sittings'] - $queued - $neverstarted, 'collected' => $collected, 'failed' => $failed,
+            'cancelled' => $cancelled,
         ];
     }
 
@@ -172,6 +181,7 @@ class population_plan {
                 'twins' => $actual['twins'], 'runs' => count($actual['runs']), 'expected' => $actual['expected'],
                 'materialised' => $actual['materialised'], 'sittings' => $actual['sittings'],
                 'started' => $actual['started'], 'collected' => $actual['collected'], 'failed' => $actual['failed'],
+                'cancelled' => $actual['cancelled'],
             ]),
             'problems' => $problems,
             'consistent' => $actual['consistent'],

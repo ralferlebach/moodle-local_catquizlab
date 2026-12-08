@@ -6,6 +6,5122 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.99] — 2026-12-08 — Version 2026120801. Re-audit of 0.7.98 (08.12.2026): the remaining code criteria of #161, #176–#190, static analysis at zero
+
+### Fixed
+- **#161 AK3, AK-CI-02/03 — deep deletion owns what it records, not what it derives.** A run now keeps the adaptive
+  quiz instance of its activity (`local_catquizlab_run.testinstance`, set together with `testcmid` by
+  `run_registry::bind_activity()`). The upgrade fills it for runs whose module still exists. Once the module is gone,
+  `purger` cleans only that instance through the adapter's `attempt_cleanup::delete_for_instance()`. Before, it derived
+  the instances from the CAT attempts of the run's accounts.
+  - `orphaned_scope()` checks every row the adapter would take for another account: host attempts and their trace, CAT
+    attempts of the instance and of those host attempts, person parameters, progress.
+  - Check and deletion hold one lock per instance.
+  - Blocked with the reason, never guessed: `instance-not-recorded` (CAT rows naming another gone activity, or a run
+    without a recorded instance), `instance-not-exclusive`, `adapter-without-instance-cleanup`.
+  - A deletion that finds the instance being cleaned is retried (`purge_incomplete`).
+  - The adapter's deletion scope is the same in all four pinned adapter states.
+- **#187 AK02/04/05 — the primary error is bound and still open.** The correlation headers are the client's own. A
+  failed request now counts as the primary error only if two things hold.
+  - It was made by the sitting's person or by the reporting worker. The account number is kept with the failure only
+    and dropped from the report.
+  - No served page followed it in the same execution: its "open" failure.
+
+  Otherwise:
+  - A failure the worker went on after is kept as `earlierfailure` (recovered, not the cause).
+  - An unbound one is kept as `primaryunbound`; it decides nothing.
+  - A `primary` sent in the worker's own diagnosis is discarded.
+
+  The history, `runs.php` and the lifecycle export show all of them apart.
+- **#186 AK05, #180 AK05 — the plan is the denominator before the first run row.** An experiment with a valid plan
+  and no run rows showed 0/0 in progress, status and preview. Progress, status (runs and sittings), the library, the
+  Continue preview, completeness, the results' "not created" and the database capacity need now count every planned
+  cell as planned and not created. `experiment_service::absent()` and `planned_without_rows()` provide this. Creating
+  runs still goes through `missing_runs()` and `create_sweep()`.
+- **#182 AK04/AK05.**
+  - Bytes per answer are calibrated on the site: every table an answer writes to (including the engine's progress
+    events) over the question attempts stored, with the index share apart. Before, two steps and two data rows were
+    assumed.
+  - Counter deltas need the same counter base. PostgreSQL `stats_reset`, MariaDB `FLUSH STATUS` and a counter that went
+    back within one server run give neither a rate nor a count "since start".
+- **#183 AK04 — the oracle row budget test.** The 202 rows read in one CI cell were a sequential scan of the test's tiny
+  table (2 × 101 rows). The test now measures on a table of realistic size. The product lookup is unchanged.
+- **#178 DoD02.** The pipeline tick's hygiene has one entry point, `engine_hygiene::tick()`. The scheduled tick, the
+  ad-hoc tick and `cli/identity_race.php` all use it. The race test now also checks the lifecycle export against the
+  history after the concurrent ticks (#176 DoD04).
+- **Static analysis (#190) found 17 defects, each fixed at its cause.** The list is in the release notes (`190-sa-defekte`).
+  - Run start without a warning shown as an error.
+  - xlsx/ods export failing.
+  - Silent empty JSON exports.
+  - The experiment report's empty rows.
+  - The blocker line without its stage.
+  - An unescaped filter value.
+  - The capacity callback not run with a warm cache.
+  - A missing question aborting `cli/export_pool.php`.
+  - Others.
+
+### Added
+- **#189 — native load indicators, diagnostic only.**
+  - `native_telemetry`: load average (raw, scope unknown, never a CPU share), PHP CPU time as a difference within a
+    request (a reset said as such), wall time, PHP memory (not the host's), this request's DML counts, and the DB
+    check's connections with scope.
+  - Taken centrally at most once a minute by one reader.
+  - `guard_metrics`: the load guard's count as events beside executions, labelled; the guard's semantics unchanged.
+  - Shown to operators in the load guard's panel (EN/DE).
+  - Decision template: `docs/dev/lastindikatoren-entscheidungsvorlage.md`. No new regulator.
+- **#184 AK05/AK06.**
+  - Test that page, forecast and snapshot count the same admitted workers.
+  - The cost of a waiting worker, measured with `scripts/waiting_worker_cost.js` and documented in
+    `docs/dev/worker-kapazitaet.md`: 0.04 % CPU, 74 MB, three heartbeats and one claim a minute, no browser, and
+    bounded server queries.
+- **#190** — PHPStan level 8, Psalm level 2 with taint analysis and Semgrep (Moodle rules), from 2151/1488 findings to
+  zero. Exceptions are listed per finding with a reason. `tests/coverage.php` covers every productive file.
+  `SECURITY.md`, Scorecard and the OpenSSF matrix are in place; the operator's registrations are listed apart.
+- **#172 DoD02** — the long-run checkpoint is verified before every restore (commit, run, line, segment, checksums,
+  progress), with a regression (19/33 → 33/33). **#177/#183** — the D1 workflow measures 2500 answers in the matrix,
+  compares `labbase` with `release` on the same commit, and is fail-closed.
+
+### Changed
+- `local_catquizlab_run.testinstance` (new column, upgrade 2026120801).
+
+## [0.7.98] — 2026-12-07 — Version 2026120503. Re-audit of 0.7.97 with the architecture proposal (P01–P10): every transition hands over its next work under its own generation; #187 primary errors and failure classes; #184 process generation; the remaining criteria of #161, #172–#182, #186, #188
+
+One database change: `local_catquizlab_worker.generation` (char 32; upgrade step 2026120502, which also removes the
+config value `enginestrategyfingerprint` — the fingerprint is kept in the application cache `enginefingerprint`). New
+strings EN/DE. The engine, the host and the adapter are not changed; the adapter's own cleanup and the engine's own
+expiry task are called. The proposal's diffs were reviewed hunk by hunk and ported by hand, none applied
+(`P01-P10-review.md` of the delivery).
+
+### #186 — the transition hands over the next work
+- Start (P01): the line is entered under its `advance` lock — without it, `busy` and nothing written —, the entry and
+  its handover in one transaction, then the line moves at once (`advance_now()`), no maintenance tick in between.
+- Sweep (P02): planned cells whose rows are missing are created from the stored plan, once, under the runs' lock.
+- Setup (P03): SCHEDULED, a new setup generation in the manifest and its task in one transaction, only from DRAFT; a
+  task of an earlier generation changes nothing (`stale-setup`); publication under the setup lock, which reset and
+  aggregation share; a busy lock is a native retry. `set_status_if()` is a real compare-and-set.
+- Workers (P04): READY and the work that starts the workers in one commit (`kick_pipeline` mode `workers`); also for a
+  sitting put back by a person (`reopen_for_work()`), which waited for the five-minute tick until now.
+- Aggregation (P05): AGGREGATING, its generation and task in one transaction; only the current generation aggregates,
+  under the run's lock; nothing half written on a failure before the commit; a retry after stored results only hands
+  on.
+- Continue and Resume (P06): the whole intent — the line entry and the task carrying it out — committed before
+  anything is changed, then done at once; a process dying in between leaves the task, which carries the same intent
+  on. A Continue the line refuses changes nothing.
+- Preparation (P07): a busy lock is a native retry; the task names its line entry and does nothing for an earlier one.
+- AK05: the plan is the denominator everywhere, also where a planned run's row is missing — progress says "blocked"
+  and names the cells, the questions' total is unknown (no percentage), the times are provisional or recoverable, the
+  results' completeness counts them (0/0 is never complete), the population funnel counts them per strategy.
+- DoD02 (acceptance): the run to protect is played by the workers before the five failed setups get the breaker's
+  reset and the Continue (`seed_setup_failure.php --play`, `continue_check.php --play-only`/`--played`).
+
+### #187 — controls, HTTP and the primary error
+- The first failed request of each execution on the server (5xx, an exception behind the page, a fatal, a 4xx of a
+  page) is kept apart (`request_trace::note_primary()`), read when the failure is reported and stored with it as
+  `primary`. A navigation failure takes its code from it: 5xx/fatal → `http_error` (retried with backoff), a missing
+  permission → `permission_denied`, a course module that is not there → `invalid_course_module` (both held at once,
+  the run paused after three in a row). The worker tells Moodle's error page apart by its error code
+  (`[nav:invalid-cm]`, `[nav:no-permission]`) and the login page (`[nav:login]`).
+- Five classes for the run's pause and the next step: identity, permission, capacity, deterministic, unknown
+  (`circuit_breaker::category()`). The run page shows for each failed execution the primary and the follow-up error,
+  the engine attempt and usage with the answers stored, the execution and the next step; the lifecycle export carries
+  `category` and `primary`.
+- A test site can be asked for a server error by a header (`X-CatQuizLab-Fault: servererror`, only with
+  `$CFG->local_catquizlab_testfaults`); the worker's faults `servererror@N` and `resumeerror@1`; `request_report.php`
+  counts them as injected, not as the server's 5xx. Worker E2E step "Issue 187".
+- The historical cause of CLARA's 5xx of 05.12.2026 is not in the export and stays open (AK03).
+
+### #184 — the worker process's generation
+- Every process registers with its generation; claim, heartbeat, report, stop and release name it; a process of an
+  earlier generation changes nothing and gets nothing (worker contract 4). The browser starts at the first admitted
+  sitting. `admission_check.php` samples memory and CPU of waiting and playing processes and fails a browser before
+  the admission.
+
+### #161 — deletion
+- The mark and the task in one transaction under a row lock; a deletion of another depth is refused, one of the same
+  depth is the one already accepted; from the commit on no sitting of the experiment is handed out. CAT rows of a gone
+  activity go through the adapter's contract where the run owns every CAT attempt of it, otherwise `purge_blocked`.
+
+### #173, #176, #178, #179, #180, #181, #182
+- #173 DoD05: the upgrade job writes the shapes of CLARA's runs 103 and 120 and a foreign account's data with 0.7.60
+  (`seed_legacy_recovery.php`) and checks them after the upgrade (`legacy_recovery_check.php`): ambiguous and held,
+  engine attempt missing (not a foreign usage), nothing of the engine or the foreign account changed. The usage a
+  worker would show is read with the new `engine_identity::shown()`: the checks `bind()` makes, without a lease and
+  without writing (`bind()` uses the same code).
+- #176 DoD04: one lifecycle export over a server error, the host's time limit, a reset and a new generation, the
+  hygiene's decision and a deletion, paged by cursor.
+- #178: `identity_race.php` cases `barrier` (host insert, CAT callback, usage, bind, four hygiene ticks after each) and
+  `rollback` (a start rolled back while the ticks run).
+- #179: the worker's part of the ends the host decides (`attempt_ends.test.js`); worker E2E step "Issue 179" with the
+  engine's real time limit, the retry collecting it as technical, an explicit recovery to a new generation and a
+  regular adaptive end beside it (`timeout_recovery_check.php`).
+- #180 DoD03: the worker E2E step of #141/#142/#160 interrupts every sitting after 29 answers and resumes it in the
+  same engine attempt while the page and the snapshots are read.
+- #181: a missing usage is not "the same"; capacity only from admitted workers; the sample read in one grouped pass
+  instead of correlated subqueries per history row (208–278 ms → 13 ms on 18 000 history rows, same result).
+- #182: rates only between two readings of the same run of the same server (start, version, family) — no rate across
+  a restart, whatever the counters do; PostgreSQL checkpoints; the plan with missing cells, one credit per engine
+  attempt, an unknown basis; reading again only with the session key; Behat `db_readiness.feature`.
+
+### #188 — CI
+- Acceptance measurements and the screen readers only on request (manual, selected); the mandatory gate, the
+  manifest and the test matrices unchanged; release policy with its own tests. The worker E2E reads its legs from
+  the engine-sets job.
+
+### #172 — from the CI logs of 0.7.97
+- The bound on consecutive recoveries is reset by a stored answer (a slow submission the server stored is no stall);
+  the stop check's off-by-one; the order of the load guard test's events.
+- Interface CI of 0.7.96 (`restart_changed.spec.js`): the fixture's held sitting has an engine attempt in progress, not
+  a complete one the host reconciliation would collect between the seed and the test.
+
+### Found by the internal gate before delivery
+- #182 AK06, the settings page: `dbrefresh=1` without the session key no longer throws (`confirm_sesskey()` without
+  a key fails with "missing parameter"); it is ignored and the kept findings are shown. Found by
+  `db_readiness.feature` in the gate. RED/GREEN: `red-green/red-182-ak06-dbrefresh-ohne-sesskey-behat.txt`, `green-…`.
+- `cli/identity_race.php` (Worker CI, R2/#178): a heartbeat of its case worker "race-g" registered it as a live
+  process, and the script left it registered. With the CI's single slot no worker was started for the next step's
+  sitting until that heartbeat ran out five minutes later (moodle5: the first strategy's sitting unplayed at the time
+  limit). The script now removes its cases' worker identities like its claimers' and fails if any is left. RED/GREEN:
+  `red-green/red-178-identity-race-worker-slot.txt`, `green-…`.
+- Worker CI, the steps of #180 DoD03, #187 and #179 on Moodle 5 (moodle5, moodle53): they set the lab's settings with
+  `php admin/cli/cfg.php` from `dirroot`, where Moodle 5 has no `admin/cli` (it is in the core root, outside
+  `public`). They now call core's `cfg.php` in `matrix.coreroot`. The legacy stack, where both roots are one, hid it.
+- Interface E2E, the forecast specs (`progress_time`, `trace_progress`): their seeds left sittings under a lease with
+  no worker registered. Since #181 AK07 a lease nobody may renew is no capacity, so the page said "No reliable
+  estimate" where a running experiment was meant. `seed_progress.php` (running, parallel) and
+  `seed_question_progress.php` now register the lease owner as a live worker playing it; the other states remove it.
+  RED/GREEN: `red-green/red-181-ak07-ui-seeds-ohne-worker.txt`, `green-…`.
+
+## [0.7.97] — 2026-12-05 — Version 2026120500. #187: a sitting the server has in progress is continued, not held as another attempt
+
+No database change, no new setting, no new string. The engine and the host are not touched.
+
+### #187 — CLARA 05.12.2026, run 135: nine sittings held as identity_mismatch, the run paused
+- Nine sittings whose answer the server had stored after an HTTP 5xx ("stored": same engine attempt, same usage, in
+  progress) were held as `identity_mismatch` ("the page offers none to continue"); three such holds paused the run.
+- Worker, `startAttempt()`: whether an attempt is in progress is read from the host's resume block
+  (`data-region="resume-attempt"`, mod_adaptivequiz `resume_attempt()`), which always carries Continue; the restart form,
+  rendered only where one more attempt is allowed, was the sign before. A page with Continue only (or Continue with a
+  new question for an expired item) led to "none to continue". Start and Continue are the host's own controls
+  (`activityOffer()`), never a generic submit button or primary link; a restart is still never clicked.
+- Worker, `gotoSettle()`/`gotoActivity()`: the HTTP status of the page is kept — an activity page answered with an
+  HTTP error, Moodle's error page, a redirect elsewhere or the page of another course module is a navigation failure
+  (`[nav:http-<status>]`, `[nav:error-page]`, `[nav:elsewhere]`), before anything is clicked.
+- Worker, start and `reenter()`: the server has the sitting's attempt in progress and the page does not offer it —
+  `[nav:no-continue]`, not `[identity:no-attempt-to-continue]`. Identity stays what the server says (an attempt or
+  usage it does not know is still `identity_mismatch` and held).
+- Server, `reason_catalog::WORKER_TAGS`: `[nav:http-` → `http_error`, `[nav:` → `navigation_error`; both capacity
+  causes of the circuit breaker (retried with backoff), neither a hold cause. The breaker's thresholds are unchanged.
+- Tests: `worker/test/start_resume_contract.test.js` (13 cases; RED against the 0.7.96 worker: 8 of 13 fail),
+  `engine_identity_test::test_a_page_without_the_attempt_is_navigation_not_identity`.
+- Open: the cause of the HTTP 5xx on CLARA and of "Ungültige Kursmodul-ID" (run 134) is not in the exports and is not
+  known; sittings already held on CLARA are not released by this version — that is the operator's decision.
+
+## [0.7.96] — 2026-12-04 — Version 2026120400. Re-audit of 0.7.95 (03.12.2026): the remaining code criteria of #172–#186
+
+No new table, no new column. One new setting (`dbreadiness_profile`). The engine's numerical core is not touched;
+nothing outside the lab is changed. Engine pins: see the end of this entry (moved at delivery to the heads of then).
+
+### #178 — engine hygiene
+- A failed start goes to the host only with proven ownership: exactly one lab person of exactly one run on exactly this
+  activity, with sittings. Otherwise it is `foreign`, `ambiguous` or `nositting`, and nothing is touched.
+- The hand-over runs under the sitting locks and the claim lock (try 0, the documented order). The sittings are read
+  again under the locks (`active`, `changed`). The host gets the inventory's generation, not one read afterwards.
+- Every decision is in the sitting's history once (`hygienehanded`), with expected and observed generation. The
+  inventory reads playing starts first, then the newest, up to 200.
+
+### #174 — person parameters
+- A breaker release is a resume: it removes only proven legacy seeds. A new generation removes everything in the run's
+  own contexts and only its own persons' rows in shared ones.
+- A cancelled sitting of a stopped, resumable run counts as open for the cleanup.
+
+### #173 / #176 — identity and lifecycle
+- The bind history is written under the sitting lock: one "bound" row for six concurrent binds.
+- The record of ends: success only when the line is written in full. Lines are deduplicated per execution, not per try
+  counter. A cut-off line is ended before the next one. A failed write stays pending and is diagnosed once
+  (`artefact:not-written`).
+
+### #186 — complete start, recovery, planned denominator
+- Planned runs whose rows are missing are created once by Continue, under a lock.
+- The setup counts as complete only with the planned sittings, persons, pairing, activity and a materialised pool.
+- The recovery intent is written before the reset. Continue enqueues first. Only a transient engine answer is retried.
+- The question denominator includes the planned sittings not built yet.
+
+### #184 — worker admission
+- One server-side admission: `unknown` (adopted within the limit, otherwise nothing), `stale`, `draining`, `notyet`
+  (even beyond an hour) and `guard` (wait, not drain).
+- Starts are planned by one planner at a time. A start in the same second counts as a window taken. Nothing is made
+  up for after an outage.
+- Lifecycle rows: `worker_planned`, `worker_admitted` (plan and actual), `worker_refused` (once per 10 min).
+- The progress page shows the admission: limit and what set it, last planned start, heartbeat age, last claim.
+
+### #181 / #180 — ETA and progress
+- A duration sample is one proven execution: one start, one collection of that very execution. Deltas count only
+  within the same question usage.
+- Capacity is the workers admitted now, at most the limit in force. Waiting, draining, stale and above-limit
+  processes are said apart.
+- Experiments waiting in the line are projected in its order, even when they played before.
+- A stalled setup is recoverable, not final.
+- Sittings without their question usage and planned sittings not built yet are said apart. What does not add up is
+  said in words.
+
+### #182 — database readiness
+- Optional reference profile (pool/max/auto_min), compared variable by variable.
+- Coverage is measured against the site's InnoDB tables.
+- The plan covers all runs, including unbuilt sittings. Credit is fenced by owner and activity. No N+1.
+- Connections are modelled as open now + workers still to come + reserve. Missing counters give `unknown`.
+- Log waits counted only since the server started give `unknown`.
+- Shown on the Continue page and on the progress page.
+
+### #179 — research data
+- Golden over selection, export and aggregate with mixed ends: valid, invalid and unknown are 2/3/1 of 6, and the
+  denominator is said. No code change was needed.
+
+### Found by the end-to-end runs before delivery
+- `cli/claim_bench.php` and `cli/claim_race.php` (Worker CI): their claimers are workers like any other since the #184
+  admission — one the server does not know is admitted only into a free slot within the limit in force. Both now set a
+  limit with room for their own claimers and an untripped load guard for the measurement and put both back;
+  `claim_race` removes its claimers' registrations. The product's refusal was the intended one. RED/GREEN:
+  `red-green/claim-bench-e2e.txt`.
+- `cli/readiness_adapters.php` (#182 DoD03): the site's settings are read before `$DB` is swapped for a target's; with
+  an empty config cache the targets were asked for the site's config table and every adapter failed. The message of a
+  failed read now carries the database's own words.
+- The setup-recovery E2E found that the experiment's status and the progress page left the sittings of a planned run
+  whose row is missing out of the denominator ("2 of 10" for a plan of 12). They count them now, as the experiment's
+  state does (`experiment_service::missing_sittings()`, two queries for a list). RED/GREEN:
+  `red-green/186-fehlender-run-nenner.txt`.
+
+### Found by the acceptance CI of 0.7.95 (GitHub, 04.12.2026) — #172/#173
+- The retry ceiling counts failed executions, not every execution. An execution an operator's stop ended is "a stop,
+  not a failure" (`experiment_stop`), yet it used one of the three tries: a long run played in segments (each segment
+  ends with a stop) gave a sitting up at its first transient fault in the third segment ("1 sitting(s) failed",
+  "2 sitting(s) failed" in the twenty). `attempt_scheduler::stopped_executions()`; the try number stays the
+  execution's number. RED/GREEN: `red-green/172-retry-decke.txt`.
+- `cli/long_run_segment.php` says why a sitting failed: its tries, answers and the last lines of its history, in the log.
+- acceptance.yml, the twenty: a segment's database is dumped through stdout (segment 2 could not write over the dump
+  the restore had copied in as root: "Permission denied", its state lost); after a restore the planner statistics are
+  gathered once (`vacuumdb --analyze-only`), as after any restore.
+- The release manifest was red for two reasons, and both were reasons, not faults of the check:
+  - The Worker CI of the same commit failed in its unit tests (job 144601512826), so its end-to-end jobs were skipped
+    and left no manifest. The failing test was "a retry continuing at 264 answers 1000 and more": after 294 s, a click
+    on the page ran into the 180 s protocol timeout. The worker did what it should with a page that no longer answers:
+    it ended the execution as failed, for the server to retry.
+  - Locally the test passed twice (232 s and 228 s). The renderer's memory over the 2236 answers rose from 117 MB to
+    about 300–400 MB and stayed there. With the back-forward cache off it was the same. No leak was found and the
+    cause is unknown.
+  - The test now says, when such a sitting does not finish, how many answers the attempt had after how many seconds,
+    and gives the end of the worker's output (`worker/test/long_run.test.js`). Nothing in the worker is changed.
+  - The load job `allsubs` failed; its log was not among the logs read here.
+
+### #184 DoD02/DoD03 — the admission with real workers
+- `cli/admission_check.php` and the acceptance job `worker-admission` (both engine lines): four real workers five
+  seconds apart — every start planned by the server, the interval kept, no sitting before its planned start; an
+  intruder refused and written down once; every process killed, nothing planned on slots still held, after the
+  heartbeat timeout the slots planned again from then: no window made up, no burst.
+
+### #186 DoD02 — the recovery cases on a real site
+- `cli/recovery_cases.php`: before the one Continue of the setup-recovery job, a planned run whose row is gone, a run
+  with its sittings whose activity is gone and one whose person is gone; and, on an experiment of its own, a Continue
+  whose process dies right after the reset (SIGKILL at experiment_continue's fault point), after which the
+  installation alone must set the run up. The fault point is open to a CLI process only on a site configured as a test
+  site (`$CFG->local_catquizlab_testfaults`).
+
+### Engine pins
+Moved on 04.12.2026 (git ls-remote, 23:52 CET) to the heads of then:
+- local_catquiz legacy b59e40da / Moodle 5 df008129 (2026120401);
+- mod_adaptivequiz legacy d4139530 / v-3.0 06b68d6f ("fix CI");
+- adaptivequizcatmodel_catquiz legacy 4b23376d / v-3.0 bdb34b5b (2026120402);
+- local_wunderbyte_table unchanged (4f17efd3).
+Tested before on the same day: the pins of 00:29 (local_catquiz 2e9fe5fc / 8b53c47f, mod_adaptivequiz eba224fe /
+21281161, catmodel bbd255d0 / 2006f5fb) and of 10:30 (803040b6 / 8897b146, ca7a25a2 / 2af7b37d, catmodel unchanged).
+The gate and the end-to-end runs of the delivery were made again on the new set; which run used which set is in the
+delivery's comments.
+
+## [0.7.95] — 2026-12-02 — Version 2026120201. #186: an experiment goes on with one Continue; "ready" only with its setup, never "Complete" over the sittings that happen to exist; parallel materialisation no longer invalidates every pool of the installation
+
+No database change, no new setting. The engine's numerical core is not touched; nothing outside the lab is changed.
+Engine pins moved on 02.12.2026 evening to the heads of that evening (git ls-remote, 20:40 CET):
+- local_catquiz 2026120200 (legacy 80bb2f3e) / 2026120201 (Moodle 5, 58ed3a1c);
+- mod_adaptivequiz 2026120200 / 2026120201 (aa99eb60 / 469db490), #27 second round;
+- adaptivequizcatmodel_catquiz legacy 53021bc3;
+- local_wunderbyte_table 4f17efd3.
+
+Moved again on 03.12.2026 (same version, after the CI of 208fddf; git ls-remote at 12:10 CET) to the heads of that
+morning, committed 05:51–06:02 — before the delivery of 06:29, which still carried the pins of the evening before:
+- local_catquiz 2026120300 (legacy 7b140c31) / 2026120301 (Moodle 5, 498fd07b);
+- mod_adaptivequiz 2026120300 / 2026120301 (7fb5ff95 / b0dab481);
+- adaptivequizcatmodel_catquiz 2026120300 / 2026120301 (legacy bbd255d0, v-3.0 2006f5fb);
+- local_wunderbyte_table unchanged (4f17efd3).
+
+### CI of 208fddf (03.12.2026) — the same version, fixed
+- **Acceptance `setup-recovery` (#186), both lines, red at its first step:** every setup of `cli/materialise_profile.php`
+  returned "stage-returned-no-result" in 0.2 s. On a fresh site there is no experiment course, so no question category,
+  so the materialisation had nowhere to put the items. `materialise_profile.php` and `seed_setup_failure.php` now make
+  the experiment course as the setup wizard does (`experiment_container::ensure_course()`) before their experiment. The
+  job had only been run on a development site that had the course.
+- **Interface end-to-end, moodle5 and moodle53 (already in the CI of 0.7.94):** the progress pages' database readiness
+  table (#182) made the page 16 to 42 px wider than 320 px under Moodle 5's Boost (`experiments_resume.spec.js:140`).
+  The table now sits in its own scrolling box (`table-responsive`) and its findings wrap (`text-break`).
+- **Acceptance `long-run-retry` (#173), moodle53:** "execution 2 started at 1098 answers" against `--min-baseline=1099`.
+  The fault fails the 1100th POST to `attempt.php`. On the Moodle 5 host the first of them is the start button (a
+  `single_button`, POSTed; the legacy host has a link), so the 1100th is the 1099th answer: the engine held 1098, and
+  both retries rightly started at 1098, the engine's count (reproduced on a fresh 5.3 site at POST 60: 58, 58; the
+  web server's log has the start's POST right after `view.php`). `cli/long_run_check.php` now compares each later
+  execution's start with the count the execution before it ended at, as its worker reported it; the job asks the start
+  to be past 1000 (`--min-baseline=1001`) instead of a fixed 1099.
+- **PHPUnit `results_scale_test` "fifty thousand" (D2, #185; 5.3 / PHP 8.4 / PostgreSQL):** on every PostgreSQL cell of
+  the CI each of the ~600 queries of the larger size took ~25 ms instead of ~2 ms (database 18–31 s of the global tab,
+  PHP unchanged); MariaDB not. The test measures right after inserting tens of thousands of rows, with planner
+  statistics that have not seen them. It now brings them up to date on PostgreSQL before measuring, as autovacuum does
+  on an installation (`CATQUIZLAB_D2_ANALYZE=0` measures without, for the A/B). The limits are unchanged.
+- **Interface end-to-end `progress_time.spec.js` #160 "a nearly finished run" (moodle53 in the CI of 0.7.94, and here on
+  03.12.2026):** "No reliable estimate" where "≈" was expected. The seeded experiment's runs are started outside the
+  execution line, so it only got a place behind whatever an earlier spec had left holding the line, and a forecast
+  behind a holder that never finishes rightly says it has none. `cli/seed_progress.php --state=parallel` now takes the
+  front of the line for two minutes (`execution_queue::take_front()`, as the smoke and load tools do); then the
+  displaced experiment holds it again.
+- **Worker unit test `admission_clock` ("two hours ahead"):** the planned start lay 4 s after the stand-in server
+  started; a worker slower to come up than that asked only after the start, and "asked before the start" failed. The
+  stand-in now takes the start relative to the worker's first claim (`startsafterfirstclaim`). With the worker's start
+  delayed by 6 s: before 0 of 2, after 2 of 2.
+- **Acceptance release manifest, "readiness-adapters: no job of this name":** GitHub shows a job name without an
+  expression that is longer than 100 bytes cut to 97 bytes and "...", and the manifest matches a run's jobs by name.
+  The #182 job's name (109 bytes) is now 95 bytes.
+- **Not fixed here: acceptance `long-run-twenty` (#172):** one or two of the twenty sittings failed in a segment
+  (legacy segments 2 and 3, moodle53 segment 1). Why is only in the run's artefacts; it stays open until they are read.
+
+### mod_adaptivequiz #27 — failed starts removed by the host (#178)
+- `engine_hygiene::abort_failed_starts()`, called by the pipeline tick after the inventory, hands every attempt of no
+  sitting being played to the host's `lifecycle::abort_initialization($quiz, $attemptid, $userid, $timecreated)`, with
+  the owner and generation of the row read.
+- The host removes only a start whose first binding failed for a technical reason (`initfailed`) at least 60 s ago, with
+  no request and no question on it, and says why it keeps every other (`notfailed`, `young`, `busy`, `generation`, ...).
+- The lab still deletes nothing itself. A host without the four-parameter API: nothing removed, as before.
+- Test: `engine_hygiene_test::test_a_failed_start_is_removed_only_by_the_host`. Taken from a parallel 0.7.93 variant of
+  01.12.2026 evening, together with `cli/claim_race.php` (no headroom limit when the engine takes no population). Its
+  third change, the population guard reading the engine's minimum exactly, has been in this line since 0.7.93 R1
+  (`population_guard::policy()`).
+
+CLARA 02.12.2026, stress test 2 (runs 133–138): six runs of 111 scales and 2500 items set up at once; five failed in
+materialisation ("engine-item-not-visible"), the circuit breaker's reset then made them "ready" with no activity, people or
+sittings, and the experiment read "Complete, no problems" at 1000 of 1000 sittings — the 1000 of the one run that had any.
+
+### AK04 — the cause of "engine-item-not-visible" in parallel setups
+- `cat_item_provisioner::provision()` purged by event (`changesintestitems`) after every item. That event's listeners
+  include the engine's store of pool revisions (`runtimepoolrevision`): every item of one run's materialisation threw
+  away the revision tokens of every pool of the installation. A parallel materialisation that verified its pool saw the
+  revision change under each load, and the engine gave up after three loads with `poolunstable`.
+- `visible_items()` caught that exception and answered "no items", kept for the request: every item of the scale was
+  reported "not visible", and the engine's message was lost.
+- Now: no global purge in the materialisation path. After all items and their parameters are written, the run's own
+  pools are marked changed through the engine's revision tokens (`pool_revision::params_changed(context, scales)`,
+  `pools_changed()`). A new scale tree is announced scoped: `scales_created()` purges the scale list store directly and
+  bumps its context. The people stage's purge (`purge_engine_cache($runid)`) is scoped to the run. An engine without
+  revision tokens is purged by event as before.
+- `visibility()` keeps the engine's exception: class, error code, message, scale, context, root and pool revision as
+  the engine computes them. A transient answer (`poolunstable`, `locktimeout`) is asked again, three times with a growing
+  pause. Errors are not cached.
+- The materialisation's failure says `engine-visibility-unavailable` where the engine could not answer, not
+  `engine-item-not-visible`. A diagnosis per scale (expected, delivered, missing sample, error, tries) goes into the
+  stage result and the run's log. The materialise step is logged as failed when it failed; it was logged "completed"
+  with its reason.
+- A transient visibility failure retries the setup by itself: at most three times, 60/120/240 s apart, with the run
+  staying scheduled (`orchestrate_run` queues itself with distinct custom data). Then the setup fails. The visibility
+  check itself is unchanged and not switched off.
+
+### AK02 — setup errors apart from execution errors; no blind "ready"
+- `setup_evidence` (new) judges a run's setup from what a setup builds last: its planned sittings (the cell
+  definition's persons; at least one for a run without a plan of its own). The attempts stage creates them only after
+  a complete materialisation, the activity and the people, and checks their number; people and activity are reported
+  beside it.
+- "Ready" comes from a setup that passed every stage, and from nothing else: `circuit_breaker::reset_and_continue()`,
+  `run_lifecycle::recheck()` and `reopen_for_work()` refuse a run without its setup (`setup-incomplete`).
+- A pool that only half exists fails the materialisation (`materialisation-incomplete`) instead of being built a second
+  time on top of itself.
+- The reset of a run also removes questions a failed materialisation created without recording an item. They are found
+  by the run's ID number prefix in the lab's question categories (`materialiser::unrecorded_questions()`); the
+  engine footprint counts them as the run's. The pool's question category is recorded when the pool is.
+
+### AK01/AK03 — one Continue for the whole experiment
+- `experiment_continue` (new). The preview shows each run's status, setup state, sittings, action and blocker, and what
+  a reset of a setup removes. Then, under a lock and idempotent:
+  - finished runs are left as they are;
+  - drafts are started;
+  - runs whose setup failed or is missing are reset (only with nothing collected, else blocked `hasresults`) and set up
+    again with the same cell and seed;
+  - runs held by the breaker, or failed while played with their setup there, are released through the breaker;
+  - pauses are taken back;
+  - cancelled runs are resumed as `experiment_resume` does;
+  - a lost setup task is queued again.
+
+  The experiment then takes its place in the execution line.
+- Runs page action `continueexperiment` (sesskey, `local/catquizlab:execute`), one button on the runner card, the status
+  bar's next step "Continue experiment" for a blocked experiment, and the library's "More" menu. "Prepare again" is not
+  offered beside it, and "Resume" only when a stop is all there is to continue.
+- The line does not close an experiment while setups are to come. Runs a Continue reset to drafts are marked; a crash
+  between reset and start leaves a marked draft that the line prepares. A scheduled run whose setup task is gone gets
+  its task again on the next tick (`ensure_setup_task()`).
+
+### AK05 — the plan is the denominator
+- `run_figures` counts each run with its planned sittings (`planned`, `sittings`, `unbuilt`; total = max). This flows
+  through the progress, the header, the library, the poll, the exports and the ETA.
+- `live_progress` says per run what is planned and not created and why: to come, setup failed, marked as set up without
+  it, or stopped before its setup. A run whose setup failed or is missing blocks the experiment, with the runs named.
+- `experiment_runner::state()` counts a ready/running run with fewer sittings than planned as needing a person
+  (`setupmissing`); `cancontinue`, `continueruns`.
+- `experiment_status`: such runs are problems ("N run(s) without their setup"), never "No problems". The library uses
+  the same denominator.
+- ETA: planned sittings of runs whose setup failed or was stopped are no work left until continued.
+- The reason of a blocked experiment names every run whose setup failed or never happened. Such a run has the status
+  FAILED, and `live_progress::derive()` took it for a run stopped by the circuit breaker: "Run #9 was stopped after
+  repeated failures" for five failed setups (found by the interface end-to-end run of 03.12.2026,
+  `experiments_continue.spec.js`). Held runs with their setup are still said first.
+- The status bar of a blocked experiment with a held run offers the one "Continue experiment" (a POST to the preview),
+  no "Review problems" beside it; `status_bar.spec.js` follows. The recovery section stays on the page.
+- `cli/seed_question_progress.php` (fixture of `trace_progress.spec.js`) creates its question usage in the activity's
+  context: since 0.7.94 the binding refuses a usage of another context (`quba-foreign-context`), and the 625-question
+  check could not be seeded. It also plans the one person whose sitting it seeds: with the planned count as the
+  denominator (AK05) the example's 50 persons read "0 / 50" where the check expects the one sitting, "0 / 1".
+
+### Runs apart from sittings, the task's end apart from the setup's
+- The status bar, its poll and the library say the runs finished of the runs planned beside the sittings ("1 of 6 runs
+  finished · 1000 of 6000 sittings"; `status:runs`, `runstext`, the poll's `runs`).
+- `orchestrate_run` reports a failed setup as `FAILED (not retried automatically): <reason>` (it said "skipped"); a
+  transient one as its retry.
+
+### Evidence and tools
+- `tests/experiment_continue_test.php` (new, real engine). It covers:
+  - CLARA's stress test 2 end to end (6 strategies, one finished, five failed by the engine's own seam, the breaker's
+    reset, one Continue, setups by their tasks, 6 of 6, the finished run's hash unchanged, no question twice);
+  - the engine's exception said as such, with bounded retries;
+  - one run's materialisation leaving another run's pool revision alone;
+  - a half pool not built twice;
+  - no way round the setup makes a run "ready";
+  - the line keeping a setup to come.
+- `cli/materialise_profile.php` (new): N runs set up by N real processes at one barrier (parallel; start order
+  forward, reverse or rotated, optionally staggered) or one after the other, with queries, seconds and peak memory per
+  run and stage and the engine's diagnosis. `--invalidation=legacy` puts 0.7.93's invalidation in place (a test seam,
+  `cat_item_provisioner::$legacyinvalidation`): the causal A/B with the same diagnosis around it.
+- `experiment_continue_test::test_the_state_0_7_93_left_goes_on_with_one_continue`: the database state 0.7.93 left on
+  CLARA (five runs FAILED→READY by the old breaker, the line's entry closed), recognised and continued.
+- `cli/seed_setup_failure.php` and `cli/continue_check.php` (new): CLARA's case seeded, then one Continue, five setups
+  in parallel task processes, cron and the workers to the end, with the verdict.
+- CI: acceptance job `setup-recovery` (both engine lines). It runs six parallel setups with 111 scales and 2500 items
+  each, then CLARA's case end to end. The interface workflow seeds the fixture for
+  `tests/playwright/experiments_continue.spec.js` (one-click recovery, 1 of 6 → 6 of 6, sesskey, capability, 320 px,
+  keyboard, EN/DE).
+- `experiment_status_test`: the fixture plans as many people as it gives sittings, and the blocked phase's next step is
+  the Continue.
+
+---
+
+## [0.7.94] — 2026-12-02 — Version 2026120200. Re-audit of 0.7.93, round R2: the binding checked whole before it is written, finalisation that finishes once, cleanup that waits, results said apart, readiness for MySQL/PostgreSQL and unknown values, segmented long runs
+
+No database change (the comment of `local_catquizlab_attempt.paramcleanup` now names its bits; existing values 1 are
+read as "parameters pending"). Three settings added (`dbreadiness_coverage`, `dbreadiness_reserve`,
+`dbreadiness_hostmemory`). The engine's numerical core is not touched; nothing outside the lab is changed. Engine pins
+checked on 02.12.2026 (git ls-remote): every branch head is the SHA pinned since 0.7.93, so the set is unchanged.
+
+### R2-P0-1 — the binding (#173 AK09/DoD03/DoD05)
+- `engine_identity::bind()` checks a first binding whole before it writes: lease fence, owner, the attempt shown,
+  foreign usage, retired, the usage belongs to the activity's module context (`usage_belongs`), the usage is described
+  (a missing one is refused), a different binding, the host attempt in progress (`host-not-inprogress`), ambiguity.
+  Then one conditional UPDATE (`engineattemptid` empty, same execution, same lease owner, status running) and a read
+  back: a binding lost in between is `bind-lost`, a lost lease is fenced. A database error after the write began is
+  `bind-write-unknown` (the worker ends with `[state:unavailable]`), before it `lookup-failed`.
+- Refusals are kept once per execution and reason in the history (`bindrefused`, with reason code, usage), not for
+  transient reasons.
+- `cli/identity_race.php` (new): real concurrent PHP processes — duplicate binds, two generations, six adversarial
+  usages, reap against bind, direct claims of a worker not yet admitted and of one asked to stop — with a fingerprint
+  of everything outside the cases; a step of the worker E2E workflow.
+
+### R2-P0-2 — finalisation and cleanup (#174 AK02/AK04, #176 AK06, #178 AK04/AK06)
+- `paramcleanup` holds three bits: 1 person parameters, 2 the end documented in the artefact, 4 the terminal history
+  row. Each is cleared only when its step is shown done; the sweep finishes exactly what is left after a crash at any
+  point after the trace (`aftertrace`, `afterparams`, `afterartefact`, `beforedelete`), the artefact line and the
+  COLLECTED row once (`artefact_store::document_once()`).
+- The person parameters go only when nothing else may need them: fail-closed without account, run scope or engine;
+  under the claim lock taken without waiting (`deferred:claim-lock-busy`); not while another sitting of the account in
+  a shared context — or one whose run's scope is unknown — is open (`deferred:account-sitting-open`); done only when
+  counted gone (`blocked:params-remain`). Each changed decision is one `paramcleanup` history row with what was
+  expected and found; a deferred sitting goes to the back of the sweep's line. Lock order: `docs/dev/sperren-reihenfolge.md`.
+- The hygiene's "kept" decisions are recorded under a lock (`local_catquizlab_hygiene`/`decisions`): the scheduled and an
+  ad hoc tick at once recorded the same decision twice. Nothing is deleted, as since 0.7.85.
+
+### R2-P0-3 — results apart (#179 AK03, #180 AK03/AK05)
+- The question progress says unclassified ends, sittings waiting for their trace and sittings whose usage is gone apart
+  (`unclassified`, `tracepending`, `qubamissing`); only a regular verdict counts as collected. The status card has
+  cards for a run held for a decision and for one with nothing left to start; its progress line says held apart from
+  failed.
+
+### R2-P1-1 — database readiness (#182)
+- Read with `SHOW GLOBAL VARIABLES/STATUS` (MariaDB and MySQL, no extra right), server told apart by vendor and
+  version, variables the version lacks said absent; data and index bytes apart, the schema beside the site, non-InnoDB
+  tables; PostgreSQL with `pg_table_size`/`pg_indexes_size` and the database size. Counters as deltas between two
+  snapshots or since the start. Unknown is never OK; PostgreSQL's coverage is never "OK" (shared_buffers is no
+  measure of its cache). Pool limits by version (10.11.12/11.4.6/11.8.2), MySQL not applicable; auto_min = 0 at runtime
+  unknown — observed on 10.11.14 and 11.4.13 (`werkzeug/automin_isolated.sh`): 0 or no value at startup becomes the
+  maximum, 0 only by SET GLOBAL. Coverage threshold, connection reserve and the database host's memory configurable.
+- The plan of an experiment or run (grouped: open sittings, answers stored, most and least answers still to give) and
+  the bytes it adds (question engine per answer from this site's rows, traces per sitting, reserve) with its basis
+  (none, partial, estimate). A change of the worker limit warns when the readiness does.
+- `cli/readiness_adapters.php` (new): Moodle's own drivers against MariaDB 10.11/11.4, MySQL 8.0 and PostgreSQL 16/17 as
+  a user without extra rights; a CI job (`readiness-adapters`).
+
+### R2-P1-2/P1-3 — workers (#184)
+- Worker summary and capacity line in one reading: the live workers each in one state (playing, draining, waiting,
+  ready), the overlaps said as overlaps (asked to stop while playing, begun before the planned start), stale workers
+  and sittings held by no live worker (`orphanleases`). Planned starts leave out workers asked to stop.
+- Lifecycle events (installation log): `worker_registered` (slot, process generation, restart, the identity it
+  replaced and its state) and `worker_reaped` (why: heartbeat or process gone, heartbeat age, leases handed back).
+- Test clock: PHP (`admission_testclock_test`: 0/1/20 s staggers, 100/400/500 slots, starts beyond an hour, two waves,
+  gaps, an outage, stop while waiting, heartbeat 299/301 s, the CLARA state of 30.11.2026) and Node
+  (`worker/test/admission_clock.test.js`: the worker's clock two hours off, a stop while waiting for a start more than
+  an hour away).
+
+### R2-P1-4 — oracle (#183 DoD01)
+- Rows read per oracle answer measured (PostgreSQL per-transaction counters, MariaDB/MySQL `Handler_read%`) at
+  1/100/625/2500/10000 slots: constant.
+
+### D1/D2 — measurement (#177, #183 DoD03, #185)
+- `d1-attribution.yml` (new, dispatch only): paired A/B of the previous and the release engine set on PostgreSQL and
+  MariaDB, 25/100/625 answers at 1/5/20/30 slots; `scripts/d1_compare.py` pairs the cells.
+- D2: `werkzeug/d2_campaign.sh` — the 9k/50k results benchmark three times on four environments, PostgreSQL statistics
+  before and after, auto_explain on the test database only. Report: `nachweise-lokal/d2/`.
+
+### Tests
+- The 217 PHPUnit deprecations of the Moodle 5.x stacks (PHPUnit 11) were all the lab's own: metadata in doc comments
+  of 204 test classes (`@covers`, `@coversNothing`) and 13 test methods (`@dataProvider`). Each now carries the same
+  metadata as an attribute as well (`#[CoversClass]`, `#[CoversMethod]`, `#[CoversFunction]`, `#[CoversNothing]`,
+  `#[DataProvider]`), placed before the doc comment (moodle-cs 3.9.2 looks for the doc comment right before the
+  declaration); PHPUnit 9 (Moodle 4.5) keeps reading the doc comments. No warning is suppressed
+  (`werkzeug/deprecation_attributes.py`, `deprecation_attributes_order.py`).
+- `results_scale_test` says per step the database's time (Moodle's driver timing), PHP's and the queries beside the
+  total (D2); its limits are unchanged. `CATQUIZLAB_D2_ANALYZE=1` brings the planner statistics of the seeded tables up
+  to date before measuring — a switch for the D2 comparison on a test database, off by default.
+
+### Defects found in R2
+- The launcher counted only the line's holder as assignable (`worker_launcher::assignable()`, since 0.7.93): with the
+  line empty and an experiment waiting at its front — resumed after the others were through —, its sittings were
+  claimable but no worker was started for them, and without a worker no claim moved the line. CI run 46827370773
+  (acceptance, #163 scheduler, all four cells): after "Resume S" nothing was played for 35 minutes. Now the front of a
+  line nobody holds counts, as for the claim and `queue_breakdown()` (`execution_queue::next_holder()`); test
+  `engine_policy_test::test_the_launcher_counts_the_front_of_a_line_nobody_holds`. `cli/scheduler_check.php` runs the
+  site's tick once before its last reading (the line closes a finished holder at the next claim or tick).
+- The progress page's poll dropped the workers' states (`live_status` did not declare `now.workerstates`): every poll
+  emptied the line the page was rendered with (since 0.7.93). Found by `progress_rows.spec.js`.
+- `cli/long_run_check.php` counted the late report of an execution ended by the operator's stop — fenced as "stale",
+  as it should be — as a problem: the segmented long run would have failed at its end. Now such a report is counted
+  and said apart; any other stale or held execution is still a problem. `cli/long_run_segment.php`: resuming with
+  nothing left open and every sitting collected is done, not a refusal.
+
+### CI
+- Long runs on both engine lines (Moodle 4.5/PostgreSQL 16 and 5.3/PostgreSQL 17); twenty sittings of 2500 answers as
+  three segments within GitHub's 360-minute job limit, state carried by artifacts (`pg_dump`/`pg_restore`, moodledata);
+  `cli/long_run_segment.php` (new). The retry job with a second run for the fault cases; the paired job with the
+  engine's six strategies.
+
+### Interface
+- Seeded rows 120–125 (`cli/seed_progress.php --state=rows`) and a browser test for them (`progress_rows.spec.js`);
+  "Discard and start again" refused when the sitting changed since it was shown (`restart_changed.spec.js`,
+  `cli/seed_restart.php`).
+
+## [0.7.93] — 2026-12-02 — Version 2026120103. Final order of 01.12.2026, round R1: engine settings in the lab, recovery without crash windows, results apart from diagnoses, worker admission and contract 3, the oracle fenced, database readiness
+
+Database change: `local_catquizlab_attempt.paramcleanup` (with an index), added by the upgrade; existing rows 0. The
+engine's numerical core is not touched; nothing outside the lab is changed — the component parts of the order go back to
+their own repositories' issues (the operator's decision of 01.12.2026). Engine pins moved to the heads of 01.12.2026
+evening (`engine-pins.env`).
+
+### CI
+- The acceptance workflow's release manifest failed on every run since 0.7.90 (CI run 46647660471 on 0.7.91): the
+  check counted every job whose step text named `.github/scripts/release-manifest.sh` as one that writes a manifest —
+  its own job too, whose check code names the script; still running ("None"), it had none. Now a job writes one when a
+  line of a step calls the script with bash, and the checking job is left out. Replayed offline against the real job
+  list of 0.7.91 (`werkzeug/manifest_replay.py`): the old check fails as the CI did, the new one passes, and a manifest
+  left out still fails it.
+
+### §2.1 — the engine's minimum population and time penalty (#174, #181, #184; local_catquiz #181/#182)
+- `population_guard::policy()` reads `population_policy::effective()` as the engine reads it: a positive minimum is
+  the threshold exactly (until 0.7.92 bounded by the old default: 400 stayed 50), 0 switches the guard off and no
+  population is read; an engine without the policy is read from its constants (50, "legacy"); an answer that is no
+  policy is unknown and held.
+- The forecast's scopes count the admissible abilities as the claim does: a scope's cap is the minimum less the most
+  admissible abilities of its contexts (run 128: 50 with 10 admissible is 40 in play, not 50) — read for all scopes in
+  one query (`admissible_counts()`).
+- `engine_policy` (new): the minimum population and the time penalty a run is played under are recorded at its first
+  claim (run log `engine_policy_recorded`); a change holds the run (`engine_policy_changed`, with the sittings in play
+  then) until the operator accepts the new settings (`cli/accept_engine_policy.php --apply --note`, `engine_policy_accepted`)
+  or changes them back. Nothing is changed automatically.
+
+### §3.1 — recovery without crash windows (#173–#176, #178–#180)
+- Sweep: fair and bounded — a cursor goes on above the last sitting looked at, and starts again at the end; what is
+  not collected says why (`skipped`). Each tick that did or skipped something leaves one structured event in the installation's log
+  (`reconcile_sweep`: looked, collected, skipped with reason codes, cleanups resumed, cursor — ids and codes only). Until 0.7.92 every tick took the lowest 25 ids, and 25 that could not be collected
+  kept every other out for good.
+- Historical protection by id: the sweep takes only sittings created after it was armed (`reconcile_since_id`); until
+  0.7.92 an old sitting changed for any other reason fell into it. A second, concurrent arming keeps the first cutoff.
+- A crash after the trace is stored and before the person's engine parameters go no longer leaves them for good: the
+  flag `paramcleanup` is set with the trace and cleared with the parameters; the sweep resumes a cleanup left a minute,
+  under the sitting's lock, deferred while another sitting of the account is in play. `cli/param_cleanup.php` lists,
+  read-only, collected sittings of before with parameters left; removed only for sittings named, with a note.
+- The reconciliation confirms status, binding, retirement and identity again right before it writes, and records
+  "reconciled" after the collection, with its outcome — not before it.
+- A host that cannot be read before a retry is held (`reconcile_unknown`), not played again on a guess.
+- "Discard and start again" confirms the engine attempts the person was shown (`changed-since-shown`), and ends one
+  still open on the host by the host's own way for a new start (`resume_actions::restart()`, stop code `restarted`)
+  before it is retired — the next execution starts a new attempt instead of continuing it. An attempt ended for a
+  restart is not collected by the reconciliation (`host-restarted`). The #165 reset is unchanged.
+
+### §4 — results apart from diagnoses, restartable, forecast (#179, #180, #181)
+- A collected sitting is a result only with a regular end: the figures count regular, technical, incomplete and
+  unclassified ends apart; the progress says "Finished, incomplete" when not every sitting ended regularly (run 128
+  after its reconciliation, 1 regular and 9 technical, is no longer "10 of 10 finished"), the experiment list says the
+  same, the card says how many of the processed sittings are results.
+- A sitting can be started again only in an adaptive quiz that is there and not being deleted (`activity_join()`, one
+  rule for the run page, the figures and the experiment list); until 0.7.92 any course module row counted.
+- The forecast calls failed sittings that can be discarded and started again recoverable, as the experiment says
+  "Incomplete" (until 0.7.92 final with nothing left).
+- §4.3: a requeued sitting's kept answers shorten its own group — its retry, at its due time — instead of the run's
+  first fresh sittings (`run_figures` groups carry `kept`); the pace counts the answers of exactly the live sittings
+  whose baselines it has (`flyinganswered`), no longer every running sitting's against the live ones' baselines. The
+  queue simulation is checked against a ground truth written sitting by sitting (`queue_ground_truth_test`, experiment
+  27: six strategies × 1000, CLASSIC 2500, 100 slots, guard at 50 and off, sittings in flight, late retries with
+  credit) to the second.
+
+### §2.2/§2.3 — worker admission, contract 3, oracle (#173, #183, #184)
+- The server holds a worker's planned start: a claim before it gets no sitting (`refusal` "notyet", `admission`
+  seconds, asked again within a minute with a little scatter); no try is spent. The worker waits for it reporting in; its
+  own start delay is no longer cut at an hour. New starts go into the free windows between the starts still planned
+  (`plan_starts_around()`), not behind the last one.
+- The launcher starts workers only for work the population guard lets out (per scope: its cap less what is in
+  play, `worker_launcher::assignable()`), not for every queued sitting: no workers waiting for runs held at 50. The
+  setting "sittings per worker start" is named as what it is, an optional rotation (0: no rotation).
+- A lease is released only for the execution that was read, and only an execution started before the dead process's
+  last heartbeat; the reaper marks a worker row only as it was read. A worker id used again by a new process keeps its
+  claim.
+- Worker contract 3: every answer without a sitting carries a code (contract, draining, notyet, busy, empty); workers
+  of contract 2 get nothing new and drain.
+- The oracle answers with the sitting's lock held, checks the usage's component and context, finds the newest slot by
+  its key (no count of all slots), and refuses with a code and its kind (transient, lease, state, identity). The worker
+  asks again only for a transient refusal and ends otherwise with the matching tag.
+- The worker summary says playing, ready, waiting (and when the next may claim), draining and stale apart; the
+  progress card shows it.
+
+### §5.2 — database readiness (#182)
+- `db_readiness` (new): read-only — MariaDB/MySQL variables and status counters, PostgreSQL settings and connections,
+  this site's table sizes by group — kept five minutes, read again on request. Findings OK/warning/unknown/not
+  applicable with the value, what would do, how it was derived and what an operator can do; buffer pool coverage (not a
+  cache hit rate), pool limits, durability, redo log waits, connections (planned slots and a reserve, or the limit
+  already reached), non-InnoDB tables; the planned work's growth from this site's own bytes per answer, or unknown.
+- In Moodle's performance checks, on the resume page (with "Read again") and with a start; a hint, never a block.
+
+### Interface
+- The progress card names the results beside the processed sittings and the workers' states; "Finished, incomplete"
+  reads "not every sitting is a result, and none can be started again". A seeded state `technical`
+  (`cli/seed_progress.php`) and an interface test for it (`progress_time.spec.js`); the resume test checks the
+  readiness box.
+
+## [0.7.92] — 2026-12-01 — Version 2026120102. Order of 01.12.2026 §3: a complete engine attempt is collected by the server, not played again; #181 AK06: on hold or failed for good is "Incomplete", and a sitting can be discarded and started again
+
+No database change. The engine's numerical core is not touched; nothing outside the lab is changed.
+
+### §3 — server-side reconciliation of complete hosts (#173, #174, #175, #179)
+- CLARA run 128 (30.11.2026): ten sittings failed with three tries and no trace while their bound engine attempts were
+  complete on the host — nine closed by its time limit, one at "no more questions". Nothing looked at them again: the
+  lease recovery collects only after a lapsed lease, `recover_traces` lists only traces given up, and a failure report
+  was retried or failed whatever the host held. Their engine person parameters stayed and counted for the population
+  guard for good.
+- `host_reconciliation`: a failed or queued sitting is collected by the server — the way the collector does after a
+  finished report — when it is bound to an engine attempt of its account on the run's activity, not retired by a
+  decision, complete on the host, with the activity's question usage (component and module context), and no lease
+  held. How it ended the completion contract says: a regular end is a result, a time limit a technical end kept as a
+  diagnosis, never a result. The person parameters go only after the trace is stored. Nothing is played again,
+  requeued or deleted.
+- Three ways: before a retry, an abandon or a hold (`attempt_scheduler::apply_retry()`, `::hold()`, with the sitting's
+  lock held — `release_lease()` now takes it too); the pipeline tick's sweep, only for sittings changed since it was
+  first armed (`reconcile_since`), never historical ones; and `cli/reconcile_hosts.php`, a dry run by default, applied
+  only to the sittings named with the engine attempt approved for each (`--apply --sittings=S:E,… --note`).
+- What is not collected, and why, is said per sitting: not bound, host open, another account or activity, the usage
+  not the activity's, retired, trace given up (`recover_traces.php`), running, leased.
+- `attempt_collector::preview()`: the collection's own reading and verdict, writing nothing — the dry run judges as the
+  collection will. `collect()` reads through the same code (`assemble()`).
+- History: `hostreconciled` with the path, the note, who and the server's snapshot (EN/DE).
+
+### #181 AK06 — "Incomplete", and "Discard and start again" (decision of 30.11.2026)
+- Nothing left to play, but sittings on hold or failed for good: "Incomplete" while one of them can be continued or
+  discarded and started again (its run's activity is there, the run not cancelled), "Finished, incomplete" where none
+  can — never "Complete". Progress, status bar, list of experiments, "All experiments" and the poll say the same
+  (`live_progress::INCOMPLETE`, `FINISHED_INCOMPLETE`; phases `incomplete`, `completefailures`). The next step is
+  "Continue or start again"; the recovery card names the sittings and opens their run.
+- Until 0.7.91 such an experiment read "Finished" on its progress card; with only sittings on hold left it read
+  "Complete" in the status bar too (0.7.90 counts them apart from "failed").
+- "Discard and start again" on a failed sitting's row (`sitting_recovery::discard_and_restart()`): after a page that
+  lists the engine attempts to be retired and a confirmation, they are retired (not deleted), the person's estimates
+  go (#174), and the sitting is queued with its tries cleared and no binding — its next execution starts a new engine
+  attempt. Idempotent; refused for a running sitting and where the activity is gone (EN/DE).
+
+### Engine pins, and the guard with the engine's new setting
+- Pins moved openly to the heads of 01.12.2026 morning: local_catquiz 2026120100 (1.2.2, `c2497750`) and 2026120101
+  (1.3.2, `daa5ed66`); 0.7.91 just missed them. The previous set is `engine-pins-previous.env`. mod_adaptivequiz, the
+  adapters and wunderbyte_table unchanged; the lab's calls unchanged.
+- The engine's minimum population is a setting now (its #181: `population_minimum`, `population_policy::effective()`;
+  unset 50, 0 off). `population_guard::threshold()` takes a setting below the engine's default (50) as its threshold —
+  with 25 set, the engine uses the population from 25 on, and the guard held only at 50 until now. Above 50, switched
+  off or unreadable, 50 still bounds it: held earlier than needed, never later. The full reading (off, provenance,
+  display, ETA) is the order's §2, planned for 0.7.95.
+
+### Tests
+- `host_reconciliation_test`: run 128 in small (dry run writes nothing; ten approved pairs: one regular, nine
+  technical, none played again, person parameters gone after the trace, twice changes nothing), what is not collected
+  and why (nine cases, nothing written), an unapproved engine attempt, the retry decision, the sweep, discard and start
+  again, fifty failed hosts (the dry run lists fifty, the sweep takes them in two ticks, each once), a collection broken
+  off before the trace was stored (failed, estimate kept; collected once by the next call).
+- The fifty-host test found that the sweep's limit had no effect during development (it read with
+  `get_fieldset_sql()`, which takes no limit, and took all fifty in one tick); it reads with `get_records_sql()` now.
+- The interface job found before delivery that adding "Discard and start again" had renamed two strings of the
+  #165 way as well (`restart:heading`, `restart:done` → `restartsitting:…`): resetting the stopped runs said a
+  sitting was discarded instead of how many runs were reset. Back to `restart:heading` and `restart:done`.
+- `prior_isolation_test::test_the_engine_setting_lowers_the_threshold_never_raises_it` (unset, 25, 1, 50, 400, 0, -3,
+  x).
+- `experiment_status_test::test_on_hold_or_failed_for_good_is_incomplete_while_it_can_start_again`.
+
+## [0.7.91] — 2026-12-01 — Version 2026120101. CI of 0.7.90 (8858189): the interface end-to-end fixtures follow #180 AK05 and #181 AK01/AK02; engine pins moved to the heads of 30.11.2026 evening
+
+No database change. No change to the plugin's classes: what was wrong was three test fixtures, which 0.7.90 left
+behind its own rules. The engine's numerical core is not touched.
+
+### CI run 46577338471 (ui-e2e, push of 8858189 = 0.7.90)
+- The four screen reader jobs (NVDA on legacy, moodle5, moodle53; VoiceOver on all three) green.
+- Interface end-to-end red on all three stacks, the same four tests each (79 passed):
+  - `downloads.spec.js:327` — a run's stored export lists 4 files, the test expected 2. 0.7.90 (#180 AK05) stores the
+    run's progress beside its answer matrix, as CSV and JSON. The test now expects the four and checks that two of
+    them are the progress.
+  - `progress_time.spec.js:71` and `:185` — the forecast said "calculating" ("no finished sitting yet"), the run's own
+    work no worker time. `cli/seed_progress.php` wrote collected sittings without a completion verdict; since 0.7.90
+    (#181 AK01) only a sitting the completion contract judged regular is a duration sample, one without a verdict is
+    counted apart as collected before the contract. The seeded collected sittings now carry a regular verdict
+    (`{"class":"regular","source":"seed"}`), as every sitting the collector has taken in since 0.7.85.
+  - `trace_progress.spec.js:81` — "calculating" where the pace of the sitting being played gives a provisional
+    forecast. `cli/seed_question_progress.php` bound the sitting with `engine_identity::bind()` alone, which writes no
+    BOUND row; since 0.7.90 (#181 AK02) the pace counts from that row, and without it the pace is unknown. The seed
+    now binds through the web service the worker calls (`sitting_bind::execute()`), which writes the row with the
+    server's count at the bind.
+- Negative control: the seeds of 0.7.90 on the development site give "calculating" (`eta:whysample`) for running,
+  parallel and the 625-question sitting; with the fixtures of 0.7.91 the 625-question sitting is "provisional".
+- Why the local gate of 0.7.90 did not see it: it runs the Worker E2E, not the interface end-to-end job; the
+  interface job ran here last on 16.11.2026. It is now run before a delivery (legacy).
+
+### Interface job: the evidence listing failed the job
+- Locally (01.12.2026) every test of the interface job was green and the job red: "Package the evidence" listed the
+  first forty files with `find … | head -40`; head closed the pipe while find was still writing, and under the step's
+  `-o pipefail` find's SIGPIPE (exit 141) failed the step. In CI it depends on how much find has written by then (green
+  on 0.7.90). Now `sed -n '1,40p'`, which reads to the end (`.github/workflows/ui-e2e.yml`).
+
+### Engine pins
+- `local_catquiz` moved to the heads of 30.11.2026 evening, openly: 1.2.2 `a6874046` (2026113000) and 1.3.2 `a4daff75`
+  (2026113001). The engine's #180 (one loader per runtime pool), #179 (the kept revision under the scope's lock),
+  #178 AK04/AK05 (the expiry policy under the test's settings lock), #157; the cache definition `runtimepoolrevision`
+  without static acceleration; no schema change. The lab's calls are unchanged; the span `pool:query` stays and has
+  two children now. The previous set is in `engine-pins-previous.env`. mod_adaptivequiz, the adapters and
+  wunderbyte_table unchanged.
+
+### Order of 30.11.2026
+- What the order planned as 0.7.91 (#182, #176, #178, #179, #173 DoD05, #181 AK06 as decided) comes as 0.7.92.
+
+## [0.7.90] — 2026-12-01 — Version 2026120100. Order of 30.11.2026 (rev 2), part B: held by its disposition, the pace from the bind, worker and calendar time apart, the forecast against the observed rate
+
+No database change. The engine's numerical core is not touched.
+
+### #175 AK05, #180 AK03 — held is a disposition, not an open host
+- Until 0.7.89 a failed sitting counted as held (resumable on a decision) while its engine attempt was open on the
+  host, and as failed for good once the host closed it — both ways wrong: a sitting whose retries were used up looked
+  resumable, a sitting held for a decision looked lost when the host closed its attempt.
+- Now the history decides (`attempt_scheduler::held_sql()`, the rule of `state_in_words()`): held is a failed sitting
+  whose last word among held, requeued, resumed, failed and decided is "held", or whose last error is an identity
+  problem not yet decided. The progress (`question_progress`), the queue (`queue_breakdown`), the sittings table and
+  the forecast read the same rule; a decision ends the hold. No query per sitting (index `attemptid, id`).
+- The forecast's note for held sittings says they are resumable once the cause is dealt with (EN/DE).
+- **#180 AK05 — one definition everywhere:** until 0.7.89 the header and the queue said on hold and failed for good
+  apart, but each run's row — in the table, in the poll (`runs`, `progress.runs`) — counted both as failed. Now
+  `run_figures` counts a run's sittings on hold in the same query, by the same rule (`heldsittings`); the row, the
+  poll and the forecast's own work read it. Beside a run's sittings the row says what is neither done nor ahead: on
+  hold, failed for good, and executions that ended without a whole sitting — sittings, executions and questions
+  apart (EN/DE). Whether an experiment with sittings on hold is finished is unchanged (they count as ended there, as
+  before).
+- **Export:** a run's export (the button on the run's page) now stores its progress beside its answer matrix
+  (`run-<id>-progress.csv|json`, `progress_export`): one row per figure with its unit — sittings planned, collected,
+  in flight, queued, trace pending, on hold, failed for good, cancelled; executions ended without a whole sitting;
+  questions expected, done, remaining (with their kind), kept on hold, discarded, unknown; the remaining time and end
+  with their reliability — from the snapshot the page shows.
+
+### #181 — samples, pace, units, plausibility
+- **Samples (AK01):** only sittings the completion contract judged regular — positively; an unknown verdict or none is
+  no sample. Sittings collected before the contract (0.7.85) are counted apart (`legacy`).
+- **Pace (AK02):** from the bind, not the claim (`flyingbound`): the start page, the login and the attempt's start come
+  before the first answer. An unknown baseline or bind time is no pace — until 0.7.89 `($run['flyingbaseline'] ?? 0)
+  === null` was never true and an unknown baseline counted as 0 (order §7, eta.php:797). A baseline is that of the
+  execution and the engine attempt it bound; a sitting bound to another attempt since has none.
+- **Units (AK09):** the work of other runs ahead is worker time; its calendar time is that over the slots doing it.
+  Both are said, with the slots (`aheadcalendar`, `aheadslots`, `eta:ahead`).
+- **Plausibility (AK10):** each run's forecast is checked against the linear reference of its observed question rate
+  (open questions at the pace since the bind over the sittings in flight). What one sitting's end at that rate or
+  retries not yet due explain is `consistent` or `explained`; beyond, `deviates`: provisional, with the reason
+  (`eta:whydeviates`, EN/DE). Without a pace or a known number of questions: `unknown`, nothing inferred.
+
+### #181 AK11, DoD06 — the queue played through as job_claim hands it out
+- Until 0.7.89 the forecast shared all work in flight out over every slot first, then took each run's queued
+  sittings one run after the other, each on every slot. It knew neither the population guard (#174) nor that work in
+  flight holds its slots. Experiment 27 (100 workers, guard threshold 50): the CLASSIC run plays 50 sittings at a time
+  and the short runs take the other 50 slots meanwhile. The old forecast gave the CLASSIC run all 100 slots and made
+  the short runs wait behind all of it (fastest: 143759 s instead of 2280 s, highestsub 148500 s instead of 11880 s;
+  serial with 30 workers, CLASSIC 494500 s instead of 480000 s: its work in flight shared out over every slot).
+- Now `queue_simulation` plays the queue through with job_claim's conditions: the line's holder first, within it in
+  claim order (timecreated, id), a sitting not before it is due (what is due behind it goes first meanwhile), a run
+  not while its guard scope is full. Work in flight holds its slots until it ends. Sittings that start together end
+  together, so it steps from end to end with counts: no loop per sitting, at most `MAX_STEPS`.
+- Guard scopes (`population_guard::scopes()`): runs that share an engine context share one count, capped at the
+  engine's threshold; one query for all runs. A run whose threshold or context is unknown hands out nothing, as the
+  guard holds it: its forecast, and that of every run behind it in the line, is unreliable (`eta:whyguard`, EN/DE),
+  no end is guessed. A run without engine context (no scale map, no test) has no scope.
+- The site's last run: slot-bound (its own slots, as the guard lets it) and processor-bound (all work over all slots)
+  can differ when the others finish first. The forecast is the middle of the two, its range holds both
+  (`slotbound`, `processorbound`). Processor-bound, too, no sitting is played before it is due: a retry due in an hour
+  ends after that hour, however idle the site is meanwhile (found by `eta_test`'s claim order case against the first
+  draft, which shared the work out from now).
+- Not foreseen (documented, `docs/dev/eta-methode.md`): admissible abilities waiting for their collection, which
+  lower a scope's room while they wait; runs on partly overlapping contexts are taken as one scope (stricter than
+  the guard).
+
+### Tests
+- `queue_simulation_test` (new): the simulation against a reference that hands out one sitting at a time to the slot
+  free first, as job_claim does for each worker — 300 seeded queues (slots, ranks, guard scopes and caps, sittings in
+  flight, retries, credit): every run's end, last claim, processor-bound end and sittings never handed out the same;
+  complete exactly when nothing is held. Serial runs, a full scope, a scope that hands out nothing, a late retry.
+- `eta_schedule_test` (new, #181 DoD06, experiment 27 as configured and as it ran): six strategies × 1000 sittings,
+  CLASSIC of 2500 items; ground truth derived slot by slot in each test's doc:
+  - overlapping, 100 workers, guard 50: fastest 2280 s, balanced 4680 s, allsubs 7080 s, lowestsub 9480 s,
+    highestsub 11880 s; CLASSIC between its slot-bound 285000 s and processor-bound 148440 s, the range holds both;
+    work ahead in worker and calendar time;
+  - serial, 30 workers: 480000 s, 484080 s, 488040 s, 492000 s, 496080 s, 500020 s;
+  - 50 retries of fastest due at 5000 s keep their place in the claim order: fastest 5160 s, balanced 4560 s;
+  - a run whose guard context cannot be read: unreliable, said why, no end.
+  Negative control against the forecast without AK11: all four red.
+- `question_progress_test`:
+  - the CLARA case of #181 (DoD01): CLASSIC 2500 items, 0 collected, 20 broken-off executions, 48 running, 2 queued;
+    no sample, 119200 questions ahead, 6 s a question since the bind, forecast against the ground truth (both true
+    ends in the range; since AK11 22088 s, the middle of 14900 s and the slot-bound 29274.89 s, was 22244 s);
+  - held by disposition against the open host, both ways; a decision ends the hold; page, poll and snapshot give the
+    same held and failed counts;
+  - no query per sitting for the disposition (2 against 40); the snapshot and forecast cost the same at 6 × 1000
+    sittings as at 6 × 10 (six strategies, CLASSIC of 2500 items);
+  - a baseline of another engine attempt is unknown;
+  - a forecast its observed rate does not bear out is provisional.
+- `eta_units_test` (new): an unknown baseline is no pace; the pace runs from the bind.
+- `eta_test`: worker and calendar time apart; a held sitting stays held after the host closed its attempt, a decision
+  ends it.
+- Fixtures: running sittings bind as the worker binds (a BOUND row with the server's count); collected sittings carry
+  the completion verdict. Runs with a stand-in test get a root scale in an engine context of their own
+  (`create_root_scale()`), as the materialiser provisions it: without one the guard cannot read their context and
+  holds them, and the forecast with them (`eta_test`, `question_progress_test`).
+- `question_progress_test::test_held_is_the_disposition_not_the_open_host`: the run's row in the table, both rows of
+  the poll and the export say one on hold and one failed for good, as the header does; the row says the executions
+  apart. Negative control against 0.7.89's `live_progress` and `live_status`: red.
+- `run_exporter_test` (new case): the export task stores the progress beside the answer matrix, with its figures.
+- `progress_overview_test` found the guard scopes reading each run without a scale map on its own (2 queries a run):
+  now one read for all of them.
+- Negative control: the new tests against 0.7.89's `eta`, `run_figures`, `attempt_scheduler` and
+  `question_progress` — red (pace 7.2 s from the claim instead of 6.0 s; held by the open host).
+
+## [0.7.89] — 2026-11-30 — Version 2026113000. Order of 30.11.2026 (rev 2), part A: the oracle without the whole usage, identities said apart, the guard closed on the unknown, every span measured
+
+No database change. The engine's numerical core is not touched; the lab still plays the real engine with every
+estimation it makes. Engine work of the order (pool single-flight, local_catquiz #180; host QUBA growth) is the
+engine's and the host's — not in this repository.
+
+### #183 — the oracle finds its question by one bounded lookup, and only for the sitting's own
+- Until 0.7.88 every answer loaded the whole question usage (`question_engine::load_questions_usage_by_activity`) to
+  read one slot's question id: the oracle's memory grew with the answers given — measured with the 0.7.88 code, PHP
+  peak of one call 1.05 MB at 1 slot, 7.6 MB at 2500 (`negativkontrolle/183-oracle-kosten-0.7.88.txt`).
+- Now `oracle_binding::presented()`: one lookup of the slot's question attempt by its unique key (usage, slot) — the
+  question version played, not the newest in the bank. 12 queries and no memory growth at 1, 100, 625 and 2500 slots
+  (`oracle_binding_test`); more queries than before (7), because of the checks below.
+- Before any answer: the sitting of this run, running, its lease held by the calling worker and execution (the worker
+  now sends both), bound to the engine attempt behind the usage shown, of its account on the run's activity, with its
+  usage, in progress, the slot shown its newest; a supplied question id is checked against the slot, never used
+  instead. Refused with the reason, nothing written. The run is read once per call.
+
+### #173 AK09 — the engine attempt's problems said apart
+- `engine_identity`: a bound attempt that is gone (`engine-attempt-missing`), of another account (`foreign-user`), of
+  another activity (`foreign-instance`), without its question usage (`quba-missing`, never "found" any more), and a
+  database that cannot be asked (`lookup-failed`) are each their own reason; until 0.7.88 the first three were
+  `identity-mismatch` or `foreign-usage`, and an attempt without usage was "found". `lookup-failed` is transient: the
+  worker reports it as `[state:unavailable]`, not as an identity problem held for a person.
+
+### #174 AK04 — the population guard closed on what it cannot establish
+- An engine threshold that cannot be read, or a run whose contexts cannot be established (no scale map, and its test
+  names no CAT context and scale), let the run's sittings through until 0.7.88. Now the run is held, with `unknown`
+  (`threshold`, `context`) in its state and in the run log. A run without a scale map is taken at its test's CAT context
+  and scale.
+- A run with neither a scale map nor a test has no engine context: no engine attempt can start for it. The guard does
+  not apply there and says so (`context: none`).
+- The test generator is unchanged; fixtures with a stand-in activity get a root scale (see Fixtures).
+
+### #177 — every span, by position and in time; every web service function apart
+- `cli/trace_report.php`: all spans of the lab sittings' traces, summed per request and name (`allspans`): count,
+  quantiles and maximum of time and queries per name, medians by question-position bucket (1–100 … 2001–2500), the
+  least-squares line of the request's queries against the position (descriptive), the pool reloads per minute (a
+  stampede is a wave). `--spans-ndjson=FILE`: one line per trace, lab ids only. Missing values stay unknown.
+- Request traces carry the web service function's name; `request_report.php` counts every function apart
+  (`server.php#local_catquizlab_oracle_answer`) and writes it to the raw CSV.
+- `load_matrix.sh`: `REPEAT=N` plays every step N times (`…-r2`); every step writes its spans as NDJSON.
+
+### Engine pins
+- Moved, openly, to the heads of 30.11.2026: local_catquiz 9a40a8a0 (2026112802, 1.2.2) and 7edac40a (2026112803,
+  1.3.2) — expiry policy re-read under a lock (#178), the previous pool revision kept for readers (#179), #157; no
+  schema change, the lab's calls unchanged. mod_adaptivequiz, adapters, wunderbyte_table unchanged. The order asks that
+  pins for comparable benchmarks not be exchanged silently: they are named here, in `engine-pins.env` and in every job's
+  manifest; the previous set (0.7.86–0.7.88) is `engine-pins-previous.env`.
+
+### With the new engine heads
+- `host_time_limit::keep_open()`: since local_catquiz 2026112802 the engine refuses to set its expiry policy on an
+  activity without test settings (a coding exception instead of writing nothing). The lab says so
+  (`error: no-test-settings`, nothing written) instead of stopping a resume or a provisioning over it — found by the
+  suite on the new pins (experiment_resume, operator_cancel, run103_legacy); test added.
+
+### Fixtures
+- Engine attempts of tests that had no question usage (`uniqueid` 0 or made up) get an empty real one where the test is
+  not about a missing usage; runs with a stand-in activity (no CAT test) get a root scale with a context, as a
+  materialised run has (`engine_world::world_activity`, `engine_identity_test`, `orphaned_engine_attempt_test`). What
+  the tests check is unchanged; `trace_integrity_test` (a complete attempt whose usage is gone: collected, trace
+  missing) passes unchanged.
+
+### CI — a missing mandatory manifest is no pass
+- The acceptance workflow's manifest job reads the job list of every gate run on the commit (its own and the three
+  others) with each job's result, and fails when a job that writes a manifest ran without leaving one, or a gate
+  workflow has no finished run (until 0.7.88 these were listed and passed). The release manifest carries the job
+  list, the accounting per job and this workflow's needed jobs with their results. Job manifests carry their job key
+  and run.
+
+---
+
+## [0.7.88] — 2026-11-29 — Version 2026112900. Acceptance CI of 0.7.87: the retry of #173 starts where the engine stands — 1099, as the fault makes it
+
+No database change, no change to the plugin's code or to the worker.
+
+### Fixed (CI)
+- **`acceptance.yml`, job `long-run-retry`, step "Issue 173 — a retry past 1000 answers".**
+  - Red on the CI of 0.7.87 (29.11.2026). On the CI of 0.7.86 it had not run: it stood behind "twenty past 1000" in
+    the same job, which failed first (its log has no line of this step).
+  - Both sittings played, were retried and finished (smoke: PASS, 2 of 2 with estimates); the check failed with
+    "execution 2 started at 1099 answers" against `--min-baseline=1100`.
+  - The fault `endexecution@1100` fails the 1100th answer's POST before it reaches the server (worker, `injectFaults`):
+    the engine holds 1099 answers, and the retry continues from them — as it should. The expectation was off by one.
+    It now asks for 1099, the engine's count; still past 1000. The comments say what the fault does.
+
+### Engine pins
+- Unchanged: the heads of 28.11.2026, checked again on 29.11.2026 at 20:45.
+
+---
+
+## [0.7.87] — 2026-11-28 — Version 2026112801. Acceptance CI of 0.7.86: the long runs side by side, the twenty past 1000 with the time of a whole job
+
+No database change, no change to the plugin's code. Found by the Acceptance CI of 0.7.86 (28.11.2026, commit caa97763).
+
+### Changed (CI)
+- **`acceptance.yml`, job `long-run` split into four jobs that run side by side** (as the other acceptance jobs do),
+  each with its own Moodle: `long-run-twenty` (#172), `long-run-retry` (#173, with the lifecycle of #176),
+  `long-run-paired` (#174), `long-run-failure` (#175). The manifest job waits for all four. The steps themselves are
+  unchanged; each job writes its own request report and manifest.
+- **`long-run-twenty`: the time of a whole job.**
+  - The CI of 0.7.86 was red only there: twenty classical sittings of 1101 items at once on the runner's four cores.
+    After the 140 minutes the step had, eighteen sittings stood at 857–954 answers and two at 392 and 461. None had
+    failed, none was retried; the check reported "not finished".
+  - About 2.2 answers a second for all twenty together. The time per answer grows with the answers already given
+    (engine and question usage, #177: about 0.5 ms of server time and 61 KB more per answer); it is capacity, not a
+    fault.
+  - Now: job 358 minutes (GitHub ends a job at 360), step 340, the run 325 — with nothing else in the job before it.
+    Estimated from the measured pace: about 210–230 minutes. That is an estimate, not a measurement: the two slower
+    sittings have no explanation in the job log.
+- The scope stays as ordered: 1101 × 20 is a partial proof; the acceptance of 2500 × 20 is on CLARA.
+
+### Engine pins
+- Unchanged since 0.7.86: the heads of 28.11.2026 (checked again at 16:00).
+
+---
+
+## [0.7.86] — 2026-11-28 — Version 2026112800. CI of 0.7.85: the end-to-end checks follow the population guard and the execution identity; a sitting waiting for its trace is not "collected"
+
+No database change. Found by the Worker CI and the Interface CI of 0.7.85 (28.11.2026); the local gate of 0.7.85 had
+not run the end-to-end workflows. This one does (Worker E2E, legacy).
+
+### Fixed
+- **Worker E2E, all six jobs — `cli/claim_race.php`.**
+  - The race expected 200 sittings handed out of 300. Since 0.7.85 the population guard (#174 AK04) lets no more of a
+    run's sittings be played at once than keep the admissible abilities plus those in play below the engine's
+    threshold (50). 50 were handed out, 150 claims refused; the check read that as lost claims.
+  - It now races for the guard's room, reads the guard before and after, and requires every claim beyond it to have
+    been refused while the guard holds the run. Never twice, never busy, as before.
+- **`cli/race_collect.php` (#138, the step after it).**
+  - The late trace was simulated by deleting the engine attempt. Since #173 every sitting is bound to its engine
+    attempt, and a report whose bound attempt is gone is an identity problem the server holds for a person — it was
+    held, not collected. Now the engine attempt stays and its answers (the question usage) come late, which is what a
+    late trace is. The racing reports carry the execution they were handed (#173), not the try number.
+  - The trace comparison compared types: a theta of exactly 3 was 3.0 collected and 3 read back from JSON. Now by
+    value; what was compared is in the report.
+- **Interface E2E, `trace_progress.spec.js`, all three stacks.**
+  - `cli/seed_vanished_trace.php` and `cli/seed_question_progress.php` reported and bound without the execution's
+    identity (#173): fenced. They now take it as `job_claim` hands it out, and the 625-question sitting is bound to its
+    engine attempt at its first question, so that the progress (#180) counts it and the pace (#181) runs from the bind.
+  - **The page:** a sitting waiting for its trace was shown as "Collected, its end not decidable" (0.7.85, #175/#179).
+    It is not collected. Only collected sittings take the completion's words; a sitting waiting for its trace stays
+    "finished, trace missing" (#138). `sitting_state_words_test` has the case.
+
+### Engine pins
+- Moved to the heads of 28.11.2026 morning (every delivery pins the newest heads): local_catquiz 662304e3 (2026112800,
+  1.2.2) and 46f42841 (2026112801, 1.3.2); mod_adaptivequiz f7287793 (2026112800) and a3309d8a (2026112801). Adapters
+  and wunderbyte_table unchanged. The previous set is the release set of 0.7.85.
+
+### Not changed
+- `sweep_levels.spec.js` red once, on legacy only (no row after "Add level"): green locally and on 5.x, the code
+  unchanged since 0.7.84, no cause in the log. Left as it is.
+- VoiceOver: one test flaky, green on its retry; the job was green.
+
+---
+
+## [0.7.85] — 2026-11-27 — Version 2026112701. One execution, one identity; a completion contract; nothing deleted behind a start; progress and forecast by identity (#172–#181)
+
+**Database:** two new fields and one new table.
+- `local_catquizlab_attempt.executionid` and `local_catquizlab_attempt.completionjson`;
+- `local_catquizlab_attemptlog.executionid`;
+- table `local_catquizlab_retired`.
+
+**Worker contract 2:** workers older than 0.7.85 are given no sitting. Strings are in EN and DE.
+
+**Triggers:**
+- the CLARA run 103 follow-up order of 27.11.2026: completion and host timeout, extensions of #172–#177;
+- #178: engine hygiene against starts in progress;
+- #179: completion and timeout;
+- #180: progress by identity.
+
+### Engine pins moved to the heads of 27.11.2026, 22:30 CET (`.github/engine-pins.env`; the 0.7.84 set is now `previous`)
+- **local_catquiz:**
+  - `53b809e2` → `78043b8f` (Moodle 4.5 line, 2026112703);
+  - `e7d07d78` → `284b538c` (Moodle 5.x line, 2026112704).
+  - New: the per-test expiry policy (local_catquiz #178), the clean-up task closing under the host's lock, and the
+    site default of 24 h when it is not set.
+- **mod_adaptivequiz:**
+  - `5a037404` → `f4ed4bef` (2026112700);
+  - `f587a1ee` → `772fe171` (2026112701).
+  - New: a reset and a deletion remove only the attempts they read, and the question page is bound to its own
+    attempt (`attemptlost`) (#27).
+- **Unchanged:** adaptivequizcatmodel_catquiz `4c081901` / `ed2fca18`, local_wunderbyte_table `3e4a0db6`.
+- **Checked:** every pin is the head of its branch (`git ls-remote`, 27.11.2026, 22:31 CET). The dev site and all
+  five gate mirrors run this set; a classical and an adaptive smoke run pass on it.
+
+### The lab's tests are kept open by the engine (`host_time_limit::keep_open()`)
+- **What it does:** at provisioning and at resume, the run's test gets the engine's per-test policy `none`. No time
+  limit is shown to the person, and no other test or site setting changes.
+- **Where the policy comes from:** it is read through the engine itself (`enginesource`) and kept in the manifest
+  (`keptopen`).
+- **Older pins:** without the policy, nothing is written.
+- **A host time-out that happens anyway** stays a technical end (#179).
+
+### #173 — an execution identity and fencing (`lease_fence`, `executionid`)
+- **Identity:** every claim's STARTED history row is that execution's identity. It is unique and never reused; a reset
+  of `tries` does not touch it.
+- **Where it travels:** the worker sends it with bind, heartbeat and report, and in the header
+  `X-CatQuizLab-Attempt: sitting.try.executionid`.
+- **When a call takes effect:** only while the sitting is running under the same lease owner and the same execution,
+  with the lease not expired.
+- **Fenced calls:** others are recorded (`stale`, with their reason) and change nothing.
+- **Recovery after a fenced report:** the server decides from its own state alone.
+  - A lapsed lease is reclaimed.
+  - A queued sitting whose own engine attempt is complete is collected.
+- **Generations:** `local_catquizlab_retired` holds the engine attempts an explicit decision took out of a sitting.
+  They are never resolved, bound or collected for it again.
+- **Ambiguous legacy sittings** (two or more unbound attempts) are held at resume (`[identity:ambiguous-engine-attempt]`).
+  Nothing is chosen automatically. `cli/sitting_recovery.php` decides bind, new generation or keep, with a note.
+- **Late commit:** the worker re-enters a sitting only after asking the server, and never starts a new attempt there.
+  The FINISH path is confirmed with `sitting_state`.
+
+### #179 — the completion contract (`completion_contract`)
+- **Classes:** every end is judged before anything is stored as regular, incomplete, technical, unknown or inprogress.
+- **What the verdict carries:** host state, technical reason, form, trace, recovery, source and time.
+- **Where it is kept:** `completionjson`, and `completion` in the trace.
+- **Validity:**
+  - a host time limit is never a result;
+  - a fixed form is judged by its form before any "maximum reached";
+  - `completion_technical`, `completion_incomplete` and `completion_unknown` are reasons of their own.
+- **Host time limit** (`host_time_limit`, `cli/time_limits.php`):
+  - the policy is analysed and kept in the manifest;
+  - the deadline of every open attempt is shown;
+  - the pipeline warns two hours ahead (`time_limit_near`).
+- **The host's end as a lifecycle event:** `hostclosed`, with the host's time or "unknown" and the time it was
+  detected.
+
+### #174 — isolation and a fail-closed audit
+- **Population guard:** no sitting is handed out while admissible abilities plus sittings being played in the run's
+  contexts reach the engine's threshold (50, read from the engine). The run log records `population_held`.
+- **`resume_integrity` (rules 2):**
+  - every sitting, engine attempt and resume, with denominators;
+  - unknown is unknown, never "none".
+- **`--mark`:** writes a history row once per finding and changes nothing else.
+
+### #176 — lifecycle
+- Execution id in requests, history and the lifecycle export; filters by execution.
+- The server's own snapshot with bind, report, collection and recovery.
+- Worker and server progress kept apart.
+
+### #178 — no tick deletes an engine attempt
+- The hygiene removed every lab attempt without a question usage, and with it a start between the host's insert and its
+  usage (CLARA run 120, sitting 46856). It now only counts them, in both ticks.
+- **Inventory:** state initialising or not played, executions, age, decision "kept".
+- The removal path and its operations action are gone.
+
+### #180 — questions by identity (`question_progress`, `cli/question_progress.php`)
+- **Counted once:** every engine attempt of the run's persons in its test, by the sitting it is bound to.
+- **Buckets:** collected, technical, running, queued, held, terminal.
+- **Not counted, said apart:**
+  - discarded: retired by a decision;
+  - unknown: owned by no sitting;
+  - foreign and missing bindings.
+- **Never chosen:** `MAX(id)` is no longer taken as the owner.
+- **Retries:** a requeued or held sitting keeps its answers, and the ETA's queued work is net of them.
+- **Fixed form:**
+  - the denominator is pool × sittings;
+  - `done + remaining + notahead = expected`;
+  - invariants such as doublebound, unaccounted and overcount are diagnosed, not hidden.
+- **One statement, one snapshot.** The query count is independent of runs and sittings.
+
+### #181 — samples, pace, the run's bar and finished runs (`run_figures`, `eta`, `live_progress`)
+- **Duration samples:** whole sittings only, meaning collected regularly in one execution, with a running time, and
+  not a technical or incomplete end. Broken-off, failed and retried executions count as `partial`. Until 0.7.84,
+  twenty executions broken off by a connection timeout were "its own 20 finished sittings".
+- **Pace:** the answers of the running executions since they bound their engine attempt (the server's count at the
+  bind, as baseline), over their running time. Without every baseline there is no pace.
+- **The run's bar:** shows questions where their total is exact, estimated or bounded (`barpercent`, `barkind`,
+  `bartext`). The sittings are said beside it (`sittingsshort`). Page and poll use the same fields.
+- **A finished run:**
+  - its end is the recorded `run_finished`, else the end of its last execution, never the clock;
+  - its time is frozen;
+  - it shows no forecast, band or basis;
+  - sittings failed for good are named.
+- **Held sittings:** nothing to play but sittings on hold gives the new state `recoverable`, "waiting for a decision"
+  instead of "Nothing left". Queue, status line and the "now" box count them apart from those failed for good.
+
+### #175 AK05 — a sitting's state in words
+The run's sitting list says on hold, failed for good, decided, or technical, incomplete or unknown end, in EN and DE
+(`attempt_scheduler::state_in_words()`). The status alone said "failed" or "collected" for each of these.
+
+### Fixed: the worker's report through the web service (found by the real 2502-item run)
+- **Symptom:** `job_complete` described `executionid` before `reason`, while `execute()` takes `reason` first. Moodle
+  passes parameters in the described order, so every report failed with "Argument #9 ($execution) must be of type int,
+  string given".
+- **Effect in the run:** the 2502-answer sitting was collected through the lease recovery, not the report.
+- **Fix:** the described order now matches the signature.
+- **New `external_parameter_order_test`:** checks every web service function of the plugin position by position, and
+  calls `job_complete` through Moodle's dispatcher.
+
+### #177 — the latency of a long sitting, measured
+- **The run:** a real 2502-item sitting on one worker, with telemetry.
+- **Findings:**
+  - every answer costs exactly one database query more than the one before (+1.001 per answer given);
+  - PHP's peak memory grows by 61 KB per answer, to 193 MB;
+  - the answer time grows by 0.54 ms per answer.
+- **Evidence:** raw data, the analysis script and the disturbances log are in the evidence package.
+
+### Tests
+- **New:**
+  - `completion_contract_test`, `host_timeout_test` (real engine), `run103_legacy_test`, `host_time_limit_test`;
+  - `large_log_test` (100.8 MB, 5200 events), `prior_isolation_test` (real engine);
+  - `engine_hygiene_test` (real engine, both ticks between the host's insert and the usage);
+  - `worker/test/late_commit.test.js`;
+  - `external_parameter_order_test`, `sitting_state_words_test`;
+  - `eta_test`: CLARA run 121 situation, a finished run, a held sitting.
+- **Extended:** engine_identity, lifecycle_export, question_progress (#180) and others.
+- **Gate find:** `engine_identity_test` compared a lease against a second `time()` call; on 5.3/MariaDB the clock
+  ticked between them (1 of 1285 red). The test now holds the instant once (two places); no plugin code changed.
+- **Red against 0.7.84:**
+  - hygiene: the start's attempt was deleted;
+  - progress: 300 kept answers showed as discarded, and a newer unbound attempt was taken for the sitting;
+  - late-commit worker: 4 of 4.
+
+## [0.7.84] — 2026-11-27 — Version 2026112700. Long sittings, a bound engine identity, retries that keep the estimates (#172–#177)
+
+No database table changes. Changes for operators:
+- one new web service function, `local_catquizlab_sitting_bind`;
+- a worker contract: workers older than 0.7.84 are given no sitting;
+- strings in EN and DE.
+
+The trigger was CLARA run 103 (27.11.2026). 18 first executions stopped after exactly 1000 answers, a retry
+continuing at 264 after 1264, and all 19 were requeued as `navigation_error`.
+
+### Engine pins moved to the heads of 27.11.2026 (`.github/engine-pins.env`; the old set is now `previous`)
+- **Why:** every delivery pins the newest heads, so that the local gate and the CI after the delivery test the same
+  engine and it is the current one.
+- **The heads:**
+  - local_catquiz `53b809e2` (1.2.1, 2026112700) and `e7d07d78` (1.3.0, 2026112701);
+  - mod_adaptivequiz `5a037404` / `f587a1ee`;
+  - adaptivequizcatmodel_catquiz `4c081901` / `ed2fca18`;
+  - local_wunderbyte_table `3e4a0db6`.
+- **The engine's progress is now a head of fixed size and its events** (local_catquiz #177, table
+  `local_catquiz_progress_steps`).
+  - The collector reads it through the engine's own `progress::stored_structure()` where the engine has it, and as
+    before where it does not.
+  - The run's engine footprint and the deep deletion check count the events too (`progresssteps`).
+  - `engine_isolation_test` crosses the CAT attempt ids of A and B. It now renumbers the events with them; left
+    behind, B's head read no events, and the new engine ended B (Moodle 4.5) or broke on it (Moodle 5.x,
+    `filterbystandarderror`). B going on to its next question is asserted without exception again.
+- **`lifecycle_export_test`** gives back the exception handler `request_trace::begin()` installs (PHPUnit 11 marked
+  it risky).
+
+### #172 — no fixed number of turns (`worker/run_attempt.js`, `worker/sitting_watch.js`, `sitting_budget`)
+- **Removed:** the answer loop's `guard++ < 1000`. The loop now ends where the sitting ends: the activity's finish
+  page, or the server's word.
+- **What stops it early, and only on evidence:**
+  - the question usage changes, or the slot goes backwards (`[identity:…]`);
+  - the same question comes back after an answer three times in a row, or nothing moves for 10 minutes
+    (`[guard:noprogress]`, after asking the server);
+  - one more answer would exceed the run's pool (`[guard:budget]`, after asking the server).
+- **The bound:** the server sends it with the claim (`budget`, `budgetkind`, `expectedlength`). It is the run's pool,
+  `local_catquizlab_item` — the poolsize the collector and the validity rules use — because the engine presents an
+  item at most once. A run without items has no bound, and none is invented.
+- **Counts kept apart, and reported in the diagnosis's `progress`:**
+  - start and its source;
+  - confirmed answers, loop turns, reconciliations;
+  - last slot, usage, engine attempt;
+  - bound;
+  - the server's last word.
+- An answer counts only once the next question or the finish page shows that the engine moved on.
+
+### #173 — the sitting's own engine attempt (`engine_identity`, `sitting_bind`, `sitting_state`)
+- **Binding:** the first execution that reaches a question binds the activity attempt behind the usage it shows
+  (`local_catquizlab_attempt.engineattemptid`).
+  - It does so under the sitting's lock, and only as the lease holder.
+  - Every later execution confirms the binding and gets the engine's count as its start.
+- **What is refused, and changes nothing:**
+  - a usage of another account or activity;
+  - a second attempt beside the one shown;
+  - a bound attempt of another identity.
+- **The page has to agree:** it must show the newest slot of that usage.
+- **No more "newest attempt":** `sitting_state`, a finished report, a late report and an experiment's resumption all
+  read the bound attempt. Without a binding they read the account's only attempt; two unbound attempts are
+  "ambiguous". Until 0.7.83 each of them took the newest.
+- **No start of 0 by default:**
+  - A server that cannot be asked is asked three times, then the execution ends with `[state:unavailable]`,
+    unanswered.
+  - A count that is not a non-negative whole number is refused.
+- **An attempt already complete before the start** is collected, not started again. The activity would have
+  offered a new attempt.
+- **Mixed versions:** `job_claim` takes `contract`. A worker without it gets nothing (`job:outdatedworker`), and a
+  worker given a sitting by a server of another contract plays nothing.
+
+### #174 — the engine's estimates survive a failed execution (`job_complete`, `resume_integrity`)
+- **Engine read analysis (`docs/dev/engine-personenparameter.md`), both pins:**
+  - A running attempt continues from its own intermediate estimates (provisional personparams of its CAT attempt).
+  - These estimates are no one else's prior.
+- **What 0.7.83 did wrong:**
+  - It deleted them at every failed report, so the retry's next estimate started from ability 0 with prior mean 0.
+  - It deleted them in the TRACE_PENDING path too, before the collector read the standard errors from them.
+- **Now:** `job_complete` deletes nothing. The collector removes the parameters once the trace is stored, as before.
+- **Audit of past runs:** `cli/resume_integrity.php --runid=N [--mark]` lists every sitting that went on after such a
+  failure (at-risk / after-fix / new-attempt). With `--mark` it gives each at-risk sitting one history row
+  ("audited"), results unchanged.
+- **Measured, not only in the code** (local, Moodle 4.5, new pins; CLASSIC and FASTEST, 3 twins each, every first
+  execution ended after 19 answers and resumed):
+  - With 0.7.84 every twin is identical to its uninterrupted run, and the control agrees too.
+  - With the deletion of 0.7.83 put back locally, 4 of 6 twins part. The ability path parts at the first step after
+    the resumption, and FASTEST's final SE moves.
+- **Paired comparison:** `cli/paired_resume_check.php` compares, twin by twin, played through against interrupted and
+  resumed, with a control. It covers items, answers, the ability after every step, the final ability, SE and stop
+  reason, against fixed tolerances.
+
+### #175 — a broken invariant is held, not retried (`reason_catalog`, `attempt_scheduler::hold()`, `circuit_breaker`)
+- **New codes:** `budget_violation`, `no_progress`, `identity_mismatch`, `state_unavailable`. The worker sends the
+  code with its report (`job_complete` parameter `reason`); without one, the code is read from the message as
+  before.
+- **Recorded first:** the code is written to the history before the retry decision and the breaker read it.
+- **Held:**
+  - `budget_violation`, `no_progress` and `identity_mismatch` fail the sitting at once, with a "held" row.
+  - The engine attempt and the parameters are kept.
+  - A person puts it back with the existing actions.
+- **The run:** three held sittings in a row with the same cause pause the run.
+- **Not counted towards the streak:** lost leases, operator stops and the breaker's own pause.
+- `state_unavailable` is transient and retried with backoff, as before.
+
+### #176 — executions correlated, a complete lifecycle export (`log_view`, `logs.php`, `cli/export_lifecycle.php`)
+- **Request lines:** they carry their execution (from the header's second number) and the worker that started it
+  (from the execution's start record). New filter: `execution`. The worker filter finds the requests of its
+  executions.
+- **History lines:** they carry the execution, the engine attempt and the execution's progress.
+- **"Lifecycle only":** history and run records without the requests.
+- **"Download the lifecycle":** complete, NDJSON, streamed, oldest first, UTC with milliseconds. Each line carries
+  a cursor; `--limit`/`--after` page it without a line twice or lost, within the same millisecond too.
+- **Every download says more:**
+  - the requested window in UTC;
+  - the span its lines cover;
+  - `complete` (neither cut nor partial).
+- **Ordering fix:** a source row without milliseconds is placed at its second, no longer at 1970.
+
+### #177 — latency by page (`cli/request_report.php`)
+- **Per page:** n, p50, p95, p99, max.
+- **Outliers:** requests above their page's p99, with sitting and execution.
+- **Synchronous peaks:** windows of `--peak-seconds` in which requests of two or more sittings were slow together.
+  They are said, not explained.
+- **Procedure for CLARA:** `docs/dev/clara-latenz.md`.
+
+### Tests
+- **Worker, against a stand-in for Moodle (real worker process, real browser):**
+  - 999, 1000, 1001 and 2500 answers;
+  - a retry from 264 to 2500;
+  - complete before the start;
+  - server unavailable;
+  - foreign attempt;
+  - an answer beyond the pool;
+  - no progress;
+  - the contract.
+  - Run with the worker of 0.7.83, all of them fail, the first two exactly as on CLARA ("after 1000 answer(s)",
+    "after 1264 answer(s)").
+- **PHPUnit:** `engine_identity_test`, `retry_integrity_test`, `lifecycle_export_test`.
+- **Fault `notstored@N`** (tests only): from answer N on, the answer never reaches the server and the browser is sent
+  back to the question. It is a failure a retry repeats. The acceptance steps stop the workers of an earlier smoke run
+  before a run with other faults, because a worker keeps the faults it was started with.
+- **Acceptance, jobs `long-run-2500` and `long-run`:**
+  - 2502 items alone, and 20 sittings of 1101 items at once (20 of 2502 at once is for CLARA: about three hours of
+    server time alone on the runner);
+  - a retry past 1000;
+  - the paired comparison (CLASSIC, FASTEST);
+  - 20 sittings with a broken invariant against a transient fault.
+
+## [0.7.83] — 2026-11-26 — Version 2026112601. A read sent once more when the server closed the connection (#110)
+
+No database change, no new string. On c6ec43c2 (0.7.82) Release CI, Interface and Worker CI were green, and so was
+the #170 replay job. Acceptance was red in one job: load classic, 50-worker step.
+
+### Why classic@50 was red (Acceptance 45843506329, first attempt)
+- **What failed:** one execution of 51.
+  - The call: `local_catquizlab_oracle_answer` after 178 ms, `UND_ERR_SOCKET: fetch failed (other side closed)`: the
+    server closed the connection without a response.
+  - Retried; all 50 sittings collected, no 5xx, no fatal.
+- **Why that failed the step:** `smoke.php` says "navigation" on any transport failure. The step's verdict allows
+  CAPACITY then only with the load guard tripped, and the guard needs 5 failures in its window.
+- **What the samples show:** Apache's thread total fell from 100 to 75 four seconds before: a process of 25 threads
+  ended, and its keep-alive connections with it. That fits the time; it is no proof.
+- **Not known:** whether the request reached PHP.
+- Every other step of classic passed, and the 25 workers required were carried.
+
+### The worker sends a read once more on a new connection (`worker/run_attempt.js`, `postWs()`)
+- **When:** only when the server closed the connection before any response (`UND_ERR_SOCKET`, `ECONNRESET`, `EPIPE`),
+  as a browser does.
+- **What:** only the two functions that only read, `oracle_answer` (its answer drawn from the seed) and `sitting_state`
+  (both `read` in `db/services.php`).
+- **How often:** once. A second closed connection is the failure.
+- **Never:** a write (claim, heartbeat, completion) is never sent twice. A timeout, a refused connection or an HTTP
+  status stays a failure.
+
+### Counted, not hidden
+- Each resend is one line in the worker's log, `[catquizlab:resend] <ISO time> …`.
+- `smoke.php` counts the step's lines (`worker_launcher::resends()`) into its summary (`executions.resent`, up to 20
+  lines kept). The step's verdict names them, with PASS as with CAPACITY.
+
+### Tests
+- `worker/test/closed_connection.test.js` (new, 6 cases), against a real HTTP server that closes the connection
+  without a response: Node's own fetch throws the error of the CI there.
+  - A read is sent twice and said; a second close fails.
+  - The writes are sent once.
+  - A refused connection, a timeout and a 503 are not resent.
+  - Without the resend, 3 of the 6 fail.
+- `tests/worker_launcher_test.php::test_resends`: lines of the step counted; lines before it, not at the start of a
+  line, without a time, or in a log not written since, not counted. The mark is the same string in PHP and JS.
+- `cli/load_step_verdict.py --self-test`: 56 cases, two of them new (a resend named under PASS and under CAPACITY).
+
+### Unchanged
+- The verdict rule.
+- The load guard.
+- Apache's settings in the measuring environment.
+
+---
+
+## [0.7.82] — 2026-11-26 — Version 2026112600. #170 DoD 2: the reference run replayed from its original artifacts
+
+No database change, no new string. On 70965702 (0.7.81) the CI was green on 67 of 67 jobs, and #171 is closed.
+
+### The reference replay (`cli/clara_reference.py`, new)
+- **The fixture:** acceptance run 45038234242 on e605b2e7 (0.7.78, 22.11.2026).
+  - Its three original artifact ZIPs (after, before, report), byte for byte, with the engine pins of that commit, in
+    `tests/fixtures/clara-reference-e605b2e7/` (README there).
+  - Their SHA-256 digests are written in the script, not beside the data.
+- **The replay checks**, in order:
+  - the digests;
+  - the unpacking (no absolute path, no "..");
+  - `host.json` of both legs (that commit, that run);
+  - the current `clara_bench.py`, unchanged, with `--profile 0.7.78`, that commit and its pins, expecting exit 0;
+  - `--verify-report`;
+  - every point against the original report: its original status, #87/#88 WAIVED in both, GATE-170 PASS.
+- **When it fails:** anything else ends nonzero, a missing fixture included. It writes the protocol
+  `reference-replay.md`: digests, commands, expected and actual exit, each point.
+- **The negative control** (`--self-test`): copies of the fixture with one thing wrong, each of which must fail:
+  - a ZIP missing or changed by one byte;
+  - a file removed inside the after leg;
+  - a pin changed;
+  - the original waiver turned PASS;
+  - another commit;
+  - not a ZIP.
+
+  The same mechanics also run on a synthetic reference, with a positive case and the same negative cases.
+- **Machine-readable result:** besides the Markdown protocols, it writes `reference-replay.json` and
+  `reference-negative-control.json`: the checker's commit, the digests, each exit code (expected and actual), each
+  point (original and replay).
+- **Pins against git history:** before the replay, the CI job compares the fixture's pins with `git show
+  e605b2e7:.github/engine-pins*.env` (re-audit of 26.11.2026, section 2.3).
+- Both run in the CI job "Issue 170 — benchmark gate: negative matrix, reference replay" (Release CI and CI). Their
+  protocols go into the artifact `catquizlab-gate-selftest`.
+- `.gitattributes`: the fixture is `-text -diff`, so no line-ending conversion on any platform can change a byte
+  the digests check.
+- `docs/dev/clara-benchmark.md`: new section "Positivkontrolle mit dem Referenzlauf".
+
+## [0.7.81] — 2026-11-23 — Version 2026112301. #171: no unserialize(); the CI's lint toolchain pinned and the same locally
+
+No database change. One new string (EN, DE): `metadata:unreadable`.
+
+### Why 7cb86911 (0.7.80) was red in Release CI and not in the local gate
+- **The CI:** both lint jobs (PHP 8.2 and 8.3) failed on
+  `classes/local/experiment_metadata.php:157: The use of function unserialize() is forbidden
+  (moodle.PHP.ForbiddenFunctions.Found)`.
+- **Why not before:** the line was not new. The workflows installed moodle-plugin-ci as `^4`, and on 23.11. that
+  resolved to 4.5.12, with moodle-cs 3.9.2 and PHP_CodeSniffer 4.0.4, which forbid `unserialize()`. The local lint gate
+  still ran 4.5.11 with moodle-cs 3.7.0 and found nothing.
+- **What changes:**
+  - The workflows pin `MOODLE_CI: '4.5.12'`.
+  - The local gate runs exactly that version, and its first check compares the version the workflows pin with the one
+    installed. If the two differ, the gate fails before anything else runs.
+  - A new version of the toolchain arrives only deliberately, in both places at once.
+
+### `experiment_metadata::history()` reads the standard log without unserialize() (#171)
+- New `experiment_metadata::decode_other()` reads only:
+  - JSON, the standard log's default;
+  - a PHP-serialized array (the log's "jsonformat" off), and only through the log store's own decoder,
+    `\logstore_standard\log\store::decode_other()`, with its warnings caught.
+- An object of any class, stdClass included, is not read. The core decoder leaves it an incomplete class.
+- Only oldname, newname, olddescription and newdescription are taken, each a string. A value missing, unreadable, of
+  another shape (no old and new name) or not a string gives `null`.
+- In the history, such an entry is shown as "(not readable)" / "(nicht lesbar)", never as a change from "" to "".
+  Names still go through `format_string()`.
+- Tests (`experiment_metadata_test.php`):
+  - JSON and serialized arrays are read; serialized objects (stdClass, DateTime, a forged class) are not;
+  - missing, empty, `null`, `N;`, broken JSON, broken serialization, foreign shapes, lists, scalars and non-string
+    values all give `null`;
+  - in the history, an unreadable entry is marked, and a `<script>` in a name is not shown;
+  - with the log's "jsonformat" off, Moodle itself writes the change serialized (the data basis of that path), and the
+    history reads it.
+
+## [0.7.80] — 2026-11-23 — Version 2026112300. #170: the benchmark gate fails closed; the "Invalid login" of the engine-session test explained
+
+No database change, no new string.
+
+### On 521b961 (0.7.79)
+- **Acceptance:** CLARA-like benchmark all PASS, the resume step included; classic at 50 workers PASS, the classic
+  resume step PASS. One job red: engine-session, legacy candidate — "Invalid login" five times (below).
+- **Release CI:** one job red — the upgrade job on 5.3/MariaDB could not reach github.com for its checkout (three
+  tries, 136 s each): the runner's network, not the plugin. Rerun.
+
+### "Invalid login" with the right password (tests/playwright/support/adaptivequiz.js, worker)
+- The trace of the failed test kept the login POST: username sent, password **empty**. Moodle's password toggle
+  (`core/togglesensitive`, on by default since 4.3) loads a template after the page's load event and then replaces the
+  password field by its own outerHTML — a copy without what was typed. A field filled before that is emptied after the
+  test had checked it. The stale-token theory of 20./21.11. was wrong; this was the cause there too.
+- `login()` now waits until the toggle has replaced the field (`formReady()`; and Moodle's pending JavaScript), then
+  fills, and notes for each refused try what was waited for and the lengths of the fields that went out.
+- The worker's login waits for the same (`loginFormReady()`), and notes when the toggle never appears.
+- Local, with the toggle's template held back 1 s: the old order 6 of 6 refused (empty password), the new 6 of 6 in.
+  Worker test: the form is filled only after the toggle (`login.test.js`; fails without the wait).
+
+### #170: the CLARA benchmark gate fails closed (`cli/clara_bench.py`)
+- The data set is checked before it is judged. Each defect is named by leg, cell, file and figure, and with the points
+  it fails; it fails them and the new point **GATE-170**.
+  - Every required cell exactly once, no other: after load 1/5/12/25, querylog 5, faults 5, resume 5; before load
+    1/25.
+  - HIGHESTSUB, a pool of at least 2 500, the same in both legs.
+  - Every step file there and readable.
+- **Samples:** they are read on their own.
+  - Parseable (only a cut last line forgiven), at least one, as many as the matrix says.
+  - Inside the step's time.
+  - Workers read and seen; `workers_live_max` and `throttled_samples` as the samples say; nothing above the cap.
+- **Status counts and latencies:**
+  - Sittings add up to their total and the step's persons, validity to the collected, executions at least the
+    sittings that ended.
+  - Latencies are ordered, non-negative figures.
+  - 5xx and fatals counted, and 0 in the after leg.
+- **Provenance:**
+  - `host.json`: plugin commit = the commit under test (`--commit`), runner, CPUs, CPU model, memory, leg, set.
+  - Engines: every component a resolved commit, exactly the pin of its set (`--pins-release`, `--pins-previous`).
+  - Comparability: CPUs and the web PHP/FPM/database settings equal between the legs. The two runners are said to be
+    two, never one machine.
+- **`--verify-report`:** reads the written report back. Every point once, statuses allowed, the waiver of #87/#88
+  `WAIVED` and nothing else waived, Markdown = JSON, nothing FAIL.
+- **Negative matrix:** `--self-test` with 37 cases, each a complete data set with one defect injected, run through the
+  command line. Every case ends nonzero, the complete one with 0. With `--protocol` it writes the table as Markdown.
+- **Reference run:** profile `0.7.78` (the matrix without the resume step) holds for e605b2e7 only.
+- `acceptance.yml`:
+  - `host.json` with CPU model, memory, kernel, leg and set;
+  - `clara-report` runs the negative matrix, then the judgement with commit and pins, then `--verify-report`.
+- New job in Release CI and CI: "Issue 170 — benchmark gate: negative matrix". It is part of "CI complete", and its
+  artifact is `catquizlab-gate-selftest`.
+- `docs/dev/clara-benchmark.md`: mandatory matrix, raw data, sample rules, provenance, waiver semantics, limits of the
+  causal statement.
+
+## [0.7.79] — 2026-11-22 — Version 2026112201. Re-audit of e605b2e (0.7.78): a retry counted from 0, the benchmark's gate made complete
+
+No database change, no new string.
+
+### On e605b2e (0.7.78), Acceptance 45038234242
+- **CLARA-like benchmark:** `clara-report` judged all eight points PASS (historical runs #87/#88 waived). After leg
+  (release engine set, 2 502 items): 1/5/12/25 workers, query-log and faults steps, every step PASS, 2/10/24/50
+  sittings collected. Before leg (previous engine set): 1 worker 0 of 1 collected, 25 workers 0 of 25 collected (18
+  failed). Selector of the previous set up to 257 130 ms per question, of the release set at most 997 ms. In the before
+  leg at 25 workers, 43 uncertain submissions had no side (worker's times or sitting missing) — not explained yet; the
+  artefacts of that leg are needed.
+- **Classic at 50 workers: FAIL** — sitting 50 lost to `submit_state_mismatch`, a real worker bug (below). 1/5/12/25 and
+  the faults step PASS; classic carries the required 25.
+
+### A retry counted its answers from 0 (worker, `run_attempt.js`)
+- Sitting 50's first execution ended after 65 answers (CDP timeout under load); the retry continued the same engine
+  attempt (the activity offers "Continue") and counted from 0. The next uncertain submission was reconciled as "66
+  stored, the worker had 0" → mismatch → the execution failed, and the next retry again (67/0, 69/4).
+- Now each execution asks the engine where it stands before its first answer (`sitting_state`) and counts on from
+  there (`answeredBaseline()`; a fresh attempt has 0).
+- New test fault `endexecution@N` (first execution only): the Nth answer request lost and the execution ended; and a
+  load step `resume` (`RESUME_AT=W`): `lostresponse@3,endexecution@4` — each sitting loses its first execution after
+  three answers, the retry's third answer has its response lost and must be reconciled as stored. In the load job for
+  classic (12 workers) and in the CLARA benchmark's after leg (5 workers).
+- Locally: with the 0.7.78 count the resume step fails exactly as in CI (0 of 4 collected, "9 answered, the worker had
+  2"); with the fix it passes.
+
+### The benchmark's gate (re-audit 22.11.2026, section #110)
+- A step without any worker sample wrote `workers_live_max: 0`, and AK-CLARA-04 only refused `None`: now no sample is
+  `None` (`load_matrix.sh`) and 0 or `None` fails the point.
+- DoD-CLARA-01 (and AK-CLARA-04/-05 for the after leg) now require the whole cell set — after 1/5/12/25, before 1/25 —,
+  an engine manifest in each leg, the release set after and the previous set before, different engine commits, the same
+  pool, a selector time in every load step. AK-CLARA-05 also requires the resume step: each sitting retried once, for
+  `execution_context_destroyed` only.
+- The root cause says how many uncertain submissions of the before leg had no side, and that the cause rests on the
+  others.
+- `clara_bench.py`: 15 self-test cases, among them no worker sample, the 12 and 25 worker cells missing, the before leg
+  without its 25 worker cell, no engine manifest, the before leg on the release set, both legs on one engine commit, no
+  or a failed resume step.
+
+## [0.7.78] — 2026-11-22 — Version 2026112200. Re-audit of 935bcceb (0.7.77): #110 CLARA-like benchmark, #168 operator inventory
+
+No database change, no new string.
+
+### On 935bcceb (0.7.77; re-audit 22.11.2026)
+- 63 of 63 jobs green (Release 25, Worker 7, Interface 7, Acceptance 24). #136, #164, #169 closed by the auditor.
+- On 07bb3e97 the release CI had two red upgrade cells: `rsync` skipped version.php of the same size and second;
+  github.com refused composer a clone. Both fixed in `.github` before (`--checksum` + `diff -rq`, `install-plugin-ci.sh`).
+
+### #110 — the CLARA incident as a benchmark (acceptance jobs `clara-bench`, `clara-report`)
+- HIGHESTSUB with a pool of about 2 500 items, as CLARA's run #87. Release engine set: 1/5/12/25 workers plus a
+  query-log step and a faults step, gated. Previous engine set: 1 and 25 workers on the same seeds, not gated — what
+  the incident looked like. `clara_bench.py` writes `clara-bench.json` with every figure and `clara-bench.md` with the
+  root cause from the figures, and judges the eight open points: database errors, web/PHP limits, database limits,
+  AK-CLARA-01/-03/-04/-05, DoD-CLARA-01. A point passes only on data; the historical runs #87/#88 are waived as operator
+  evidence, never reported as tested.
+- `load_matrix.sh`: `POOL`, `QUERYLOG_AT` (a step with Moodle's query log on, before the faults step); per step the
+  database (`db_health.php`) and every uncertain submission (`cdp_timeline.php`). A step fails on a deadlock, an
+  exception of the database layer, counters it could not read, a submission without a side (in the faults step: causes
+  other than those injected), a trace INSERT not measured in the query-log step (`load_step_verdict.py --extras`; 56
+  self-test cases).
+- `classes/local/cdp_timeline.php` (AK-CLARA-01): every uncertain submission to the millisecond — the worker's click,
+  its wait, its question to the server (worker: new fields `postedat`, `waitedms`, `reconciledat`), the server's
+  request line of that POST, the engine's trace — and its side: not received, not delivered (client), server slow,
+  server error, or unattributed.
+- `classes/local/db_health.php`: limits (max_connections, timeouts), counters before and after (PostgreSQL
+  pg_stat_database; MySQL/MariaDB SHOW GLOBAL STATUS), DML exceptions of the step's requests by class.
+- `load_sampler.php`: workers live and playing, the limit in force, the safety cap, throttled — every sample.
+- Every step starts with the load guard released (`GUARDWAIT`, default 900 s, waited for and said): a throttle the step
+  before set off held the next one (local run: 5 workers played as 1–2 after a faults step). The query-log step runs
+  before the faults step for the same reason.
+- `.github/scripts/server-limits.sh`: PHP asked through the web server, PHP-FPM, Apache, gateway, database.
+- Request lines carry `maxexecution` and `sapi`. `request_report.php`: `memorylimit` is now the web requests' own;
+  until 0.7.77 it was the command line's (1024M where the web server had 512M), `clilimit` beside it.
+
+### #168 — the operator's inventory (AK4)
+- `cli/progress_provenance.php`: the installation (wwwroot, database, plugin and engine version, read at) and
+  `exposure`: per experiment the recorded exports and research packages, and how many found sittings a later one
+  carries; browser downloads are said to be unrecorded. `docs/dev/fortschritt-provenienz.md`: one command per
+  installation, what goes into the issue, the risk-waiver wording if the inventory is waived.
+
+## [0.7.77] — 2026-11-21 — Version 2026112102. Re-audit of a1a0b685 (0.7.76): #169, #110 accounting, #136 AK 5 equality matrix, #164 AK02, #168 provenance
+
+Database: new table `local_catquizlab_provenance` (upgrade step 2026112102). New strings: `package:failed`,
+`population:excluded` (EN/DE).
+
+### On a1a0b685 (0.7.76)
+- Release CI, Worker CI: success. Acceptance measurements: **24 of 24 jobs success**, among them classic, allsubs,
+  highestsub and control at 1/5/12/25/50 workers (classic 48 minutes; GitHub API, run 44943637490). Their step
+  verdicts are in the jobs' artefacts, not read here.
+- Interface end-to-end: legacy and moodle53 83/83, all four screen-reader jobs green; **moodle5 82/83** — the one red
+  test is #169.
+
+### #169 — the research package test raced the package (`tests/playwright/downloads.spec.js`)
+- The package was built before the page was read again; the test expected "Queued/Being built" and found the ZIP.
+  Now every state is allowed — exactly one new entry, queued, building or ready, never failed — the test drives it to
+  ready (the build task, then a reload, at most ten times) and downloads and checks the ZIP: manifest schema,
+  codebook against the tables, every table's SHA-256 and header, reproducibility runs, the reanalysis files, the
+  reference CSV. A second path: ready at once. Negative: an empty and a cut ZIP throw; without the package link no
+  attachment. No waiting time made longer.
+- The list says each entry's state (`data-state`, `data-file`), and a failed build: "Failed; tried again at …".
+
+### #110 — every execution and sitting of a load step accounted for (`cli/smoke.php`, `cli/load_step_verdict.py`)
+- smoke.php's summary counts executions (total, failed, navigation, by cause with capacity flag, each failure listed)
+  and sittings (queued, running, collected, failed, cancelled, other; each failed sitting with its cause).
+- The verdict checks the accounts first: states add up to the total, the total is what was queued, failures add up to
+  their causes, every failure listed, no unexplained cause (`''`, `none`, `unknown_failure`). PASS only with all
+  sittings collected and none open or failed. CAPACITY reads "NOT SUSTAINABLE at N workers" and is never a release
+  PASS; `--safe-load FILE --required N` exits 1 when the matrix carries fewer workers than required (load_matrix.sh:
+  `REQUIRED_SAFE`, default 25). 47 self-test cases, among them a missing cause, sums that do not add up, open and
+  failed sittings.
+
+### #136 AK 5 — the equality matrix valid | invalid | unknown | all (`classes/local/output_agreement.php`)
+- `smoke_outputs_agree()` moved into a class and extended: all four filters; per filter the same sitting ids in the
+  analysis, the CSV and the JSON (no id twice), strategy, validity state and verdicts, SE, TI@n, items, the engine's
+  end, stop text, end and terminal codes and verdict, the limits broken, the engine's own count; per scale result the
+  steps' count, SE, verdicts and **the engine's own reasons** (new column `enginescalereasons`, codebook entry; e.g.
+  `max_questions_exceeded`); the step table against the analysis; the plots of overview and global tab per filter.
+  Across the filters: valid, invalid and unknown disjoint, together all, each sitting under its own state. Per
+  sitting: its engine progress is its own (#168), and no progress is stored with two sittings of different items.
+- `tests/output_agreement_test.php`: a deterministic experiment of two real strategies (fastest, allsubs), lengths 12
+  to 18 against a maximum of 15, invalid, unknown and engine-rejected (`max_questions_exceeded`,
+  `maxquestionsreached`) sittings with exact reference sets per filter; negative: a foreign progress, a duplicated
+  progress (two sittings), a reordered progress (suspect), a broken partition — each found.
+- The fixture of the research package test is now a trait (`tests/fixtures/sittings_experiment.php`).
+
+### #168 — whose engine progress a stored sitting carries (`classes/local/progress_provenance.php`)
+- Rules v1: verified, mismatch, suspect, notreconstructable, notassessed (items from the sitting's own question usage
+  against the progress' played questions).
+- `cli/progress_provenance.php`: read-only inventory (counts, ids, the part last changed before 0.7.75, fingerprint
+  before and after — exit 3 if the database changed); decisions as rows added, never changed: record, exclude
+  (left out of every analysis, export and count; the population says how many), include, rederive (only from the
+  engine's own progress, provably the sitting's; the stored trace kept with its SHA-256), revert (byte for byte).
+- Development site: 18 603 sittings, 3 mismatch (8158, 8160, 8161 — the three known), re-derived; the output check of
+  their experiment from 13 disagreements to none. DoD 1: the two read-progress tests fail on the 0.7.74 collector and
+  pass on this one (new: no fallback to another person's row under the activity attempt's number).
+
+### #164 AK02 / DoD02 — the request time taken apart, from measured counters (`classes/local/trace_decomposition.php`)
+- Per request at its edge (`request_trace`): database time of all queries (`perf_get_queries_time()`), reads, writes,
+  session lock waited and held (`$PERF->sessionlock`).
+- The engine trace's own INSERT: timed by Moodle's query log (`dboptions['logall']` while
+  `$CFG->dataroot/catquizlab-querylog` exists; `trace_report.php --querylog=on|off`; `acceptance-setup.sh` writes the
+  line into config.php), matched to its trace by the request id. The engine computes `requestms` before it writes;
+  the write is in no trace — now measured apart, without touching the engine.
+- Per sitting: the worker's runtime less the server's busy time for it (union of its requests' intervals) — browser,
+  CDP, navigation, network.
+- `trace_matrix.sh`: after the 2 × 2 a query-log cell per strategy (`PERSIST=1`, default). `trace_matrix_check.py`:
+  fail closed — in every cell server and client measured whole, in the query-log cell every trace INSERT; the
+  query-log cell missing or the log on in a comparison cell is a finding; `report.md` gets the table (p50/p95/p99, n).
+  42 self-test cases.
+
+## [0.7.76] — 2026-11-21 — Version 2026112101. CI on d0916f86 (0.7.75): 21 of 24 acceptance jobs green; a sign-in that typed into a form still starting up; the runner lost at 50 workers
+
+No database change. No new string. Nothing in the plugin's PHP changed.
+
+### On d0916f86
+- Release CI, Worker CI, Interface E2E: success. Acceptance 21 of 24: **allsubs and control PASS up to 50 workers**
+  (allsubs: 50 of 50 collected, 50 valid; the output comparison that found the wrong progress in 0.7.74 now agrees),
+  traces, scheduler, migrations, costs, five of six engine-session jobs, the release manifest.
+- **classic and highestsub**: GitHub's annotation "The hosted runner lost communication with the server", after 79 and
+  74 minutes in the matrix step — by its length presumably the 50-worker step, the last and longest; no log, no
+  artefact to say so. Not a verdict of the matrix: the runner's own agent starved or was killed.
+- **engine-session legacy release**: the second learner refused three times ("Invalid login"); the database had the
+  right password, nothing locked (`--verify-learners`, 0.7.74).
+
+### Sign-in (`tests/playwright/support/adaptivequiz.js`)
+- Each try now checks that the form holds what was typed before it submits. Locally, on the login page of a fresh
+  session, a field was empty again right after filling it in 2 of 5 tries (the page's own scripts still starting) —
+  a right password then reads "Invalid login". The form is filled again until it holds both, after the page's network
+  is idle; each refill is counted.
+- After three refused tries, two more with the context's cookies cleared (a fresh session: Moodle also says "Invalid
+  login" for a form token its session does not know). Every try that did not get in is recorded — message, token
+  sent, session cookie before and after, typed or not, refills — in `artifacts/signin.jsonl` and the test's output,
+  and in the error after five.
+- The acceptance workflow now uploads the Playwright output of engine-session and engine-migration (screenshots, trace,
+  error context, `signin.jsonl`): it lies under `artifacts/`, the workflow copied `test-results/`, which is empty.
+
+### Load job (`acceptance.yml`)
+- Before the matrix: the runner's agent (`Runner.Listener`, `Runner.Worker`) out of reach of the OOM killer and ahead
+  in the CPU queue; the matrix and everything it starts (smoke, workers, browsers) at `nice 10` and first in line
+  for the OOM killer. A browser killed that way fails its execution, and the step's verdict says so.
+- `vmstat` every 30 s into the job's evidence, for the next step that goes wrong.
+
+## [0.7.75] — 2026-11-21 — Version 2026112100. A sitting could carry another person's engine progress; found by the output check of #136 AK 5 on cd4a6dfc
+
+No database change. No new string.
+
+### The defect
+- `attempt_collector::read_progress()` looked up the engine's progress row under two numbers — the sitting's CAT
+  attempt (`local_catquiz_attempts.id`, the key since local_catquiz 1.2.1) and, for older engines, its activity
+  attempt (`adaptivequiz_attempt.id`) — and took the newest row. The activity attempt's number is also the id of some
+  other CAT attempt; where that one's progress row was newer, the sitting was collected with **another person's
+  progress**: its played questions, scale states, responses and ability path, the step-level export and the test flow
+  built from them. The engine's own results (items, SE, ability, end) were the sitting's.
+- CI cd4a6dfc (0.7.74), the 50-worker steps: highestsub sitting 89 with 46 steps of another, still running sitting for
+  its 65 items ("TOO SHORT … answered 46"; by scale steps {24: 20, 25: 26}, results {17, 26, 22}); allsubs sitting 56
+  with 105 steps of another for its 105 (by scale one apart). The output comparison (0.7.72, #136 AK 5) caught both;
+  the steps of 0.7.74 named the scales and showed that neither sitting was resumed.
+- Locally, of 317 stored sittings on the development site 3 carry a progress other than their own CAT attempt's;
+  re-collected with the 0.7.74 lookup, 131 would. It takes parallel sittings and two counters that meet; with one or
+  a few workers it rarely happens, which is why only the 50-worker steps showed it.
+
+### The fix
+- Only the sitting's own CAT attempt (the activity attempt's number only where there is none, an engine before 1.2.1),
+  and in both cases only rows of the sitting's own person.
+- `tests/attempt_collector_test.php::test_read_progress_is_the_sittings_own`: another person's CAT attempt numbered
+  like the sitting's activity attempt, with the newer progress row — red with the 0.7.74 code (it read [91, 92]),
+  green now ([11, 12, 13]).
+- Sittings collected before 0.7.75 keep what they were collected with; a re-collection reads the right row.
+
+### Everything else on cd4a6dfc: green
+- Release CI, Worker CI, Interface E2E (with the screen-reader jobs): success. Acceptance: 22 of 24 jobs green —
+  classic and control PASS up to 50 workers (no failed execution, no load guard trip on this runner), allsubs and
+  highestsub PASS up to 25, the trace matrices, the scheduler, every engine-session job (moodle5 candidate included),
+  the three migrations previous → release, the four cost jobs, the release manifest.
+
+## [0.7.74] — 2026-11-20 — Version 2026112001. CI on 0.7.73 read: two broken run blocks, the manifest's sort, a git race; the open findings made readable
+
+No database change. No new string.
+
+### Broken by 0.7.72/0.7.73 itself, found on GitHub (no local gate read the workflows)
+- `ui-e2e.yml`, step "Verify exact Interface E2E engine commits": the closing quote of its last `echo` was lost in
+  0.7.73 — "unexpected EOF while looking for matching `"'", all three interface jobs red, the screen-reader jobs
+  after them without their snapshots.
+- `acceptance.yml`, the trace matrix step: a stray quote after `exit $rc` since 0.7.72 — both trace jobs red with the
+  same message, after the matrix itself had run: on 0.7.73 every cell PASS, the checks by sequence clean, selector p50
+  32–52 ms (the span `strategy`, n 252 per traced cell). On 0.7.72 bash reached the quote after the rule's findings.
+- The local lint gate now runs `actionlint` (with shellcheck on every run block) over `.github`, `bash -n` over every
+  shell script, and the self-tests of the three Python checks.
+
+### Release manifest
+- "TypeError: '<' not supported between 'NoneType' and 'str'": a job without the engine (None) and jobs with commits in
+  the same set could not be sorted. Sorted as text now; checked against made-up manifests, the pin check included.
+
+### engine-migration (legacy): `rm: cannot remove …/mod/adaptivequiz/.git: Directory not empty`
+- Fetching a commit that is not the branch head (the previous set) can start git's automatic gc in the background,
+  still writing into `.git` while the script removes it. `fetch-engine.sh` turns automatic gc and maintenance off for
+  its clones and tries the removal again for a few seconds; it fails with a message if `.git` stays.
+
+### Load: the 50-worker steps of classic and highestsub
+- classic@50: "no valid sitting" — with sittings still in play `smoke.php` stopped before it counted the
+  engine's verdicts. It counts them now (read, not compared). The step stays FAIL all the same: one
+  `submit_state_mismatch` remains, despite the late-answer reconciliation of 0.7.73; its text is in the step's
+  `*-smoke.json` (`executions.failures`).
+- highestsub@50: all 50 sittings ended (886 s), and the comparison of the outputs found one sitting whose items per
+  scale differ between the steps and the scale results ([17,19,29] against [20,20,25], 65 items either way). A real
+  disagreement, not yet explained; the message now names both counts by scale and the sitting's executions (resumed or
+  not), so the next run says which scale and whether a resumption is involved.
+
+### engine-session (Moodle 5.2, candidate): "Your login info may be incorrect" three times
+- The seed reported nothing wrong. `engine_session_seed.php --verify-learners` reads each learner of the session as the
+  database has them (exists, auth, suspended, confirmed, password valid, locked out, failed logins); the browser test
+  adds it to the error when a learner cannot sign in.
+
+## [0.7.73] — 2026-11-20 — Version 2026112000. CI on d23b39c0 (0.7.72) read and fixed; the engine pins moved to the heads of 20.11.2026, a candidate set that follows the heads unpinned, the old set as "previous"
+
+No database change. No new string.
+
+### Engine sets (#136, re-audit 16.10.2026 AK 5)
+- `.github/engine-pins.env` (release) moved to the heads of 20.11.2026: legacy local_catquiz `2b39e3c` (2026111707),
+  mod_adaptivequiz `4869fc5` (2026111704), catmodel `fee42fd` (2026111707); Moodle 5 local_catquiz `6be6852`
+  (2026111708), mod_adaptivequiz `8488f74` (2026111706), catmodel `9a07cca` (2026111708); local_wunderbyte_table
+  `d45e1ea` (2026111600). Checked locally on Moodle 4.5 before pinning: the plugin's PHPUnit suite (1199 tests), the
+  engine-session browser test (two attempts in one session, purge, item change, usage probe) and `--change-items`.
+- Why pinned at all: the engine's branches moved three times in 26 hours (19.11. 07:18 and 23:22, 20.11. 09:37–09:45);
+  a job taking the head it finds tests another engine than the job before it, with nothing in the plugin changed — two
+  runs of one commit would no longer be comparable. The commit is what makes them so; the manifest names it.
+- `.github/engine-pins-candidate.env` (new, replaces `engine-pins-interface.env`, a second pinned set a month behind):
+  the branch heads at the moment of the run, not pinned — the candidate legs of the worker E2E and of `engine-session`
+  say the same day that a new engine state breaks the lab, and their manifests name the commits they found.
+- `.github/engine-pins-previous.env` (new): the release set until 0.7.72. The upgrade test now runs previous → release
+  (`engine-migration`), the cost comparison previous against release (`engine-bench`).
+- `fetch-engine.sh`: writes `engine_set release|candidate|previous|heads` into the manifest; checks that the parts of a
+  set fit each other (each part's `$plugin->dependencies` against the versions fetched) and stops with exit 3 and both
+  versions when not — a head pushed before the one it needs; fetches submodules one by one and leaves out one whose
+  recorded commit its remote does not have, with a warning and a manifest line (local_catquiz from 2026111706 records
+  the hub host at `ec77e605`, which moodle-catquizcentralhub_host does not serve: "not our ref").
+- The release manifest of the acceptance workflow checks every job of the release set against the pins of its line
+  and fails on a difference. The interface E2E reads the commits it verifies from `engine-pins.env` instead of a copy
+  in the workflow, which had fallen behind.
+
+### The engine's new end codes (local_catquiz #172, #64; mod_adaptivequiz 2026111701)
+- Engine status 12 (`error`, a general error stored as such) and 13 (`stopscalescomplete`: every measured scale done by
+  its own stop rule after the minimum); the host's codes `scalescomplete` and `noeligiblebeforeminimum`. Status 13 and
+  `scalescomplete` are `subscale_rule_satisfied` — a planned end — and before the minimum `ended_before_minimum`;
+  `noeligiblebeforeminimum` is `no_eligible_item_before_minimum`; status 12 is an engine error, never a valid result.
+  `tests/result_validity_test.php` covers each.
+
+### CI d23b39c0: what was red and why
+- **engine-session, release × 3**: `--change-items` exit 1 against local_catquiz `ee1f096` — the release engine kept its
+  runtime pool in a session cache (`adaptivequizattempt`, invalidated only by `changesinadaptivequizattempt`): an item
+  deactivated in its scale and the new difficulties stayed in the warm pool. The test found what it was written for
+  (#136 AK 3); the engines since #146 rebuild the pool on these events. With the new release set it passes locally.
+  The browser test now shows what the seed script printed when it fails, not only "Command failed".
+- **trace cold/warm**: "21 item(s) chosen, 20 selector span(s)" in every sitting. The rule counted every next_item
+  trace as a selection; the release engine names the request of the last answer next_item, though it chooses nothing.
+  `trace_report.php` now lists each sitting's traces in order with their selector spans (`sequence`), and
+  `trace_matrix_check.py` checks them in order: first_item and every next_item one span, except the last trace that
+  ended the sitting; complete none; never two. 32 self-test cases (24 before).
+- **load allsubs@50, highestsub@50**: at 99.5 % CPU, request p95 31 s and 41 s, the browsers' submissions ran into
+  their 60 s limit (`submit_cdp_timeout`), the load guard tripped and asked the workers above 25 to stop, and the step
+  could not end in its 40 minutes. smoke.php stopped at its navigation check before comparing anything, so the step
+  only knew "error". The same code and engine as the green run on ca851469; this runner was slower from the first step
+  (highestsub at 1 worker 60 s against 47 s, mean request 181 ms against 114 ms).
+  - smoke.php writes every failed execution (cause, whether it is an overload cause, its text, up to 200) and the load
+    guard's trips and drains into the summary; with sittings still in play after the limit it says "overload" and
+    compares nothing (the run is moving); with navigation failures it checks every collected sitting first and says
+    "navigation" at the end.
+  - `load_step_verdict.py`: such a step is CAPACITY only as overload answered as designed (#110 AK 3) — the guard
+    tripped, every failed execution failed for an overload cause and none for another, no 5xx, no fatal, a valid
+    sitting, more than 5 workers; otherwise FAIL with its reasons. 29 self-test cases.
+  - highestsub@50 also had nine `submit_state_mismatch` and one `unknown_failure` — FAIL under this rule as well. The
+    likely cause of the mismatches: a submission the browser gave up on still ran on the server (queued, or holding the
+    session) when the worker asked the server, which said "not stored"; stored a moment later, the worker counted one
+    answer too few and the next reconciliation found two more. The worker now asks again once back in through the
+    activity page (behind the session's lock): one more than it counts is that late answer, counted once
+    (`storedlate`, recorded as a reconciliation); anything else ends the execution as before. Proven by unit tests,
+    not reproduced end to end here: the delay is on the server, which a browser-side fault cannot make.
+  - The load guard decided and drained concurrently: two heartbeats in the same second each logged "load_throttled",
+    three drains asked 15, 6 and 21 workers to stop at a limit of 25 (the same ones counted twice). Both now under a
+    lock; the drain reads the workers under it.
+
+## [0.7.72] — 2026-11-19 — Version 2026111901. The critical-friend re-audit of 19.11.2026 on ca851469: load steps judged from what they left (#110), the trace matrix fail-closed (#164), the engine's item freshness tested and judged (#136 AK 3), every output compared (#136 AK 5)
+
+No database change. One new string (EN/DE).
+
+### #110 — every step of the load matrix judged from its evidence
+- On ca851469 "control" failed in all five steps with every sitting collected, and "allsubs" at 50 workers failed with
+  all 50 collected and valid. Correlated from the artefacts: control's design ended every sitting after four questions
+  with SE ≈ 1.02 above its `se_max` 1.0 — invalid by definition, "Results report no observations"; allsubs@50 had 42 of
+  50 in the 40 minutes, the other eight still answering and collected 35 s later, on a 4-vCPU runner at 100 % CPU (p95
+  of the requests 0.7 s at 5 workers, 23.5 s at 50). A test design error and the runner's capacity — no 5xx, no fatal,
+  no failed sitting.
+- `cli/smoke.php --summary=FILE` (with `--stall`): what the test came to, however it ends — queued, collected and
+  failed at the limit and after it, every sitting open at the limit with its answers so far and the seconds since the
+  last one, held back, still in play, the validity of every collected sitting, the verdict.
+- `cli/load_step_verdict.py`: PASS, CAPACITY (every sitting collected and valid, nothing failed, stalled, held back or
+  left in play, some only after the limit — not at 1 or 5 workers) or FAIL with reasons; the safe load per mode in
+  `safe-load.txt`; a self-test of 20 cases, run before every load job. Invalid sittings are counted and named; a step
+  fails only when none is valid. The verdict, the smoke summary and the step's engine traces are in `matrix.jsonl`.
+- The control mode's `se_max` is 1.5: still four questions, valid by the engine's definition.
+- `cli/load_matrix.sh` and `cli/trace_matrix.sh` play with `--keep`, read the step's engine traces and records, then
+  delete it (`cli/delete_experiment.php`, new): `smoke.php` deleted the engine traces with the experiment before the
+  report read them.
+
+### #164 — the trace matrix fails closed
+- `cli/trace_report.php --json`: every map an object, also when empty (an empty PHP array became a JSON list, and the
+  matrix's inline Python broke on it, printed the traceback and went on); per lab sitting its traces by kind and the
+  item selections in them (`bysitting`); every trace of no lab sitting with whether its engine attempt still exists
+  (`unlinked`); the selections in all.
+- `cli/trace_matrix_check.py` (new): each cell — files there and readable, smoke passed, no 5xx/fatal, maps as maps; no
+  trace with tracing off; with it on every answer request mapped onto exactly one next_item/complete trace, the first
+  request onto one first_item trace, every item selection onto its selector span, every trace linked except the
+  preparation's dry run — and the whole 2 × 2 of every strategy REPEAT times. 24 failure cases as a self-test.
+- `cli/trace_matrix_compare.py`: a missing pair, an empty sample, an unreadable file or a list for a map is a problem in
+  the report and exit 1 (it skipped a missing pair before); a self-test of 4 cases.
+- `cli/trace_matrix.sh`: the inline Python replaced by the check; any finding fails the job. `acceptance.yml` runs the
+  self-tests before the matrix and keeps the report in the job summary whatever the outcome.
+
+### #136 AK 3 — what the engine knows of its items, and how old
+- `cli/engine_session_seed.php --change-items` reads the engine's runtime pool warm, shifts every difficulty of
+  activity A with the invalidation the engine's own save triggers, makes one item nobody was asked inactive through
+  the engine's own call (`catscale::add_or_update_testitem_to_scale()`), and reads the pool again: the item was in it,
+  is out of it at once, no difficulty older than the change. `engine_session.spec.js` then checks that no later
+  question of either learner in A is that item.
+- `--usage-probe` at the end: the pool's usage numbers as cached against the same pool built from the database — how
+  many items, how many answers behind (locally: 3 of 19 items, 6 answers); never ahead.
+- `docs/dev/engine-aktualitaet.md`: the four sources of the engine's item data, how old each can be (runtime pool until
+  an item/parameter/scale event; usage numbers and the question bank's hidden/draft up to 600 s; the personal history
+  until the person's next attempt start), what each feeds (balancing — not playable in the lab — and pilot items; the
+  lastplayed penalty), and what the lab shows.
+- The exposure block of the results says where its numbers come from: the sittings' own steps, never the engine's
+  cached usage counts (`exposure:source`, EN/DE).
+
+### #136 AK 5 — every output says the same
+- `cli/smoke.php` compares, in every smoke run (Worker CI with both engine sets on every stack, the load matrix), under
+  the filters "valid" and "all": the analysis the tables read, the CSV and JSON exports of the sittings and of the scale
+  results, and the plots of the overview and global tabs as rendered. The same filtered sample; per sitting validity
+  state and verdicts, SE, TI@n, the engine's end (finished, end code, terminal code), the limits broken
+  (`max_questions_exceeded` among them), the engine's productive count against its own record; per scale result the
+  items administered against the steps (the actual scale exposure); the plots' points against the analysis. Any
+  difference fails the run.
+
+## [0.7.71] — 2026-11-18 — Version 2026111802. The final round of the re-audit of 18.11.2026: an acceptance workflow for #110, #136, #137, #149, #163 and #164, the complete R re-analysis (#157), the single-subscale mode plot (#144), one read-only inventory, a release manifest of every gate job, skips checked
+
+No database change. One behaviour fixed (run reset, below); everything else is new evidence and its tooling.
+
+### Release gate (re-audit 18.11.2026, sections 3 and 4)
+- New workflow **Acceptance measurements** (`.github/workflows/acceptance.yml`), part of the gate with Release CI,
+  Worker CI and Interface end-to-end: jobs `scheduler` (#163, #149), `load` (#110), `trace` (#164), `engine-session`,
+  `engine-migration`, `engine-bench` (#136/#137) and `manifest`. Every job uploads what it measured and fails on a
+  broken condition. Setup in `.github/scripts/acceptance-setup.sh` (Moodle, the pinned engine set, Apache + PHP-FPM
+  with `memory_limit=512M`, mod_status).
+- **Release manifest** (`.github/scripts/release-manifest.sh`): per job the plugin commit and version, Moodle branch,
+  commit and version, the engine set with local_catquiz, mod_adaptivequiz, catmodel and wunderbyte_table, PHP, web
+  server, database, Node, npm, browsers, OS. Written by every job of all four workflows (artefacts `manifest-…`); the
+  job `manifest` of the acceptance workflow puts them into one `release-manifest.json`, the other workflows' once their
+  runs on the same commit have finished, and names what is missing. Fails when a job tested another plugin commit.
+- **Skips checked**: the release PHPUnit jobs run with `--fail-on-incomplete --testdox`; `.github/scripts/phpunit-skips.py`
+  reads every skipped test by name and fails the job unless `.github/phpunit-allowed-skips.txt` lists it with a reason.
+  The list is empty (the last skip of the gate was the R re-analysis without R).
+- **VoiceOver**: the three VoiceOver jobs, of which GitHub repeatedly started none or only some ("not acquired by
+  Runner"), are one job on one macOS machine that walks the three stacks' pages in turn and fails after all of them
+  (`screen-reader-voiceover`); NVDA stays a matrix of three.
+- **One read-only inventory** (`cli/acceptance_inventory.php`, `classes/local/acceptance_inventory.php`): plugin
+  version and schema, status sums, due versus actually claimable, holder and order of the execution line, the circuit
+  breaker's pause reason from the run manifest, worker/claim/lease contradictions, orphans and duplicates, collected/
+  cancelled/failed disjoint, result, provenance and export counts, task state and the last dispatch diagnosis; counts
+  its own database writes (must be 0). Text or `--json`.
+
+### #163 — the scheduler under real parallelism
+- `cli/scheduler_check.php`: five experiments (a backlog of 1 200 due sittings held by the circuit breaker, A and B with
+  two runs, S, C held by the breaker), 11 and 25 real workers, PostgreSQL and MariaDB; A stopped while it plays and
+  resumed, C released while B holds the line, S stopped while it plays; 30 minutes of polling on a fake clock in which
+  nothing may change; S resumed and played to the end. Every 3 s: one holder at most, nothing in play beside it, the
+  backlog untouched, stopped means out of the line. At the end every sitting collected once, the backlog never started
+  and closed by its stop, the line empty, the inventory without contradiction. It does what the pipeline tick does
+  every minute — including collecting traces that arrive after their sitting ended (#138) — and waits for those.
+- `cli/claim_bench.php` in the same job: the claim's query budget and its plan, 11 and 25 claimers.
+
+### #110 — load, faults, resources
+- `cli/load_matrix.sh`: per mode (CLASSIC, ALLSUBS, HIGHESTSUB, a short control mode) 1/5/12/25/50 real workers; a
+  fault step at 12 workers (a lost response, a lost request, a response too late per sitting; nothing answered twice);
+  every step's figures in `matrix.jsonl`; fails on a sitting not played to the end, a 5xx or a PHP fatal.
+- `cli/load_sampler.php`: CPU busy and I/O wait, disk MB, browser processes and memory, Apache busy/idle (mod_status),
+  database connections and waiting sessions. `cli/request_report.php --raw`: every request with its duration;
+  duration statistics.
+- `docs/dev/abnahme-messungen.md`: what each job shows, what ran locally, and the wording of the historical waiver for
+  the original HTTP-500 logs, which are not available.
+
+### #136 / #137 — the engine in the browser
+- `tests/playwright/engine_session.spec.js` with `cli/engine_session_seed.php`: two attempts in one session, a second
+  learner, purge, the cache's TTL waited out (610 s in CI), and — new — the stored difficulty of one activity's items
+  shifted with attempts open (`--change-items`); the engine's record of every attempt counts the items the activity
+  counts. On every stack and both engine sets.
+- `tests/playwright/engine_migration.spec.js`: attempts left open across the in-place upgrade release → candidate.
+- `cli/engine_bench.sh`: a sitting's cost by length (10/50/100/150) and pool (100/500/1000), release against candidate.
+- `tests/playwright/support/adaptivequiz.js`: sign-in tried up to three times when the login page answers "Invalid
+  login" for the right password (a stale form token on a cold, recorded page), with the page's message when it fails.
+  The seed fails when it cannot write its file, instead of leaving an older one to be read.
+
+### #144 — the mode plot with one shared subscale
+- `tests/playwright/mode_single_subscale.spec.js`, `cli/seed_modes.php --single`: two shared subscales (ten points)
+  and exactly one (five points); signed errors, zero axes, 45° line through (0; 0), tooltips, keyboard, and SVG, PNG,
+  PDF, CSV, JSON from the same points. `scatter_chart::add_zero_axes()` draws both zero axes (`data-region`
+  `zero-axis-x`/`zero-axis-y`, `identity-line`).
+- `tests/mode_plot_language_test.php`: every string of the plot in German, not English, with the same placeholders.
+
+### #149 — logs already written
+- `cli/scan_logs_for_secrets.php` (`classes/local/log_scan.php`): the operator's scan of existing logs (also rotated
+  and gzip), counts, categories and hours only, never a value; `--redact-to` writes a copy without values. Tested on
+  synthetic logs of every format (`tests/fixtures/logs149`, `log_scan_test`, acceptance job `scheduler`).
+  `docs/dev/log-datenschutz.md`: the operator's process, or an explicit risk waiver.
+
+### #157 — the R re-analysis, complete
+- Recomputed from the raw tables, no longer "not reproduced": the scale results with an administered item (steps ⋈
+  items' assigned engine scale ⋈ the new package table `scale_maps`, so also those the engine gave no estimate), scale
+  coverage and its counting chain, the reasons a scale result was left out, the spread per strategy, the item count
+  classes, and the comparison of flows (every counted sitting's estimate and SE after each step); plot data for the
+  item plots and the flows. The validity filters `invalid` and `unknown` are supported for the subscales
+  (`estimated_profiles.validitystate`). Robustness uses valid scale results of valid sittings whatever the filter, as
+  the dashboard does.
+- `research_package_test`: 2PL and GPCM, with and without a baseline, one subscale only, 625-question sittings, two
+  replications, valid/invalid/unknown sittings; filters valid, all, invalid, unknown; every row PASS, nothing
+  NOT_REPRODUCED; a bias, a changed step and a broken scale-map join each turn it red.
+- The package writes `scale_maps` last, in the codebook's order (the manifest listed it before `attempts`).
+
+### Fixed
+- **Worker CI on 995b4a7 (0.7.70), legacy, both engine sets: FASTEST "No attempt was played to completion".** The
+  smoke test found two workers "already running" — the last of the step before, which leave when the queue is empty —
+  and started none; nobody took the queued sitting for four minutes. `cli/smoke.php` now does while it waits what the
+  pipeline tick does every minute: reaps workers whose process is gone and fills the free slots.
+- **A run reset left the twins' claims and the attempt history behind.** Provisioned again, every twin was found
+  "provisioned before" and the history mixed two lives of the run. Reset and its preview now include them, deletion
+  removes them, and a claim whose person is gone is replaced (`run_lifecycle`, `run_cleanup`, `person_generator`,
+  `tests/run_reset_claims_test.php`).
+
+## [0.7.70] — 2026-11-18 — Version 2026111801. The lab's deletions against a crossed running attempt (adaptivequizcatmodel_catquiz #11), taken over; a drowned-out VoiceOver announcement asked again
+
+No database change, no change of behaviour.
+
+A snapshot `main-20261117001` carried this test as "0.7.65", version 2026111700 — after 0.7.65 (2026111501) was
+released and above 0.7.69 (2026111603), so an installation that had it would refuse 0.7.69 as a downgrade. 0.7.70
+takes the test over with a version above both; nothing else of that snapshot differs from 0.7.64. Not 2026111800:
+that number was on the first ZIP of 0.7.64 (15.11.2026) before the numbering went back to 2026111500.
+
+- New `tests/engine_isolation_test.php`: a run whose activity has a real running attempt of one of its people, and an
+  activity outside the lab with a real running attempt of somebody else, their CAT attempt numbers crossed. Deep
+  purge, run reset, reset and rerun, and the same deletion again each take the run's footprint and leave the other
+  attempt value for value as it was (every field of every row), create no new orphan, and the other person goes on
+  to the next question. Red when the adapter deletes progress by the activity attempt number.
+- Run here by the plugin's PHPUnit on every stack of the matrix, and by the mandatory job "CatQuizLab integration"
+  of adaptivequizcatmodel_catquiz (both lines).
+- Its coverage is named in the class docblock (`@covers`) like every other test here; the `#[CoversClass]`
+  attributes between docblock and class hid it from the Moodle sniff (one warning, which fails the lint gate).
+
+### Screen reader: an announcement drowned out by the hint before it (#159 DoD5)
+- Interface end-to-end on fd478bd (0.7.69), VoiceOver on moodle5: of the item model's twelve controls, the second
+  Help button was heard only as "You are currently on a button. To display a list of options, press
+  Control-Option-Space …" — the usage hint of the combobox before it, which VoiceOver spoke after the focus had moved.
+  The button itself was not heard at all, so the test found no name. The retry then lost VoiceOver's connection to
+  System Events (-609). The same page passed with VoiceOver on moodle53 and with NVDA on all three stacks.
+- `tests/screenreader/walk.js`: when all that was caught for a control is a VoiceOver usage hint, the reader is asked
+  once what has the keyboard focus (VoiceOver's "describe the item that has the keyboard focus", VO-F4), as a user
+  would; its answer is checked for name, role and value as before. Both captures go into the artifact
+  (`askedagain`). NVDA is unchanged. A control without a name still fails.
+- The rest of that run's red VoiceOver jobs never started — legacy in both attempts, moodle5 in the second: GitHub
+  had no macOS runner for them ("The job was not acquired by Runner of type hosted even after multiple attempts").
+  Nothing in the code; they need a new run.
+
+## [0.7.69] — 2026-11-17 — Version 2026111603. CLARA read-only snapshot of 17.11.: what it could not tell, told; a stopped experiment no longer "Finished"
+
+The read-only snapshot of CLARA (17.11.2026, 20:30 UTC, 0.7.67) found three runs "running" with 87 sittings due, no
+worker, no entry in the execution line — and could only say the failures were "compatible with" the circuit breaker.
+It also found six crashed workers still holding a sitting. 0.7.69 answers the first in one command and puts the second
+right; on the way, a new browser test found "All experiments" calling a stopped experiment "Finished". No change to
+the database.
+
+### Why waiting work is not played, run by run (#110, #133, #163)
+- `cli/diagnose.php` lists every run with sittings waiting or in play and says, with the conditions the execution
+  line and the claim use and in their order, why it is or is not played: being deleted, not ready, paused by the
+  circuit breaker (cause, failures, and "Clear the errors and continue" on the run's page as the way out), paused by a
+  person, waiting out a retry delay, not yet in the line (the next tick adds it), waiting in the line behind the
+  holder, or claimable now. A count per verdict on top; `--json` has it as `runswithwork`, with `enabled`.
+- New class `idle_diagnosis`; `idle_diagnosis_test` plays the CLARA case: three paused runs, the line does not take
+  them in, the next tick changes nothing; one released — not in the line, then claimable after the next tick.
+- `docs/dev/stillstand-diagnose.md`: the verdicts and what releases each.
+
+### A stopped or crashed worker holds no sitting (#124)
+- Every way a worker stops — finished, told to stop, fatal, process gone, silent — clears its `currentattempt`; rows
+  an older version left behind are put right by the next reap.
+- The status card of a stopped or crashed worker says stopped or crashed, with its last error — not "working on
+  sitting …" (six crashed workers on CLARA read as working). The operations view lists a sitting only for a live
+  worker.
+
+### Stopped, not finished (#141, #158, #166)
+- An experiment whose open sittings an operator closed is "Stopped" in "All experiments" and in its progress snapshot,
+  with how many the stop closed — it was "Finished" there for 1018 of 6000 collected, while its own page said
+  "Stopped". New state `live_progress::STOPPED`, string `progress:statestopped` (EN/DE).
+- New browser test `stopped_runs.spec.js` (#141 DoD-CLARA-02, #158 DoD-CLARA-11): six runs of 1000, stopped the real
+  way with 1018 collected (`cli/seed_progress.php --state=stopped`): 1018 / 6000, 4982 cancelled, 0 failed on the
+  experiment's page and after a reload, every run's row and own page (997 of 1000 is 99 %, not 100 %), "All
+  experiments", and the research data package's runs table.
+
+### Engine and Moodle versions in CI (#136)
+- The worker E2E plays every stack with both engine sets: `release` (`engine-pins.env`) and `candidate` (CatQuiz
+  #146, `engine-pins-interface.env`), six jobs. The candidate becomes the release set once its legs are green.
+- New release CI job "Moodle 5.2 → 5.3 in place": Moodle 5.2 with the engine and this plugin, data written, then only
+  the core switched to 5.3 in the same directory and upgraded — tables, rows and readability checked
+  (`cli/upgrade_check.php`), a second upgrade with nothing to do. Run here with PostgreSQL 17: PASS.
+- `cli/upgrade_check.php`: the item identity must stay empty only for data older than 2026111500; data written by a
+  version that has it keeps what it had.
+
+### Measured here (evidence files beside this release, not CLARA)
+- Progress with 1, 10, 100 and 1000 runs (`cli/bench_progress.php`, PostgreSQL 16): queries per call constant
+  (33–35, 97, 216), the overview of 1000 runs in 1.4 s and 35 MB (#158).
+- The claim under 40 000 queued sittings of other experiments on MariaDB 11.4 (`cli/claim_bench.php`): 0 twice, 0 of
+  another experiment, p95 117 ms with 11 claimers and 295 ms with 25 (#163).
+
+### Tests
+- `worker_registry_test::test_a_stopped_or_crashed_worker_holds_no_sitting`, `idle_diagnosis_test` (2),
+  `progress_overview_test` (stopped, not finished), `stopped_runs.spec.js` (2).
+
+### Upgrade
+No change to the database. Branch protection: the worker E2E checks are now named "Worker end-to-end (legacy,
+release engine set)" and so on.
+
+## [0.7.68] — 2026-11-17 — Version 2026111602. The re-audit of 9bd6152: every open checkbox against code, test or CI; what was missing, added
+
+The consolidated re-audit of 17.11.2026 (commit 9bd6152, 0.7.67) listed 321 open checkboxes in 38 issues. Each is
+now matched to the code, the test that runs it and the CI job it ran in, or named as what only the operator, the
+engine or a scientific decision can settle (evidence files beside this release). No change to the database.
+
+### Tests that were missing (#112, #115, #160/#163/#158, #166, #133, #167)
+- **What is not valid moves no figure** (`validity_matrix_test::test_what_is_not_valid_moves_no_figure`, #112 AK
+  "technically aborted or too short tests do not affect correlation, bias, RMSE, ranking and detection"). The
+  matrix's invalid, unknown, failed and waiting sittings get estimates five logits off; every tab with figures
+  (overview, global, subscales, detection with comparison, robustness, test flow, raw data) is rendered with the
+  default selection, then exactly those sittings are deleted and every tab rendered again: the same page, character
+  for character, apart from what names the excluded ones on purpose (the "not shown" notes, the denominators of the
+  scale results, the rows "all collected" of the before/after table — which must move, and do).
+- **The selection is named alike everywhere** (`::test_the_selection_is_named_alike_everywhere`, #115 AK-PROV-03):
+  a non-default selection (invalid ones, by the engine's verdict) is the same in the CSV, JSON and subscale metadata,
+  in the reproduction package, in every figure's own metadata on every tab, and marked as current on the page.
+- **Twelve processes elsewhere are not this experiment's** (`progress_overview_test`, #160 AK-CLARA-15/DoD-CLARA-09,
+  #163 AK-CLARA-12, #158 AK-CLARA-03): a stopped experiment while twelve workers play two others — twelve processes
+  of the installation, none of its sittings in progress, not running, no countdown, no 100 %; the others count
+  exactly the twelve.
+- **The live case exported, stopped and resumed** (`operator_cancel_test`, #166 DoD-03) and **failures and a breaker
+  pause before the stop keep their names through stop and resume** (#133 AK-CLARA-11/12, DoD-CLARA-04).
+- **The version is not below any savepoint** (`release_version_test`, #167 DoD-04): the 0.7.64 case (version
+  2026111400 below its own savepoint 2026111500) now fails in PHPUnit, not on an installation.
+- Test isolation: `operator_cancel_test` and `experiment_resume_test` leave the setup wizard as they found it
+  (`assume_ready_for_testing(null)` after each test), and `situation_test` asks the real wizard. Found by the local
+  release gate: with the new tests, `situation_test::test_php_cli_does_not_block_readiness` ran after a test that had
+  assumed a ready site and was red.
+
+### A response that comes too late (#110 AK-CLARA-01/02, DoD-CLARA-02)
+- The worker's test faults have a third kind, `slowresponse@N`: the server processes the answer, the browser gets
+  the response only after both of the worker's waits (2 × 30 s + 5 s, like the 56–65 s POSTs on CLARA). The worker
+  times out, asks the server, finds the answer stored, goes on to the next open question — once, not in a loop.
+- The worker E2E step "Issues 134/155/110" injects it in every sitting beside the lost response and the lost request:
+  six reconciliations, exactly two of them timeouts (`smoke.php --expect-recovered-reasons=…`, new), every question
+  answered exactly once. Run here on 4.5/PostgreSQL: green.
+- Each recorded answer submission carries its start to the millisecond (`startedat`), also in its one-line
+  description; with the correlation id it finds the server's request line and the PHP error log
+  (`docs/dev/antwortuebermittlung.md`, new section "Ein HTTP 500 finden").
+
+### Resuming after a stop names a pause that stays (#133)
+- A run the circuit breaker (or a person) had paused before the stop stays paused when the experiment is resumed; the
+  preview says so per run with its cause, the result and the message count them (new strings `resume:held`,
+  `resume:heldbyperson`, `resume:doneheld`, EN/DE).
+
+### Words
+- "Right now" on the progress page: "{n} simulation processes active on this installation, for every experiment" and
+  "{n} test sittings of this experiment in progress" (EN/DE) — the installation's processes and this experiment's
+  sittings apart (#163 AK-CLARA-12).
+
+### CI
+- PHPUnit runs with `--testdox`: every test by name in the log, so that a test named as evidence can be found as run
+  and passed on exactly that commit.
+- The worker CI and the interface CI mask the worker token from the preparation step's output (`::add-mask::`); the
+  step that shows what the preparation reported shows the token as "(not shown)".
+
+### Docs
+- `docs/dev/clara-abgrenzung.md` (new): what of the CLARA run of 15.11. belongs to #110, #162, #163, #164 and
+  CatQuiz #27 (#110 DoD-CLARA-04).
+- `docs/dev/release-gate.md`: section 2b on version, savepoints and upgrade (#167).
+- `docs/dev/worker-kapazitaet.md`: the related issues #110, #133, #120 (#124 DoD-LOAD-03).
+
+### Upgrade
+No change to the database. The worker script changes (test faults only); workers already running keep the old
+script until they are replaced.
+
+## [0.7.67] — 2026-11-16 — Version 2026111601. The CI of 0.7.66 on GitHub: a file left over from 0.7.65, the NVDA walk on the experiment form
+
+No change to the plugin's code, its database or its strings: one test helper and this version. On GitHub (05cb757,
+0.7.66) the release CI and the worker CI were green; the interface run and one screen reader job were red:
+
+- **Interface E2E, all three stacks: 76 green, 3 red — the old resume spec still in the repository.** 0.7.66 renamed
+  `tests/playwright/experiment_resume.spec.js` to `experiments_resume.spec.js`. Unpacking the ZIP over the repository
+  added the new file but left the old one: the repository at 05cb757 has exactly one file the ZIP does not
+  (`tests/playwright/experiment_resume.spec.js`), every other file is the same, byte for byte. So both ran. The old one
+  ran before `experiment.spec.js`, as in 0.7.65, waited twenty minutes for workers nobody had set up yet, and on the
+  way resumed one stopped experiment and reset the other; the new one then found nothing stopped (`cancelled`
+  expected above 0, was 0). `experiment.spec.js` itself was green there (2.2 minutes), the deep delete too.
+  **The fix is to delete the old file from the repository** (`git rm tests/playwright/experiment_resume.spec.js`);
+  nothing in the plugin changes for it.
+- **NVDA on 5.2: the item model group (#159) red, on 5.3 red once and green on the retry.** The walk put the focus
+  on its start point right before the group, and NVDA's first Tab said "Skip to main content": it went on from the
+  top of the page (the artefact's spoken log), not from the start point, so the group was never reached in seventeen
+  Tabs. In browse mode NVDA moves on from its own cursor, which had not followed the focus to the start point on this
+  long page. The same group was flaky in 0.7.65 already (5.3: red, then green on the retry). `tests/screenreader/walk.js`
+  now takes a key after which the focus is before the start point as one that did not go from there, like a key that
+  never arrived: focus away and onto the start point again, half a second for the reader, the key again, at most
+  three times per key, each time on record. Checked against a fake reader whose first keys go on from the top of the
+  page: recovered; a reader that always does so stays red, with the three retries in the message. Not checked with
+  NVDA itself here (no Windows).
+- **VoiceOver on 4.5 and 5.3: cancelled by GitHub**, "The job was not acquired by Runner of type hosted even after
+  multiple attempts", with the notice "Due to capacity constraints, jobs targeting macOS arm64 runners may experience
+  longer queue times" (the jobs' annotations). No step ran. Not the plugin; to be run again.
+
+## [0.7.66] — 2026-11-16 — Version 2026111600. The CI of 0.7.65 on GitHub: the upgrade check, the interface run and the NVDA walk; the experiment form on a slowly loading page; the self-test takes no work
+
+No change to the database or the strings. In the code: two scripts of the experiment form and the self-test's web
+service check (last three points below, found while running the interface CI here). On GitHub, 0.7.65 had the release CI's worker check, lint,
+PHPUnit and Behat green on every cell, and the worker CI green on every stack; red was:
+
+- **Upgrade job, every cell (#167).** The upgrade from 0.7.60 and its check passed on all six cells (4.5/5.2/5.3 ×
+  PostgreSQL/MariaDB). The second upgrade then failed: Moodle's `admin/cli/upgrade.php` writes "No upgrade needed"
+  to STDERR (`cli_error(…, 0)`, exit code 0), and the job piped only STDOUT into the file it searched for it. Both
+  upgrade calls now take `2>&1`, in `moodle-release.yml` and `moodle-ci.yml`. The local runs wrote both streams into
+  their log and so did not show it.
+- **Interface run, every stack: the experiment played through the interface never got its turn.** `a11y.spec.js`,
+  the first spec, seeds a "running" experiment for its checks (`seed_progress.php --state=running`): sittings a
+  worker holds for a day, the rest not due for a month. Since the one rule for the execution line (#163) the line
+  adopts such an experiment, and it held the line, with nothing anybody could play, in front of the experiment
+  `experiment.spec.js` creates and starts through the interface; that one waited 15 minutes and failed, and with it
+  the deep deletion of the played experiment. `a11y.spec.js` now stops the experiment it seeded once it has looked at
+  it.
+- **Interface run: the resume test ran too early.** Playwright sorts the files as text: `experiment_resume.spec.js`
+  came before `experiment.spec.js`, which sets the installation up for its workers through the interface; nothing
+  could be played yet, and the resumed experiment stayed in the line. Renamed to `experiments_resume.spec.js`, which
+  sorts after it (checked with `playwright test --list`). And whatever a test there sets going — the resumed
+  experiment, the one reset and started again — is stopped again after the test if it has not finished, so it cannot
+  hold the line for the specs after it.
+- **NVDA on Moodle 5.3: "controls the keyboard did not reach".** In one run NVDA's walk with Tab reached none of the
+  controls of three of the groups, also on the retry, while the same recording passed with VoiceOver, and NVDA passed
+  on the other stacks. Most likely the browser window had lost the foreground and the keys went elsewhere; the logs do
+  not say. The walk (`tests/screenreader/walk.js`) now notices a key that did not arrive (the page without the window
+  focus, or the focus still on the start point), brings the window to the front again, puts the reader back into the
+  page and presses the key again, at most three times per key. The verdict on the controls is unchanged; every such
+  recovery is kept in the record and named in the failure message. Not reproducible here (no Windows, no NVDA):
+  whether this was the cause shows the next run on GitHub.
+- **Experiment form: "[[levels:add,local_catquizlab]]" instead of "Add level".** Found running the interface CI job
+  here: the buttons of the level editor (#126) and the words of the log-normal sketch (#159) showed their string keys,
+  and three tests of `experiment_form.spec.js` failed. Both scripts read their words from `M.str`, which Moodle writes
+  into the page after the AMD init code and after scripts the page loads from elsewhere — here MathJax from a CDN,
+  which could not load through this machine's proxy; the page waited until the attempt failed. A script that started
+  in that time found no words.
+  `amd/src/levels.js` and `amd/src/lognormal.js` now do their work once the page is parsed (`DOMContentLoaded`, at
+  once if it already is), marked pending (`M.util.js_pending`) until then for Behat and other waiting tests. On
+  GitHub the tests were green; a slow CDN or a slow site could show the same to anyone.
+- **Level editor: "Add level", then typing, went nowhere.** Found the same way (`sweep_levels.spec.js`, red here,
+  green on GitHub). The button puts the focus into the new row; Moodle's message drawer
+  (`core_message/message_drawer`, which acts on every click outside it) then handed the focus back to the clicked
+  button — here when MathJax could not load (the browser did not trust this machine's proxy for the CDN; with
+  MathJax loaded, in the same setup, it did not happen). Traced with a focus log: the input got the focus, then a
+  `focus()` on the button from the message drawer's click handler took it away. `amd/src/levels.js` now puts the
+  focus into the new row again right after the click has been handled, if it is still on the button.
+- **The self-test took a real sitting and held the execution line with it (#163).** Found in the next run here:
+  `experiment.spec.js` failed again, its experiment "waiting for its turn" behind experiment 1, the experiment the
+  interface job prepares at its start and nobody plays. The check "Web service answers the stored token" of the
+  self-test (which the setup runs) was a real `local_catquizlab_job_claim` as worker "selftest". With the line empty,
+  that claim made experiment 1 the holder and handed its one sitting to "selftest", which never played it: the lease
+  lapsed after nine minutes, the sitting waited six more for its retry, and the line was held for sixteen (the
+  sitting's history: `worker selftest held the sitting and did not renew its lease`). On a live installation every
+  self-test run while work was waiting took one sitting the same way, and with the line empty its experiment became
+  the holder. The check now calls `local_catquizlab_sitting_state` for sitting 0: a read in the same service with the
+  same capability, which takes and moves nothing, and it expects that function's answer (`selftest_probe_test`). On
+  GitHub this most likely did not show because another experiment held the line already (the one `a11y.spec.js` left
+  running; on 5.3 the resumed one). Run 3 here most likely passed only because the retry came just in time:
+  `experiment.spec.js` took 15.6 of its 20 minutes there.
+
+## [0.7.65] — 2026-11-15 — Version 2026111501. A stop cancels, it does not fail (#166), and a stopped experiment goes on keeping what it collected (#165); the upgrade from 0.7.60 tested on every stack (#167); the release CI ships with the plugin (#161, #140); one rule for the line and the claims (#163); the load guard released by a person (#162); traces linked to their sitting (#164)
+
+**Version number.** 0.7.61 to 0.7.64 were numbered a day ahead each (2026111600 to 2026111800) although they were
+all made on 15 November; GitHub has 0.7.64 as 2026111500. This release is **2026111501**: today's date, one above the
+highest savepoint on GitHub. The numbers 2026111600–2026111800 were never pushed and are not used again.
+
+**Database.** One upgrade step, 2026111501, no schema change: sittings that a stop closed before 0.7.65 become
+cancelled (#166, below). See `docs/dev/claim-reihenfolge.md`, `docs/dev/worker-kapazitaet.md`,
+`docs/dev/tracing-messung.md` and `docs/dev/fortsetzen.md`.
+
+- **The release CI ships with the plugin (#161, #140).** GitHub's release CI 43746130162 (commit 4ce5120) failed in
+  all ten PHPUnit jobs in `engine_footprint_test` (5 errors, 2 failures: `local_catquiz_attempts` and
+  `local_catquiz_progress` left behind) because the repository's `.github` is still the one of 11 November: it pins
+  the CAT model at `1414a9cc` / `e724f6ac`, whose `delete_instance_callback()` looks for the CAT attempts as
+  `component = 'adaptivequiz'` and deletes progress by the activity attempt's id. The model since 2026101701 (pins
+  `a7ba075` / `15d4c55`) deletes both, which is what the test asks. Reproduced here on PostgreSQL and MariaDB with only
+  the model changed: the old pin fails with the same 7 tests, the new one passes. The workflows of 0.7.61–0.7.64 were
+  delivered in a separate ZIP and never pushed; from 0.7.65 they are in the plugin ZIP as `catquizlab/.github`, so
+  plugin and CI are pushed together. The one skip of that CI (#140) is `research_package_test::
+  test_the_r_reanalysis_reproduces_the_dashboard` ("Rscript not found", position 681 of 1148): the release workflow
+  `moodle-release.yml`, the one that runs on `main`, installed no R — also in the workflows delivered with 0.7.61–0.7.64,
+  where only `moodle-ci.yml` (branches other than `main`) did. Now both install R 4.3.3 and set
+  `CATQUIZLAB_REQUIRE_R=1`: the test fails where R is missing instead of skipping.
+- **A stop cancels, it does not fail (#166).** On the live installation a stop left 4982 sittings "failed" beside 1018
+  collected: the failure rate, the run cards, the results and the research package counted an operator's decision as
+  technical failure. Now:
+  - **Own status.** A sitting closed by a stop or by cancelling its run is **cancelled** (`STATUS_CANCELLED = 45`),
+    terminal, with the reason `stopped_by_operator` (`pipeline_stopped_by_operator` when the whole pipeline is stopped,
+    `aborted_by_operator` when a run is aborted with `attempt_scheduler::abort()`). Every sitting closed gets a history
+    line `cancelled` with that reason as a code (`reasoncode`, the same in every language; new
+    `attempt_history::record_many()`, in blocks of 500). A technical failure stays **failed** (40) with its own error.
+  - **Counted apart everywhere:** run figures and cards, the progress page and its live update, the queue breakdown,
+    the forecast, the experiment status and library, the status report, the run registry and its filter ("Cancelled"),
+    the results page's run summary and population, reproducibility, the population plan and the research package's
+    codebook (`sittingscancelled`). "Failed" counts technical failures only; in the library an experiment whose
+    sittings are all collected, failed or cancelled has nothing left to play.
+  - **The forecast says "Stopped".** A stopped experiment's times said "Finished" and "Nothing left": what the stop
+    closed was simply not counted. Now its status is "Stopped", the remaining work "N sitting(s) closed by the stop;
+    played when the experiment is resumed", no end is forecast, and each run it stopped says the same
+    (`eta::STOPPED`); "All experiments" leaves it out of the forecast like a finished one.
+  - **Upgrade 2026111501** reclassifies what 0.7.60–0.7.64 left: a failed sitting whose error is the stop's text (EN or
+    DE) in a cancelled run, or the pipeline stop's text, becomes cancelled; every other failed sitting stays failed. In
+    chunks, once, idempotent. Tested from a real 0.7.60 database (#167).
+  - **The run registry's "done" counted run statuses (#141):** `run_registry` counted a run's sittings with
+    `status >= registry::STATUS_FINISHED (30)`, a run constant, so failed (40) and now cancelled (45) sittings counted
+    as done. It counts collected and validated sittings, and its percentage is rounded down: 997 of 1000 is 99 %, not
+    100 %.
+  - **Tests:** new `operator_cancel_test` (the stop cancels and keeps real failures, every figure; the live case
+    6000/1018/4982 with its times; a sitting waiting for its trace and a validated one left alone; the upgrade's
+    reclassification; cancelling one run, aborting one; the history lines with their codes);
+    `experiment_stop_test`, `mode_detection_test` (the population's `cancelled`).
+- **A stopped experiment goes on, keeping what it collected (#165).** Until now the only way on was resetting each run
+  on its own page, which deletes its sittings, people, items and results — on the live installation 1018 collected
+  sittings in six runs. Now:
+  - **"Resume experiment"** on the progress page, as the status bar's next step and in the library's menu (POST, session
+    key, `local/catquizlab:execute`). It shows first, run by run, what happens: planned, collected (kept), validated,
+    failed technically (kept), closed by the stop, played again, finished in the engine after the stop (collected, not
+    played again), engine attempt continued, still held by a worker; then it is confirmed.
+  - **What it does** (`experiment_resume`): under a lock and in one transaction, each run the stop cancelled goes on —
+    ready again with its sittings, or a draft again if nobody had started it (prepared at the experiment's turn);
+    every sitting the stop closed is queued again at its place (history `resumed`); one whose engine attempt finished
+    after the stop is collected from it (`TRACEPENDING`, no try spent), one whose engine attempt is in progress is
+    continued by the worker that takes it. Collected, validated and failed sittings, results, items, fingerprints,
+    seeds and the design are not touched. The experiment takes a place at the end of the execution line (#163) and the
+    pipeline is kicked. A second resume finds nothing and says so; a late report of a worker that held a sitting before
+    the stop is not applied.
+  - **What cannot go on is named:** a run stopped while it was being prepared ("partial"), one whose activity is gone,
+    one a worker still holds — each with the safe alternatives (reset and run again, or a new replicate). The others go
+    on.
+  - **One run on its own:** a run cancelled on its own has "Resume this run (keeps what it collected)" on its page,
+    before the destructive reset; the experiment keeps its place in the line.
+  - **The destructive way, apart:** "Reset stopped runs and run them again (deletes)" lists per run the sittings, the
+    collected ones, people, items and result rows deleted for good, and needs a ticked "I understand" before it resets
+    and starts each run.
+  - **Tests:** new `experiment_resume_test` (the live case: the 1018 rows and traces unchanged, the 4982 queued, runs
+    ready, the experiment in the line and taking its turn, a second resume finding nothing; partial, gone activity and a
+    never-started run; a sitting finished in the engine after the stop collected, one in progress continued, a late
+    report refused; one run on its own; a hundred runs in one action); `experiment_stop_test`.
+  - **Worker E2E, all stacks:** "Issues 165/166 — stopped while played, resumed, finished by cron"
+    (`cli/resume_check.php`: real workers and engine; the stop comes with a sitting in play and its worker's report
+    after it changes nothing; the stop cancels and fails nothing; after the resume every planned sitting is collected
+    once, the ones from before the stop with the same trace, no simulated person with two finished engine attempts, a
+    second resume finds nothing, the place in the line is closed).
+  - **Interface:** `tests/playwright/experiment_resume.spec.js` — the progress page of a stopped experiment prepared in the real
+    engine: both ways offered, resume by keyboard, the preview table with caption and row headers, nothing changed
+    before the confirmation, at 320 px no sideways scroll, confirmed, then (in the UI CI, with workers and cron) played
+    to the end with figures that only grow; the destructive way refused without the ticked box, done with it.
+    `ui-e2e.yml` seeds the two stopped experiments.
+- **The upgrade from 0.7.60, tested (#167).** New `cli/upgrade_check.php`: before the upgrade it records each table's
+  rows and a digest of the runs, items, pools and sittings; after it it checks the version, that nothing is left to
+  upgrade, the schema against `db/install.xml` (`check_database_schema`), the columns and index of 2026111500, the rows
+  of every table, every row from before unchanged (a sitting's status only where #166 reclassifies it, and exactly
+  there), the identity of old items and pools left empty, and the labels, figures and progress of every run. New CI job
+  "Upgrade 0.7.60 → this commit" in `moodle-release.yml` (which runs on `main`) and `moodle-ci.yml` (other branches),
+  for Moodle 4.5, 5.2 and 5.3 on MariaDB and PostgreSQL: installs 0.7.60 (`a09be96b`) and runs the installation's
+  ad-hoc tasks (on Moodle 5.x they move the question banks, before which nothing can be prepared),
+  writes data with its own code (a provisioned run in the real engine, a finished experiment, a blocked one, a stopped
+  one, a technical failure), puts this commit in place, upgrades, checks, upgrades again (nothing to do), checks again.
+  "CI complete" and "CI complete (release)" wait for it.
+- **A claim hands out only sittings of the experiment holding the execution line (#163).** On the live installation
+  experiment 21 held the line for a day with 300 untouched sittings while all eleven workers played experiment 19:
+  `job_claim` read every ready run of the installation, oldest due time first, and a sitting never started has due
+  time 0. Now:
+  - **One holder.** `execution_queue::holder()` is the line's running entry; `job_claim::claim_next()` asks only for
+    its runs (`next_of()`), in the order the sittings were queued (`timecreated`, `id`). The due time only says from
+    when: a retry keeps its place and is taken once its backoff is over (AK4).
+  - **Started outside, waits at the end.** Runs started outside the line — a run on its own, "Start runs", "Create
+    and start", runs from before 0.7.65 — are given a place at its end (`adopt()`, reason "adopted"), the experiment
+    whose sittings were queued first first; only sittings a worker could take count. Their sittings in play finish.
+    The start message says who holds the line.
+  - **Through means through.** A holder with no sitting to hand out and none in play leaves the line at once
+    ("sittings-done"; "blocked" where a run failed or the circuit breaker holds one), whatever is still to be
+    aggregated; one whose turn would be empty is passed at once. A claim that finds nothing moves the line itself
+    (`take_turn()`): no tick to wait for, nothing prepared by it, no entry passed that still has to be prepared (AK6).
+  - **Tools take the front openly.** `cli/smoke.php` and `cli/claim_race.php` take the front for their experiment for
+    a limited time (`take_front()`, reason `front:<until>:<by>`) and give it back however they end; the holder they
+    displaced waits at the front ("preempted"). A front whose time ran out holds nothing. A tool's front displaced by a
+    second tool keeps its time limit: it comes back as a front when the second gives the front back, and its own tool
+    can give it back while it waits. Other experiments' sittings are not touched: the smoke test no longer defers them
+    (`queue_deferral` only gives back what an old killed run left, #120).
+  - **No false empty.** Fifty sittings of a paused run first in the order no longer hide the holder's other runs; a
+    worker waits 20 s while the holder's last sittings are in play (`IN_PLAY_WAIT`), and is not kept waiting for a
+    paused run (AK9).
+  - **Said the same everywhere (AK2, AK7).** New count "waiting for their experiment's turn" (`queue_breakdown`
+    `waitingturn`, `holder`); the launcher starts no worker for those and moves the line first; an experiment behind
+    the holder is "Waiting for its turn" with its place and the holder, also when it has played before; run cards
+    "Waiting for its experiment's turn" / "Finishing what is in play, then waiting …"; the situation line; the idle
+    reasons of the tick; the line on the progress page says how each entry got there. The forecast (#160, #158) plays
+    the queue in the line's order: the holder first, each experiment after the one before has left the slots.
+  - **Tests:** new `claim_order_test` (the live snapshot as a test: the old order's first 50 had none of the holder;
+    every claim the holder's, in queued order; the other adopted and its 11 sittings in play untouched; the line
+    moving on; retries; paused runs; a blocked holder; a tool's front, also displaced by a second tool; nobody
+    holding). `experiment_status_test`,
+    `stalled_start_test`, `one_start_test`, `experiment_runner_test` and `eta_test` follow the rule (a ready run has
+    its sittings; the line moves before sittings are played; the query count is taken after a warm-up);
+    `status_bar.spec.js` accepts "Waiting for its turn" for its seeded experiment, which is not started through the
+    line (header, card and run summary must still agree).
+  - **Worker E2E, all stacks:** "Issue 163 — claims follow the execution line, under a backlog, 11 and 25 claimers at
+    once" (`cli/claim_bench.php`: twenty experiments outside the line, every claim the holder's in queued order, 11 and
+    25 processes claiming at once — none twice, none of another experiment —, the line moving on, times per claim, for
+    the counts and the forecast, the query plan) and "Issue 163 — two experiments, real workers, the holder first and
+    nothing beside it" (`cli/line_order_check.php`: a run started outside the line queued first, an experiment started
+    after it; the started one is played first, the other only after the holder's last sitting has ended, moved on by
+    the workers' own claims).
+- **The load guard released by a person (#162).** The live installation was held at 12 of 25 workers: 37 capacity
+  failures (`submit_cdp_timeout`) against 10 executions, 78.7 % over 20 %. Waiting did not end it (every evaluation
+  renewed the cooldown), switching the guard off did not end the cooldown in force, and nothing but SQL did.
+  - **Release** (`worker_capacity::release_guard()`, action `releaseguard` on `operations.php`): administrators only
+    (`moodle/site:config`), session key, a reason and the confirmation that the server's load and the cause were
+    checked. It ends the cooldown and the guard counts again from that moment; nothing is switched off, nothing goes
+    above `worker_concurrency` or `worker_safety_cap`, no worker is stopped, no lease touched; `kick_pipeline` fills the
+    freed slots one after another. Recorded as the event `loadguard_released` (site log, with the actor) and
+    `load_released` with `manual` in the installation's lifecycle log (no user id).
+  - **No oscillation:** a trip within 30 minutes of a release holds twice the cooldown (at most 2 h) and cannot be
+    released before it ends. Two people releasing at once release once.
+  - **Switched off is off now:** `loadguard_minfailures = 0` ends a cooldown in force at once.
+  - **Shown** on the progress page's worker card ("Load guard", open while throttled), from one reading with its UTC
+    time: configured, cap, in force, halved; counted at/since, failures against executions, share, each cause;
+    thresholds; until; the last release; what the share is a share of; the release form and the conservative
+    alternative (lower the limit).
+  - **Tests:** new `loadguard_release_test` (the live snapshot, the release, a trip after it, the cap, draining, the
+    guard switched off, the view).
+- **Tracing (#164).** `live_correlation::link()` links each engine trace (and engine attempt) to its lab sitting, run,
+  experiment and worker while the sitting is played, from the trace's Moodle user, which is the simulated person's
+  own; read only, three queries. `cli/trace_report.php` counts every trace of a window (n, mean, sd, 95 % interval,
+  p50/p95/p99, max per kind and for `strategy:select_question`), the bytes, the links, the executions and capacity
+  causes and the lab's debug log. `cli/trace_matrix.sh` plays the 2 × 2 matrix `attempttrace` × `debuglevel` with
+  real workers (order ABCD/DCBA, cold or warm, settings restored). Tests: new `live_correlation_test`.
+- **The experiment selector by keyboard (#153 AK8).** It left the page at every change of its value; on Windows the
+  arrow keys change a closed drop-down's value at every press, so a keyboard or screen reader user could not choose
+  (WCAG 3.2.2). The arrow keys now only choose; Enter or the now visible "Apply" shows the choice; a choice with the
+  mouse is shown at once, as before. Tests: `tests/playwright/order_keyboard.spec.js` (keyboard only, and at 320 px,
+  for the selector and the library's sort).
+- **The log-normal sketch's axis for narrow and strongly skewed distributions (#159 AK-12).** From 0 to the 99.5th
+  percentile, a narrow distribution (σlog 0.02) was a spike a few pixels wide whose peak fell between the sampled
+  points, and a strongly skewed one (σlog 1.5) had its bulk in the first pixels. Now the range is the 0.5th to the
+  99.5th percentile (at least past E(a)): strongly skewed (the 99.5th above a hundred times the 0.5th) on a log axis
+  with ticks at 1, 2 and 5 of each decade and the density of log a; narrow starting at a round value below the bulk;
+  otherwise from 0 as before. The peak is always a drawn point; the axis titles and the text alternative say which.
+  Test: `experiment_form.spec.js` "#159 AK-12".
+- **Screen reader CI (#153 AK8, #159 DoD5):** the library's search and sort, the experiment selector and the experiment
+  editor's item model with the three log-normal fields are recorded with the results pages and walked by NVDA and
+  VoiceOver like the filter bar.
+- **The last run short lists without their experiment (#150 AK2).** The debug log on the progress page holds entries
+  of every experiment and named a run by its number only; each entry now names its run (linked), its experiment
+  (linked, the whole name for screen readers where shortened) and its strategy, one query for all of them, and a run
+  deleted since keeps its number. The setup tab still read "claims held longest" and "runs in flight" on every visit,
+  two queries per run, without the experiment, although it has shown neither since 0.6.51; both are gone. Test:
+  `run_labels_test::test_the_debug_log_names_the_experiment_and_setup_lists_no_runs`.
+- **The forecast probe no longer calls a retry a contradiction (#141, #160).** `smoke.php --eta-probe` took any fall of
+  the questions answered as a contradiction unless a sitting had failed in between. A sitting whose execution broke off
+  and went back to the queue drops the answers of that try without failing (gate 0.7.64, Moodle 5.3: a worker timed out,
+  the count fell from 194 to 174, the step failed). Each snapshot now also records the executions that ended without a
+  result (the tries of all sittings less those playing or collected); a fall is a contradiction only where that number
+  and the failed sittings stayed the same.
+
+---
+
+## [0.7.64] — 2026-11-15 — One start, everything else by itself (#151): save, "Start experiment" once, close the browser; why sittings cannot be claimed, per run (#133)
+
+No database change. See `docs/dev/ein-start.md`.
+
+- **One start (AK1, AK10).** "Start experiment" is the one primary action in the status bar of plan and progress.
+  It is offered for a saved experiment whatever is prepared already (planned, runs created, being prepared, ready),
+  as long as the experiment is not in the line.
+  - "Create runs" and "Start runs" are no longer steps of their own. The progress card no longer offers them.
+  - "Prepare" stays as a recovery action for a blocked experiment.
+- **The start request only accepts the order (AK6, AK9).** `experiment_runner::start()`:
+  - checks that the experiment exists, is not being deleted, has a valid definition (otherwise refused at once,
+    with the errors) and is not running, finished, stopped or blocked;
+  - puts it in the execution line, under a lock, so a second click or browser finds the order there;
+  - asks for a pipeline tick now and redirects to the progress page: "Start accepted … nothing is running yet".
+
+  It builds no run and starts no worker, so a sweep of hundreds of runs costs the request nothing.
+- **The line prepares it at its turn (AK2, AK3).** `execution_queue::advance()`, now under a lock: an experiment
+  that is not prepared holds the line as "preparing" and gets `task\prepare_experiment`. The task runs as the person
+  who started it, under a lock per experiment: it creates the sweep's runs if there are none and starts every draft
+  run with its own setup task. From there on the existing pipeline takes over: setup, workers, sittings, traces,
+  aggregation, finished. Nothing waits for a page: neither page views nor the live poll drive anything.
+- **Sooner (AK8, AK12).** A pipeline tick is asked for at once (`task\kick_pipeline`, never doubled) when a start
+  is accepted, when a run becomes ready (workers start then, not at the next five-minute mark) and when an
+  experiment finishes (the next one begins).
+- **Interruptions (AK4, AK5).**
+  - A preparation lost, failed for good or refused by the preflight is asked for again on every tick. Its reason
+    stands on the line's entry and in the line, and the entry is no longer taken for an orphan and cancelled.
+  - An installation that cannot run yet does not refuse the order: it waits with the reason and goes on once
+    that is fixed.
+  - Stopped meanwhile: a waiting preparation does nothing.
+  - A waiting entry without runs is no longer cancelled as "experiment has no runs": the line prepares it.
+- **One at a time (AK7).** An experiment is prepared only at its turn. A second started one waits as saved, with no
+  runs, until the first is done.
+- **Phases (AK9).** "Queued" while waiting for its turn, "Runs being prepared" while the line prepares it,
+  "Starting" when it is prepared and at its turn but nothing has been played. The same in the library.
+- **Unchanged (AK11):** the start and the preparation change nothing of the definition; tests compare it before
+  and after.
+- **Deep deletion on MySQL and MariaDB (#161, found by the MariaDB mirror of the 0.7.63 gate).** Moodle's question
+  engine deletes a question usage there only together with its question attempts
+  (`question_engine_data_mapper::delete_usage_records_for_mysql()`, an inner join). The usage of an activity attempt
+  that never got its first question therefore stayed after the activity was deleted, and the engine check rightly
+  stopped the deletion. Such usages are the run's own, from its activity's attempts, and empty; the deep deletion now
+  deletes them after the activity. `engine_footprint_test` gives its sittings a first question, as played ones have,
+  and covers the empty one apart; it passes on PostgreSQL and MariaDB.
+- **No core function Moodle 5.2 or 5.3 calls deprecated (#139, found while checking the 0.7.64 gate).** On the 5.x
+  mirrors PHPUnit ended "OK, but there were issues!": 8 notices on 5.2, 34 on 5.3, each "Unexpected debugging() call
+  detected" for a deprecation in the plugin's own code. `course_delete_module()` (deprecated since 5.2, MDL-86856;
+  the deep deletion of #161 calls it, which brought the 8 on 5.2), `user_create_user()` and `user_get_users_by_id()`
+  (since 5.3, MDL-82650; simulated persons, the worker account, the acceptance users, `cli/seed_plain_user.php`,
+  the name history). New `local\core_compat` takes the new core call where the running Moodle has one
+  (`formatactions::cm()->delete()`, `\core\user::create_user()`, `\core\user::get_users_by_id()`) and the old one on
+  4.5. Same behaviour on both paths: the module goes at once (not in the background), a missing one is no error, the
+  password policy holds. New `core_compat_test`: both calls on every Moodle of the matrix without any debugging, and a
+  scan of every plain function call in the plugin's PHP (PHP's tokenizer, comments do not count) against the core's
+  `#[\core\attribute\deprecated]`, so such a call cannot come back unnoticed. On the 5.x mirrors: notices 0.
+- **Why sittings cannot be claimed, per run (#133 AK2).** The queue lists sittings that cannot be claimed because
+  their run is not handing out work. It now names, per run, the run's state and, for a failed run, the reason it
+  failed with: "Run 51: Failed: … — 7 sitting(s) waiting". A run whose scale generations need recovery says so. This
+  completes the queue's counts: claimable, being played, retryable and waiting for their retry, held by a paused run
+  (with the breaker's cause), cannot be claimed (with the cause), failed for good. Test:
+  `run_recovery_test::test_unclaimable_sittings_name_their_cause_per_run`.
+- **Tests and CI:**
+  - **PHPUnit:** new `one_start_test` (11 tests). `experiment_runner_test`, `experiment_status_test` and
+    `stalled_start_test` follow the one start.
+  - **Interface E2E, all stacks (DoD1):** `experiment.spec.js` saves a definition and posts exactly one start; every
+    form submission to the plugin is counted until the results. It then signs out, which ends the session on the
+    server, and closes the browser context. A new session later only reads until every sitting is collected and
+    the results are there.
+  - **Worker E2E, all stacks (DoD2, DoD5):** new step "Issue 151 — one start, then nobody"
+    (`cli/one_start_check.php`). A definition is saved and started once; after that only cron runs, as separate
+    processes. Cron is stopped for 90 s on the way, and every worker process is killed once the first sitting is
+    in. PASS only when the experiment finished by itself: every sitting collected, results there, its entry in
+    the line closed.
+
+---
+
+## [0.7.63] — 2026-11-15 — Deep deletion against the real engine (#161, #145): a run's whole footprint, checked before and after, nothing of others touched, a failure that stops and says so, one deletion record
+
+No database change. Depends on the CAT model's deletion fix (adaptivequizcatmodel_catquiz #11, version 2026101701 or
+later); CI pins it (see below). See `docs/dev/loeschen.md`.
+
+- **What a run owns (#161 AK1).** New `engine_footprint::of_run()`: everything of the engine, its activity and Moodle
+  that is the run's alone. Found through the lab's own records (the run's activity, its simulated accounts, its scale
+  map and item record), never by an attempt number alone:
+  - the activity, its attempts and question usages;
+  - CAT attempts, progress, abilities and engine traces;
+  - test settings, engine contexts, scales, items, item parameters and questions.
+  Rows of **others** that share an attempt number with the run, in either id space (`adaptivequiz_attempt.id`,
+  `local_catquiz_attempts.id`), are listed apart as at risk.
+- **Deep deletion, checked (#161 AK1/AK2/AK4).**
+  - **Before:** the footprint is taken first.
+  - **A failing activity stops it:** if `course_delete_module()` fails, nothing else goes, and the run keeps
+    everything that leads to its engine rows. Until 0.7.62 this counted an "adaptive quiz that could not be deleted"
+    and deleted the rest.
+  - **Rows it left before:** item parameters go before their items, and items before their questions (deleting a
+    question made the engine drop its item and leave the parameters). The abilities of the run's own accounts and
+    its emptied engine contexts go too.
+  - **After:** nothing of the footprint may be left and every row of others must still be there. Otherwise
+    `purge_incomplete`: the run, its lab rows and the experiment stay, the message names tables and ids, and the task
+    is retried.
+- **Every path ends the same (#161 AK3).** A reset (`run_lifecycle::reset()`, now `engine-incomplete` in the run log
+  when it fails) and a run cleanup (`run_cleanup::cleanup()`, now engine first, lab rows after) take the same steps and
+  the same check. An activity deleted in the course first ends in the same state after the lab's deep deletion.
+- **Not deep stays not deep (#161 AK5).** Nothing of the engine or the activity goes. The preview and the message say
+  what stays.
+- **The preview** of a deep deletion counts the footprint by kind and says how many rows of others share a number. It
+  warns when the installed CAT model is older than 2026101701.
+- **One deletion record per experiment (#145 AK6).** `moodledata/local_catquizlab/deletions/experiment-<id>.jsonl`
+  holds queued, started, each run's engine check before and after, failed and finished (with what was left in the lab
+  tables), with time and correlation id. It survives the experiment.
+  - `cli/deletion_report.php --experimentid=N [--json] [--expect-deleted]` reads it; with `--expect-deleted` it is a
+    check.
+  - The interface E2E keeps all records of its run (`evidence/deletions/`).
+- **The library test counts "gone" only with a complete record (#145 AK1):** queued, started, finished, nothing
+  left.
+- **Read-only inventory for operators (#161 AK6).** `cli/engine_inventory.php --orphans [--json]` counts the engine's
+  rows without an owner by kind, with oldest and newest time and component; `--runid=N` and `--runs` show footprints.
+  It deletes nothing and attributes nothing to a run that no longer exists.
+- **CI:**
+  - **Worker E2E, all three stacks:** new step "Issue 161 — deep deletion against the real engine, checked before and
+    after". The experiment just played is stopped and queued as by the confirmation, deleted by the background task
+    with the real `course_delete_module()`, then checked: the experiment gone, nothing of any footprint left, nothing
+    of others lost, no kind of ownerless engine row grown, and the record complete (`cli/deep_delete_check.php`).
+  - **Interface E2E, all three stacks:** new last step "Issue 161 — the played experiment deleted deeply through the
+    interface" (`tests/playwright/deep_delete.spec.js`, run only with `CATQUIZLAB_DEEP_DELETE`). The experiment that
+    `experiment.spec.js` created and played through the interface is deleted deeply in the browser: the preview, the
+    name typed, the button. Cron carries out the task, and the test waits for the deletion record, without sleeping.
+    The checks before and after are the same. Its recordings and report go to folders of their own, so the main run's
+    stay.
+  - **CAT model pins:** `engine-pins.env` and `engine-pins-interface.env` pin `adaptivequizcatmodel_catquiz` to the
+    fixed heads, `a7ba075` (legacy line, 2026101801) and `15d4c55` (v-3.0, 2026102800). The earlier pins `1414a9c`
+    and `e724f6a` still had #11: they deleted progress by the activity's attempt numbers. CatQuizLab does not repeat
+    that fix (#161 AK7).
+- **Tests:** new `engine_footprint_test` with the real engine tables and activity, and two runs whose ids cross. It
+  covers:
+  - the footprint and the rows at risk;
+  - deep deletion through the task;
+  - a callback taking the other run's progress;
+  - a failing activity and its retry, also as cron runs it (`\core\cron::run_adhoc_task()`: failed, kept with a fail
+    delay, retried, done);
+  - reset and run cleanup, failing and passing;
+  - an activity deleted in the course first;
+  - not deep;
+  - the inventory changing nothing.
+- **#145 DoD1:** the failures of interface E2E #42703053917 (0.7.52) are traced from its artifacts. In all three stacks
+  cron's keep-alive ran the queued deletion within a second of the confirmation, before the test's next page load; the
+  experiment was completely deleted and its copy kept. The test was too strict, not the deletion.
+
+---
+
+## [0.7.62] — 2026-11-15 — Re-audit 14.11.2026, open criteria: real screen readers in CI (#122, #143, #144), plot markers from the keyboard with their whole provenance (#143, #144), unknown parameters out of every log (#149), a given-up trace that says where it is and can be looked for again (#138), all 300 sittings of the load test (#139), no PHPUnit skip left (#140), the claim race against its target (#133)
+
+No database change.
+
+- **Real screen readers in CI (#122 DoD 3, #143 AK7, #144 AK9).** New job `screen-reader` in `ui-e2e.yml`, run per
+  Moodle stack and reader: NVDA on Windows with Chromium, VoiceOver on macOS with WebKit. Driven through Guidepup, with
+  exact pins in `tests/screenreader/package-lock.json`.
+  - **The pages:** The Linux interface run records two results pages (`tests/playwright/screenreader_snapshot.spec.js`):
+    the overview with its filter bar, and the mode-specific detection with a scatter plot. The recording is a HAR file
+    with everything the browser fetched, scripts included. The screen reader jobs replay it, so the pages run as they
+    did, without a Moodle behind them.
+  - **The filter bar:** walked with the keyboard. Every control must be announced with its name, its role and, for
+    the six drop-downs, the value shown, in the order of the bar.
+  - **The plot:** Tab reaches its first marker, which must be announced as a graphic with what it stands for. The
+    reader's own navigation must reach the next marker.
+  - **Evidence:** what the reader said is kept per job, pass or fail. JAWS has no automation interface and is not
+    tested. See `docs/dev/screenreader-ci.md`.
+- **Plot markers are what a screen reader reaches, and the keyboard too (#143 AK4/AK7, #144 AK6/AK9).**
+  - **Structure:** A scatter plot with markers is a group ("scatter plot"), no longer one image that hid its parts.
+    Every marker is an image named by its tooltip; axes, ticks, lines and legends are hidden from assistive
+    technology.
+  - **Keyboard:** The markers are one tab stop. The arrow keys, Home and End move between them
+    (`amd/src/plot_points.js`). The focus is ringed, and what the focused marker stands for is shown beneath the
+    plot. A hint under every plot says how.
+  - **What a marker says:** how many points, where and whose. A single point now says where it is too. Values that
+    four decimals hold stay exact; others are rounded and marked "≈" (625.0000000004 reads "≈625").
+  - **The mode comparison:** each point names the twin, the subscale and both signed errors Δ̂s − Δs,true with the
+    mode they belong to and the sitting they come from, and that it is a pair of valid sittings. Title, description
+    and n line speak of one subscale observation per point; the per-person mean difference beneath the plot is
+    marked as the tables' figure.
+  - **Exports:** the SVG file (from which the PDF and the PNG are made) is checked against the page, marker for
+    marker, and the settings file's counts against both.
+- **Unknown parameters are not logged (#149 AK2/AK4).**
+  - **Request URIs:** In a logged URI, only routing parameters keep their values (`log_redactor::ROUTING_NAMES`:
+    ids, page, tab, filters). Every other parameter keeps its name; its value becomes `[omitted]`. Secret names stay
+    `[redacted]`.
+  - **The worker** applies the same list to the URLs in its logs (`worker/log_params.json`, kept equal by a test).
+  - **Long URIs** are cut between pairs. "[redac~cut" no longer appears, and the log scanner no longer reads it as a
+    value.
+  - **CI:** New `cli/probe_log_secrets.php` sends the plugin's pages requests full of a probe value, in every
+    spelling, encoding and place, traced as the worker's. It then reads every log the plugin wrote for it. The
+    worker E2E runs it, and the secret scanner over all request traces and worker logs of the run.
+  - **Every channel the plugin writes to**, and what lies outside it (the web server's access log): see
+    `docs/dev/log-datenschutz.md`.
+- **A trace given up says where it is, and can be looked for again (#138 AK3/AK4).**
+  - **Provenance:** The history row of the end carries the engine attempt and, under `diagnosis.trace`: the lab
+    sitting, `adaptivequiz_attempt.id` and what the host holds of it, the workers' correlation ids, what the trace
+    lacked, what the engine says about it, how often it was looked for, and when.
+  - **Looked for again:** `attempt_scheduler::reopen_trace_lookup()` and `cli/recover_traces.php` open the lookup
+    again, with all looks and nothing played again.
+  - **In CI:** The worker E2E now runs the real collection race (`cli/race_collect.php`) on all three stacks: separate
+    processes report, tick, re-collect and recover at once on real sittings, while a reader watches every row and the
+    engine attempt only comes back late.
+- **The load test plays all 300 sittings (#139 AK7):** `--require-all`, within at most 80 minutes. Before, it counted
+  what finished in 30 minutes; the Moodle 5.x jobs got 249 to 260.
+- **No PHPUnit skip left in CI (#140).** The fifteen skips are gone:
+  - **Engine guards:** the twelve tests of what happens without the engine, which skipped where the engine is
+    installed, now run against `environment::simulate_absent()`; it refuses outside PHPUnit and Behat.
+  - **engine_perf:** runs without `local_catquiz`; `engine_perf::available()` now requires it.
+  - **Unwritable runtime directory:** tested under a file, which fails for root too.
+  - **preflight:** the two version-bound preflight tests are one test for 4.5 and 5.x.
+- **The claim race counts against its target (#133):**
+  - Each claim retries a busy queue a bounded number of times (`--retries`).
+  - Every claim is accounted for: handed out, or not served with its reason.
+  - PASS only with no duplicate, no error, nothing busy, and at least min(queued, processes × claims) handed out by
+    this run.
+
+## [0.7.61] — 2026-11-15 — Re-audit 14.11.2026, block C: the same items in every strategy cell (#154), the same answers from the same twin (#155), a research data package (#156) with an R re-analysis of the dashboard (#157)
+
+Database: `local_catquizlab_item` gets `itemkey`, `contentfp`, `fingerprint` and an index on (`runid`, `itemkey`);
+`local_catquizlab_pool` gets `fingerprint` (upgrade step 2026111500). Existing rows stay as they are.
+
+- **Every item has a key of its own, apart from its Moodle question (#154 AK1).**
+  - **Key:** `r<replication>-<model>-c<category>-s<subscale>-i<index>`, e.g. `r001-2pl-c01-s02-i0017`: the same item in
+    every run of a replication, whatever its question id.
+  - **Fingerprints:** `contentfp` over the item as the blueprint generated it, `fingerprint` over the item as realised
+    (stored parameters, assigned placement, error flags, name, text and options), the pool's over all its keys and
+    fingerprints.
+  - **Question texts** name the scale by its blueprint label (`K1.2`) and the item by its key, in the site's language.
+    Before, they named the engine scale, whose name carries the run, and were rendered in the language of whoever
+    set the run up: the same item read differently in each strategy cell. Own templates may still use `{scalename}`.
+- **The pools are compared and a defect is said (#154 AK2–AK4).** `item_identity::compare()` groups the runs by what
+  their pool may depend on (replication, model, variant, recipe; not the strategy).
+  - **Within a group** every pool must be the same to the bit. A run that differs is listed with the items that
+    differ, are missing or are extra; duplicate keys too.
+  - **Between groups** the differences are the design: the varying factors, and per replication and model each pool
+    variant against the ideal pool item by item (same, content changed, realisation changed, removed, added).
+  - **Shown** on the results page (a line, and a warning in the analysis basis on a defect), in the package (`itempool`
+    per run, `itemidentity` per experiment), and in the research dataset's item table (`replication`, `poolvariant`,
+    `itemkey`, `contentfp`, `fingerprint` beside `runid` and `questionid`).
+  - **Runs from before 0.7.61** have no keys: named as such, never keyed afterwards.
+- **The same twin answers the same item alike in every strategy cell (#155).** New runs are created under **RNG schema
+  2**: the random number of an answer comes from master seed, replication, twin and item key, no longer from run,
+  person row and question.
+  - **Same conditions, same answer:** the same category and score fraction in every strategy cell, dichotomous and
+    polytomous.
+  - **Other conditions, same random number:** another stratum, severity or a shifted or miscalibrated true parameter
+    draws the same number through another probability. Nothing is copied.
+  - **Retries, lost responses or requests, restarts and resets** draw nothing new. An item presented again to the
+    same twin would get the same answer (documented rule).
+  - **Runs from before** keep schema 1 and are answered as they were; the manifest and the package say which schema a
+    run has.
+- **How each answer was drawn, in the step export (#155 AK5).** New columns: `rngseed`, `uniform` (the common random
+  number), `trueability`, `trueprobs`, `responsecategory`, `oraclefraction`, beside `replication`, `twinid`, `itemkey`,
+  `rngschema`, `runid`, `questionid` and `score`.
+  - **Checkable without the plugin:** the pair, the rule (dichotomous: correct when u < P(1); polytomous: the smallest k
+    with u < P(0) + … + P(k)), and that the engine recorded what was drawn.
+  - **Schema 1 runs:** the new cells stay empty; their answers are not reconstructed.
+- **Proved on a real setup (#154 DoD4, #155 DoD3).** `cli/smoke.php` checks, after the sittings:
+  - every group of runs that must share a pool shares it;
+  - from the step export, no twin answered one item differently in two runs, every recorded answer is the drawn one,
+    at least one item was shared, every run is under schema 2.
+  - `--pairs=FILE` writes the steps with their draws as CSV.
+  - **Worker E2E:** the step "Issues 141/142/160" writes `pairs.csv`; the step for #134 now plays classic and fastest
+    with a lost response and a lost request in each sitting (four reconciliations) and writes `pairs-recovery.csv`.
+- **Tests:** `item_identity_test`, `item_identity_setup_test` (real setup with the engine, five strategies, two
+  replications, one in reverse order, one run set up twice), `twin_response_test` (2PL and GPCM, five strategies, two
+  replications, 100 twins, 200 items: no answer differs; stratum, severity and a shifted pool draw the same numbers;
+  schema 1 kept; the step export's draw checked from its own columns).
+- **Documentation:** `docs/dev/item-identitaet-crn.md`.
+- **A research data package of an experiment (#156).** "4. Results → Export" and the experiment page offer one ZIP
+  for an independent re-analysis of the runs in the current selection:
+  - **Tables** (UTF-8 CSV): experiments, runs, items, twins, truth_profiles, twin_item_responses, attempts, validity,
+    analysis_population, steps, estimated_profiles. Joined by `experimentid`, `runid`, `replication`, `twinid`,
+    `itemkey`, `questionid`, `attemptid`, `step`.
+  - **Potential answers apart from administered ones:** every twin's answer to every item of its pool, computed by the
+    function that answers in a sitting (RNG schema 2 runs only), in a table of its own; the steps hold what was really
+    administered, now with slot, time, question state and the answer as Moodle summarises it.
+  - **Every sitting,** valid, invalid or unknown; `analysis_population` says which ones the results count under the
+    filter and why the others not. Twins without a sitting are in `twins`.
+  - **Described and checked:** `codebook.json` (every column with type, unit and meaning, EN/DE), `manifest.json`
+    (schema version, versions, filter, per run RNG and item schema, per table rows, bytes and sha256),
+    `reproducibility.json`, `README.md`.
+  - **Size first:** the export tab forecasts the rows per table from grouped counts, never by reading the sittings:
+    exact for every table but steps and subscale estimates, which are bounded from above ("at most"). Up to a million
+    rows the package streams directly; beyond, and on request, it is built in the background and listed for download
+    (export capability only).
+- **No estimate is not an estimate of 0 (#156 AK7).** A sitting without a final ability had `esttheta` 0 and an error
+  of minus its true ability in exports, and entered RMSE and correlation as such when "all" sittings were selected.
+  Now both are empty and the sitting is left out of RMSE, correlation and `metrics::ability_recovery()`.
+- **Found while counting queries (#156 DoD3):** the step export asked for the run's root scale once per sitting on the
+  TI@n path; now once per run. The step CSV of the 50 000-sitting benchmark went from 12.9 s to 8.3 s.
+- **Tests:** `research_package_test` (3 strategies × 2 replications × 2 pool variants, 12 twins per run, sittings of
+  different lengths, valid, invalid and without estimate, twins without sitting: every table counted and checksummed
+  as the manifest says, every key joining, one potential answer per twin and item, every administered answer equal to
+  it, the population as the results page counts it, the forecast exact; no query per sitting; the background build and
+  its access check), Playwright `downloads.spec.js` (the package from the experiment page link, unpacked and checked
+  against its manifest; refusals without POST, session key or capability).
+- **Documentation:** `docs/dev/forschungsdatenpaket.md`.
+- **The dashboard recomputed in R from the package (#157).** The package carries `reanalysis/` (base R ≥ 4.1, no
+  packages, offline) and `reference/dashboard.csv`, the figures of "4. Results" as the results page computes them under
+  the package's filter (`research_reference`).
+  - `Rscript reanalysis/run_all.R` checks every table's rows and md5, recomputes the figures from the raw tables
+    (abilities, steps, items, subscale estimates, the population) and writes `figures.csv`, `comparison.csv` (expected,
+    actual, difference, tolerance, PASS/FAIL/NOT_REPRODUCED per figure), `coverage.csv`, every plot's points and PNGs.
+    Exit status 1 on any FAIL.
+  - **Recomputed and compared:** Overview (key figures, strategy and cell tables), Global (recovery, range, exposure),
+    Subscales (local recovery overall, by category, by subscale), Robustness (global, local and ranking outcomes —
+    Spearman, top-3, nDCG@3 — per cell and their differences to the ideal pool), Test flow (feasibility of the
+    precision target), Mode-specific detection (every mode against the truth and against each baseline, paired, on
+    common scales and unpaired: recall, precision, F1, bias, RMSE, MAE, correlation, target RMSE, Spearman, top-1,
+    top-3, nDCG@3, mean difference).
+  - **Not recomputed, said so:** the count of scale results with an administered item in the detection table (it
+    includes results without an estimate, which the package does not hold) is NOT_REPRODUCED; scale coverage, spread,
+    item classes and the comparison of flows are "not reproduced" in the coverage matrix. Never PASS.
+  - **Tolerance:** counts equal; otherwise 1.5e-6 (both sides round to 6 decimals, summation order and half-way
+    rounding differ); percentages 1e-9 relative.
+  - **Proved:** `research_package_test::test_the_r_reanalysis_reproduces_the_dashboard` runs R on the packages of a
+    2PL and a GPCM experiment (3 strategies, 2 replications, 2 pool variants, 2 strata, lengths 12–18, valid and invalid
+    sittings, strategies with every detection role): 681 and 1 009 figures, all PASS; an estimate moved by 0.5 logit
+    makes it fail on the bias, a line taken from a table makes the package check fail. CI installs R 4.3.3 (pinned) in every PHPUnit job and requires it (`CATQUIZLAB_REQUIRE_R`).
+  - **Documentation:** `docs/dev/r-reanalyse.md` (inventory of every figure with definition, columns and status),
+    `research/README.md` (EN/DE).
+- **The runs table names each run's precision target and test length budget** (`setarget`, `globalminitems`,
+  `globalmaxitems`), and the package has `filter.csv`, `codebook.csv` and `manifest-tables.csv` (with md5): what a
+  re-analysis without a JSON parser needs.
+
+## [0.7.60] — 2026-11-15 — Re-audit 14.11.2026, blocks A and B: a run's own work apart from when it is done (#160), the claim order instead of the run id, a calibrated range, all experiments at once (#158), questions that do not count said apart (#141); experiments A–Z (#153), runs named with their experiment and strategy (#150), renaming without touching the design (#152), log-normal discrimination as three coupled inputs (#159)
+
+No database change.
+
+- **A run's own remaining work and its completion are two figures (#160).** Until 0.7.59 a run's "Remaining" was the
+  work of every run with a smaller id plus its own, over the capacity: run #86 at 997 of 1 000 sittings showed
+  2 h 35 min, the time of #84 and #85 before it (screenshot 14.11.2026).
+  - **Own remaining work** (new column): the run's open sittings and questions (exact, estimated, at most, unknown)
+    and how long one worker needs for them, from its own duration (its strategy's or its experiment's while it has
+    none). Other runs never change it. Below it the **own processing time** at the workers the run has right now, or
+    "no worker on it".
+  - **Done by (incl. waiting)**: the site's queue played through in the order `job_claim` hands out sittings
+    (`nextruntime`, `timecreated`, `id`), across every claimable run of every experiment. Work in flight first, then
+    each group of queued sittings; a retry waiting for its backoff at the end of the line; the last sitting of a run
+    taking a whole sitting. "Waits behind ≈ …" names the other runs' work ahead.
+  - The experiment's **Remaining** and **Estimated finish** are its last run's; its own work is shown beside them. A
+    help section explains the four terms (EN/DE, keyboard, screen reader).
+  - `eta_test::test_the_screenshot_86_no_longer_inherits_84_and_85`: the screenshot as data.
+    - **Old method:** over two hours for #86.
+    - **New:** 3 sittings, ≈ 75 questions, 3 min of worker time, done in about a minute.
+- **Capacity measured honestly (#160 AK07).**
+  - **Window:** only the part of a sitting inside the measuring window counts, over the part of the window that had
+    any work. The window is sized by the sittings being played now, not by an old experiment's hour-long ones.
+  - **Bounds:** at least the sittings in flight, at most the workers there are. Before, a long sitting that ended in
+    the window counted whole and made slots no worker had.
+  - **No capacity:** no forecast and no countdown.
+- **One reading per poll, no query per run (#160 AK12, #141 AK6).** New `run_figures`: counts, durations, starts, busy
+  time and the queue groups of all runs in a fixed number of GROUP BY queries.
+  - **Shared by:** the progress card, the run table, the poll's run cards (`status_report::run()` takes the figures)
+    and step 3's run list.
+  - **Before:** `live_progress` and the poll asked twice per run.
+  - **Test:** `eta_test::test_the_query_count_does_not_grow_with_runs` (1/10/40 runs).
+  - **The whole poll, too:** the queue breakdown checked each queued run's scale generations with two queries per
+    run, and each run card read the site's queue again. `cli/bench_progress.php` showed the poll of "All
+    experiments" at 4625 queries for 1000 runs and one experiment's poll growing three per run. Now one grouped
+    query (`scale_inventory::recovery_required_many()`) and the site's queue once per poll
+    (`status_report::run(…, $breakdown)`): 93 and 124–128 queries at 1, 10, 100 and 1000 runs.
+    `progress_overview_test::test_the_query_count_does_not_grow_with_runs` covers both polls.
+- **All experiments at once (#158).** "3. Progress → All experiments" showed the last 25 unfinished runs. Now:
+  - **On top:** the population. Experiments by state, runs, sittings and questions summed with exact denominators
+    (never an average of percentages), and when everything open will be done: the open experiments' forecasts, then
+    the experiments waiting in the execution queue one after the other. Without a duration for one of them: no
+    time, "at least until …".
+  - **Below, A–Z:** every experiment, finished ones included, as a section that opens to all its runs (run id with
+    link, strategy, design cell, status, sittings, questions, own work, done by). Each section is what the
+    experiment's own page shows, built from the same reading (`live_progress::build`).
+  - **Paging and live updates:** sections are paged by 20, the totals cover all. The live poll updates totals,
+    sections and runs in place. A section somebody opened or closed stays that way, also across a reload.
+  - **Test:** `progress_overview_test`. 3 experiments with 32 runs including a paused and a held one add up exactly,
+    and each section equals its experiment's page. Waiting experiments come after the running one. The query count
+    is the same for 10 and 110 runs. Paging.
+- **Questions that do not count, said apart (#141 AK5).** Questions answered in an abandoned execution or in a try
+  a retry replaced are shown beside the run's count ("… answered in executions that do not count"), never added to it.
+  - A sitting waiting for its trace now counts with its answers. Before, the count fell for a moment with every
+    sitting that ended (found by the new probe, below).
+  - An adaptive sitting still in flight past its estimated length keeps at least one question open: no 100 % of
+    questions before it is collected.
+- **Every progress bar says its unit to a screen reader (#141 AK8):** sittings ("… of … sittings") or questions (the
+  question text, including "total not determinable"). The labels name the unit, and the poll updates the values.
+- **Run lists name the strategy and link the run (#158 AK5).**
+- **`cli/smoke.php --strategies=a,b --eta-probe=FILE` (#160 DoD04/05, #141/#142 DoD2).** A sweep over several
+  strategies played by the same workers.
+  - **Every 5 s:** a progress snapshot, checked for contradictions. Runs adding up to the experiment, own sittings =
+    open sittings, nothing left yet not final, the experiment's remaining = its last run's, the question count never
+    falling without a failure, no 100 % of questions with sittings still queued.
+  - **At the end:** every forecast against the run's actual end (mean absolute error, median and 90th percentile of
+    the relative error, share of ends inside the range).
+  - **The poll beside it:** each snapshot is followed by the poll the page makes (`live_status`): same total,
+    never behind.
+  - **The page itself (`--watch-page`, #141 DoD 2):** a browser signed in as a temporary manager
+    (`worker/watch_progress.js`, Puppeteer from the worker toolchain) reads the progress page every 5 s while the
+    run is played: the header's question count, bar and sittings, and each run row's question count, as the page's
+    poll left them, every sixth time freshly loaded. Each reading must never fall, never lag the server by more than
+    ten seconds, never be ahead of it, and never show 100 % with sittings queued. The page and the poll now carry the
+    counts as `data-done` attributes, so nothing parses translated text. The temporary user is deleted afterwards.
+  - **Fails:** on any contradiction, or when no snapshot had two runs in flight.
+  - **Worker CI:** new step, with `--watch-page`; snapshots, page readings and summary kept as evidence.
+- **The forecast's range is honest about borrowed durations (#160 DoD05).**
+  - **Borrowed:** a duration borrowed from another strategy counts with the spread of single sittings, a pace of
+    the first questions with half a sitting either way.
+  - **Last sitting:** every completion carries the spread of its run's last sitting.
+- `cli/seed_progress.php --state=parallel` and two Playwright tests (#160):
+  - a run at 17 of 20 shows its own three sittings apart from when it is done;
+  - server JSON, poll and page agree;
+  - the terms open by keyboard; no horizontal scrolling at 390 px.
+- **Docs:** `docs/dev/eta-methode.md` rewritten for the two figures, the claim order, the capacity and the tests. The
+  comments about a serial run-id queue are gone.
+- **The range calibrated against measured ends (#160 DoD05).** The probe above, run on this installation, showed
+  where forecasts missed; four changes, each with a test in `eta_test`:
+  - **The last sitting begun:** a run with only sittings in flight is done when the one begun last is, not when their
+    average would be. Near the end of a run the forecast came out too early by half.
+  - **Its own pace first:** a run with nothing of its own or its strategy's finished takes the pace of its own
+    questions before the experiment's mean. A FASTEST run borrowed CLASSIC's 120-question sittings and was forecast
+    five times too long. Where only an upper bound of its questions is known, the borrowed duration stays, at most
+    pace × bound.
+  - **Few sittings:** Student's t for n − 1 degrees of freedom instead of 1.96 (4.303 at three sittings).
+  - **Drift:** the gap between the mean of the last five finished executions and all of them widens the range.
+  - **Only in flight borrows nothing:** such a run is an estimate on its own duration, no longer provisional because
+    of other runs' queued work.
+  - **Measured** on this machine (two real runs, CLASSIC and FASTEST, four workers):
+    - three sittings per run, as in the worker CI: 96 and 100 % of the actual ends inside the range (66 and 63
+      forecasts);
+    - twelve sittings per run: 80 % inside (238 forecasts, before 59 %), median relative error 0.18 (before 0.33).
+
+    The misses are the FASTEST run running out alone after CLASSIC, forecast up to twice too late, never too
+    early. Its first sittings, played beside CLASSIC's, took longer than its later ones. Recorded in
+    `docs/dev/eta-methode.md` as a known limit.
+- **Experiments A–Z everywhere (#153).**
+  - **Library:** sorted by name by default (the language's collation: case ignored, umlauts beside their letter,
+    numbers by value, equal names by id). "Last change" and "state" stay on offer and end A–Z too, so no two rows
+    swap places between two loads. The sort is kept as a preference, the search for the session.
+  - **Reset:** "Reset" under "No experiment matches" now clears the kept search; with the search kept for the
+    session it left the search in place (found by `library.spec.js`).
+  - **Selector on every tab:** every experiment, A–Z; it was the last 50 changed, so older ones vanished from it.
+  - **"All experiments":** the same order (`experiment_order`).
+  - **Tests:** `experiment_order_test` (67 experiments with umlauts, case, numbers and equal names; changed
+    timestamps and states; rename), Playwright `names_order.spec.js` (55 seeded experiments: library, selector,
+    reload, poll, search and sort kept, "All experiments" across its pages).
+- **Every run named with its experiment and strategy (#150).** The run list of step 3, the worker list and the list
+  of runs with ambiguous scales show experiment (linked, shortened at 40 characters with the full name for screen
+  readers), run id (linked) and strategy, read for all runs in one query (`run_labels`). A rename shows everywhere at
+  once. Tests: `run_labels_test` (two experiments with the same strategies, rename, orphaned run, one query for
+  300 runs), `names_order.spec.js` (links, one experiment only, 320 px). At 320 px the run list and the task table
+  of step 3 widened the page; both now scroll inside their own box.
+- **Rename an experiment whose runs lock its design (#152).** Name and description have their own form on the
+  experiment page, in every state, beside the locked design.
+  - **Only those two:** `experiment_metadata::update()` changes name and description and nothing else; the design
+    hash (`designhash` in the reproducibility package) is the same before and after. Runs keep the name they were
+    created under (`experimentnameatrun`).
+  - **Safe:** POST with sesskey, `local/catquizlab:edit`, validated (not empty, 255/4000 characters), under a lock.
+    An editor opened before somebody else saved is refused with the current values shown, not overwritten.
+  - **Audit:** each change is the event `experiment_metadata_updated` (who, when, old and new name) in the standard
+    log; the page lists the last changes. The event stores names an author typed, no personal data beyond the
+    acting user's id, which the log store's own privacy provider covers.
+  - **Found by the new browser test and fixed:** the form's fields had the ids of the locked experiment form on the
+    same page (`id_name`, `id_description` twice), which broke their labels for screen readers; they are now
+    `metadataname` and `metadatadescription`. Experiment names were escaped twice in the selector, the run lists and
+    "All experiments" ("&" showed as "&amp;"): names now reach the templates as filtered plain text and are escaped
+    there, once.
+  - **Tests:** `experiment_metadata_test` (every state, concurrent edit, validation, capability, log),
+    `names_order.spec.js` (rename of a running experiment: refused empty name, lost update refused, library,
+    selector, run list, package with unchanged design hash).
+- **Log-normal discrimination as three coupled inputs (#159).** μlog, σlog and E(a), any two giving the third: the
+  two typed last decide, the computed one follows without taking the focus. New experiments start at 0 / 0.3
+  (E(a) ≈ 1.046028).
+  - **Sketch:** a live density of a with the central 90 % interval and E(a) as a labelled line, a constant for
+    σlog = 0, nothing stale for an invalid pair; a text alternative with the key figures.
+  - **Phone width:** the editor's three-column row had Bootstrap's negative gutters, which pushed the form 15 px
+    past a 320 px screen; it has none now.
+  - **Stored:** only `meanlog` and `sdlog`, as before; no third value. Pairs with no solution (E(a) ≤ 0, σlog < 0,
+    ln(E(a)) < μlog, not finite) are refused on the field they concern, never corrected silently.
+  - **Tests:** `lognormal_test` (the three reference cases, every direction and back, quantiles against tables, the
+    density integrating to 1, the form storing two and showing three), Playwright: coupled input, sketch, invalid and
+    half-typed values, save and reload; keyboard, decimal comma, 320 px, 1PL; screenshots of the three reference
+    cases.
+
+## [0.7.59] — 2026-11-12 — Audit 11.11.2026: counts the downloads have (#115), three levels of an end (#134), a test's queue given back exactly (#120), web memory limit in the traces (#132), a hung page ends its sitting after one timeout
+
+No database change.
+
+- **Export tab counts = download rows (#115/#112/#147).** New `cli/provenance_snapshot.php`: for one experiment and
+  each validity (valid, invalid, unknown, all) the observations, the export tab's count, the CSV rows and the JSON rows
+  parsed back from the streamed files, the size check and the queue; exit 1 where any disagree. It found two counts of
+  the tab that were not the download's: the item level counted the items each sitting used (605 000 for a download of
+  1 250 rows, one per materialised item of the selection's runs), the run level only runs with a sitting of the chosen
+  validity (0 for a download of 2 rows). Both now count what the download has. The 9 000 → 8 706 of the audit is the
+  attempt level: 0.7.56 printed the size check (every sitting with a trace, any validity), 0.7.57 the sittings of the
+  chosen validity - the download, byte-identical in both, has 8 706 rows (reproduced with the same seed: valid 8 706,
+  invalid 294, all 9 000).
+- **Three levels of how a sitting ended (#134).** Results and the attempt export keep apart the terminal code (the
+  collected history row's; a failure's only where nothing was collected), the transport events of executions that
+  failed and were retried, and the answer submissions reconciled and continued. Before, the history code was whichever
+  came last, so a sitting that lost a request and then ran out of questions said `submit_connect_failed`. Attempt
+  export: `terminalreasoncode`, `transportevents`, `recoveredevents`, `executions`, appended.
+- **An execution nobody reported is a failure in the history (#134).** A worker killed in the middle of a sitting
+  (Kampagne B: SIGKILL) reports nothing; its sitting went back into the queue with only a "requeued" row, and the
+  export's `transportevents` stayed empty for an execution that was lost. Releasing a dead worker's sittings and
+  reclaiming a lapsed lease now write the failure row first (`worker_timeout`, the worker named, tagged
+  `[worker:gone]` / `[lease:lapsed]`), then the retry decision, as for a failure the worker reported itself.
+- **The collected row carries its end (#134).** A worker's completion report collects the trace first - which is when
+  the stop reason and its code are known - and writes the collected history row after; the code went to a collected
+  row that did not exist yet. Every sitting collected through a worker's report had a collected row without a code, so
+  `terminalreasoncode` came out empty in the live runs of Kampagne B (the unit test had written the row first). The
+  code now waits for its row.
+- **Smoke and load tests give other queued work back exactly (#120).** `queue_deferral`: each deferred sitting's own
+  `nextruntime` is recorded (in the configuration too, so a killed run is put right by the next) and restored only
+  where the deferral still holds it. Before, every other queued sitting went an hour ahead and, at the end, to 0: a
+  retry's backoff was lost either way.
+- **Web memory limit in every request trace (#132).** `request_trace` lines carry `memorylimit` as the request had it;
+  `cli/accept_logs.php` reports the web server's limit from its own requests beside the command line's (which the
+  audit rightly found said `-1`).
+- **A worker waits for a sitting that is not due yet (#110/#133).** An empty claim now says when the next queued sitting
+  of a run that hands out work is due (`nextdue`, seconds); the worker waits for it - polling at most every 30 s,
+  `--max-idle` / `CATQUIZLAB_MAX_IDLE` in all, default 300 s - instead of leaving. In the CLASSIC load test with 10
+  workers one sitting failed ("DOM.resolveNode timed out" on the overloaded machine), went into its retry's backoff,
+  and every worker had left the queue as empty by the time it was due: it sat out the 30-minute limit unplayed.
+- **A page that stopped answering ends the sitting after one timeout (#110/#133).** In the rerun of the same load test
+  one sitting's page froze after its 26th answer. The worker swallowed the first timed-out call, waited out the next,
+  then asked the frozen page for a screenshot, its DOM and its title: 15 minutes, and the retry fell due after the
+  50-minute limit. Now a DevTools call that runs into the protocol timeout is never swallowed or repeated, and the
+  failure is saved from what was recorded before (previous screenshot, events; event `page-unresponsive`) instead of
+  asking the frozen page three times more: one timeout instead of six. The timeout is the worker's own,
+  `--protocol-timeout` / `CATQUIZLAB_PROTOCOL_TIMEOUT`, default 180 s as Puppeteer's; 90 s was tried: after 37 minutes of
+  the same load test 11 executions had failed and 12 sittings were collected (a starved renderer is slow, not dead). Worker test
+  `unresponsive.test.js` freezes a page on purpose.
+- **"Out of questions" before the minimum is the pool's limit only where the pool was short (#123/#141).** The run
+  contract took the engine's word: every `noremainingquestions(beforeminimum)` under the global minimum was
+  `pool_exhausted_before_min`, kind "design (the pool could not supply the minimum)". In the ALLSUBS load test two
+  sittings ended so at 85 and 90 of 240 items, the minimum 120: the engine had removed one subscale early (at 5 and 2
+  items) and closed the two others at their subscale minimum of 40. Now the contract counts what the pool could still
+  have given the sitting - per scale the unplayed items, within the subscale maximum - and says
+  `ran_out_with_items_left` (defect) where that reaches the minimum; `pool_exhausted_before_min` stays for a pool that
+  could not. Where the per-scale count cannot be made (unmapped items) the engine's word stands.
+- `cli/smoke.php` lists every sitting that ended short (trace stop, engine status code) and every sitting that did not
+  finish (status, tries, next run, lease, last history entry); `--require-all` fails the test on any unfinished one,
+  and `cli/load_matrix.sh` passes it. When the time limit ends the wait with sittings outstanding, the smoke test
+  holds back the experiment's queued sittings and lets the ones in play end (at most 240 s) before it checks anything:
+  the workers went on playing during the checks, and in the gate's load test (300 sittings, 252 collected in 30
+  minutes on 2 CPUs) a sitting collected between reading the reproduction package and the run made the two contracts
+  differ (`DISAGREES: the package holds another contract than the run`). The end comparison now also takes its sittings
+  before the analysis and the export, and compares package and run only on readings with the same sittings. The load matrix's summary no longer
+  stops at the sampler's unfinished last line.
+- `scale_inventory_test::test_a_sound_tree_passes` stages engine scales with the ids the database gives them; it was
+  skipped everywhere before (one of the 16 skips the audit asked about).
+
+---
+
+## [0.7.58] — 2026-11-11 — CI fixes: Behat fixture under the design thresholds (#112), worker E2E end comparison
+
+No database change, no change to what the plugin does; two test fixes found by the CI run on 0.7.57's predecessor.
+
+- **Behat, "Compare related tests" and "Layout" (all three Moodle lines, both scenarios red in CI).** The step
+  `a full-trace sitting is collected in run …` wrote a sitting of three questions. Since #112 a run without a readable
+  engine test is judged by its own design, whose minimum is ten questions and whose SE bound is 1.0, so the sitting
+  counted as invalid and neither the comparison nor the layout section had anything to show. The fixture now plays ten
+  questions and ends at SE ≤ 1.0, a sitting the design counts as valid; the rule stays as it is.
+- **Worker E2E, step "Issue 134 — a lost response and a lost request are reconciled" (legacy, moodle5, moodle53).**
+  `smoke.php` took the reason code of the last history entry (a recovered `submit_connect_failed`) for the sitting's
+  end and reported "DISAGREES". It now compares the code of the COLLECTED entry with the engine, the analysis, the
+  export and the package (already in the 0.7.57 ZIP, not in the CI'd commit).
+- `.gitattributes`, `.gitignore`, `cli/experiment.json`: line endings as in the repository.
+
+---
+
+## [0.7.57] — 2026-11-11 — Results at scale (#147), collection race (#138), validity (#112), acceptance tools (#121, #123, #132), no keys in URLs (#149)
+
+Database change: two columns on `local_catquizlab_attempt` (`digestjson`, `digestbytes`); an ad-hoc task fills them in
+for sittings collected before (`build_trace_digests`, requeues itself in shares of 5000; until then the results take the
+digest from the trace as they read it).
+
+- **Digests (AK4, AK5).** A long sitting's trace is mostly the engine's record of every step (progress of each question,
+  ability path): 94–96 % of it at 625 questions and 20 subscales. The results read none of it. `trace_digest` is the
+  trace without those records, written beside it at collection and import; every pass of the results page, its tabs and
+  exports, the answer matrix and the subscale evaluation read the digest. Only the step export, the single test flow and
+  the comparison of flows read whole traces — the step export now in batches instead of one query per sitting.
+  `size_check()` counts the bytes the analysis reads (digests).
+- **Fewer passes and queries (AK5).** Runs are described in three queries for all of them, not four per run, and once
+  per query object; people are read per batch, profiles per batch when first needed, run records once per query.
+  `provenance()` takes any whole pass this query has ended; the overview's people section and the export tab's counts
+  come from passes that read them anyway. The test flow tab no longer reads every trace for a verdict that reads none.
+  Overview tab of 6 037 local sittings: 26 369 → 1 856 queries, 3.9 → 0.8 s.
+- **Memory (AK4, D3).** The subscales tab holds its subscale results packed (`subscale_store`, 49 bytes a result) and
+  computes every figure from all of them; its three plots draw a stable sample of at most 2 000 points, said on the
+  plot. Robustness and the run export no longer hold every sitting's item list; robustness reads its sittings' digests
+  and profiles 200 at a time. 9 000 sittings of 625 questions and 20 subscales: the subscales tab died at 512 MB
+  before and peaks at 36 MB now.
+- **Stable samples (AK7).** Plot samples are drawn by a hash of the sitting (`stable_sample`), the same on every reading,
+  instead of `random_int()`; below 2 000 points nothing is sampled, as before.
+- **Same results (AK7, D4).** `trace_digest_test` compares everything the results produce — overview, provenance,
+  validity counts, scale coverage, subscale rows, every export level, mode detection, robustness, answer matrix, subscale
+  evaluation — from digests, from traces without digest and from whole traces, for three validity filters and both
+  rules: identical to the last digit. `cli/measure_results.php --compare` does the same on any site.
+- **Export tab.** The attempt level's row count is the export's own (sittings of the chosen validity), not every sitting
+  with a trace.
+- **Fatal errors (AK1, AK2, AK3, AK8, AK10).** The log line now has `kind` (memory, system, time), `step`, `tried`,
+  `current`, `limitini`, `limitraised`, `file`, `line`, `php`, `sapi`, `maxexec`, `runtime`, `queries`, the process's
+  `rss`/`hwm` and the memory cgroup's limit, use and OOM kills, and every phase and step with peak/ms/queries.
+  "Out of memory (allocated …)" is the system's, not PHP's limit, and said so (`results:outofsystemmemory`); a timeout
+  is logged as `local_catquizlab time:`. The analysis is buffered until complete: at a fatal error the half-written
+  table or plot is discarded and the message stands in its place, with `role="alert"`.
+- **Request profile (AK3).** `results.php?profile=1` shows site administrators what the request took, phase by phase
+  and step by step (`request_profile`).
+- **One run** in the results page: `runid` is taken from the URL.
+- **Step export** 2.7 times faster: the item parameters are read once per sitting, the responses indexed once.
+- **Measurement tools.** `cli/seed_results_scale.php` seeds long experiments (twins, two strategies, invalid shares);
+  `cli/measure_results.php` measures every step in its own process (a step that dies is recorded with its fatal error).
+- Tests: `trace_digest_test`, `resource_guard_kinds_test` (real memory exhaustion and real timeout with half a table
+  written), Playwright `results_scope.spec.js` (all experiments, one experiment, one run: every tab whole; the step export
+  as a whole file).
+- **#138: a waiting sitting collected by a run's re-collection is recorded.** `attempt_collector::collect_run()` collects
+  sittings waiting for their trace as well; when the engine's attempt had arrived it set them "collected" without a word:
+  no "collected" in the history, and the run was not told one more sitting had finished. Now recorded as when the
+  pipeline's look finds the trace. Found with the new `cli/race_collect.php`: real collected sittings played again by
+  separate processes at once — workers reporting completion again and again, the pipeline's look, the run's
+  re-collection, the lease recovery and a reader — while the engine's attempt is away and comes back. Checked per
+  sitting: never "collected" before the engine attempt is back, never without trace or engine attempt, collected once in
+  its history, the same trace, no second engine attempt, lease released. 0.7.56 failed "collected once" on PostgreSQL and
+  MariaDB; 0.7.57 passes every check on both. The sittings are put back as they were.
+- **#149: no key in a URL any more.** Decided 11.11.2026: no session key and no other key is sent by GET. The plot's
+  PDF download, the library's delete, the presets' delete, the "start workers" action of the status card and the state
+  line, and the axis and comparison forms of the results page sent the session key (the PDF also the plot's key) in
+  the URL — into the browser's history, the web server's access log and the next page's referrer. They are posted
+  now; the delete preview of an experiment needs no key (it changes nothing; the deleting is the confirmation form's
+  POST). The PDF, the reproduction package, both log downloads and the run's artefact ZIP refuse a GET.
+  `cli/scan_get_secrets.php` crawls the plugin's pages as an administrator and lists every link, GET form or script
+  request with a key (0 found on 144 pages); `no_secret_in_url_test`; `accept_exports.php` and `accept_logs.php` post
+  these downloads and check that the GET is refused.
+- **#143, #144: a marker's tooltip names every member.** A marker of several observations said the first label and
+  "and N other(s)"; it now names every person, twin or subscale on it, each once with how often ("a ×2; b; c").
+  Playwright `plot_semantics.spec.js`: every marker of the overview, global, deficits and subscales plots is exactly
+  its CSV rows (same exact coordinates, same count) and its tooltip names every label of them.
+- **#145: "gone" only after a complete deletion.** The experiment's own row goes last, and only when nothing of it is
+  left in the lab's tables — rows of its runs included, found by the runs' ids once the runs are gone
+  (`purger::left_of()`). Anything left stops the deletion with `purge:incomplete`; the task is retried and the list shows
+  the experiment as being deleted meanwhile.
+- **#146: plots at every width and zoom.** Playwright `chart_layout.spec.js`: 320, 375, 390, 768, 1024, 1280, 1440 and
+  1920 CSS pixels, and 125 % and 200 % zoom — every plot of the deficits tab and the overview below the bar, inside the
+  window, uncovered, with its texts inside it, its download menu reachable by keyboard and not under the bar; the
+  bounding boxes in `chart-layout.json` and a screenshot of each case. A second test: every rule of `styles.css` names
+  the plugin, and Moodle's bar is the same on a page of Moodle's own.
+- **#112: engine validity without the engine test's settings.** `engine_validity::thresholds()` took the stop rule's
+  minimum items and SE limit only from the engine test the run was provisioned with. A run whose engine test had gone (or
+  an imported run) had no thresholds, and every sitting of it counted as valid under the engine rule — silently. Now the
+  thresholds come from the run's design where the engine test is gone (`source: definition`), and a sitting is
+  "unknown" only where neither says. Covered by `validity_matrix_test` (ten kinds of sittings × both rules × every
+  strategy, the same counts in the stream, overview, provenance, every export, the export tab, the funnel and the
+  reproduction package).
+- **#121: HTTP acceptance of every download.** `cli/accept_exports.php --experimentid=N` logs in as a temporary manager
+  and a temporary user without a role and fetches every export family through the web server: CSV, JSON (its
+  `metadata.rows` against its rows), metadata, the reproduction package, log text and JSON, the run artefacts ZIP, plot
+  SVG and PDF — for one experiment, all and an empty selection; status, type, file name, size, SHA-256 and schema per
+  case, and that the user without a role gets no file.
+- **#132: HTTP acceptance of the logs page under a large trace.** `cli/accept_logs.php --runid=N` writes 250 000 request
+  lines of the run's sittings across a day boundary into the server's trace files and asks the logs page through the
+  web server: three pages (none twice, joined, in order), newest first, errors only (the count written), a search, both
+  downloads with their filter, a window across midnight from two day files, the live tail while lines are written, the
+  user without a role, retention. Every request goes out with the trace header, so the server records what it cost.
+  Afterwards it takes its lines out again (`trace_seed::remove()`).
+- **#123: the run contract end to end.** `cli/smoke.php --budget=G1,G2,S1,S2,SE1,SE2` plays real sittings under the
+  given budgets, and every smoke run now compares each collected sitting's end and length between the engine's own
+  record (its status, the host's stop code, the stop text), the analysis (what the attempt detail and the tabs show),
+  the export of sittings and the reproduction package's contract. `cli/contract_matrix.sh` runs the cases of the
+  provisioning read-back test — three strategies, global budgets 3–6 and 1–8, subscale budgets 1–3 and 2–2, SE targets
+  0.30 and 0.50 — plus the classical test's all items, the sweep with cell overrides (#104) and the root scale (#102).
+  `smoke.php` checks and prints the contract and the ends before it fails a case for too short a sitting or for no valid
+  observation, and gives the installation's other queued sittings back however it ends (a failed check left them an
+  hour in the future).
+- **Seeders judged by their design (#112).** `seed_modes.php` writes each scale's standard error, `seed_results.php`
+  gives its runs an SE bound its sittings keep: with the design's thresholds applied (see above) their sittings are the
+  valid ones they were meant to be.
+- **Load matrix with real CAT sittings (#110, #124, #136).** `cli/load_matrix.sh` plays workers × mode (classic and
+  allsubs as long tests of `MINANSWERS` questions, a short control mode), each step through `cli/smoke.php`, while
+  `cli/load_sampler.php` samples the web server's processes, their resident memory and the database's connections;
+  `cli/request_report.php` then reads every traced request of the step: status, 5xx, fatals, PHP peak, process RSS,
+  queries per request, web server processes, sittings, and when each sitting's first request came (staggered starts,
+  #120). `smoke.php --concurrency` gives the installation's worker setting back when it ends.
+- **Request traces say more (#132, #110).** Each traced request's line now carries its database queries (`queries`) and
+  the serving process's resident memory at its end (`rssmb`, `hwmmb`) besides PHP's peak.
+
+## [0.7.56] — 2026-11-11 — Security: no request URI in the fatal-error log (#149)
+
+No database change.
+
+- `resource_guard::log_line()` wrote the request's whole `REQUEST_URI` — query string included, so a `sesskey`, a
+  token or a personal filter value — to the server's error log when a results page ran out of memory. The line now
+  carries only allowed, typed fields: the script path without query, fragment or slash arguments; phase, peak, limit
+  and phase peaks (#147); `experimentid`, `runid`, `replication`, `sittings` as numbers; `tab` only as one of the
+  results page's tabs; `traces`, `largestbatch`, `read` as sizes. Anything else the page adds is dropped and counted
+  (`dropped=N`). Every value is one printable ASCII token of at most 160 bytes: no line break, control character or
+  space from the request can start a line of its own (log injection), and an overlong value is cut visibly (`~cutN`).
+- New request id in the line (`rid`, `ridsource`): Apache's `UNIQUE_ID`, a proxy's `X-Request-Id`, the worker's
+  correlation id, or a random one. The page's own out-of-memory message shows the same id (`data-requestid`), so a
+  screenshot finds its log line without the log needing anything personal.
+- New `log_redactor`: one rule for all logs — names are compared decoded (also twice), lower case and without array
+  brackets, so `ses%73key`, `SESSKEY`, `sesskey[]` and repeated names are caught as well as `sesskey`, `token`, `key`,
+  `password`, `secret`, `authorization` and `email`; values that are e-mail addresses go whatever their name. The
+  worker request trace (`request_trace`), attempt history and failure reports (`attempt_history`), the log viewer with
+  its downloads and the reproduction package (`log_view`), the debug trace's parameters (`debug_trace`) and the
+  worker's own reports (`worker/navigation.js`, `worker/run_attempt.js`) use it.
+- New `cli/scan_logs_for_secrets.php` (class `log_scan`): reads existing server logs (also `.gz`), counts lines and
+  secret parameters by name and line number — never by value — and with `--redact-to` writes copies without them.
+- Tests: `fatal_log_redaction_test` (a simulated and a real memory exhaustion with `sesskey=TESTSECRET`,
+  `token=TESTSECRET`, encoded, repeated and array names, CRLF, escape sequences, 100 000-byte paths, forged context),
+  `log_redactor_test`, `log_scan_test`, worker `navigation.test.js`.
+
+## [0.7.55] — 2026-11-10 — CI: three tests that depended on the runner, not on the plugin
+
+No database change, no change in behaviour. Each cause reproduced locally (Moodle 5.2 with the pinned M5 engine set
+and 4.5), each fix checked against the unfixed state.
+
+- `plot_semantics.spec.js` (#146) failed on Moodle 5.2 and 5.3: Bootstrap 5 scrolls smoothly by default, so
+  `window.scrollBy()` had not moved the page yet when the plot was measured (top 2814 px). Now scrolls with
+  `behavior: 'instant'`. Without the CSS of 0.7.53 the test still fails on 5.2 (plot bottom 1117 px of 1080).
+- `trace_progress.spec.js` (625 questions) failed on Moodle 5.2 whenever the pipeline tick (every five minutes, cron
+  every twenty seconds in the job) ran during the test: `cli/seed_question_progress.php` seeded an engine attempt
+  without a question usage, which the tick rightly deletes as one that never started (`engine_hygiene`), and the page
+  showed 0 of 625. The seed now gives it a question usage, as every engine attempt has from its first question on.
+- `audit_test::test_the_setup_keeps_the_engine_trace` failed on one runner (Moodle 5.3, PHP 8.4, PostgreSQL): the
+  setup downloads Node packages and a browser and asks two internet hosts first; that failed there, the setup rightly
+  stopped before the pipeline, and the engine retention stayed "minimal". New `worker_runtime::assume_for_testing()`
+  (PHPUnit and Behat only, like `setup_wizard::assume_ready_for_testing()`); the two wizard tests take the runtime as
+  installed. New test `test_without_a_runtime_the_pipeline_stays_off` covers the other case on purpose.
+
+## [0.7.54] — 2026-11-10 — CI: PHPDoc check, and every CI lint gate run before delivery
+
+No database change.
+
+- `trace_reader::chunks()`: `@param array<int, int|string>` is not understood by the PHPDoc checker of the CI
+  (moodle-local_moodlecheck 1.3.2): "incomplete parameters list" failed the lint job of 0.7.53. Now `@param array`.
+- The full set of CI lint gates now runs locally with the same tools and versions as the CI (moodle-plugin-ci
+  4.5.11, moodlecheck 1.3.2), each with zero warnings allowed: phplint, phpcs, phpdoc, validate, savepoints,
+  mustache (with the HTML validator), grunt (ESLint, AMD build up to date, stylelint, gherkin lint), the worker's
+  syntax check. Two of them found what the CI had not reached:
+  - `amd/src/livestatus.js`: the poll function had a complexity of 23 (ESLint allows 20). Split into
+    `applySnapshot`, `applyRunCards`, `applyStatusBar`, `applyProgress`, `applyTimes`, `pollFailed`; same behaviour,
+    AMD build regenerated.
+  - `styles.css`: lines over 132 characters (selectors rewritten with `:not(a, b)`), and the one `!important`,
+    which replaces Bootstrap's own `!important` on `.text-warning`, is marked as intended.
+
+## [0.7.53] — 2026-11-10 — Results on MariaDB with long sittings (#147), plots below the navigation bar (#146), CI (#145)
+
+Database upgrade 2026111001: a column `local_catquizlab_attempt.tracebytes`, filled for every stored trace during
+the upgrade (a thousand sittings per statement, with a progress bar). A cache definition (`plotdrawings`).
+
+### Results: no longer out of memory before the analysis basis (#147, #110)
+- Cause, reproduced on MariaDB 10.11 with 512 MB: the results page read traces 500 sittings at a time, whatever
+  their size. A trace is the copy of a sitting's engine record — 40 KB for 20 questions, about a megabyte for
+  600 questions with many subscales. On MySQL/MariaDB Moodle's driver additionally holds a whole result in PHP's
+  memory before the first row is read (`MYSQLI_STORE_RESULT`); PostgreSQL buffers outside PHP's limit, which is why
+  the development site never showed it. 600 sittings of 0.9 MB (561 MB of traces) ended in "This analysis ran out
+  of memory (limit -1)", exactly as on the production server; with 0.7.53 the same page renders in 12 s.
+- `local\trace_reader`: traces are read in batches of at most 500 sittings **and** 16 MB of trace; a larger trace is
+  read alone; each batch is a range of ids under the same condition. On fifty thousand short sittings the
+  analysis basis takes 2.1 s instead of 3.3 s and the overview 4.7 s instead of 6.9 s (PostgreSQL). Used by the
+  results stream (`results_query::each_observation`), `answer_matrix::build`,
+  `subscale_evaluator::evaluate_run`, `run_contract::chain` (progress page of a run), the transfer package. The
+  run's debug ZIP no longer reads traces at all.
+- Measured (`results_memory_test`, 200 sittings of 1 MB): analysis basis, overview, answer matrix, subscale
+  evaluation and run contract used 190–199 MB on PostgreSQL and 365 MB on MariaDB before (the run contract 197 MB on
+  MariaDB, 14 MB on PostgreSQL); now 22–28 MB on PostgreSQL and 32–38 MB on MariaDB. The run contract on
+  PostgreSQL needs more than before (28 instead of 14 MB): its batches are in PHP's memory now, where PostgreSQL had
+  buffered the recordset outside PHP's limit — bounded instead of growing with the run.
+- The size check counts stored trace bytes as well as sittings: above 4 GiB a selection is declined with its size
+  (`results:toolargebytes`), as above 50,000 sittings before.
+- "limit -1": Moodle's shutdown handler raises the limit to unlimited before any other shutdown function runs. The
+  limit now comes from the error itself ("512 MB"). The message says where the page was (filter, analysis basis,
+  tab) and how much it had used; the old advice ("below what Moodle recommends") is gone.
+- One line in the server's error log for every exhaustion of the page: `local_catquizlab memory: phase=… peak=…
+  limit=… phases=start=…,filter=…,basis=… url=… experimentid=… tab=… sittings=… traces=… largestbatch=… read=…`.
+- PHP's other wordings of the same failure ("Hard memory limit of …", "Out of memory") are recognised.
+- Plot drawings for the PDF download are kept in an application cache bound to the session, not in the session: a
+  page of large plots put megabytes into the session, loaded and written back by every later request of that user,
+  and a tab with more than 24 plots lost the PDFs of its first ones.
+
+### Plots fit below the navigation bar (#146)
+- A plot drawn at the page's full width grew to 1800 × 1070 pixels on a 1920 × 1080 screen, taller than the window:
+  part of it always lay under Moodle's fixed navigation bar. Its height is now bounded by the window (proportions
+  kept, centred); jumps to a plot stop below the bar. Playwright checks 1920 × 1080, 1280 × 720 and 390 × 844, and
+  the check fails without the change (bottom at 1117 px in a window of 1080).
+
+### CI (#145, Moodle 5.3 job of 09.11.2026)
+- `library.spec.js`: with cron running in the background (all CI jobs), the delete task can finish before the page
+  is read; the row is then gone, which is the end state. The test accepts "being deleted without a second delete" or
+  "gone", read in one step. The in-between state is now checked where no cron runs: a Behat scenario (non-JS).
+- `downloads.spec.js`: a control that delivers no file now names itself, its tab and what the page shows instead
+  (the CI log named nothing but a timeout). A PNG the browser cannot draw says so beside the button instead of doing
+  nothing.
+
+## [0.7.52] — 2026-11-09 — Re-audit: exact clustering, a trace contract, one writer per sitting, a quadratic summary
+
+No database change. A new class (`local\sitting_lock`); the upgrade rebuilds Moodle's class cache.
+
+### Charts: grouping is exact and does not depend on the row order (#143)
+- `scatter_chart::clusters()` grouped by a key rounded to nine decimals: 625.0 and 625.0000000004 became one
+  marker, and its coordinate and label changed with the order of the rows (the re-audit's reproduction). Grouping
+  is now by the stored values bit for bit (−0 and +0 are one value), markers are sorted by x then y, a marker's
+  label is the first of its members' labels in byte order, and every member's label is kept (`labels`).
+- A marker with several labels says so: "4 points at (625; 0.3) — a and 2 other(s)".
+- `data-x`/`data-y` of a marker and the plot's CSV write the shortest text that reads back as the same float
+  (`scatter_chart::exact()`); PHP's string conversion rounded to 14 digits.
+- Points with NaN or ±INF are not drawn at an edge: they are said beneath the plot and kept in the CSV.
+
+### Sittings: what a trace must hold to count (#138)
+- `attempt_collector::defects()`: the host attempt is complete; the engine has its own record of it (without it
+  the final ability read as 0.0 — invented); at least one answered question; items, responses and nitems name the
+  same questions; fractions between 0 and 1; a finite final ability; a reason for the end. A sitting short of any
+  waits for its trace and is given up after `TRACE_RETRIES` looks; the codes are in `lasterror`
+  (`trace_missing: [noengineresult] …`).
+- The host's count of answered questions and the answers read are kept with every trace (`consistency`), not yet
+  enforced: the SQL to measure their agreement on a real installation is in `docs/dev/trace-vertrag.md`.
+- The responses are read in one query instead of one per question.
+
+### Sittings: one writer at a time (#138, #134)
+- `job_complete`, a repeated report, `reclaim_stale`, `retry_pending_traces` and `collect_run` take the lock
+  `local_catquizlab_sitting/attempt<id>` and read the sitting again under it. Two of them at the same moment could
+  both pass their check and both collect, record and count the sitting.
+- Status, trace, engine attempt id and runtime are written in one update; no reader sees "collected" without a
+  trace or "running" with an engine attempt.
+- A report that finds the sitting held for more than 15 s is not applied (`job:busy`); its lease runs out and the
+  recovery collects it from the engine.
+
+### Results: the streaming summary was quadratic
+- `stream_summary::add()` built its value buffers with `$a = ($a ?? '') . $b`, which copies the whole buffer on
+  every sitting. The overview took 0.7 s for 9,000 sittings and 18 s for 50,000 (factor 26, linear 5.6); the
+  global tab 19.5 s. Appended in place now: overview 6.8 s, global tab 4.5 s for 50,000 sittings. This was the
+  failure of `results_scale_test` in the full suite, which 0.7.50 put down to parallel load — wrongly: it failed
+  without load too.
+
+### Tests added
+- `density_marker_test`: exact grouping and order invariance (25 permutations), near values in SVG and CSV,
+  labels of mixed markers, non-finite values.
+- `trace_integrity_test`: the contract clause by clause; the real collector without and then with the engine's
+  record; an attempt still being written; a sitting held by another request (report, recovery, trace look);
+  a sitting collected meanwhile.
+- `stream_summary_test`: 200,000 sittings within three times their linear share of 20,000 (fails on the old code:
+  134 s against 0.2 s).
+
+---
+
+## [0.7.51] — 2026-11-09 — The library test follows the background delete
+
+No database change, no change to the plugin's behaviour.
+
+- `tests/playwright/library.spec.js`, "create, find, open, compare, copy and delete": failed in CI on 0.7.49
+  (47 of 48 green). The test still expected the experiment to be gone straight after confirming, but since
+  0.7.49 deleting runs as an adhoc task. 0.7.50 already checked the "deleting" state; 0.7.51 completes the path:
+  after the confirmation the row shows "deleting" and offers no second delete, then the test runs the queued
+  `delete_experiment` task through `admin/cli/adhoc_task.php` (as `downloads.spec.js` does for the export task),
+  and afterwards the experiment is gone and its copy remains.
+- The test leaves the library page before running the task: the page reloads itself when its rows change
+  (`livestatus`), and that reload cut across the next navigation.
+
+---
+
+## [0.7.50] — 2026-11-09 — Deleting that works and leaves nothing behind; chart labels; the open checks
+
+Database change (version 2026110902): two columns on `local_catquizlab_experiment`, `timedeleting` and
+`deleteerror`.
+
+### Deleting: the typed name
+
+Reported the same day on the target system with 0.7.49: deleting a freshly created copy did nothing. The page
+said "The name did not match, so nothing was deleted", although the name had been typed as shown.
+
+- The check compared the typed text byte for byte with the shown name. A doubled or protected space in the
+  stored name is invisible on the page, and so is a filter that changes the shown name. Either one refused the
+  correct name.
+- New `purger::name_confirms()` compares as a person reads:
+  - whitespace of any kind and length counts as one space, and invisible characters do not count;
+  - tags and entities count as the text they show, and case does not count;
+  - both the stored and the shown name confirm.
+- A wrong name keeps the confirmation page open with the reason. It used to send the person back to the list.
+  The string `purge:namemismatch` was replaced by `purge:namemismatchretry`.
+
+### Deleting: a state of the experiment, not of the task queue
+
+- On confirmation the experiment gets `timedeleting`. The library reads "Being deleted" from that, and no
+  longer only from the presence of the background task. It also says since when, and that the task runs with
+  cron.
+- A failure in the delete task is stored in `deleteerror`, and Moodle retries the task. The list shows the
+  error ("The last attempt failed: … Moodle tries again automatically").
+- If the task is gone (given up after its retries, or removed by "kill tasks") while the experiment still
+  exists, the list says "Deleting failed" with the reason and offers **Delete again…**.
+- An experiment being deleted cannot go back into the execution queue (`being-deleted`).
+- `experiment_stop::stop()` rolls back its own transaction on an error, so a caller recording the failure does
+  not write into a transaction that is about to be discarded.
+
+### Deleting: nothing left pointing at a deleted run
+
+Deleting a run removed only five of the lab's tables. Left behind were:
+
+- the history of every sitting (`attemptlog`), the twin claims, the pool variants, the export records and the
+  transfer log of the run;
+- the run's stored export files;
+- the experiment's own pool definitions, export records and execution-queue entries.
+
+One list (`purger::RUN_TABLES`, `EXPERIMENT_TABLES`) now drives the preview and the delete, so the
+confirmation names these too. The diagnostic log (`local_catquizlab_debug`) is kept on purpose: it has its own
+retention period. The summary no longer says "1 run(s) … 1 run".
+
+### Setup: the scale cache is no longer thrown away per item
+
+0.7.48 reported that the engine reads its whole scale table for every item. That was the lab's doing:
+`cat_item_provisioner` purged the engine's scale cache after every item, and the next item's check for
+related scales (`get_all_catscales()`) read the table again. Per item it now purges only what an item changes:
+the item caches (`changesintestitems`) and the attempt store. The scale cache is still purged where it was
+purged before, once after the scales are made and once before the test.
+
+Measured locally with 160 items: materialisation went from 5,605 to 5,127 queries. The time saved grows with
+the size of the scale table, which on the target system holds the scales of every experiment.
+
+### Charts
+
+- In the comparison of a mode with its baseline, the label of the diagonal carried the whole reading aid. That
+  label was wider than the drawing, so it lost its beginning and looked like a heading centred and cut off on
+  the left. The diagonal now says `y = x`, and the reading aid is a note beneath the plot.
+- Generally, `scatter_chart::text()` keeps every label inside the drawing. A label that would leave it is moved
+  back. One wider than the drawing is shortened, with its full text as a tooltip.
+- The German `Y = x` / `Y = 0` became `y = x` / `y = 0`.
+
+### Worker: what became of a lost sitting
+
+- The heartbeat now answers `leasefate` alongside `leaselost`: `requeued`, `taken`, `closed` or `gone`.
+- The worker's log line says which one it was. It had always said "went back to the queue", which was wrong
+  after a stop.
+
+### Tests added for open review points
+
+- `provisioning_readback_test` (#123): nine configurations are set up through the orchestrator against the
+  installed CAT engine, and the engine's own settings are read back with `provisioning_check::compare()` and
+  `run_contract::chain()`. The configurations are three strategies, two global budgets, two subscale budgets
+  and two SE targets.
+- `mode_detection_test` (#144): the strength mode beside "all sub" and the classical test, and the relevant mode
+  against the classical test alone. Before, the fixture covered deficits only.
+- `experiment_stop_test`: the deleting state, the recorded failure, the vanished task, and that no row is left
+  pointing at a deleted experiment. `purger_test`: the name check. `axis_scale_test`: labels stay inside the
+  drawing. `run_recovery_test`: the lease fates.
+- Playwright:
+  - `library.spec.js` expects the background delete ("Being deleted", no second delete link) instead of the
+    row disappearing at once, which 0.7.49 had made wrong;
+  - a wrong name keeps the confirmation page;
+  - `experiment_form.spec.js`: the runs the preview announces are the runs created (#126).
+
+## [0.7.49] — 2026-11-09 — Stop an experiment, completely and now
+
+No database change (version 2026110901).
+
+Reported the same day: deleting an experiment did not stop it, and there was no other way to. Deleting asked
+the workers playing the experiment to finish their sitting and refused until they had. Meanwhile every tick
+started new workers for the sittings still waiting, so the next try found the same situation. Cancelling worked
+only per run and left the run's sittings queued. A setup that was running when a run was cancelled set it back to
+"ready" a minute later.
+
+### Stop experiment
+
+- New `local\experiment_stop` with `preview()` and `stop()`, under the claim lock and in one transaction:
+  - runs in created, scheduled, ready or running are cancelled;
+  - their waiting and running sittings are closed as failed, with the reason "experiment stopped by an operator";
+  - running sittings get an `abandoned` line in their history, naming the worker;
+  - workers holding a sitting are asked to exit;
+  - `orchestrate_run`, `schedule_attempts` and `dispatch_worker` tasks of the runs are removed;
+  - the experiment leaves the execution queue.
+- A worker in the middle of a sitting is told at its next heartbeat (every 20 s) that the lease is lost and
+  that it should stop. It stops before its next answer. Its completion report is recorded as late and not
+  applied, and the sitting is not requeued.
+- Kept: collected sittings, results, trace collection, aggregation and export tasks, and runs that are
+  aggregating. A stopped run can be reset and run again.
+- Progress page: **Stop experiment** (capability `local/catquizlab:execute`), with a confirmation that states
+  the numbers. It is shown only while there is something to stop; runs that were only created are not that.
+- CLI: `cli/stop_experiment.php --experimentid=N [--yes]`. Without `--yes` it only reports.
+- `cli/diagnose.php` points to it when the experiment can be stopped.
+
+### A stopped run stays stopped
+
+- `run_orchestrator::setup()` skips a cancelled run, and `setup_locked()` checks before each stage and after the
+  last one. A stopped run is reported as `stopped_by_operator`, without setting it to failed or ready. Sittings
+  planned before the stop was noticed are closed.
+- `run_lifecycle::provisioned()` leaves a cancelled run cancelled and closes its sittings. Before, it set every
+  successfully set-up run to ready.
+
+### Deleting stops first
+
+- `purger::delete_experiment()` stops the experiment and then deletes it, instead of refusing with
+  `workers-stopping`. The confirmation page says which runs are being played and that they are stopped first.
+- The string `purge:workerstopping` was removed.
+
+### Deleting runs in the background
+
+Also reported the same day: deleting an experiment took forever. Measured with a deep delete:
+
+| What | Queries | Where |
+|---|---|---|
+| Per simulated person | about 125 | almost all in core `delete_user()` |
+| Per generated question | about 32 | core `question_delete_question()` |
+
+The lab's own loop around them was a small N+1. For each person it fetched the enrolment instances, checked the
+enrolment, read the account, and unenrolled before `delete_user()`, which unenrols anyway. Removing that saved
+about 3 queries per person (80 people: 10,168 → 9,931).
+
+Six runs of 2000 people and 2500 items come to roughly 1.5 million queries, minutes of work inside a web request.
+
+- `purger::delete_simulated_people()` now reads accounts and enrolments in chunks of 500 and fetches the
+  enrolment instances once. `delete_user()` alone removes the enrolments of the lab's own accounts.
+- New ad-hoc task `task\delete_experiment`. After the confirmation, the experiment is stopped at once and the
+  deletion is queued. The library shows "Being deleted" („Wird gelöscht“) without a delete link until the task has
+  run. The task is safe to run again: what is already gone is skipped. A second click queues no second task.
+- New strings: `purge:queued`, `status:phasedeleting`, `task:deleteexperiment`.
+
+Not changed: core's per-account and per-question deletion. Bypassing `delete_user()` would skip the
+`user_deleted` observers of other plugins and leave their rows behind.
+
+### Said as such
+
+- New experiment state `stopped` and phase `stopped` ("Stopped" / „Gestoppt“), shown when every run that had not
+  finished was cancelled and none failed.
+- Before, a stopped experiment read "Needs attention" on the progress page and "Complete, with sittings failed
+  for good" in the library.
+- Next step: results when a run finished, otherwise progress.
+
+### Tests
+
+- `tests/experiment_stop_test.php`, 6 tests on the stop:
+  - what is stopped and what is kept, other experiments untouched, idempotent;
+  - real `worker_heartbeat` and `job_complete` calls after the stop;
+  - a setup finishing after the stop;
+  - state and phase in snapshot and library;
+  - the button, with and without the capability;
+  - deleting a played experiment.
+- `purger_test`: the refusal test now checks stop-then-delete.
+- `tests/experiment_stop_test.php`: background deletion (queued once, runs, safe to run again).
+- Behat:
+  - "A running experiment is stopped at once and says so";
+  - "Deleting a running experiment stops it at once and deletes it in the background".
+
+## [0.7.48] — 2026-11-09 — Incident 2026-11-09: workers did not start, and nothing said why
+
+No database change (version 2026110900).
+
+On clara, experiment 16 played nothing. Node 22.23.4, Puppeteer 24.43.1 and Chrome 148 were fine; the worker
+self-test passed as `www-data`. The cause was in the plugin:
+
+- the six runs had been created and never started;
+- the progress page called that "being prepared" and offered no button;
+- the execution queue had been held for 48 days by experiment 6, which had no runs left;
+- the only log line, "no-claimable-work", was filed as an error, without a word of what was missing.
+
+The runs were started from the console and the 25 workers came up on the next tick. This release removes all
+three causes.
+
+### Runs created and never started are no dead end
+
+- New experiment state `created` and phase `created`: "Runs created, not started". The label "being prepared"
+  now means only what it says: setup tasks are running.
+- The status bar's next step and the progress page's experiment card offer **Start runs**. This is the new
+  action `startruns` on runs.php, which runs `run_lifecycle::start_drafts()`. Each run is prepared in the
+  background by its own setup task, the same as "Start runs" on the experiment page.
+- `experiment_runner::state()` counts runs that are `draft` and runs that are `provisioning`, and reports
+  `canstartruns`.
+
+### The execution queue cannot be held by an entry that runs nothing
+
+`execution_queue::advance()` closes entries that can never run:
+
+- a running entry whose experiment was deleted, has no runs, or whose runs were never started;
+- a waiting entry whose experiment is gone or has no runs.
+
+Each is closed as `cancelled` with its reason (`orphaned: …`). The result names who holds the queue and since
+when (`holder`, `since`), and which entries were closed. Deleting an experiment now also takes it out of the
+queue (`execution_queue::forget()`).
+
+### Logs that say why
+
+- Every tick records why nothing started, as codes and counts in `lastdispatch.why`
+  (`worker_launcher::idle_reasons()`):
+  - runs never started, and of which experiment;
+  - runs being prepared;
+  - sittings not due, blocked, paused or in play;
+  - the execution queue held by an experiment.
+- The tick writes this to cron's output and `mdl_task_log` in words. It also writes the queue's state:
+  entries it closed, who holds it and since when, setup incomplete, skipped entries.
+- Severity of the tick line in the log view:
+  - nothing to do, or no free slot: info;
+  - waiting for a person (runs never started, queue held): warning;
+  - only a start that failed: error.
+- "Start workers" with nothing to play names runs that were never started or are being prepared.
+- New read-only `cli/diagnose.php --experimentid=N [--json]` gathers in one command what took a dozen queries
+  in the incident.
+- New `docs/dev/stillstand-diagnose.md`, the diagnosis procedure in German.
+
+### Fewer queries in setup
+
+- `attempt_scheduler::schedule()` reads the existing sittings once and inserts the missing ones in one batch.
+  It used to make two queries per person; a 2000-person run now saves about 4000 queries.
+- `person_generator` reads a run's twin claims once and writes person and claim in one step, without the
+  placeholder claim it corrected afterwards. That saves two queries per person.
+- Measured locally: 300 people dropped from 9805 to 8653 queries; the sitting stage dropped from 608 to 10.
+- Not changed: most of the remaining cost is in Moodle core and the engine.
+  - Per person, user creation, enrolment and role assignment, about 25 queries.
+  - Per item, the question bank and the engine's item registration, about 34 queries. The engine reads the
+    whole `local_catquiz_catscales` table once per item.
+  - For the incident's 2500-item pool that is about 86 000 queries per run.
+
+### Tests
+
+New `tests/stalled_start_test.php` (10 tests):
+- the created state, phase, next step and library;
+- the button in the progress template;
+- the orphaned running entry from the incident, with the next entry starting;
+- entries that can never run;
+- a busy queue naming its holder;
+- deleting an experiment taking it out of the queue;
+- the idle reasons and their text;
+- the severity of the tick line;
+- the tick itself reporting closed entries and reasons;
+- scheduling batched and idempotent.
+
+The Behat scenario "A created sweep is not presented as an executed experiment" now also expects the
+**Start runs** button.
+
+---
+
+## [0.7.47] — 2026-11-03 — Re-audit 2026-11-03: trace integrity, question progress, plot semantics
+
+No database change (version 2026110300).
+
+### #138 (P0): no sitting is "collected" without a trace
+
+- `job_complete` and the lease reclaim no longer set COLLECTED when `collect()` returns nothing. The sitting
+  goes to the new status **TRACEPENDING** ("finished, trace missing"); the lease is released, nothing is
+  replayed.
+- `pipeline_tick` looks again (`attempt_scheduler::retry_pending_traces`): up to 5 looks, 60 s apart.
+  - A trace that arrives late is collected once.
+  - After the last look the sitting is FAILED with history ABANDONED, a technical non-result that is never
+    counted as collected or valid.
+- `attempt_collector::collect()` writes nothing for a trace without items or responses.
+- A second completion of the same sitting changes nothing.
+- Population and funnel name "trace pending" and "collected without trace" separately. The runs page filter
+  `notrace` lists both.
+- Tests:
+  - PHPUnit `trace_integrity_test`;
+  - Playwright `trace_progress.spec.js` with `cli/seed_vanished_trace.php`, which reports through
+    `job_complete` with the real collector behind it;
+  - `external_test` and `attempt_recovery_test` now expect the corrected behaviour.
+
+### #141 / #142: progress and forecast in questions
+
+- New `question_progress`: the questions the engine has stored as answered, counted in two places:
+  - collected sittings;
+  - sittings in flight, using the newest engine attempt of the person, so a retry is not counted twice.
+- The expected total has a kind:
+  - **exact**: a fixed form plays the whole pool;
+  - **estimate**: the mean of at least 3 collected sittings;
+  - **bound**: the global maximum, or the pool if that is smaller;
+  - **unknown**: shown as "not determinable", never as a number.
+- Query cost is fixed, whatever the number of runs.
+- A second bar on the progress card, per run as well, updated live by `livestatus.js`.
+- The ETA counts work in questions. A sitting 600 of 625 questions in is 1/25 of a sitting from its end, no
+  longer half of one.
+- Before 3 sittings have finished, the pace of the sittings in flight (seconds per question) gives a
+  provisional forecast. On a fake clock it equals the actual remaining time.
+- Tests: PHPUnit at 0/1/100/624/625, a 20/625 mix, retry, early CAT stop, an unknown denominator, and a query
+  budget for 2 vs 12 runs; Playwright 100 → 624 of 625 without a reload.
+
+### #143: no jitter; density markers; local axis
+
+- Test-length plots no longer move points sideways. Points with identical coordinates become one marker:
+  - area grows with 1 + ln n (`r = 2.5·√(1 + ln n)`);
+  - `data-count` and a tooltip with the count;
+  - the size function is in the plot settings JSON (`markers`).
+- Integer axes that ask for it (`xlocal`) centre on values within 4 units of each other: 624/625/626.
+- CSV, SVG, PNG and PDF keep every point.
+- Tests: PHPUnit for n = 1/2/10/100/625, determinism, axis and export counts; Playwright with 80 sittings of
+  exactly 625 questions.
+
+### #144: mode comparison with signed points per subscale
+
+- One point per paired twin and common subscale:
+  - x = Δ̂ baseline − Δ, y = Δ̂ mode − Δ;
+  - symmetric axes with the identity line;
+  - n_plot = the number of common subscales.
+- The table figures, including the mean difference, are unchanged: they come from `personpoints`.
+- New export level `detectionpoints`: exactly the plotted points.
+- Tests: PHPUnit with the counterexample (−0.4; +0.4), four scales giving four points, and opposite errors
+  within one person; Playwright with `cli/seed_modes.php`.
+
+### #126 / #127 / filter export
+
+- `preview_runs_test`: for a 2×2×2 sweep, the preview cells are exactly the runs created, and every
+  effective parameter agrees with the manifest and the engine options. Save, edit and copy lose nothing.
+- `unit_consistency_test`: plot, table and export count the same sittings, people and means for n = 1, n > 1,
+  paired, and replicated.
+- `filter_export_snapshot_test`: for each of the six factor filters, run and sitting level, CSV and JSON
+  contain the selection only, and the metadata names the filter.
+
+---
+
+## [0.7.46] — 2026-11-02 — CI fix, the follow-ups from 0.7.45, language strings
+
+No database change (version 2026110201).
+
+### CI
+
+- The new six-strategy filter test failed in all three interface jobs: "FILTERS_EXPERIMENTID not set". The
+  matching workflow step had not been taken over. The test now seeds its own experiment when the variable is
+  missing, as the status and progress specs already do, so it no longer depends on the workflow. Checked
+  locally without the variable (3/3).
+
+### Follow-ups from the 0.7.45 comments
+
+- **#123:** two new contract rules, each tested with two configurations, plus a negative case:
+  - `se_stop_above_target`: the test stopped for its SE, but the final SE is above the target;
+  - `subscale_min_undercut`: a scale still active at the end has fewer items than its minimum, although the
+    test ended on a criterion of its own. Scales the engine dropped are not counted.
+  The SE and subscale-minimum rows of the contract table show "violated".
+- **#109:** the test-flow series for one subscale (TI@n, best and least remaining TI) are tested. Each counts
+  only the scale's own items; there is no value before the scale's first item; bounded and unbounded remainders
+  are both checked.
+- **#114:**
+  - every row of the mode table (summary and detail) shows "n / N (%)";
+  - the strength mode is tested with its own fixture: its targets, never called a deficit, and the missing
+    modes are named.
+- **#122:** tier, variant, stratum and severity each keep their own values while one is chosen (tested).
+- **#130 / #112:** Playwright with 250 sittings and no engine verdict. It checks:
+  - the page says "missing verdict";
+  - "invalid only" is empty;
+  - "no verdict only" shows all 250;
+  - export metadata and the raw-data CSV say "unknown" row by row.
+- **Accessibility (#126, #128, #130, #131):** new `a11y.spec.js` runs axe-core (WCAG 2.1 A/AA) on every page
+  of the plugin and fails on serious or critical findings. What it found is fixed:
+  - contrast of a primary button inside an alert, of amber warnings and of codes in tables;
+  - links that were told apart by colour alone;
+  - the results tabs, whose list lost its list semantics;
+  - wide tables and the log area, which could not be scrolled by keyboard (new `accessible_table`);
+  - run progress bars without a name.
+- **#132:**
+  - "newest first" with paging holds the same lines as oldest first, only reversed per page;
+  - paging across sources (requests and sitting events) keeps one chronology, with no line lost or repeated.
+- **#131:** the "Copy" button is tested: exactly the lines shown, without the toggles, without secrets.
+- **#126:**
+  - the editor now checks levels by the server's rules: digits only for items, PHP's `is_numeric` for SE and
+    strengths, unknown strength keys, a maximum of at least 1, the same level twice;
+  - a shared fixture (42 cases) is checked by PHPUnit against `parse_levels` and by Node against
+    `amd/src/levels.js`;
+  - new Playwright test with several strategies and levels: names per level, a duplicate refused, the preview
+    multiplies;
+  - the AMD build was regenerated with Moodle's grunt.
+- **#129:** the main action follows the phase ("View progress" or "View results"), and a running experiment
+  shows its progress in its row (Playwright). Behat: no delete without `purge`.
+- **#124:**
+  - draining is lease-safe: the draining worker keeps its sitting, the reaper leaves it alone, nothing is handed
+    out twice;
+  - after a throttle the relaunch is staggered after the worker still waiting (tested);
+  - the progress page explains what a worker slot costs the web server (Apache MaxRequestWorkers, PHP-FPM).
+- **#133:** a sitting resumed after the circuit breaker continues in its engine attempt, with every question
+  and every answer exactly once, and the history only appended to (tested). The step check of the worker
+  end-to-end is now the class `sitting_integrity`, tested against double answers, double questions and lost
+  answers.
+- **#120:** the worker's handshake (`starting`) comes before the staggered wait. Extracted as `beginWork()` and
+  tested in Node.
+- **#112:** new export column `statisticalvalid`: the statistical rules alone, separate from how the test
+  ended (tested).
+- **#121:** stored run exports now have their place in the run view: a button that writes them in the
+  background, then one link per file (PHPUnit and Playwright).
+- **#115:** scale-level tables state their unit, and that the units are not independent.
+
+### Hard-coded strings into the language files (EN/DE)
+
+- **Interface:**
+  - strategy names, descriptions and engine reference names (`strategycat:*`, `strategyref:*`);
+  - model names (`model:*`);
+  - built-in axis profiles (`axes:profile_*`; the stored names stay the same);
+  - the scale table head on the run page;
+  - the operations confirmations;
+  - "max ms";
+  - "OK" in the wizard;
+  - the contract table's sentinel values;
+  - the level editor's labels, with the level number placed by the language;
+  - the run log events in words, with the code kept in `data-event`.
+- **Messages:**
+  - refusal and stop reasons, previously machine codes (`reasontext:*`, through `reason_catalog::text()`);
+  - pool too small;
+  - copy and version names;
+  - counts in the purge and queue lines;
+  - the TI@n note, previously a split sentence.
+- **Exports and logs:**
+  - the uncertainty texts of the export metadata;
+  - order and redaction in the log download;
+  - the words of the synthesised log lines (codes such as `run=`, `reason=`, `sitting=` stay as they are);
+  - the attempt history texts (retry, no tries left, lease, reconciliation, breaker), written in the site's
+    language.
+- **Objects the plugin creates:**
+  - names of tests, scale trees and contexts;
+  - the worker account and token;
+  - the question stem;
+  - the generated question texts, previously German only;
+  - the hub-ingest experiment, still found under its old name;
+  - the simulated users' last names;
+  - the names of the example definitions.
+
+## [0.7.45] — 2026-11-02 — CI on main @ 9c34257 (Moodle 5.3) and evidence for the open issues
+
+No database change (version 2026110200). Four new settings for the load guard (defaults as before).
+
+### CI: the interface run on Moodle 5.3
+
+- `experiment.spec.js` failed with "page.reload: net::ERR_ABORTED; maybe frame was detached?". The progress page
+  reloads itself when the experiment's next step changes (`livestatus.js`). On 5.3 that happened while the test's
+  own reload was still running. A reload aborted by the page's own navigation is now waited out and the resulting
+  page is read; any other error still fails the test. Checked locally on Moodle 5.3+ (Build 20261013): the spec
+  passes from definition to results (4.6 min).
+
+### Results: analysis basis (#112, #115, #127, #130)
+
+- The export metadata now carries `attempts.unknown` and `engineverdicts` (the engine's valid / invalid / no
+  verdict, with the reasons for missing verdicts). Before this, 250 sittings without an engine verdict were not
+  counted in the metadata at all.
+- The analysis-basis table shows the engine's verdict as its own row. The reasons for a missing verdict sit
+  there, not next to an "unknown: 0" under the uniform rule.
+- Funnel: a queued sitting with `engineattemptid = 0` counted as "started". Only values > 0 count as an engine
+  attempt now, as everywhere else in the code. Found by the new 1500/1202/48 test.
+- The plot basis line ("… n sittings …") counts the sittings the plots actually show, after the validity filter.
+  Before, it counted every collected sitting, so 250 collected and 0 valid showed as "250 sittings".
+- Reproducibility package: new key `analysis`, with the page's filter, the validity rule, which sittings were
+  shown, and the population including the counting chain and engine verdicts. Above the results page's size
+  limit it says so (`populationerror`) instead of computing.
+- Tab links no longer carry a validity that is just the current tab's default. Raw data → Overview now shows
+  the valid sittings again, and Overview → Raw data shows all of them. A choice that differs from the tab's
+  default still goes along.
+- Independent unit for confidence intervals (#127): experiment, stratum and severity are part of the key. The
+  same twin id in another experiment or stratum is a different person.
+- New tests in `analysis_basis_test`:
+  - 1500 planned / 1202 collected / 48 failed / 250 not played, per run and in total, reconciled against the
+    raw-data export (1202 rows, one per sitting);
+  - 250 collected / 250 without a verdict: page, export metadata, package;
+  - tab defaults.
+
+### Mode-specific detection (#114)
+
+- A targeted mode that was not run in the selection now gets "… not available in the selected
+  experiment/filter", as missing baselines already did. Before, it was left out without a word.
+
+### Validity (#112)
+
+- `engine_validity::verdict()` is separated out of `measure()`. All four cases of the engine validator are
+  tested: valid, invalid, no scale result (`no_scale_result`), and an exception (`validator_exception`, with the
+  message kept).
+- New attempt-level export columns:
+  - `engineverdictavailable` (0/1);
+  - `productiveitems`, the engine's count of answered productive questions (#123); empty, not 0, where the
+    engine gave none.
+
+### Downloads (#121)
+
+- An unknown export level is refused in words ("Unknown export level … Known levels: …"). Before, it quietly
+  delivered the sitting-level file.
+- Stored run exports (`pluginfile`, area `export`) now also require `local/catquizlab:export`, the same as
+  every other export. Before, `view` was enough.
+- Playwright presses every plot download on all six results tabs that draw plots.
+- A user without rights is now also refused the log page, the live tail and the log downloads.
+- `docs/dev/download-inventar.md` is updated to match.
+
+### Worker and recovery (#110, #120, #124, #133)
+
+- The load-guard thresholds are settings: window, minimum number of failures (0 switches the guard off),
+  failure share, and hold time. They are kept within a range and take effect at the next evaluation without a
+  restart. The throttle entry in the log names the thresholds.
+- Orphaned engine attempt, tested:
+  - lease expired with a complete engine attempt → collected, not played again;
+  - lease expired with an engine attempt in progress → back in the queue, with what the engine knew;
+  - a live lease → untouched;
+  - a late report → ignored, unless it brings the finished result of a sitting waiting in the queue.
+- A worker waiting for its staggered start counts as alive for as long as it reports, even past the heartbeat
+  timeout, and is reaped once it stops reporting (test).
+- Worker end-to-end: PHP's peak memory per request is gated at 80 % of the web server's `memory_limit`. The
+  gate step runs with `pipefail`; before, `| tee` swallowed the gate's exit code.
+
+### Sweep levels and library (#126, #129)
+
+- A copy keeps every level: the definition is identical apart from the name. The preview of an unsaved
+  definition equals the runs created later (test).
+- Behat: without `local/catquizlab:purge`, the library shows no delete; with it, the delete is there.
+
+### Found by the full test run on 02./03.11.
+
+- Log and artefact time stamps on days 1 to 9 of a month read "2026-11-3 00:07:46": `userdate()` strips the
+  leading zero of `%d` by default. They are ISO and sortable again (`$fixday`/`$fixhour` off). The test
+  `log_view_bounds_test::test_the_log_is_paged` had been checking this all along, and it failed once the clock
+  passed midnight UTC.
+- The reproducibility package of an experiment whose stored definition no longer reads is still delivered. The
+  new analysis section says why it has no population (`populationerror`) instead of breaking the download.
+
+### Filters (#122)
+
+- `cli/seed_results.php --strategies=all` seeds one run for every strategy the installed engine can play. The
+  ones it cannot play are named and left out.
+- A new Playwright test walks lowestsub → fastest → classic, then the remaining strategies:
+  - every strategy stays in the menu;
+  - the tab links carry the selection;
+  - a tab change keeps it.
+
+## [0.7.44] — 2026-10-19 — CI on main @ 2bf9102: Moodle 5.2/5.3 and PHP 8.4
+
+No database change (version 2026101900). Built on `main` @ 2bf9102. Answers
+the CI runs of 18.10.2026 evening on that commit. Release CI: two PHPUnit jobs
+red (5.3/PHP 8.4). Interface end-to-end: moodle5 and moodle53 red. Worker
+end-to-end: moodle53 red.
+
+Each failure was reproduced here on Moodle 5.2.4+ and 5.3+ (Build 20261013),
+with PostgreSQL 17 for 5.3 and PHP 8.4.26 next to 8.3, and checked again after
+the fix.
+
+### Worker on Moodle 5.3: clicks that landed on the footer
+
+- Moodle 5.3 keeps a navigation footer fixed at the bottom of the window. The
+  worker scrolled a button just into view and clicked at a point the footer
+  covered.
+  - "Submit answer" then went nowhere: "Could not open …/view.php: Navigation
+    timeout" (worker end-to-end, moodle53). This was also the cause of the
+    `experiment` spec (interface end-to-end, moodle53).
+  - Now every click checks what lies at the click point. If something covers
+    the target, the click goes to the element through the DOM, and that is
+    recorded (`click-covered`). Scrolling is instant, never smooth, so the
+    position is not taken mid-animation.
+- An answer is checked after the click. Locally on 5.3 one question in about
+  thirty was recorded as "gave up": the click on the option had missed and an
+  empty response was sent. The lost-POST step failed the integrity check
+  "answer steps per question 2/1". The option is now verified as chosen and set
+  directly if the click missed. A question is never submitted without an
+  answer.
+- "Leave this page?" dialogs (the form change checker) are accepted and
+  recorded, so that going back through the activity page after an uncertain
+  submission (#134) is not held up by them.
+- `worker/test/covered_click.test.js`: a submit button under a fixed footer is
+  submitted; the dialog is accepted and recorded. The worker has 35 tests, all
+  green.
+
+### Interface on Moodle 5.x
+
+- **Library on a phone** (`library` spec, moodle5 and moodle53): the page
+  scrolled 439–506 px sideways at 390 px. Under Bootstrap 5 the table's
+  positioned content escaped its scroll box. The three scroll boxes (library,
+  progress, engine timing) are now `position-relative`.
+- **PNG download of a plot** (`downloads` spec, moodle5): the button is driven
+  by a page script that on Moodle 5 can run after the network is idle; a click
+  before it ran did nothing.
+  - The page now marks itself (`data-catquizlab-png="ready"`), and the spec
+    waits for it.
+  - If the browser cannot encode the canvas (`toBlob` gives null), the picture
+    is saved as a data URL instead of nothing.
+
+### PHPUnit on PHP 8.4
+
+- `fputcsv()` is given its escape character (an empty string, RFC 4180: quotes
+  doubled, no backslash escaping). PHP 8.4 deprecates the default; the CI
+  reported "Deprecations: 4". CSV fields containing a backslash before a quote
+  are now quoted as RFC 4180 says.
+- `results_scale_test`: the time limits are ceilings against the pathological,
+  not benchmarks.
+  - Measured in CI: PHP 8.4 writes the same CSV about 45 % slower than 8.3
+    (step csv on 50 000 sittings: 68 s against 47 s), growing just as linearly
+    (50 000/9 000 sittings: factor 5.5 on every job).
+  - New limits: 30 s for 9 000 and 90 s for 50 000 sittings.
+  - New assertion: the larger size may take at most 3 times its linear share
+    of the smaller, so a step that grows faster than the sittings fails
+    whatever the runtime. The highest factor measured was 13.6 for the
+    overview (here, against 16.7 allowed); quadratic growth would be 31.
+- `log_view_bounds_test::test_each_keeps_to_the_window` used two different
+  "now"s for writing and reading 100 lines per second; a second passing
+  between them moved the window by 100 lines (red here once). It uses one now.
+  - Locally on PHP 8.4 / Moodle 5.2: green.
+
+### Follow-up without a version change (27.10.2026): PHPUnit on PHP 8.1
+
+- `resource_guard_test::test_the_message_survives_a_real_exhaustion` failed
+  on both PHP 8.1 jobs (main @ 72ae23f) while every other job was green. The
+  test and the guard are unchanged since 0.6.x; the runtime changed. PHP
+  8.1.34 (the build of 21.10.2026 the runners now install) ends a process that
+  runs out of memory without running any shutdown function. Reproduced here
+  with that build: no shutdown function ran, the fatal error was printed
+  despite `display_errors=0`, exit code 1. PHP 8.3 and 8.4 run shutdown
+  functions as before.
+- The test now first runs a control probe without the guard
+  (`tests/fixtures/runtime_oom_probe.php`). If the runtime runs no shutdown
+  function after the exhaustion, the test is skipped with that reason, which is
+  printed. Otherwise it asserts as before. Results: PHP 8.3 3/3 green, PHP 8.1.34
+  2 green and 1 skipped with the reason.
+- On such a runtime the results page cannot show its "out of memory" message
+  either. That is a limit of PHP 8.1.34, not of the guard. PHP 8.1 has been out
+  of support since 31.12.2025.
+
+### Follow-up without a version change (27.10.2026): PHP 8.1 out of the CI
+
+- Decided: PHP 8.1 is no longer tested. Moodle 4.5 runs on PHP 8.2, and PHP 8.1
+  has been out of support since 31.12.2025. The PHP 8.1 jobs (lint, PHPUnit)
+  leave `moodle-ci.yml` and `moodle-release.yml`.
+- The two workflows on `main` carry changes that are not in this line's files,
+  so they are edited by a script that touches only the lines naming PHP 8.1:
+  `php81-entfernen.sh` (delivered next to the release, not part of the
+  plugin). It refuses rather than guesses where a list would become empty.
+- README, `docs/dev/environment-setup.md`, `docs/dev/testen.md`: PHP 8.2–8.4.
+  `docs/dev/release-gate.md` is changed by the script.
+
+### CI
+
+- The worker token is masked in the worker end-to-end job (`::add-mask::`). The
+  preparation log and the environment of every step that received it printed
+  it in the public job log.
+
+## [0.7.43] — 2026-10-18 — #136 new engine set: an attempt in progress is continued, never restarted
+
+No database change (version 2026101800). Built on `main` @ 090344c: the five CI
+commits after 0.7.42 (interface E2E pins for local_catquiz #146, Moodle 5.3 in
+the CI matrices, healthchecks, `\core_external\util::generate_token()`) are
+kept as they are; this release touches none of their files except the version
+line of `version.php`, where `$plugin->supported = [405, 503]` stays.
+
+Answers the addendum to the re-audit
+(local_catquiz #146, 17.10.2026) and the worker end-to-end run against the
+engine heads (`engine_heads`, run of 17.10.2026 evening).
+
+### #136 — The new host offers to restart an attempt in progress
+
+- **Found** by the worker end-to-end run against the heads. local_catquiz
+  2026101701/2026101702 and mod_adaptivequiz 2026101701/2026101702 were used,
+  with the catmodel at its heads. Both jobs, Moodle 4.5 and 5.2, passed every
+  step up to the #134 step (lost response, lost request): 0 collected in 480 s.
+  Everything before it was green with the new set: install, one sitting,
+  claims, six strategies, CLASSIC 120 and ALLSUBS 105.
+- **Cause.** mod_adaptivequiz host issue #5 changes the activity page for an
+  attempt in progress. It no longer only continues; it offers "Start a new
+  attempt" (primary, POST `resume=restart`) before "Continue attempt". After
+  the lost response the worker reopened the activity and clicked the first
+  submit button, which was the restart. Navigation then never completed, and
+  the sitting hung until the step's time ran out. Reproduced on Moodle 5.2 with
+  the heads.
+- **Fix in the worker.** When the page shows a restart form, the worker uses
+  only the continue form and records "resume: continued, not restarted". A page
+  that offers only a restart is reported by name and nothing is clicked:
+  restarting would discard the sitting's answers, and a retried sitting would
+  count twice. A page without an attempt in progress starts as before.
+- `test/resume.test.js` (worker, against the host's markup): continued
+  although the restart comes first; restart only → reported, nothing sent; new
+  attempt → started as before.
+- **Against the heads on Moodle 5.2:** #134 step PASS (stored / notstored
+  reconciled, sitting finished); see the issue comment for the full sequence.
+- **"Collected" without its trace.** Against the legacy heads the CLASSIC
+  120-question step read 0 answered questions for a sitting of 120. In
+  `job_complete` the status went to "collected" first and the trace was
+  written afterwards; a reader in between saw a collected sitting with no
+  trace. Now the collector writes both in one update. A sitting without an
+  engine trace is still marked collected, as before.
+- **Engine defect found, not fixed here** (`issues/local_catquiz-progress-create_new-typeerror.md`):
+  on the Moodle 5 heads, `attemptfinished.php` sometimes raises
+  `progress::create_new(): Argument #4 ($quizsettings) … null given`. A
+  reading caller without quiz settings finds no progress in cache or database
+  and still creates one. It was seen in the load test and once in the
+  per-strategy smoke; a repeat was green. It is raised as an engine issue.
+- **Pins.** `.github/engine-pins.env` stays on the set of 0.7.41 until the
+  worker end-to-end run against the heads is green in CI with this fix. The
+  next step is in `docs/dev/release-gate.md`.
+
+## [0.7.42] — 2026-10-17 — #135 Moodle 5.2 worker end-to-end, a sitting handed out twice, question bank transfer
+
+No database change (version 2026101700). Answers the re-audit of 17.10.2026
+(main @ 851cb66). Gates run here:
+
+- PHPUnit: 918 tests on 4.5; `preflight_test` also on 5.2.
+- Behat: 50/50.
+- Playwright, strict: experiment, recovery, experiment_form and status_bar.
+- Worker unit tests: 30/30.
+- phpcs and local_moodlecheck 1.3.2.
+- The Moodle 5.2 worker end-to-end job, replayed step by step on a fresh
+  Moodle 5.2.4+ with the pinned M5 engine set.
+
+### A sitting was handed out to two workers at once (#133, #134, #124)
+
+- **Found** in the 300-sitting load test on Moodle 5.2. Attempt 71, try 1, was
+  "started" by two workers in the same second. Both played it, and Moodle
+  refused the second one's answers as out of sequence (HTTP 404,
+  `submissionoutofsequencefriendlymessage`). The legacy CI run of 17.10. shows
+  4 × HTTP 404 with 4 exceptions and 302 executions for 300 sittings, the same
+  pattern.
+- **Cause.** `job_claim` read the oldest queued sitting and then marked it
+  running "inside a transaction so two workers cannot pick up the same one".
+  A transaction does not make that pair atomic: under PostgreSQL's and
+  MariaDB's default isolation, two claimers read the same row and both mark it.
+  Measured with eight processes claiming at the same instant: 200 claims, 52
+  distinct sittings, 47 handed out more than once.
+- **Fix.** Claims are serialised by a Moodle lock (`local_catquizlab_claim`),
+  held until the claim is committed. The same measurement now gives 200
+  claims, 200 distinct, on Moodle 4.5 and 5.2. A claimer that waits longer
+  than 10 s gets `retry`; the worker then asks again instead of reading it as an
+  empty queue.
+- **Regression check** `cli/claim_race.php --runid=N [--processes=8 --claims=25]`:
+  N claimers at once; it fails on any sitting handed out twice, and on nothing
+  handed out. Against the old claim it fails (exit 1), against the new one it
+  passes. It runs in both worker end-to-end jobs.
+- `cli/request_report.php` now names every request with 4xx/5xx, an exception,
+  a fatal or a broken connection: time, status, page, attempt, correlation id,
+  exception with file and line. It no longer only counts them; this is how the
+  404s above were traced. A gate over an empty window fails ("nothing was
+  measured").
+
+### #135 — Worker end-to-end on Moodle 5.2
+
+- **Three roots, kept apart.** From Moodle 5.1 plugins and the web entry
+  points are under `public/`, while core's command-line scripts and
+  `config.php` stay at the top. The job ran the installer from `moodle/public`
+  and found no `admin/cli/install_database.php`. The matrix now names
+  `coreroot` (installer, ad-hoc tasks), `dirroot` (plugins and their CLI) and
+  `webroot` (web server) separately. A new step "Check the three roots" fails
+  by name if a root lacks what the later steps look for in it.
+- **The question bank transfer.** With the installer fixed, the next defect
+  showed. Moodle 5 queues the transfer of question banks into question bank
+  activities at installation, and without cron it never ran. Until it has run,
+  mod_adaptivequiz shows "Item bank is not configured properly" instead of a
+  start button, and the worker reported only "No way to start the attempt was
+  found on the activity page". The job now runs the queued ad-hoc tasks after
+  installing.
+- **In the plugin, not only in CI.** On a real site the same state exists until
+  cron has run after an upgrade to Moodle 5. `environment::question_bank_transfer_pending()`
+  checks for it. `preflight` then blocks the start, with the reason and what to
+  do (EN/DE). `cli/e2e_prepare.php` stops with the same reason instead of
+  preparing a run that cannot start. New test `preflight_test`: before
+  Moodle 5 nothing is pending; on Moodle 5 a queued transfer blocks the start.
+- `docs/dev/release-gate.md`: the three roots and the ad-hoc step.
+
+Replayed locally, in the job's order, on a fresh Moodle 5.2.4+ (Build 20261013)
+with local_catquiz 2026100923, mod_adaptivequiz 2026100910 and the catmodel
+2026100906 (pins of 0.7.41). Web server at 512M, 4 workers:
+
+- installed from `coreroot`;
+- `e2e_prepare` before the ad-hoc tasks refused with the transfer named;
+- after them, one sitting through the real interface;
+- one experiment per strategy (all six PASS);
+- CLASSIC 120 questions in one sitting;
+- ALLSUBS 105 questions;
+- lost response and lost request reconciled (stored / not stored, nothing
+  answered twice);
+- cases 102 and 104 (engine settings read back);
+- request report: 1646 requests, 0 × 5xx, 0 fatals, PHP peak 18 MB.
+
+## [0.7.41] — 2026-10-16 — re-audit 16.10.: release CI, release gate, engine 2026100922, unknown ≠ invalid
+
+No database change (version 2026101600). Answers the re-audit of 16.10.2026
+(main @ 5cb7831). Gates run here: PHPUnit (also against the pinned engine,
+local_catquiz 2026100922, in a separate installation), Behat, Playwright,
+phpcs, PHPDoc parameter lists, and three real smoke runs at 512M against the
+new engine.
+
+### Release CI (re-audit section 2)
+
+- PHPDoc: `job_complete::execute()` documented `$diagnostics` twice,
+  `run_contract::check_sitting()` lacked `$endcode`. Both fixed; these two
+  stopped PHPUnit and Behat on PHP 8.1/8.2/8.3.
+- `tools/phpdoc_params.php`: every docblock's parameter list against its
+  signature. `make phpdoc` runs it even without moodle-plugin-ci; locally
+  `make check` used to skip PHPDoc altogether. Against the files of 5cb7831 it
+  reports exactly the two CI errors.
+- Checked with local_moodlecheck 1.3.2, the version moodle-plugin-ci 4.5.11
+  installs in the CI, over the whole plugin: no error, no warning (the new
+  tool's own docblock named the tag in its text, which that check refuses;
+  reworded).
+
+### Release gate (section 3; AK 1/3/4/5/6)
+
+- **The release CI installs the engine.** `moodle-release.yml` ran PHPUnit and
+  Behat without it, so every engine-facing test skipped in the release gate;
+  now with the same pinned set as the dev CI.
+- **Engine pinned by branch and commit** (`.github/engine-pins.env`, both
+  lines). `fetch-engine.sh` checks out the pinned commits and writes a manifest
+  of the commits tested; every job keeps it (artifact `engine-manifest-…`).
+  Both end-to-end workflows cloned mod_adaptivequiz and the catmodel from the
+  default branch (`master`/`main`) instead of the legacy line; they now use the
+  script (Moodle layout, with the hub subplugins). `ENGINE_FOLLOW_HEADS=1` /
+  input "engine_heads" tests the branch heads.
+- **Interface E2E is a release gate:** on push and PR to `main`, every
+  Playwright spec. A missing fixture fails a spec instead of skipping it
+  (`tests/playwright/support/needs.js`, `CATQUIZLAB_E2E_STRICT=1`).
+- **Worker E2E is a release gate,** once per engine line: Moodle 4.5 with the
+  legacy set, Moodle 5.2 with the 1.3 set.
+- **512M:** both end-to-end jobs run the web server at `memory_limit=512M`, the
+  production value at which #110's fatals occurred; the CLI keeps 1024M. New:
+  one long ALLSUBS sitting (minimum 100 questions) beside the long CLASSIC one.
+- **`cli/request_report.php`:** HTTP status, PHP fatals and PHP peak memory per
+  page from the server's request trace; with `--max-5xx`, `--max-fatals`,
+  `--max-peak-mb` a gate. The worker E2E ends with `--max-5xx=0 --max-fatals=0`
+  and samples the web server's resident memory every 2 s.
+- `docs/dev/release-gate.md`, including the checks to make required in branch
+  protection (a GitHub setting, not code).
+
+### Engine 2026100922 / 2026100923 (local_catquiz), 2026100909 (mod_adaptivequiz), 2026100906 (catmodel)
+
+- **#133 scale state trace — implemented in the engine, used here.** The engine
+  writes `removed` (prepared here as `dropped`) and locks a scale as two events
+  (locked, deactivated). The replay now follows the engine's own
+  (`progress::replay_scale_state_trace()`): active, locked and removed are kept
+  apart; tested with the engine's own event sequence. With real sittings
+  against the new engine (LOWESTSUB) the case view shows each scale's course
+  ("steps 1–11 active; from step 12 dropped") and the step export fills
+  `scales_active`. **Unblocks #106 (criteria 16/17/18/29) and #109 (7/10/26).**
+- **Status 11 `stoptargetprecision`** (mod_adaptivequiz #20) → target SE reached.
+- **The host's stop code** (`adaptivequiz_attempt.stopcode`) is collected and
+  read where the engine's status is missing (targetprecision, maximumquestions,
+  timelimit, noeligiblequestions); the engine's number goes first, it alone
+  tells "before the minimum" apart.
+- **Progress format 2** (#143): question ids per scale instead of copies; both
+  forms are read.
+- `max_questions_exceeded` (catmodel #8) known as a validity reason (EN/DE).
+- Two tests follow the new engine and still pass with the old: the engine
+  applies the fraction rule itself (#140); CLASSIC shows the per-scale minimum
+  and the maximum SE as reporting thresholds (#135). catquizlab still hands the
+  classical test neutral values; whether it should get the experiment's
+  thresholds instead is an open decision (`docs/dev/validitaet-entscheidung.md`).
+- The case view's help no longer says the engine records scale states only at
+  the end.
+
+### Validity: valid, invalid, unknown (section 4.1, AK 7)
+
+- `result_validity::evaluate_attempt()` returns `state`: valid, invalid or
+  unknown — by the engine's rule a missing verdict, by the uniform rule missing
+  data only (`no_engine_data`, `trace_incomplete`).
+- Counts `valid`, `invalid`, `unknown` apart, plus `unknownreasons`; reasons of
+  invalidity only for invalid sittings. "Invalid only" no longer lists sittings
+  without a verdict; new switch "no verdict only" (`validity=unknown`). On the
+  scale level a missing engine verdict counts as `engine_unknown`, not invalid.
+  Coverage line, population funnel and plot notes name "not judgeable" with its
+  cause.
+- Why there is no verdict, as a code kept with the sitting at collection:
+  `engine_unavailable`, `no_engine_attempt`, `no_cat_attempt`, `no_progress`,
+  `no_scale_result`, `validator_exception` (class and message in the trace),
+  `not_recorded` (collected before 0.7.41). No catch-all swallows the cause.
+- Attempt export, appended (no column moves): `validitystate`, `engineverdict`
+  (valid/invalid/unknown), `engineunknownreason`.
+- The default stays as decided (uniform rule, the engine's verdict beside it as
+  column and filter), documented in `docs/dev/validitaet-entscheidung.md`.
+- Tests: `validity_unknown_test` (counts, filters, export, causes);
+  `result_validity_test` (stop codes, three states).
+
+## [0.7.40] — 2026-10-14 — engine alignment (local_catquiz #140/#141/#136), #110 engine request timing, #126 preview and primary action
+
+No database change (version 2026101400). Gates: PHPUnit, Behat (two new
+scenarios), Playwright (`experiment_form`: preview without saving), phpcs.
+
+### Engine alignment — local_catquiz 1.2.1 / 1.3.0 (2026100910)
+
+Checked against both engine branches (ALiSe-v-1.2.0-legacy and
+migration-zu-moodle-5.x). Implemented there and taken over here:
+
+- **#141 — the minimum counts answered productive questions, the maximum all
+  questions asked.** The run contract checks the global minimum against the
+  engine's own count of answered productive questions (`enginevalidity.n`),
+  falling back to all played items only where the engine gives none; the
+  maximum still counts every item, pilots included. A sitting with 7 items of
+  which 5 productive meets a minimum of 5.
+- **Engine status 10 `noremainingquestionsbeforeminimum`** (pool empty before
+  the minimum) is known: stop reason "No eligible item left before the minimum
+  number of questions", contract rule "pool exhausted before the global
+  minimum" — not an unknown status.
+- **#140 — the validity reasons in the engine's words:** `fraction_all_correct`,
+  `fraction_all_incorrect` and, for the root scale, `min_questions_not_reached`
+  replace the former single fraction reason; texts in EN and DE. Results,
+  plots and coverage counts use them.
+- **#136 — the engine's request timing** (see #110 below).
+- **Not implemented in the engine: local_catquiz #133** (per-step scale state
+  trace). #106 and #109 stay blocked on it.
+
+### #110 — Engine request timing per sitting and per run (AK-ENGINE-02)
+
+- New `local\engine_perf`: reads `local_catquiz_trace` (engine setting
+  `local_catquiz/attempttrace`) and only reads it. Per sitting a compact summary
+  (`engineperf` in the trace: requests, first item, following items p50/p95/max,
+  database queries, the eight slowest spans), so the figures outlive the
+  engine's retention.
+- Run page: "Engine request timing" — coverage (traced sittings, tracing on or
+  off) and, first item and following items apart, percentiles of the whole
+  request, its database queries and every span (p50/p95/p99/max).
+- `cli/engine_trace_report.php --runid=N [--json]` for the server measurement
+  matrix, beside `cli/capacity_report.php`.
+- Without a tracing engine nothing is invented; the page says why.
+
+### #126 — Preview of the form without saving; one primary action
+
+- "Preview without saving" computes the sweep preview from what is in the form:
+  cells, runs, twins, run-persons, sittings, budgets per cell. Nothing is
+  stored; the entries and the level rows stay. The preview says it is unsaved
+  and offers no "Create sweep", since runs come from the saved definition.
+- The preview applies every rule of the form, as saving does: a level the
+  form refuses is marked at its field and there is no preview — never a
+  preview that silently dropped it.
+- "Save and create runs" is the primary action of the editor (with the right to
+  run); "Save experiment" and the preview stand beside it. In the preview card
+  "Create sweep" is primary, "Create sweep and start" secondary.
+
+## [0.7.39] — 2026-10-13 — #127 statistics, #125 ETA, #124 worker capacity, #128 status, #130 results, #126 levels, #129 library, #131 logs
+
+Upgrade: new field `local_catquizlab_worker.timestarted` (step 2026101302), an index on attemptlog (timecreated, outcome) (step 2026101303) and
+new setting `worker_safety_cap` (0 = none). Gates: PHPUnit, Behat, Playwright
+(new: `statistics`, `progress_time`, `status_bar`, `results_ux`,
+`sweep_levels`, `library`, `logs_ux`), worker tests, phpcs.
+
+### #131 — Logs: quick filters, advanced filters folded, deep links, one selection, no secrets
+
+- Quick filters above the form: errors, warnings, run lifecycle, workers,
+  attempts, reset — one click each, keeping experiment, run and time window.
+- The rarer filters are folded as "Advanced filters" and open when one is set.
+  The experiment and the user are carried along: applying a filter used to
+  drop them.
+- Error and warning lines show their short part; the JSON or trace is folded in
+  the same line. The time zone is named on the page and in both downloads.
+- Empty log told apart: nothing logged at all, no line matching the filters
+  (with reset), nothing in this time window.
+- What copy, TXT and JSON hold is said under the buttons.
+- Tokens, session keys, passwords, cookies and authorisation headers are
+  removed from every line shown, copied or downloaded.
+- A run paused by the circuit breaker shows its card with the cause, the way to
+  its warnings and errors in the log, and "reset and continue" — since 0.7.38
+  it read "waiting for a worker".
+- `docs/dev/logs-bedienung.md`.
+
+### #129 — The experiment library: one main action, More, delete apart, search and sort
+
+- Each row: name, state in words with its sittings (running ones show how far,
+  not worker figures), design (strategy, model, tier, cells, runs), last
+  change, one main action fitting the state (Open, View progress, View
+  results), and "More ▾" with Results, Compare, Duplicate, Export JSON.
+- Delete is a button of its own at the end of the row, shown only with the
+  purge capability (it was shown with execute, which the delete page then
+  refused). It leads to the page that shows what goes and asks for the name.
+- Deleting and duplicating happen by POST only: a GET carrying the typed
+  name, or a duplicate link, changes nothing.
+- Search by name and sort by last change, name or state; "no experiment
+  matches" with a way back; an empty library offers "New experiment".
+- "New experiment" is a primary button beside the experiment selector.
+- The library no longer overflows on a phone.
+
+### #126 — Varied factors as levels: folded when unused, rows instead of textareas, nothing dropped
+
+- The four sweep textareas (global and subscale budgets, SE window,
+  disturbance strength) are in a folded section "Vary further factors
+  (optional)", which opens once a factor has levels. Empty says "Not varied —
+  the value above applies".
+- In the browser each is an editor: one row per level, add and remove, checked
+  per row with the message beside it. The textarea underneath stays the value
+  sent, in the same lines: save, reload and copy lose nothing.
+- Every non-empty line that cannot be read is refused with its line number,
+  in the browser (format) and on the server (format and content: whole
+  numbers, min ≤ max, at least one item, SE above 0, share up to 100 %, known
+  keys, no duplicates). It used to be dropped without a word.
+- A varied factor hides its single value above and says so.
+- `docs/dev/sweep-stufen.md`.
+
+### #130 — Results: a compact analysis basis, empty states told apart, one download menu
+
+- The page title comes first. The completeness box and the reproducibility
+  button that stood above it are in the analysis basis now.
+- Above the figures: short warnings for an incomplete design (collected of
+  planned, failed for good, the way to the open runs) and, under the engine's
+  rule, a missing engine verdict — told apart. Then the basis in one line and
+  the validity choice. Population, the funnel from plan to valid, abilities,
+  stop rules, completeness and the reproducibility package are under
+  "Analysis basis ▸".
+- Empty states told apart: no matching runs, no runs, not started, nothing
+  collected yet, collected but none valid (with the reasons), no engine
+  verdict (with the way to the uniform rule). "No results yet — nothing has
+  been collected" no longer appears under "250 collected, none valid".
+- Each figure's downloads under one "Download ▾" menu (SVG, PNG, PDF, CSV),
+  usable by keyboard and without script; the plot settings beside it.
+- `cli/seed_results.php --invalid`; `docs/dev/ergebnisse-basis.md`.
+
+### #128 — One status per experiment, the one next step, words instead of "Show"
+
+- A status bar under the five tabs for the experiment in view: name, phase in
+  words (planned, ready, queued, collecting, waiting, paused, needs attention,
+  computing results, complete, complete with failed sittings), sittings done of
+  planned, problems (sittings failed for good, runs held), when it was taken,
+  the worker figures apart, and the one next step the phase allows.
+- Header, progress card, run summary and the live poll read one snapshot
+  (`experiment_status`): they can no longer say "Running", "Blocked" and
+  "working" side by side.
+- "Start" only when the experiment is ready and not yet queued: no "Run
+  experiment" beside "Queued", no second start.
+- Without a chosen experiment the installation line reads in words; it showed
+  the internal state ("working", "failing") because the template read fields
+  the verdict did not have.
+- An experiment whose remaining sittings had all failed for good stayed
+  "Waiting" for ever; it is now complete, with failures.
+- "Show" replaced by what it shows: execution details, this level, this
+  sitting, worker details.
+- `docs/dev/status-snapshot.md`.
+
+### #124 — The worker limit holds: draining, safety cap, load guard, real uptime
+
+- Cause of 248 workers at `worker_concurrency = 50`: the launcher counted free
+  places only up to the limit. After 250 → 50 the workers in slots 51–250 went
+  on, and each tick started new ones below 50. Every live worker now counts.
+- A lowered limit drains: workers above it finish the sitting they are playing
+  and stop — never killed. They get no new claim; their heartbeat says stop.
+  On saving the settings, on every launcher tick and on the heartbeat of a
+  worker above the limit; once per worker.
+- New setting `worker_safety_cap` (0 = none): an upper bound from a
+  measurement of what the web server carries.
+- Load guard: five or more capacity failures (5xx, connection timeouts and
+  failures, also reconciled ones) making up a fifth of the last five minutes'
+  executions halve the limit for ten minutes.
+- The worker card names configured, in force, live, playing, starting,
+  waiting, draining and free places, and why the limit is lower; worker
+  details are folded; a draining worker says so.
+- Uptime is the process's: new field `timestarted`, set whenever a process
+  takes its slot (the row is reused by a restarting identity).
+- Installation events in the log (`capacity_changed`, `workers_draining`,
+  `load_throttled`, `load_released`); `cli/capacity_report.php` as evidence
+  before and after a change. `docs/dev/worker-kapazitaet.md`, with a
+  measurement protocol for the target server.
+
+### #125 — Started, elapsed, estimated finish and remaining
+
+- The progress card shows when the experiment started (first recorded
+  execution, with the viewer's time zone), how long it has been going, when it
+  will probably finish and how long is left — with a range, and "how this is
+  estimated" one click away. The same per run, in a table that folds when an
+  experiment has more than eight runs.
+- The estimate rests on each run's own observed duration (strategies differ
+  a lot), the queue order, and the capacity the experiment actually got in the
+  last ten minutes — not the configured worker count. A run not yet observed
+  takes its strategy's or the experiment's mean, and the estimate says it is
+  provisional.
+- "Calculating…" until three sittings have finished; no running forecast while
+  a run is held, paused, or nothing moves — with the reason. Once everything
+  is done, the recorded end is shown and nothing counts down.
+- The start is read from the execution history: a reload or a poll cannot move
+  it. Each snapshot carries its time; a failed poll marks the figures as
+  possibly out of date at once.
+- Run progress per run on the progress card was never rendered (`runs.length`
+  does not exist in server-side Mustache); it is now.
+- Sittings in status "validated" count as collected in the run counts.
+- Method: `docs/dev/eta-methode.md`. Seeds: `cli/seed_progress.php`.
+
+### #127 — Runs, sittings and people counted apart; intervals over the right unit
+
+- The group tables counted sittings in their "Runs" column: one run of 250
+  sittings read "250 runs". They now show Runs, Sittings and People apart.
+- The basis line above every tab names sittings, simulated people, runs,
+  replications and experimental cells, and the uncertainty method.
+- Intervals are taken over the independent unit, the simulated person (a twin
+  in a replication): a person with several sittings — paired across strategies,
+  or repeated — counts once, its standard error from the person means. The text
+  no longer claims an interval "over replications".
+- Fewer than two people: no interval, shown as "CI n/a".
+- Export metadata: `people`, `cells` and `uncertainty` (interval, unit,
+  standard-error formula).
+- Methodology: `docs/dev/statistik-einheiten.md`.
+
+## [0.7.38] — 2026-10-13 — #133 lease and circuit breaker, #134 answer submissions, #123 parameter chain, #114
+
+### #133 — A technical pause is not a failed run; leases are kept and reconciled
+
+- Cause behind run 51: a sitting's lease was set once, at the claim, for five
+  minutes, and never renewed. A sitting that took longer lost it while its
+  worker was still answering; it went back to the queue, its person became
+  claimable, and a second worker logged in as the same person into the same
+  attempt (303 "lease_expired" requeues in run 51).
+- Every heartbeat now renews the lease of the sitting its worker holds. A
+  worker whose lease is gone learns it from the heartbeat and stops answering
+  (`lease_lost`) instead of answering into an attempt another execution holds.
+- An expired lease is reconciled with the server before anything else: an
+  engine attempt that is complete is collected, not played again; otherwise
+  the sitting is requeued with the worker and the engine's state in its history.
+- A report from a worker that no longer holds the sitting is recorded
+  ("late report, not applied") and changes nothing — except a completed engine
+  attempt for a sitting still waiting, which is taken as its result.
+- The circuit breaker pauses a run instead of failing it: the run keeps its
+  status, its queued sittings stay out of reach, and the pause names its cause
+  by reason code (`circuit_breaker:<code>`, capacity or deterministic), counted
+  over the failure streak. "Paused by the circuit breaker: …" in every run list.
+- Resuming is idempotent and checks the provisioned test's readiness first;
+  failed sittings go back to the queue with a history row each, their failure
+  history kept. "Resume" and "Reset and continue" take the same path.
+- The queue card shows claimable, in progress, collected, failed for good,
+  retryable (waiting for their retry) and held — with the cause per run.
+- A run that finished with failed sittings says so ("Finished, N failed for good").
+- Every pause and resume is in the run's log with cause, counts and who.
+- Each execution report records how long its lease was held.
+- Upgrade: runs the breaker held as failed before 0.7.38 go back to their
+  status and are paused with their cause; nothing is deleted or reset.
+
+### #134 — Every answer submission says what it ended in
+
+- The worker records each submission's main-frame chain: method, status,
+  redirect target, final address, a failed connection's reason, usage, slot,
+  answers so far. Classes: ok, redirect (303 to the attempt, its finish page or
+  review), unexpected redirect, 404, other 4xx, 5xx, connection timed out,
+  connection failed, no response in time, Moodle error page, no expected page.
+  The status decides before the page: a 404 with Moodle's error page is a 404.
+- An uncertain submission is reconciled with the server before going on
+  (`local_catquizlab_sitting_state`: answered and presented questions, finished
+  or not): stored → counted and on to the next question; not stored → back to
+  the same question; finished → reported finished; anything else → stopped with
+  `submit_state_mismatch`. A lost session is signed in again. At most three per execution.
+- Each class is its own reason code (logs, run page filter, attempt history);
+  each reconciled submission keeps a "recovered" row with its cause.
+- New export level "Executions": every try of every sitting, failed ones
+  included, with reason code, worker, correlation id.
+- Worker tests against a server that answers 200, 303, 404, 500, an error page,
+  a dropped connection and no response; the worker end-to-end job injects a
+  lost response and a lost request into a real sitting and checks that every
+  question was answered exactly once.
+
+### #123 — Every parameter from the cell to the sittings
+
+- The run page follows each parameter through requested (cell), effective,
+  engine and observed (fewest/most items, final SE range, most items on one
+  subscale), with a status: agrees, not used by the strategy, plugin default,
+  replaced, engine differs, broken by sittings.
+- Rules per sitting: global maximum exceeded, global minimum undercut with
+  items left (defects), pool exhausted before the minimum (design), subscale
+  maximum exceeded, classical test without every item. Listed on the run page
+  with their sittings, in the package (`runs[].contract`) and per sitting in
+  the export (`contractviolations`).
+- The smoke test checks the chain after every run; every real strategy passes.
+- `docs/dev/parameter-kette.md`: form → definition → engine → observation.
+
+### #114 — Relevant scales are the engine's
+
+- Which scales are relevant for a person is decided by the engine (strategy
+  relevantscales): the scales whose result it reports. The relevant-scales mode
+  shows recovery on exactly those and their share of the scales with items;
+  recall, precision and ranking do not apply. No rule of CatQuizLab's own.
+
+New web service function `local_catquizlab_sitting_state` (worker service).
+Upgrade step 2026101301 (runs held as failed → paused). No table changes.
+
+---
+
+## [0.7.37] — 2026-10-12 — #132 logviewer memory, #121 downloads, #122 factor filters
+
+### #132 — The logs page no longer runs PHP out of memory
+
+- Cause: `request_trace::read()` read every day file of request traces whole
+  with `file()`, and `log_view::lines()` merged and sorted every source before
+  cutting to 500 lines. A day file of 250 000 lines took 652 MB; the server's
+  512 MB ended in "Allowed memory size exhausted" (`request_trace.php:296`).
+- Request traces are streamed (`request_trace::each()`, a generator); a line
+  outside the time window is skipped on its time stamp without being decoded.
+  One view reads at most 256 MB, from the newest back; what it leaves out is
+  shown ("partial"), not hidden.
+- Every filter is applied line by line before the lines are cut, so the
+  newest 500 are the newest 500 *of the selection*. Each source keeps only
+  what the page needs. Measured: 250 000 lines, 18 MB, 1.3 s (was 652 MB, 5.4 s).
+- Pages: "Older lines" / "Newer lines", up to 20 pages of 500; the total
+  number of matching lines is not counted, and the page says so.
+- The database sources show their newest rows; they used to read the oldest
+  2000 of the window, so a busy window never showed its end.
+- Filtering requests by run or experiment reads the database a fixed number of
+  times, not once per sitting.
+- The live tail reads only from the last line shown.
+- Requests have a channel of their own ("request"); filtering by another
+  channel no longer brings every request along.
+- Both downloads name their filter, time range, line limit, whether they are
+  cut (`truncated`) and whether the traces were read in full (`partial`).
+- The page shows what it read: request lines, megabytes, seconds, peak memory.
+- `cli/seed_request_trace.php` writes a day of traces for the interface test;
+  `docs/dev/logviewer-speicher.md` documents cause and before/after profile.
+
+### #121 — Every download works, and is tested by pressing it
+
+- The reproducibility package ended in "Call to undefined function
+  send_file()": its branch ran before the page setup that loads the file
+  library. It now runs after login and the capability check, with
+  `filelib.php` loaded.
+- The package carries, per run, the definition the run used, the effective
+  parameters the provisioning derived from it and the stop rules they make.
+  Anything that looks like a token, session key or password is redacted.
+- An unknown experiment gives a page that says so, not a database error.
+- The run page offers the debug ZIP of failed sittings only when there are
+  any; otherwise the button is disabled and says why. It used to answer with
+  "nothing to download".
+- `tests/playwright/downloads.spec.js` presses every download on the results,
+  experiment, compare, logs and run pages and opens the file: the package,
+  every export level as CSV, JSON and metadata, every plot as SVG, CSV, JSON,
+  PNG and PDF, both definition variants, the metrics, both log downloads, the
+  debug export and the run ZIPs. Refusals: no session key, an unknown
+  experiment, an unknown export level, a signed-in user without rights. A
+  large export (4000 sittings, 24 000 steps) arrives whole.
+- `cli/seed_plain_user.php` (a user without rights) and
+  `cli/seed_results.php --persons=… --label=…` (a large experiment) for the job.
+- `docs/dev/download-inventar.md`: every download, its endpoint, right, file
+  and test.
+
+### #122 — Factor menus switch freely
+
+- Every factor menu offers every value of the experiment, whatever is
+  selected. Choosing a strategy used to leave it the only one in its own menu,
+  so switching meant resetting first. Beside each value: its runs under the
+  other factors as selected; 0 means the combination has no data.
+- A combination that was not run says so ("No observations match these
+  filters … The combination was not run"), with a reset link — not
+  "no results yet".
+- Reset keeps the experiment; applying a factor keeps the validity choice and
+  the replication.
+- Back and forward show the selection of the address: the browser restored a
+  changed menu over the page it went back to.
+- `tests/playwright/filters.spec.js`: switch without reset, back/forward,
+  reset, validity kept, keyboard, accessible names.
+
+### #110
+
+- The worker end-to-end job plays one long attempt: the classical test over
+  120 questions in one sitting, without a single failed execution.
+
+No change to the database.
+
+---
+
+## [0.7.36] — 2026-10-07 — scale states: the format of local_catquiz#133
+
+- The plugin reads the engine's record of scale-state changes in the format
+  local_catquiz#133 specifies: `progress.scalestatetrace`, entries with `step`,
+  `scaleid` and `event` (`activated`, `deactivated`, `locked`, `unlocked`,
+  `dropped`). 0.7.34 and 0.7.35 expected other field names. An event the plugin
+  does not know is left out, not guessed at. Nothing changes on screen until
+  the engine writes the record: "N/A" per step and the states at the end.
+- The description of a target definition for "relevant scales" that 0.7.34
+  used is removed from the code and from this file; the mode has no target
+  figures (0.7.35).
+- CI (release workflow, no engine installed): `early_stop_validity_test` no
+  longer needs local_catquiz. The engine-text checks are skipped there, the
+  number-based checks still run; the 22-of-50 regression test gives its first
+  sitting the engine status in the trace instead of a row in
+  `local_catquiz_attempts`. Test-only, no version change.
+- CI: the workflows use the actions that run on Node.js 24
+  (`actions/checkout@v5`, `actions/setup-node@v5`, `actions/upload-artifact@v6`);
+  the "Node.js 20 is deprecated" warning on every job goes away.
+
+No change to the database.
+
+---
+
+## [0.7.35] — 2026-10-07 — #114: no invented definition of "relevant"
+
+### What changed
+For the mode "relevant scales" (`relsubs`) no set of true target scales is
+defined in CatQuizLab. The strategy is after the scales relevant for the
+person's competence band ("Skalen im Kompetenzbereich abprüfen"); which scales
+those are for a simulated person has to be specified before recall, precision
+or a ranking can be computed for this mode. The figures 0.7.34 showed there are
+withdrawn.
+
+### Now
+- The mode has **no set of true targets** until one is defined: recall,
+  precision, F1, coverage of targets and ranking are not computed and shown as
+  "—" — not as 0. The page says so in the mode's own section.
+- What does not depend on a target definition stays: valid sittings, included
+  scale results, bias, RMSE, MAE and correlation on the scales the mode chose,
+  and the paired comparison with "All sub" and "Classic testing".
+- The detection export no longer has the columns `truerelevant` and
+  `estrelevant`.
+- Deficit oriented and strength oriented are unchanged.
+
+### Not part of this plugin
+The plugin reads the engine's record of scale-state changes
+(`progress.scalestatetrace`) where a sitting has one, and shows "N/A" where it
+has none. The engine does not write such a record today; nothing in this
+release changes the engine, and nothing outside this plugin needs installing.
+#106 and #109 keep their open criteria until the engine provides it
+(local_catquiz#133).
+
+### Upgrade
+No change to the database.
+
+---
+
+## [0.7.34] — 2026-10-07 — #112 validity in one place, everywhere · #114 mode-specific detection · #115 what a figure is made of · #106/#109 scale states per step
+
+### One place decides validity (#112)
+`result_validity::evaluate_attempt()` is now the one function every view asks —
+overview, global and local figures, detection, robustness, comparison, exports.
+It returns `valid`, `reasoncode`, `reasons[]`, `played_items`,
+`required_min_items`, `trace_complete`, `engine_complete`,
+`technical_failure`, `strategy`, and both verdicts (uniform and the engine's).
+The rules come from the run's effective definition and the engine's settings;
+no number is written into the code:
+
+- **a fixed form must be played in full**: a classical test with fewer items
+  than its scale holds is `fixed_form_incomplete` — until now every classical
+  sitting counted as "form complete", however it ended;
+- **a time limit is neither valid nor invalid as such**: valid where the design
+  allowed an end there, not where a form was left unfinished or the minimum not
+  reached;
+- running out of the pool and the maximum number of questions remain regular
+  ends;
+- **no final ability** and **an engine that ended on an error of its own**
+  (`errorfetchnextquestion`, `emptyfirstquestionlist`, `errornoitems`) are no
+  results;
+- on top, as before, the engine's definitions: SE within its upper bound, the
+  minimum of answered items, a response pattern that determines an ability.
+
+For a scale, `result_validity::scale_reasons()`: an administered item (#113), a
+unique mapping to a subscale of the design (new: `mapping_ambiguous`), and the
+engine's definitions. `local_analysis::valid_rows()` is what every local figure
+is computed from.
+
+**This closes two gaps.** The detection tab and the local figures of the
+robustness tab computed from every scale result of a valid sitting — also the
+ones that were not valid themselves, and the ones without an administered item.
+Both now use valid scale results only; the robustness table says how many.
+
+### From what there was to what went in (#112 section 4, #115)
+Above every results view, folded: **the analysis population** —
+
+- sittings planned (the design), scheduled, started, ended by a technical
+  failure, collected, valid; "valid of all started" and "valid of all finished";
+  the invalid ones by reason code;
+- on views made of scale results: scale results with an administered item → of
+  those from valid sittings → of those with truth and estimate → of those valid
+  → of those with a standard error (what the agreement within 1 and 2 SE is made
+  of);
+- active filters, strategies with their counts, how many simulated people have
+  a valid sitting in every strategy, the run ids.
+
+And above the figures, by name, **where the design lost something**: a strategy
+without a collected sitting, a strategy or baseline without a valid one, a run
+below the warning threshold, twins without a valid sitting in every strategy,
+scale results below the threshold. The threshold is a new setting ("Warning
+threshold for the analysis population", 80 %, 0 = off).
+
+The exports carry the same as `metadata.population`, machine-readable, counted
+by the pass that wrote the rows; each CSV has a "Metadata (JSON)" download
+beside it. The subscale export now reads the rows of the analysis itself — what
+a figure counts and what the file holds cannot differ — and has a `valid`
+column.
+
+### Spread before and after the filter (#112 section 5)
+Subscales tab: per strategy, every collected scale result beside the valid
+ones — n, SD(Δtrue), SD(Δ̂), their ratio, correlation, RMSE, bias. Described,
+not explained: nothing on the page derives a "compression" from a correlation.
+
+### Mode-specific detection (#114)
+The tab "Deficit detection" is now **"Mode-specific detection"**. Each targeted
+mode is evaluated on its own, for what it is after:
+
+| Strategy | Role | True target |
+|---|---|---|
+| `relsubs` | Relevant scales | relevant for the person's competence band — not defined in the plugin yet, see 0.7.35 |
+| `lowestsub` | Deficit oriented | Δs,true ≤ −threshold |
+| `highestsub` | Strength oriented | Δs,true ≥ +threshold |
+| `allsubs`, `classic` | baselines | — compared with, not a truth |
+
+Other strategies have no role and are named as not evaluated. Per mode: its
+definition with threshold and orientation; valid sittings of all, included
+scale results of those with an administered item, true targets with a valid
+result; bias, RMSE, MAE, correlation, RMSE on the true targets, recall,
+precision, F1, Spearman, top-k agreement, NDCG. Recall counts every true target
+of a person — also the ones the sitting has no valid result for.
+
+Beside each baseline, **paired over the same simulated people**: both sides on
+the pairs, both sides on the scales valid in both sittings, the mean difference
+of the absolute local error, and a plot — one point per person. A twin without
+a valid sitting in the baseline is not replaced by anybody; where nothing
+pairs, the comparison is marked unpaired; a baseline that was not driven is
+"not available in the selected experiment/filter". Nothing is pooled over
+modes. Two new exports: every scale result with mode, twin, the twin's sitting
+in each baseline, validity and items; and the summary as shown.
+
+### Scale states per step (#106, #109)
+Where a sitting carries the engine's record of every change of a scale's state
+(local_catquiz#133 — the engine does not write one yet): the
+single-test view shows active, locked and dropped scales after every step and
+each scale's course ("steps 1–2 active; from step 3 dropped"); the comparison
+has "Active scales" as a metric, for the test and for a selected scale, and
+says the selected scale's course per sitting; the step export has
+`scales_active`, `scales_locked`, `scales_dropped`. Without the record — an
+engine before the change, or not in trace mode — nothing is made up: "N/A" and
+the states at the end, as before.
+
+### Found on the way
+- Sittings collected of which none is valid were answered with "No attempts
+  match this filter yet. Results appear once runs have been played." Now: how
+  many were collected, that none is valid, why — and the switch to see them.
+- `cli/seed_results.php` seeded sittings without responses and below the
+  minimum number of questions: invalid since 0.7.31, so the plots it is there
+  for were empty. It seeds valid sittings again.
+
+### Changed behaviour to know
+- Classical sittings that did not play their whole scale are no longer valid.
+- Local figures on the detection and robustness tabs can change: invalid scale
+  results no longer enter them.
+- The subscale export in "invalid only" now holds every scale result that is not
+  in the figures (it held the invalid scales of invalid sittings only).
+
+### Tests
+`result_validity_test`, `mode_detection_test`, `scale_states_test`; fixtures of
+adaptive runs where a fixed form used to be assumed.
+
+### Upgrade
+No change to the database. One new setting.
+
+---
+
+## [0.7.33] — 2026-10-07 — #113: local error and local SE against the items administered on the scale
+
+### The plots
+0.7.32 left the two plots of #113 (section 4) out as "optional" and gave the
+table per class of item count instead. They belong to the presentation of the
+results, and are here:
+
+- **Local error Δ̂s − Δs,true by items administered on the scale**, with the
+  line y = 0;
+- **Local standard error by items administered on the scale** — where the
+  engine reported a standard error per scale.
+
+One point is one subscale of one sitting; the item count is the one
+reconstructed from the sitting's own steps. Both draw the same scale results as
+every other figure of the tab: **only valid scale results of valid sittings**,
+unless the switch above asks for the invalid ones or for all — and each plot
+says beneath it which it is.
+
+A scale result whose item count is not known has no place on an axis of item
+counts: it is not drawn at zero, it is not drawn, and the number left out is
+said beneath the plot. So is the number of results without a standard error
+beneath the second plot. The points are spread a little sideways on the whole
+numbers so that they do not cover each other; the tooltip gives the exact
+count, the error and the SE. Axis settings, profiles and the exports (SVG, PNG,
+PDF, CSV, settings) work as for every other plot.
+
+### Decided
+- The engine's `filter_semin` is not a rule of validity: it ends the test, it
+  does not judge its result. The uniform rules stay as they are (#112).
+
+### Tests
+- `population_sweep_test` (#116, criterion 6): the observed experiment — fifty
+  twins, six strategy cells — set up as on a real site, with the engine: scales,
+  pool, course, people, test, readiness, access, sittings. Then provisioned
+  again every way it happened or could: the whole setup a second time, the
+  people stored once more, the sittings scheduled once more, and a second setup
+  while one holds the run's lock. Fifty people, fifty different twins, fifty
+  claims and fifty sittings per run before and after; 300 in all; the same
+  twins in every cell. No sitting is played: the duplicates came from
+  provisioning, not from playing.
+
+### Upgrade
+No change to the database.
+
+---
+
+## [0.7.32] — 2026-10-07 — #120: workers start one after another, retries are spread · #113: items per scale from the steps, unknown is not zero
+
+### Why (#120)
+The server's thermal events of 28.09. and 02.10. fall into exactly the minutes
+of the HTTP 5xx waves, and each follows one to four minutes after a start of
+load from nothing: every worker of a pool opened its browser, signed in and
+began a sitting in the same second, and every sitting that failed in the same
+minute was retried in the same minute (fixed backoff of 60 s × tries) — the
+waves of 02.10. at 09:47 and 10:03. 78 % of the 623 worker 5xx lie within
+fifteen minutes of such a start. The cooling was the cause; the plugin made the
+load that reached its limit.
+
+### Staggered start
+- Workers started together begin one after another, **20 s apart** (setting
+  "Interval between worker starts", 0 = all at once): the launcher gives each
+  its own start time and passes it as `--start-delay`; the worker reports in at
+  once — the handshake is unchanged —, then waits, reporting as "waiting" every
+  20 s, and only then claims its first sitting.
+- A second start, or the scheduler's next tick, continues after the workers
+  still waiting instead of beside them (registry: `startsat`).
+- A stop asked of a waiting worker is granted at once: it holds no claim.
+
+### Spread retries
+- A failed sitting waits its backoff **plus a random 0–300 s** (setting "Spread
+  of retries", 0 = off). The history says how the wait is made up: "retry after
+  353 s (backoff 60 s + spread 293 s), at …".
+
+### Said on the page
+- "Start workers" answers with when they begin: "Started 4 worker(s) now … They
+  begin one after another, 20 s apart, so that the load rises gradually: the
+  first at 14:02:10, the last at 14:03:10."
+- A waiting worker is shown as "Waiting for its staggered start — begins to
+  claim sittings at 14:02:50 (in 34 s)", not as idle; its run as "Workers are
+  starting one after another", not as waiting for a worker.
+- Every slot taken by workers still waiting: "… 3 of them still wait for their
+  staggered start; the last begins at …".
+- Beside the workers, how the load is spread on this installation (both
+  settings, or that they are switched off — in red where both are); in the
+  queue, the window of the retries: "40 sitting(s) wait to be retried, spread
+  between 14:05:12 and 14:09:48".
+
+### Items per scale (#113)
+The subscale export said `items = 0` for scales of sittings that had played
+dozens of questions. Since 0.7.31 the number was the engine's count of answered
+items; where the engine had none, the trace's — and where nothing mapped,
+still 0. Zero means "no question of this scale was administered"; "could not be
+determined" is something else.
+
+- **Source of truth: the sitting's own steps** — the questions of its question
+  usage as Moodle recorded them, each filed under exactly one scale by the
+  run's item table (new: `scale_exposure`). Direct counts per scale, cumulative
+  counts as the engine counts (a scale and everything below it), and a
+  checksum: the direct counts add up to the administered items assigned.
+- **Unknown, not zero**: no steps, no item mapping, or an administered item
+  that is not in the mapping (every count is then a lower bound) → the count is
+  `null`; `0` only where the mapping is complete and no item of the scale was
+  administered. In the export `items` is empty for unknown, with new columns
+  `itemssource` (steps / engine / unknown), `itemsreason`, `itemclass` and
+  `itemsanswered` (the engine's count of answered items, which its rules use).
+- **The engine's counts are checked, not trusted**: compared scale by scale
+  where there are steps — fewer (pilot or unanswered items) and more are each a
+  diagnosis, counted per sitting on the page; used in place of the steps only
+  where there are none and the counts are consistent in themselves (the
+  subscales' add up to the test's).
+- **Validity and coverage**: the denominator "scale results with at least one
+  administered item" counts `items > 0` only. Unknown counts are neither in it
+  nor in the figures; they are counted beside it ("36 scale result(s) with an
+  unknown item count — not counted as 0, not in the figures") and carry their
+  own reason ("item count on the scale unknown") instead of "no answered item on
+  the scale". Scales estimated without an item of their own are counted too.
+- **Diagnosis by item count**: local bias, RMSE, correlation Δtrue ↔ Δestimated,
+  mean local SE and agreement within 1 and 2 SE per class — 0, 1, 2, 3–4, 5 or
+  more items, unknown — with the number of scale results in each. The classes
+  say how much was asked, not whether it is enough.
+
+### Not in this release
+- The rules of validity keep the engine's own count (answered items, pilots
+  excluded) for "fewer items than the minimum": that is the engine's definition
+  (#112). The administered count is beside it in every row.
+- Scatter plots of error and SE against the item count (#113, section 4,
+  "optional"): the table per class carries the same four quantities.
+
+### Tests
+- `load_spreading_test` (start plan, registry, cards, start message, spread and
+  history, the notes), worker `--start-delay` (wait, reports, stop while
+  waiting); `scale_exposure_test` (real zero, counted items, missing mapping,
+  missing debug information, reconstruction from steps, engine counts checked,
+  evaluation, page and export).
+- `worker_start_feedback_test` no longer depends on the time of day.
+
+### Upgrade
+One new field (`local_catquizlab_worker.startsat`). The worker script changes:
+workers already running keep the old behaviour until they are replaced.
+
+---
+
+## [0.7.31] — 2026-10-07 — #112: valid by the engine's definitions, not by "did not stop early"
+
+### What "valid" meant until now, and why that was wrong
+Since 0.7.28 the results showed "valid sittings" — and valid meant only "not
+ended before the minimum number of questions, not failed technically". A
+standard error above the upper bound, too few items on a scale, an answer
+pattern of all correct or all wrong: none of it was checked. The local plot
+took every scale the engine had a value for, whatever its number of items —
+which was always 0 in the data, because the trace's questionsperscale was empty.
+
+### The engine's definitions, taken over
+local_catquiz decides validity in one place, attempt_result_validator, with the
+rules of feedbacksettings and its strategies:
+- SE above the test's catquiz_standarderror_max (filter_semax);
+- fewer answered items on a scale than catquiz_minquestionspersubscale
+  (filter_nminscale), or in the test than catquiz_minquestions (filter_nmintest);
+- a share of points not strictly between 0 and 1 — all correct or all wrong;
+- no answered item on the scale in this sitting.
+
+The measures are the engine's too, read with its own functions: N and share of
+points per scale from its progress (answered items, pilots excluded, a question
+counted for its scale and every ancestor), the SE from its stored result, the
+thresholds from the settings of the test as provisioned. Where the engine has
+nothing to read, the trace is measured the same way (its responses, the items'
+scales and their ancestors); a sitting without any responses cannot be judged
+and is not valid.
+
+### Two verdicts
+The engine applies its rules per strategy, and not every one everywhere: the
+classical test, allsubs and relsubs never check the response pattern; fastest
+never checks the SE or the items per scale. Hence:
+- **uniform** — every rule for every strategy: the default of every figure;
+- **engine** — attempt_result_validator's verdict word for word, beside it.
+
+Switches above every view: valid only / invalid only / all, and uniform rules /
+engine verdict. Both verdicts are columns of the sitting and subscale exports.
+
+### Per scale
+The local figures — the deviation plot, its metrics, the subscale export — use
+only valid scale results of valid sittings, and say what went in against all
+there was: "Scale results in these figures: 842 / 1,126 with at least one
+answered item (74.8 %)", with every reason for the rest — from an invalid
+sitting, answered but not estimated, SE above the bound, too few items, all
+correct or all wrong — and the engine's own verdict beside it. The item count of
+a scale is now the engine's (#113 in part).
+
+### Found on the way
+- local_catquiz_attempts carries two spellings of the component —
+  'mod_adaptivequiz' from the start of a sitting, 'adaptivequiz' once its result
+  page saved it (the engine's catquiz::component_names()). The collector and the
+  engine-status lookup of 0.7.28 asked for 'adaptivequiz' only: a sitting whose
+  result page was never saved had no engine data. Both spellings now.
+
+- The trace keeps responses in two forms — the collector's (question id =>
+  fraction) and the engine's progress (question id => questionid, fraction) —
+  and both are read.
+- **The JSON download read every sitting three times.** Its metadata, written
+  first, counted the sittings in a pass of their own and the rows of the level
+  in another, before the rows were written. The metadata now comes last, from
+  the pass that wrote the rows: at fifty thousand sittings the subscale JSON
+  takes 34 s instead of 62 s, the sitting JSON 3.7 s instead of 10.6 s. The order
+  of keys in the file changed ("columns", "rows", "metadata"); their content did
+  not.
+- Caches of the engine's thresholds and of the questions' scales are emptied
+  by every new evaluation: between tests run ids repeat, and a static map of an
+  earlier run measured the wrong scales.
+
+### Tests
+The rules one by one; a sitting measured with the engine's own progress and
+judged both ways, where they differ (a subscale all correct: not valid by the
+uniform rules, valid by the engine's verdict, which does not check the pattern
+for that strategy); the trace measured the same way; only valid scale results
+in the subscale tab, with "12 / 24" and the reason said. Test data that had no
+responses — and could not be judged — were given mixed answer patterns.
+
+---
+
+## [0.7.30] — 2026-10-06 — The experiment form follows the choice; "Start workers" says what it did
+
+### The form (reported 06.10., with screenshots)
+Three faults, each visible in the browser and in none of the tests:
+
+- **The classical test's question budget came back to life.** PHP disabled the
+  fields of its own row; the form's script enabled them again at once — it knew
+  only subscale fields as "not applicable". The shared budgets were never
+  hidden, only greyed when no strategy in play used them.
+- **The strategy chosen above counted although the sweep replaced it**, in the
+  script and in the server's check alike. The sweep's help says its strategies
+  replace that choice; now both read it so.
+- **The check of a budget against the pool never ran.** It took the model's
+  number of response categories for the number of domains and a field that
+  does not exist for the subscales per domain: the product was zero, and the
+  check skipped itself. "Cover all subscales" over the default pool of
+  10 × 10 subscales needs 3 × 100 = 300 questions; 25 were allowed, and the
+  form saved it. Its test passed because it fed the check the names it read,
+  not the names the form sends.
+
+Now:
+- A field no strategy in play uses is **hidden and disabled**, with a sentence
+  where it was. The classical test alone: no question budget, no subscale
+  budget. A strategy's own row is shown only while it is in play; the classical
+  test's row has no question budget, whatever the sweep.
+- With strategies in the sweep, the choice above is disabled and says which
+  strategies replace it.
+- **The budgets are checked against the pool as they are typed**, and again on
+  submit, by one set of rules (`budget_feasibility`): a minimum per subscale
+  that the maximum cannot cover (allsubs); more questions per subscale than a
+  subscale has; a maximum per subscale × subscales below the global minimum —
+  the engine removes a subscale at its maximum in every strategy's selection,
+  so every sitting would run out of questions before its minimum (#118, #134);
+  a pool smaller than the minimum; a minimum above the maximum.
+- Checked in a browser (`tests/playwright/experiment_form.spec.js`, part of the
+  interface end-to-end job): the reported form shows "300" while typed and is
+  refused on submit; a ceiling below the minimum is said; the classical test
+  alone hides its budgets.
+
+Two Behat scenarios relied on the check not running — one saved allsubs over
+the default 10 × 10 pool with a maximum of 25 — and were given a pool allsubs
+can cover. A minimum above the maximum stays with the definition's own message
+on submit; the browser says it while typed.
+
+### "Start workers"
+- The buttons on the run card and in the situation were **links to the setup
+  tab** — clicking them opened a page and started nothing. They are the action
+  now.
+- Every button comes back to the page it was pressed on — not the setup tab —
+  with a **sentence** instead of a code: how many workers started and that they
+  are claiming the sittings now; that workers are already running; why there is
+  nothing to play (being played, waiting for a retry and until when, waiting for
+  their run, paused) and when the scheduler, which starts workers by itself,
+  looks again; which settings are missing, by their labels; that a start did not
+  report back, with the end of its log.
+
+---
+
+## [0.7.29] — 2026-10-06 — #110: a line per worker request, with the exception behind a 500
+
+### Why
+The server's logs from Experiment 12 held 623 answers of HTTP 500 to the
+worker's sittings and not one entry about them: Moodle catches an exception,
+turns it into an error page with status 500, and logs it nowhere unless
+debugging is on. The access log's default format has neither the duration nor
+the sitting. Two kinds of failure looked alike there: an overloaded server
+(answers taking 10 to 60 seconds, connections not accepted for 10 seconds) and
+waves of errors on a server that answered in one to three seconds.
+
+### What
+- **One JSON line per worker request**, in `moodledata/catquizlab/requests/
+  YYYY-MM-DD.jsonl`: time, method, path (session keys and tokens redacted),
+  status, duration, what became of the connection (`normal`, `aborted`,
+  `timeout` — the access log's `%X`), peak memory, process, correlation id,
+  sitting and execution — and what the web server cannot know: **the exception
+  Moodle turned into an error page** (class, message, error code, debug info,
+  file, line, first frames) or a PHP fatal error. Through the `after_config`
+  hook, for requests carrying the worker's header only; real users' requests are
+  not touched. A file, not the database, because a failing request most often
+  fails there. Kept as long as the artefacts.
+- **The server adopts the worker's correlation id** for the request, so every
+  entry it leaves carries it. The header was sent since 0.7.24 and read nowhere.
+- **The worker sends `X-CatQuizLab-Attempt`** (`attemptid.execution`) beside the
+  correlation id — **with its web service calls too**, not only the browser's:
+  the oracle's answers were among the requests that timed out. A report still
+  carries the headers of the sitting it reports.
+- **The logs page shows the requests** as the source `request`: an error for a
+  status of 500 and up, an exception, a fatal error or a broken connection; a
+  warning from 10 seconds or a 4xx; filtered by experiment, run and sitting.
+- **README:** the Apache `LogFormat` with `%D %X` and both headers, and what the
+  plugin's lines cover and do not (exceptions before Moodle's configuration is
+  complete — for those, debugging NORMAL with display off).
+
+Checked in a real web request besides the tests: a request with the headers
+left one line, one without left none; a request for a course that does not
+exist left `dml_missing_record_exception [invalidrecord]` with its place.
+
+### Also
+- **`engine_dryrun` left a database transaction open** when the engine threw an
+  exception of its own: the server's error log had it four times ("active
+  database transaction detected during request shutdown", from
+  `diagnose_attempt`). It is rolled back now.
+
+---
+
 ## [0.7.28] — 2026-10-05 — #118: an end before the minimum is not a regular one
 
 ### What Experiment 12 showed, and more

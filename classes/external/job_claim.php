@@ -37,11 +37,37 @@ use local_catquizlab\local\attempt_scheduler;
  * enqueue attempt jobs and workers on a separate host claim them over the web
  * service. The direct-process-start variant does not need this endpoint.
  *
- * Stub scope (round E0): authenticates, validates and always reports that no
- * job is available. The real claim (atomic status transition on the attempt
- * table) lands in E3.2.
+ * One claim at a time, site-wide, and only a sitting of the experiment that
+ * holds the execution line (#163, see execution_queue).
  */
 class job_claim extends external_api {
+    /** @var int Seconds a claim waits for another claim to finish. */
+    public const LOCK_TIMEOUT = 10;
+
+    /**
+     * @var int The worker contract this server speaks (#173): a worker that does not send it, or sends an older one,
+     *     is given no sitting. It would play without binding its engine attempt and count from an unverified start.
+     *     Contract 2 (re-audit 27.11.2026): bind, heartbeat and report carry the claim's execution, and are applied
+     *     only for the execution holding the lease (lease_fence); a worker of contract 1 sends none of it.
+     *     Contract 3 (order of 01.12.2026 §2.2/§2.3, 0.7.93): the server holds each worker's planned start and refuses a
+     *     claim before it ("admission"); every answer without a sitting says why in a code ("refusal"). A worker of
+     *     contract 2 does not know the admission: it is given nothing new and drains — what it plays it finishes, its
+     *     calls fenced by their execution as before — and the launcher starts workers of the plugin's own contract.
+     *     Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names the process's
+     *     generation, and the server applies it only for the process registered under the worker id now; the claim
+     *     answers with it. A worker of contract 3 names none: it is given nothing and drains.
+     */
+    public const WORKER_CONTRACT = 4;
+
+    /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
+    public const REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'notyet', 'guard', 'busy', 'empty'];
+
+    /** @var \Closure|null Test seam: called after the admission was read and before the claim lock is taken. */
+    public static ?\Closure $beforelock = null;
+
+    /** @var int Seconds a worker is asked to wait while the holder's last sittings are in play (#163). */
+    public const IN_PLAY_WAIT = 20;
+
     /**
      * Describes the parameters.
      *
@@ -50,6 +76,19 @@ class job_claim extends external_api {
     public static function execute_parameters(): external_function_parameters {
         return new external_function_parameters([
             'workerid' => new external_value(PARAM_ALPHANUMEXT, 'Stable identifier of the calling worker.'),
+            'contract' => new external_value(
+                PARAM_INT,
+                'The worker contract the caller speaks (#173); a worker without one is given nothing.',
+                VALUE_DEFAULT,
+                0
+            ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling process\'s generation (#184): from the launcher or a first answer; \'\' for a process that '
+                    . 'has none yet, which is registered as a new process of its worker id.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -57,13 +96,15 @@ class job_claim extends external_api {
      * Claim the next queued attempt job.
      *
      * @param string $workerid Stable identifier of the calling worker.
-     * @return array The claim result.
+     * @param int $contract The worker contract the caller speaks; this server's own when called from PHP.
+     * @param string $generation The calling process's generation (#184); '' for one that has none yet.
+     * @return array<mixed> The claim result.
      */
-    public static function execute(string $workerid): array {
-        global $DB;
-
+    public static function execute(string $workerid, int $contract = self::WORKER_CONTRACT, string $generation = ''): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'workerid' => $workerid,
+            'contract' => $contract,
+            'generation' => $generation,
         ]);
 
         $context = \context_system::instance();
@@ -79,89 +120,179 @@ class job_claim extends external_api {
             'username'  => '',
             'experimentid' => 0,
             'execution' => 0,
+            'executionid' => 0,
             'correlationid' => '',
             'message'   => get_string('job:none', 'local_catquizlab'),
         ];
 
-        // Claim the oldest queued attempt inside a transaction so two workers
-        // cannot pick up the same one.
+        // A worker of an older contract gets nothing (#173): it would answer from a starting count it never checked
+        // and into whichever engine attempt it found. Said, not guessed around.
+        if ((int) $params['contract'] < self::WORKER_CONTRACT) {
+            return ['message' => get_string('job:outdatedworker', 'local_catquizlab', self::WORKER_CONTRACT),
+                'refusal' => 'contract'] + $none;
+        }
+
+        // The server's admission (#184 AK01/AK02, re-audit 03.12.2026 §3.6), as worker_capacity::admission() says it:
+        // an unknown worker is registered (a slot within the limit) or gets nothing, a stale one gets nothing (a
+        // positive answer only to a live, registered generation); one asked
+        // to stop or above the configured limit drains; one whose planned start is ahead, or whose slot the load guard
+        // lowered the limit below, waits — told how long, in steps of at most a minute with a little scatter, so that
+        // waiting workers do not ask in step. Waiting is not an empty queue, and no try is spent.
+        $workerid = (string) $params['workerid'];
+        $generation = (string) $params['generation'];
+        if ($generation === '' && !\local_catquizlab\local\worker_registry::exists($workerid)) {
+            // A process without a generation the registry has never seen, started by hand or by a CI job: registered
+            // here as on its first heartbeat — a slot within the effective limit, admitted from now, and a generation
+            // of its own, which the answer gives it (#184). Without a free slot it stays unknown and gets nothing —
+            // until 0.7.95 an unknown worker was let through past every slot and limit. A process without a generation
+            // whose worker id is registered is not taken for the process registered under it: it is refused as stale.
+            if (\local_catquizlab\local\worker_registry::adopt($workerid)) {
+                $generation = \local_catquizlab\local\worker_registry::generation_of($workerid);
+            }
+        }
+        $refused = self::refusal($workerid, $generation, $none);
+        if ($refused !== null) {
+            return $refused;
+        }
+        if (self::$beforelock !== null) {
+            (self::$beforelock)($workerid);
+        }
+
+        // One claim at a time, site-wide (#135 re-audit, 17.10.2026). The claim
+        // reads the oldest queued sitting and then marks it running; a database
+        // transaction does not make that pair atomic. Under PostgreSQL's (and
+        // MariaDB's) default isolation two workers read the same queued row and
+        // both mark it. A burst of eight workers handed 62 sittings out 200
+        // times; in the 300-sitting load test two executions played attempt 71
+        // at once, and Moodle refused the second's answers as out of sequence
+        // (HTTP 404). The lock is held until the claim is committed, so the next
+        // claimer reads it as running. A claim takes milliseconds; a worker that
+        // waits longer than the timeout is told so and asks again.
+        $factory = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim');
+        $lock = $factory->get_lock('claim', self::LOCK_TIMEOUT);
+        if (!$lock) {
+            // Not an empty queue: the worker asks again instead of stopping.
+            return ['message' => get_string('job:busy', 'local_catquizlab'), 'retry' => true, 'refusal' => 'busy'] + $none;
+        }
+        try {
+            // Asked again under the claim lock (#184, re-audit 05.12.2026): the process may have been replaced under its
+            // worker id, asked to stop or its slot lowered below the limit since the answer above; that answer is not
+            // taken as leave to claim.
+            $admission = [];
+            $refused = self::refusal($workerid, $generation, $none, $admission);
+            if ($refused !== null) {
+                return $refused;
+            }
+
+            return ['generation' => $generation] + self::claim_next($params, $none, $admission);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Why this process may not claim now, as the answer saying so; null when it may.
+     *
+     * The server's admission (#184 AK01/AK02, re-audit 03.12.2026 §3.6), as worker_capacity::admission() says it, for
+     * the process registered under the worker id now (#184, re-audit 05.12.2026): a process of the id before it is
+     * stale. An unknown worker gets nothing, a stale one gets nothing (a positive answer only to a live, registered
+     * generation); one asked to stop or above the configured limit drains; one whose planned start is ahead, or whose
+     * slot the load guard lowered the limit below, waits — told how long, in steps of at most a minute with a little
+     * scatter, so that waiting workers do not ask in step. Waiting is not an empty queue, and no try is spent.
+     *
+     * @param string $workerid The worker.
+     * @param string $generation The calling process's generation.
+     * @param array<mixed> $none The answer without a sitting.
+     * @param array<mixed> $admission Filled with the admission it read.
+     * @return array<mixed>|null
+     */
+    protected static function refusal(string $workerid, string $generation, array $none, array &$admission = []): ?array {
+        $admission = \local_catquizlab\local\worker_capacity::admission($workerid, time());
+        if ($generation === '') {
+            // No generation: nothing is handed to a process the registry cannot tell apart from another of the same id
+            // — unknown where the id is not registered, stale where another process holds it.
+            $admission['state'] = $admission['state'] === 'unknown' ? 'unknown' : 'stale';
+        } else if (
+            $admission['state'] !== 'unknown'
+            && \local_catquizlab\local\worker_registry::generation_of($workerid) !== $generation
+        ) {
+            $admission['state'] = 'stale';
+        }
+        if (in_array($admission['state'], ['unknown', 'stale'], true)) {
+            self::record_refusal($workerid, $admission);
+        }
+        $generation = ['generation' => in_array($admission['state'], ['stale', 'unknown'], true) ? '' : $generation];
+        switch ($admission['state']) {
+            case 'unknown':
+                return ['message' => get_string('job:unknownworker', 'local_catquizlab'), 'refusal' => 'unknown']
+                    + $generation + $none;
+            case 'stale':
+                return ['message' => get_string('job:staleworker', 'local_catquizlab'), 'refusal' => 'stale']
+                    + $generation + $none;
+            case 'draining':
+                return ['message' => get_string('job:draining', 'local_catquizlab'), 'refusal' => 'draining']
+                    + $generation + $none;
+            case 'notyet':
+            case 'guard':
+                $wait = (int) $admission['wait'];
+
+                return ['message' => get_string('job:notyet', 'local_catquizlab', $wait), 'admission' => $wait,
+                    'refusal' => $admission['state'] === 'guard' ? 'guard' : 'notyet',
+                    'nextdue' => min($wait, 60 + random_int(0, 5))] + $generation + $none;
+        }
+
+        return null;
+    }
+
+    /**
+     * Hand out the next sitting of the experiment holding the line; called with the claim lock held.
+     *
+     * Bound to the line (#163). Until 0.7.65 this read every ready run of the installation, oldest due time first: the
+     * line said one experiment ran while workers played another's sittings, and sittings never started (due time 0)
+     * went before any retry. Now only the holder's sittings are handed out (execution_queue::holder()), and among
+     * them by their place: the order they were queued in (timecreated, then id). The due time decides only from when a
+     * sitting may be handed out: a retry keeps its place and is taken as soon as its backoff is over, and nothing
+     * queued later goes before it.
+     *
+     * @param array<mixed> $params The validated parameters.
+     * @param array<mixed> $none The answer when there is nothing to hand out.
+     * @param array<mixed> $admission worker_capacity::admission() as it admitted this claim (#184 AK06).
+     * @return array<mixed> The claim result.
+     */
+    protected static function claim_next(array $params, array $none, array $admission): array {
+        global $DB;
+
+        // Nobody holds the line, or its holder has nothing left to hand out: the line moves now, not at the next tick.
+        $holder = \local_catquizlab\local\execution_queue::holder();
+        $attempt = $holder > 0 ? self::next_of($holder) : null;
+        if ($attempt === null) {
+            $holder = \local_catquizlab\local\execution_queue::take_turn();
+            $attempt = $holder > 0 ? self::next_of($holder) : null;
+        }
+
         $transaction = $DB->start_delegated_transaction();
-
-        // Runs that cannot hand out work are excluded in the query, not after
-        // it. Fetching fifty candidates and then skipping the unusable ones
-        // works only while the unusable ones are rare: on an installation with
-        // a few failed runs behind it, fifty attempts of dead runs fill the
-        // window and a perfectly good new run is never reached. The worker then
-        // reports an empty queue, which is true of what it was shown and false
-        // of the installation.
-        //
-        // A pause is still checked below, because it can change between this
-        // query and the claim.
-        // And never a person who is already sitting the test somewhere else.
-        // Two workers logging in as the same simulated person open the same
-        // adaptive quiz attempt, and Moodle rejects the second one's answers:
-        // "adaptivequiz/uniquenotpartofattempt". With a thousand people, two
-        // sittings each and a hundred workers, that is not a rare race — it is
-        // the normal case, and it cost a night of results on a live
-        // installation. A person sits the test once at a time, which is also
-        // what the experiment assumes.
-        $queued = $DB->get_records_select(
-            'local_catquizlab_attempt',
-            'status = :status AND nextruntime <= :now
-               AND runid IN (SELECT id FROM {local_catquizlab_run} WHERE status IN (:ready, :running))
-               AND personid NOT IN (
-                   SELECT DISTINCT busy.personid
-                     FROM {local_catquizlab_attempt} busy
-                    WHERE busy.status = :inflight
-                      AND busy.leaseexpires > :leasenow
-                      AND busy.personid > 0
-               )',
-            [
-                'status'   => attempt_scheduler::STATUS_QUEUED,
-                'now'      => time(),
-                'ready'    => \local_catquizlab\local\registry::STATUS_READY,
-                'running'  => \local_catquizlab\local\registry::STATUS_RUNNING,
-                'inflight' => attempt_scheduler::STATUS_RUNNING,
-                'leasenow' => time(),
-            ],
-            'nextruntime ASC, timecreated ASC, id ASC',
-            '*',
-            0,
-            50
-        );
-
-        $attempt = null;
-        foreach ($queued as $candidate) {
-            $runid = (int) $candidate->runid;
-
-            // Two conditions, and the run status is the one that matters most:
-            // a failed or cancelled run must never hand out work again, however
-            // its attempts got into the queue.
-            if (\local_catquizlab\local\run_lifecycle::is_paused($runid)) {
-                continue;
-            }
-            // A run with a twin more than once is not executed (#117): its
-            // results would count people twice. It is failed, with the reason,
-            // rather than left to hand out nothing — which would look like a
-            // run that hangs. Runs damaged before 0.7.26 are caught here.
-            if (\local_catquizlab\local\person_integrity::has_duplicates($runid)) {
-                \local_catquizlab\local\run_lifecycle::fail(
-                    $runid,
-                    get_string('integrity:runblocked', 'local_catquizlab', $runid)
-                );
-                continue;
-            }
-            if (!\local_catquizlab\local\run_lifecycle::is_runnable($runid)) {
-                continue;
-            }
-
-            $attempt = $candidate;
-            break;
+        // Read again inside the transaction: the sitting is still queued (a stop or a reclaim may have closed it).
+        if ($attempt !== null) {
+            $attempt = $DB->get_record(
+                'local_catquizlab_attempt',
+                ['id' => $attempt->id, 'status' => attempt_scheduler::STATUS_QUEUED]
+            ) ?: null;
+        }
+        // Nothing of an experiment being deleted (#161, re-audit 05.12.2026 P08): its deletion was accepted, and from
+        // that moment no sitting of it is handed out — not only from when its purge task runs.
+        if (
+            $attempt !== null && $DB->record_exists_sql(
+                'SELECT 1 FROM {local_catquizlab_run} r JOIN {local_catquizlab_experiment} e ON e.id = r.experimentid
+              WHERE r.id = :runid AND e.timedeleting > 0',
+                ['runid' => (int) $attempt->runid]
+            )
+        ) {
+            $attempt = null;
         }
         if (!$attempt) {
             $transaction->allow_commit();
 
-            return $none;
+            return ['nextdue' => self::next_due($holder), 'refusal' => 'empty'] + $none;
         }
 
         $DB->update_record('local_catquizlab_attempt', (object) [
@@ -177,12 +308,16 @@ class job_claim extends external_api {
         ]);
 
         // The execution starts here, and the history says so before anything
-        // can go wrong with it.
-        \local_catquizlab\local\attempt_history::record(
+        // can go wrong with it. Its row's id is the execution's identity (#173):
+        // unique and never reused, unlike the try number, which a reset clears.
+        // Every call that changes the sitting from now on has to name it.
+        $executionid = \local_catquizlab\local\attempt_history::record(
             (int) $attempt->id,
             \local_catquizlab\local\attempt_history::STARTED,
-            ['workerid' => $params['workerid'], 'tryno' => (int) $attempt->tries + 1]
+            ['workerid' => $params['workerid'], 'tryno' => (int) $attempt->tries + 1, 'executionid' => 0]
         );
+        $DB->set_field('local_catquizlab_attempt', 'executionid', $executionid, ['id' => $attempt->id]);
+        $DB->set_field('local_catquizlab_attemptlog', 'executionid', $executionid, ['id' => $executionid]);
 
         // The documented lifecycle is READY → first attempt claimed → RUNNING,
         // and this is the moment it happens. Inside the transaction with the
@@ -194,6 +329,7 @@ class job_claim extends external_api {
         // Claiming work is a sign of life, so the registry hears about it at
         // the same time rather than waiting for the worker's own heartbeat.
         \local_catquizlab\local\worker_registry::heartbeat($params['workerid']);
+        self::record_first_admission((string) $params['workerid'], $admission, $executionid);
 
         $run = $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid]);
         $userid = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $attempt->personid]);
@@ -207,6 +343,8 @@ class job_claim extends external_api {
             : '';
 
         $transaction->allow_commit();
+        // The most answers a sitting of this run can hold (#172): the run's pool, or unknown.
+        $budget = \local_catquizlab\local\sitting_budget::for_run((int) $attempt->runid);
 
         return [
             'hasjob'    => true,
@@ -219,12 +357,253 @@ class job_claim extends external_api {
             // attempt and which try this is.
             'experimentid' => $run ? (int) $run->experimentid : 0,
             'execution' => (int) $attempt->tries + 1,
+            // The execution's identity (#173): sent back with every bind, heartbeat and report.
+            'executionid' => $executionid,
             // The id the start of this execution was recorded under: the worker
             // carries it in its artefacts and sends it with every request of the
             // sitting, so that browser, server and history meet (#107, #110).
             'correlationid' => \local_catquizlab\local\debug_trace::correlation_id(),
+            'budget' => (int) $budget['limit'],
+            'budgetkind' => (string) $budget['kind'],
+            'expectedlength' => (int) $budget['expected'],
+            'contract' => self::WORKER_CONTRACT,
             'message'   => get_string('job:claimed', 'local_catquizlab'),
         ];
+    }
+
+    /**
+     * The next sitting of an experiment a worker may take now, or null (#163).
+     *
+     * The experiment's runs that hand out work are read first, and the query asks only for their sittings. Fifty
+     * candidates of the whole installation, of which the unusable ones were skipped afterwards, found nothing as soon
+     * as fifty sittings of paused runs came first; a run found unusable here is left out of the next page instead,
+     * so the search ends with a sitting or with every run looked at.
+     *
+     * And never a person who is already sitting the test somewhere else. Two workers logging in as the same simulated
+     * person open the same adaptive quiz attempt, and Moodle rejects the second one's answers:
+     * "adaptivequiz/uniquenotpartofattempt". A person sits the test once at a time, which is also what the experiment
+     * assumes.
+     *
+     * @param int $experimentid The experiment holding the line.
+     * @return \stdClass|null The sitting.
+     */
+    protected static function next_of(int $experimentid): ?\stdClass {
+        global $DB;
+
+        $runids = array_map('intval', $DB->get_fieldset_select(
+            'local_catquizlab_run',
+            'id',
+            'experimentid = :experimentid AND status IN (:ready, :running)',
+            ['experimentid' => $experimentid, 'ready' => \local_catquizlab\local\registry::STATUS_READY,
+                'running' => \local_catquizlab\local\registry::STATUS_RUNNING]
+        ));
+        $usable = [];
+        while ($runids !== []) {
+            [$insql, $inparams] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
+            $now = time();
+            $queued = $DB->get_records_select(
+                'local_catquizlab_attempt',
+                "status = :status AND nextruntime <= :now AND runid {$insql}
+                   AND personid NOT IN (
+                       SELECT DISTINCT busy.personid
+                         FROM {local_catquizlab_attempt} busy
+                        WHERE busy.status = :inflight
+                          AND busy.leaseexpires > :leasenow
+                          AND busy.personid > 0
+                   )",
+                $inparams + [
+                    'status'   => attempt_scheduler::STATUS_QUEUED,
+                    'now'      => $now,
+                    'inflight' => attempt_scheduler::STATUS_RUNNING,
+                    'leasenow' => $now,
+                ],
+                'timecreated ASC, id ASC',
+                '*',
+                0,
+                50
+            );
+            if ($queued === []) {
+                return null;
+            }
+            foreach ($queued as $candidate) {
+                $runid = (int) $candidate->runid;
+                if (!isset($usable[$runid])) {
+                    $usable[$runid] = self::hands_out_work($runid);
+                }
+                if ($usable[$runid]) {
+                    return $candidate;
+                }
+            }
+            // Every candidate of this page belonged to a run that hands out nothing: the next page without those runs.
+            $runids = array_values(array_filter($runids, static fn(int $runid): bool => $usable[$runid] ?? true));
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether a run may hand out a sitting now; a run with a twin more than once is failed on the way (#117).
+     *
+     * @param int $runid The run.
+     * @return bool
+     */
+    protected static function hands_out_work(int $runid): bool {
+        global $DB;
+
+        // Two conditions, and the run status is the one that matters most: a failed or cancelled run must never hand
+        // out work again, however its attempts got into the queue. A pause can change at any moment, so it is
+        // checked here and not taken from the run list.
+        if (\local_catquizlab\local\run_lifecycle::is_paused($runid)) {
+            return false;
+        }
+        // The engine's minimum population and time penalty the run is played under (order of 01.12.2026 §2.1): recorded
+        // at the first claim; changed since, nothing more is handed out until the operator decides (engine_policy).
+        if (!\local_catquizlab\local\engine_policy::check($runid)['ok']) {
+            return false;
+        }
+        // No twin's estimate may be another's prior (#174 AK04): while the engine could take the admissible abilities
+        // in the run's contexts as a population — at its threshold, counting the sittings being played, each of which
+        // may end before it is collected — nothing more is handed out. Said in the run's log, not more than every ten
+        // minutes; it lifts by itself as soon as the collections catch up.
+        $population = \local_catquizlab\local\population_guard::state($runid);
+        if ($population['blocked']) {
+            $recent = $DB->record_exists_select('local_catquizlab_runlog', 'runid = :runid AND event = :event AND '
+                . 'timecreated > :since', ['runid' => $runid, 'event' => \local_catquizlab\local\run_log::POPULATION_HELD,
+                'since' => time() - 600]);
+            if (!$recent) {
+                \local_catquizlab\local\run_log::record($runid, \local_catquizlab\local\run_log::POPULATION_HELD, $population);
+            }
+
+            return false;
+        }
+        // A run with a twin more than once is not executed (#117): its results would count people twice. It is
+        // failed, with the reason, rather than left to hand out nothing — which would look like a run that hangs.
+        if (\local_catquizlab\local\person_integrity::has_duplicates($runid)) {
+            \local_catquizlab\local\run_lifecycle::fail(
+                $runid,
+                get_string('integrity:runblocked', 'local_catquizlab', $runid)
+            );
+
+            return false;
+        }
+
+        return \local_catquizlab\local\run_lifecycle::is_runnable($runid);
+    }
+
+    /**
+     * Seconds until the next queued sitting of the line's holder may be claimed; 0 when there is none.
+     *
+     * An empty claim is not always an empty queue: a sitting whose execution failed waits out its retry's backoff,
+     * and a person busy in another sitting is passed over for now. A worker told how long that is waits for it instead
+     * of leaving (audit 11.11.2026: in the load matrix one of twenty sittings sat out the whole time limit in a backoff
+     * after every worker had left the queue as empty). Only the holder's sittings count (#163): another experiment's
+     * retry is not work this worker may take, and waiting for it would keep the worker for nothing.
+     *
+     * @param int $holder The experiment holding the line, 0 for none.
+     * @return int Seconds, at least 1 where something is queued.
+     */
+    protected static function next_due(int $holder): int {
+        global $DB;
+
+        if ($holder <= 0) {
+            return 0;
+        }
+        // Its runs that will hand out work once a sitting is due: not a paused one, whose sittings would have a worker
+        // asking every second until somebody resumes it.
+        $runids = array_values(array_filter(
+            array_map('intval', $DB->get_fieldset_select(
+                'local_catquizlab_run',
+                'id',
+                'experimentid = :experimentid AND status IN (:ready, :running)',
+                ['experimentid' => $holder, 'ready' => \local_catquizlab\local\registry::STATUS_READY,
+                    'running' => \local_catquizlab\local\registry::STATUS_RUNNING]
+            )),
+            static fn(int $runid): bool => !\local_catquizlab\local\run_lifecycle::is_paused($runid)
+        ));
+        if ($runids === []) {
+            return 0;
+        }
+        [$insql, $inparams] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
+        $next = $DB->get_field_sql(
+            "SELECT MIN(nextruntime) FROM {local_catquizlab_attempt} WHERE status = :status AND runid {$insql}",
+            $inparams + ['status' => attempt_scheduler::STATUS_QUEUED]
+        );
+        if ($next === null || $next === false) {
+            // Nothing queued, but sittings in play (#163): when they are done the line moves on to the next experiment,
+            // and a worker that asks again then is handed its sittings instead of having left.
+            $inplay = $DB->record_exists_select(
+                'local_catquizlab_attempt',
+                "status = :running AND runid {$insql}",
+                $inparams + ['running' => attempt_scheduler::STATUS_RUNNING]
+            );
+
+            return $inplay ? self::IN_PLAY_WAIT : 0;
+        }
+
+        return max(1, (int) $next - time());
+    }
+
+    /**
+     * A generation's first claim, once (re-audit 03.12.2026 §3.6, #184 AK06): the start planned for it and the actual
+     * admission apart, with its process generation. First: no other start of this worker since its process registered —
+     * read by the index of the load guard's window (timecreated, outcome), from the registration on.
+     *
+     * @param string $workerid The worker.
+     * @param array<mixed> $admission worker_capacity::admission() as it admitted the claim.
+     * @param int $executionid The execution this claim started.
+     * @return void
+     */
+    protected static function record_first_admission(string $workerid, array $admission, int $executionid): void {
+        global $DB;
+
+        $process = (int) ($admission['process'] ?? 0);
+        $earlier = $DB->record_exists_select(
+            'local_catquizlab_attemptlog',
+            'timecreated >= :since AND outcome = :started AND workerid = :w AND id <> :e',
+            ['since' => $process, 'started' => \local_catquizlab\local\attempt_history::STARTED, 'w' => $workerid,
+                'e' => $executionid]
+        );
+        if ($earlier) {
+            return;
+        }
+        $now = time();
+        $planned = (int) ($admission['startsat'] ?? 0);
+        \local_catquizlab\local\run_log::record(0, \local_catquizlab\local\run_log::WORKER_ADMITTED, [
+            'workerid' => $workerid, 'slot' => (int) ($admission['slot'] ?? 0), 'process' => $process,
+            'generation' => (string) ($admission['generation'] ?? ''),
+            'planned' => $planned, 'actual' => $now, 'late' => $planned > 0 ? $now - $planned : null,
+            'executionid' => $executionid,
+        ]);
+    }
+
+    /**
+     * A refusal to an unknown worker or a stale generation, said once per worker and state in ten minutes (#184 AK06): a
+     * process the registry does not admit, written down without letting a caller that asks in a loop fill the log.
+     *
+     * @param string $workerid The worker.
+     * @param array<mixed> $admission worker_capacity::admission().
+     * @return void
+     */
+    protected static function record_refusal(string $workerid, array $admission): void {
+        global $DB;
+
+        $state = (string) $admission['state'];
+        $recent = $DB->record_exists_select(
+            'local_catquizlab_runlog',
+            'runid = 0 AND event = :event AND timecreated >= :since AND ' . $DB->sql_like('detail', ':needle'),
+            ['event' => \local_catquizlab\local\run_log::WORKER_REFUSED, 'since' => time() - 600,
+                'needle' => '%' . $DB->sql_like_escape('"workerid":' . json_encode($workerid, JSON_UNESCAPED_SLASHES)
+                    . ',"state":' . json_encode($state) . ',') . '%']
+        );
+        if ($recent) {
+            return;
+        }
+        // The identity and the state first, in this order: the needle above is this pair as JSON.
+        \local_catquizlab\local\run_log::record(0, \local_catquizlab\local\run_log::WORKER_REFUSED, [
+            'workerid' => $workerid, 'state' => $state, 'slot' => (int) ($admission['slot'] ?? 0),
+            'process' => (int) ($admission['process'] ?? 0), 'generation' => (string) ($admission['generation'] ?? ''),
+            'heartbeatage' => $admission['heartbeatage'] ?? null,
+        ]);
     }
 
     /**
@@ -252,7 +631,61 @@ class job_claim extends external_api {
                 VALUE_OPTIONAL,
                 ''
             ),
+            'retry' => new external_value(
+                PARAM_BOOL,
+                'True when no job was handed out because another claim held the queue: ask again, the queue is not empty.',
+                VALUE_OPTIONAL,
+                false
+            ),
             'execution'    => new external_value(PARAM_INT, 'Which try of the sitting this is (0 when none).', VALUE_OPTIONAL, 0),
+            'executionid'  => new external_value(
+                PARAM_INT,
+                'The execution\'s identity (#173): unique, never reused; every call that changes the sitting names it.',
+                VALUE_OPTIONAL,
+                0
+            ),
+            'nextdue' => new external_value(
+                PARAM_INT,
+                'Without a job: seconds until the next queued sitting may be claimed (a retry\'s backoff, a busy person); '
+                    . '0 when nothing is queued.',
+                VALUE_OPTIONAL,
+                0
+            ),
+            'budget' => new external_value(
+                PARAM_INT,
+                'The most answers a sitting of this run can hold: its pool (#172); 0 when unknown.',
+                VALUE_OPTIONAL,
+                0
+            ),
+            'budgetkind' => new external_value(PARAM_ALPHA, 'pool or unknown (#172).', VALUE_OPTIONAL, 'unknown'),
+            'expectedlength' => new external_value(
+                PARAM_INT,
+                'The length the design fixes or caps (the classical form, a maximum); 0 when it does not (#172).',
+                VALUE_OPTIONAL,
+                0
+            ),
+            'contract' => new external_value(PARAM_INT, 'The worker contract of this server (#173).', VALUE_OPTIONAL, 0),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The process generation this claim was answered for (#184): a process that had none takes this one; '
+                    . '\'\' for a process not known or of an earlier generation.',
+                VALUE_OPTIONAL,
+                ''
+            ),
+            'refusal' => new external_value(
+                PARAM_ALPHA,
+                'Without a job, why (contract 3): contract, unknown, stale, draining, notyet, guard, busy or empty; '
+                    . 'empty with a job.',
+                VALUE_OPTIONAL,
+                ''
+            ),
+            'admission' => new external_value(
+                PARAM_INT,
+                'Without a job: seconds until this worker\'s planned start, which the server holds (#184); 0 when it may '
+                    . 'claim. Not an empty queue: wait (nextdue at a time) and ask again.',
+                VALUE_OPTIONAL,
+                0
+            ),
             'message'   => new external_value(PARAM_TEXT, 'Human-readable status.'),
         ]);
     }

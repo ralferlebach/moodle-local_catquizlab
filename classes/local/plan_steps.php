@@ -41,7 +41,8 @@ class plan_steps {
      * Where this experiment stands, step by step.
      *
      * @param int $experimentid The experiment, or 0 for a new one.
-     * @return array{steps: array[], done: int, total: int, ready: bool, nextlabel: string}
+     * @return array{steps: array<array<mixed>>, done: int, total: int, ready: bool, hasruns: bool, runs: int,
+     *     nextlabel: string, progressurl: string}
      */
     public static function state(int $experimentid): array {
         global $DB;
@@ -99,7 +100,7 @@ class plan_steps {
     /**
      * The first thing still to do, in words.
      *
-     * @param array[] $steps The steps.
+     * @param array<array<mixed>> $steps The steps.
      * @param string $component For the strings.
      * @return string
      */
@@ -116,7 +117,7 @@ class plan_steps {
     /**
      * Whether the experiment has a name and a description of what it is for.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_basics(array $definition): bool {
@@ -126,7 +127,7 @@ class plan_steps {
     /**
      * Whether a model and a strategy have been chosen.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_model(array $definition): bool {
@@ -137,7 +138,7 @@ class plan_steps {
     /**
      * Whether the item pool has a shape.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_pool(array $definition): bool {
@@ -149,7 +150,7 @@ class plan_steps {
     /**
      * Whether there are people to simulate.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_persons(array $definition): bool {
@@ -159,7 +160,7 @@ class plan_steps {
     /**
      * Whether the test has budgets to stop on.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_budgets(array $definition): bool {
@@ -169,7 +170,7 @@ class plan_steps {
     /**
      * Whether the design says how many times to repeat each cell.
      *
-     * @param array $definition The definition.
+     * @param array<mixed> $definition The definition.
      * @return bool
      */
     protected static function has_sweep(array $definition): bool {
@@ -183,7 +184,7 @@ class plan_steps {
      * @param int $number Its position.
      * @param string $component For the strings.
      * @param bool $done Whether the decision has been made.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, int $number, string $component, bool $done): array {
         return [

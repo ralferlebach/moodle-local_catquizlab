@@ -36,6 +36,7 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../config.php');
 require_once($CFG->libdir . '/clilib.php');
 require_once($CFG->libdir . '/questionlib.php');
+require_once($CFG->dirroot . '/question/format.php');
 require_once($CFG->dirroot . '/question/format/xml/format.php');
 
 [$options, $unrecognised] = cli_get_params(
@@ -90,8 +91,10 @@ $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n<quiz>\n";
 $exported = 0;
 
 foreach ($items as $item) {
-    $questiondata = question_bank::load_question_data((int) $item->questionid);
-    if (!$questiondata) {
+    // The question bank reads the question with MUST_EXIST: a question that is gone throws, it is never false.
+    try {
+        $questiondata = question_bank::load_question_data((int) $item->questionid);
+    } catch (\dml_missing_record_exception $e) {
         cli_writeln('  skipped question ' . $item->questionid . ' (not found)');
         continue;
     }
@@ -123,24 +126,24 @@ foreach ($items as $item) {
         'componentname' => 'question',
         'catscaleid'    => (int) $item->assignedcatscaleid,
     ]);
-    $param = $engineitem && !empty($engineitem->activeparamid)
+    $param = $engineitem !== false && !empty($engineitem->activeparamid)
         ? $DB->get_record('local_catquiz_itemparams', ['id' => (int) $engineitem->activeparamid])
-        : null;
+        : false;
 
     $rows[] = [
         'itemname'            => (string) $item->itemname,
         'questionid'          => (int) $item->questionid,
-        'engineitemid'        => $engineitem ? (int) $engineitem->id : '',
+        'engineitemid'        => $engineitem !== false ? (int) $engineitem->id : '',
         'model'               => (string) $item->model,
         'true_difficulty'     => $item->truedifficulty,
         'stored_difficulty'   => $item->storeddifficulty,
-        'engine_difficulty'   => $param ? $param->difficulty : '',
+        'engine_difficulty'   => $param !== false ? $param->difficulty : '',
         'discrimination'      => $item->discrimination,
         'guessing'            => $item->guessing,
-        'engine_status'       => $param ? $param->status : '',
+        'engine_status'       => $param !== false ? $param->status : '',
         // The distinction that decides whether the engine learns from an item:
         // below UPDATED_MANUALLY it is treated as a pilot question.
-        'is_known_parameter'  => $param && (int) $param->status >= 4 ? '1' : '0',
+        'is_known_parameter'  => $param !== false && (int) $param->status >= 4 ? '1' : '0',
         'true_catscaleid'     => (int) $item->truecatscaleid,
         'assigned_catscaleid' => (int) $item->assignedcatscaleid,
         'catscale_name'       => (string) $DB->get_field(

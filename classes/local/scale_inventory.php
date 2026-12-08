@@ -42,7 +42,7 @@ class scale_inventory {
      * Every scale generation a run owns, newest first.
      *
      * @param int $runid The run.
-     * @return array[] Each with rootscaleid, contextid, nodes and current.
+     * @return array<array<mixed>> Each with rootscaleid, contextid, nodes and current.
      */
     public static function generations(int $runid): array {
         global $DB;
@@ -134,10 +134,36 @@ class scale_inventory {
     }
 
     /**
+     * Which of these runs own more than one scale generation, in one query (#160 AK12: the poll asked per run).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, true> Run id => true for each that needs recovery.
+     */
+    public static function recovery_required_many(array $runids): array {
+        global $DB;
+
+        $runids = array_values(array_unique(array_map('intval', $runids)));
+        if ($runids === []) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'rr');
+        $rows = $DB->get_fieldset_sql(
+            "SELECT runid
+               FROM {local_catquizlab_scalemap}
+              WHERE level = :level AND runid {$insql}
+           GROUP BY runid
+             HAVING COUNT(1) > 1",
+            $params + ['level' => scale_provisioner::LEVEL_ROOT]
+        );
+
+        return array_fill_keys(array_map('intval', $rows), true);
+    }
+
+    /**
      * What cleaning up would remove, before it removes it.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, keep: array|null, remove: array[], totals: array}
+     * @return array{ok: bool, keep: array<mixed>|null, remove: array<array<mixed>>, totals: array<mixed>}
      */
     public static function preview_cleanup(int $runid): array {
         $generations = self::generations($runid);
@@ -163,7 +189,7 @@ class scale_inventory {
      * run abandoned.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, removed: array, reason: string}
+     * @return array{ok: bool, removed: array<mixed>, reason: string}
      */
     public static function cleanup(int $runid): array {
         global $DB;
@@ -251,7 +277,7 @@ class scale_inventory {
         }
 
         run_log::record($runid, run_log::RESET, [
-            'reason' => 'scale duplicates cleaned',
+            'reason' => get_string('history:scaleduplicates', 'local_catquizlab'),
             'generations' => $removed['generations'],
         ]);
 
@@ -261,7 +287,7 @@ class scale_inventory {
     /**
      * Every run that owns more than one scale tree.
      *
-     * @return array[] Each with runid, cellkey and how many generations.
+     * @return array<array<mixed>> Each with runid, cellkey and how many generations.
      */
     public static function affected_runs(): array {
         global $DB;

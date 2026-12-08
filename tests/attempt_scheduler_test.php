@@ -30,6 +30,8 @@ use local_catquizlab\local\person_generator;
 use local_catquizlab\local\user_provisioner;
 use local_catquizlab\task\schedule_attempts;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\schedule_attempts::class)]
 /**
  * Attempt scheduler tests.
  *

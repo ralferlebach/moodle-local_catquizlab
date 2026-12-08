@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\diagnostics;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\diagnostics::class)]
 /**
  * Diagnostics tests.
  *

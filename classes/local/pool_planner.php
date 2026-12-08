@@ -44,9 +44,9 @@ class pool_planner {
     /**
      * Plan the ideal pool blueprint for a definition.
      *
-     * @param array $definition The experiment definition.
+     * @param array<mixed> $definition The experiment definition.
      * @param int $seed Master seed; identical seeds yield identical blueprints.
-     * @return array The blueprint: a category tree plus totals.
+     * @return array<mixed> The blueprint: a category tree plus totals.
      */
     public static function plan(array $definition, int $seed): array {
         $params = self::read_params($definition);
@@ -76,8 +76,8 @@ class pool_planner {
     /**
      * Read the planning parameters from the definition, applying design defaults.
      *
-     * @param array $definition The experiment definition.
-     * @return array Normalised planning parameters.
+     * @param array<mixed> $definition The experiment definition.
+     * @return array<mixed> Normalised planning parameters.
      */
     protected static function read_params(array $definition): array {
         $scales = (($definition['pool']['scales'] ?? [])) + [
@@ -122,8 +122,8 @@ class pool_planner {
      *
      * @param int $category The category index.
      * @param float $categorymean The category's difficulty mean.
-     * @param array $params Normalised planning parameters.
-     * @return array The subscales, each with its mean and its items.
+     * @param array<mixed> $params Normalised planning parameters.
+     * @return array<mixed> The subscales, each with its mean and its items.
      */
     protected static function build_subscales(int $category, float $categorymean, array $params): array {
         $subscales = [];
@@ -144,8 +144,8 @@ class pool_planner {
      * @param int $category The category index.
      * @param int $subscale The subscale index.
      * @param float $subscalemean The subscale's difficulty mean.
-     * @param array $params Normalised planning parameters.
-     * @return array The items, each with a name and a difficulty.
+     * @param array<mixed> $params Normalised planning parameters.
+     * @return array<mixed> The items, each with a name and a difficulty.
      */
     protected static function build_items(int $category, int $subscale, float $subscalemean, array $params): array {
         $items = [];
@@ -196,7 +196,7 @@ class pool_planner {
      * a valid GPCM/GRM item, and sorting is cheaper than rejecting the draw.
      *
      * @param float $difficulty The item difficulty.
-     * @param array $params Normalised planning parameters.
+     * @param array<mixed> $params Normalised planning parameters.
      * @return float[] Ascending thresholds, k-1 of them.
      */
     protected static function draw_steps(float $difficulty, array $params): array {

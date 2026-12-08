@@ -53,7 +53,7 @@ class cat_readiness {
      * Check a run's CAT configuration against what its pool can deliver.
      *
      * @param int $runid The run to check.
-     * @return array{ok: bool, reasons: string[], facts: array}
+     * @return array{ok: bool, reasons: string[], facts: array<mixed>}
      */
     public static function check(int $runid): array {
         global $DB;
@@ -157,7 +157,7 @@ class cat_readiness {
     /**
      * Is there anything to select from at all?
      *
-     * @param array $facts The pool facts.
+     * @param array<mixed> $facts The pool facts.
      * @param string $component For the strings.
      * @return string[]
      */
@@ -194,8 +194,8 @@ class cat_readiness {
     /**
      * Do the budgets add up against the pool and against each other?
      *
-     * @param array $definition The run's normalised definition.
-     * @param array $facts The pool facts.
+     * @param array<mixed> $definition The run's normalised definition.
+     * @param array<mixed> $facts The pool facts.
      * @param string $component For the strings.
      * @return string[]
      */
@@ -276,8 +276,8 @@ class cat_readiness {
      *
      * @param bool $ok Whether the run can start.
      * @param string[] $reasons Why not, when it cannot.
-     * @param array $facts What was counted.
-     * @return array{ok: bool, reasons: string[], facts: array}
+     * @param array<mixed> $facts What was counted.
+     * @return array{ok: bool, reasons: string[], facts: array<mixed>}
      */
     protected static function verdict(bool $ok, array $reasons, array $facts = []): array {
         return ['ok' => $ok, 'reasons' => $reasons, 'facts' => $facts];
@@ -286,7 +286,7 @@ class cat_readiness {
     /**
      * The reasons as one sentence.
      *
-     * @param array $result The result of {@see self::check()}.
+     * @param array<mixed> $result The result of {@see self::check()}.
      * @return string
      */
     public static function summary(array $result): string {
@@ -300,7 +300,7 @@ class cat_readiness {
      * cleanly — courses, questions, people, sittings — and then fails every
      * sitting, because nothing on the engine side answers to that number.
      *
-     * @param array $facts What is known about the run.
+     * @param array<mixed> $facts What is known about the run.
      * @param string $component For the strings.
      * @return string[]
      */

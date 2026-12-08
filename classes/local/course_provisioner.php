@@ -43,9 +43,10 @@ class course_provisioner {
      * Provision the course for a run and enrol its users.
      *
      * @param int $runid The run to set up.
-     * @param array $options Optional: 'courseid' (reference an existing course),
+     * @param array<mixed> $options Optional: 'courseid' (reference an existing course),
      *                       'categoryid', 'fullname', 'shortname', 'role' (default 'student').
-     * @return array{courseid: int, enrolled: int, testcmid: int, testready: bool} The outcome.
+     * @return array{courseid: int, enrolled: int, testcmid: int, testready: bool, failed?: bool, reason?: string}
+     *     The outcome.
      */
     public static function provision(int $runid, array $options = []): array {
         global $DB, $CFG;
@@ -98,7 +99,7 @@ class course_provisioner {
      * Nothing is created.
      *
      * @param \stdClass $run The run record.
-     * @param array $options Provisioning options.
+     * @param array<mixed> $options Provisioning options.
      * @return int The course id, or 0 when none can be resolved.
      */
     protected static function resolve_course(\stdClass $run, array $options): int {
@@ -149,7 +150,7 @@ class course_provisioner {
         }
 
         $instance = self::manual_enrol_instance($courseid);
-        $manual = enrol_get_plugin('manual');
+        $manual = self::manual_plugin();
 
         $count = 0;
         foreach ($userids as $userid) {
@@ -176,11 +177,26 @@ class course_provisioner {
         }
 
         $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
-        $manual = enrol_get_plugin('manual');
+        $manual = self::manual_plugin();
         $instanceid = $manual->add_default_instance($course);
-        if (!$instanceid) {
+        if ((int) $instanceid <= 0) {
             $instanceid = $manual->add_instance($course);
         }
         return $DB->get_record('enrol', ['id' => $instanceid], '*', MUST_EXIST);
+    }
+
+    /**
+     * Moodle's manual enrolment, which every enrolment of the lab goes through.
+     *
+     * @return \enrol_plugin
+     * @throws \coding_exception When the plugin is not installed.
+     */
+    protected static function manual_plugin(): \enrol_plugin {
+        $manual = enrol_get_plugin('manual');
+        if (!$manual instanceof \enrol_plugin) {
+            throw new \coding_exception('The manual enrolment plugin is not there');
+        }
+
+        return $manual;
     }
 }

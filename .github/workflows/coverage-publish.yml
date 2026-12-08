@@ -1,0 +1,87 @@
+##############################################################################
+# Coverage publication – local_catquizlab (#190 AK05, DoD03)
+#
+# Publishes the PHP coverage of a green release CI run on main to Coveralls, after the fact and apart from the gate:
+#
+# - The coverage itself is measured and checked inside the gate (moodle-release.yml, job phpunit, the one coverage
+#   cell Moodle 5.3 / PHP 8.3 / PostgreSQL; .github/scripts/coverage_check.py): scope, commit, aggregate. That check
+#   decides; this workflow only publishes, so an outage of Coveralls never turns the gate red or green.
+# - Only a run of a push to main that succeeded is published: a red gate's or a pull request's coverage is not the
+#   coverage of the released code. Nothing of a fork runs here: workflow_run runs this file from the default branch,
+#   and the reports come from the triggering run's artifact, read as data.
+# - Every expected report must be there and of the run's commit before anything is sent (coverage_check.py
+#   publish-ready); the parallel build is closed only after all expected uploads, without carry-forward of an older
+#   build's results. Expected now: php. JavaScript coverage (worker) is reported in worker-e2e.yml, not here.
+# - No secret: Coveralls verifies the public repository with the workflow's GITHUB_TOKEN. The repository must be
+#   added on coveralls.io once by its owner (docs/dev/betreiberaufgaben-190.md); until then the upload step fails
+#   visibly here, and the gate is not affected.
+##############################################################################
+
+name: Coverage publication
+
+on:
+  workflow_run:
+    workflows: ["Moodle Plugin Release CI"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: coverage-publication-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  coveralls:
+    name: "Coveralls (PHP, release CI on main)"
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read    # the triggering run's artifact
+      contents: read   # the checkout of its commit, for the reporter's source digests
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          pattern: coverage-*
+          path: reports
+
+      - name: Every expected report there, of this commit
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -o pipefail
+          python3 .github/scripts/coverage_check.py publish-ready --dir reports --sha "$SHA" --expect php
+          cat reports/coverage-php/coverage-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coveralls upload (PHP)
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        with:
+          github-token: ${{ github.token }}
+          file: reports/coverage-php/clover.xml
+          format: clover
+          flag-name: php
+          parallel: true
+          git-commit: ${{ github.event.workflow_run.head_sha }}
+          git-branch: ${{ github.event.workflow_run.head_branch }}
+          coverage-reporter-version: v0.6.22
+          fail-on-error: true
+
+      # After the last expected upload (only php today); no carryforward: a missing report is not filled in from an
+      # older build.
+      - name: Coveralls build closed
+        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        with:
+          github-token: ${{ github.token }}
+          parallel-finished: true
+          git-commit: ${{ github.event.workflow_run.head_sha }}
+          git-branch: ${{ github.event.workflow_run.head_branch }}
+          coverage-reporter-version: v0.6.22
+          fail-on-error: true

@@ -36,6 +36,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\cat_item_provisioner;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Query budget tests.
  *

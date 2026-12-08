@@ -40,7 +40,7 @@ class recovery_advisor {
      * The first thing standing in the way, if anything is.
      *
      * @param int $experimentid The experiment in view, or 0.
-     * @return array|null problem, action and command, or null when all is well.
+     * @return array<mixed>|null problem, action and command, or null when all is well.
      */
     public static function advise(int $experimentid = 0): ?array {
         global $DB;
@@ -51,7 +51,9 @@ class recovery_advisor {
 
         // Several held runs: one action for all of them. The reset also
         // removes the seeded starting abilities that held them.
-        $heldcount = $DB->count_records('local_catquizlab_run', ['status' => registry::STATUS_FAILED]);
+        // Failed, or paused by the circuit breaker (#133).
+        [$heldsql, $heldparams] = circuit_breaker::held_sql();
+        $heldcount = $DB->count_records_select('local_catquizlab_run', $heldsql, $heldparams);
         if ($heldcount > 1) {
             return self::problem(
                 get_string('recovery:problemheldmany', $component, $heldcount),
@@ -63,10 +65,15 @@ class recovery_advisor {
         // A held run comes first: everything else is downstream of it, and
         // restarting a worker would not help.
         if ($experimentid > 0) {
-            $held = $DB->get_records('local_catquizlab_run', [
-                'experimentid' => $experimentid,
-                'status'       => registry::STATUS_FAILED,
-            ], 'id ASC', 'id', 0, 1);
+            $held = $DB->get_records_select(
+                'local_catquizlab_run',
+                'experimentid = :experimentid AND ' . $heldsql,
+                $heldparams + ['experimentid' => $experimentid],
+                'id ASC',
+                'id',
+                0,
+                1
+            );
 
             if ($held !== []) {
                 $run = reset($held);
@@ -75,7 +82,8 @@ class recovery_advisor {
                     get_string('recovery:problemheld', $component, (int) $run->id),
                     get_string('circuit:showdetail', $component),
                     null,
-                    (new \moodle_url('/local/catquizlab/logs.php', ['runid' => (int) $run->id]))->out(false)
+                    (new \moodle_url('/local/catquizlab/logs.php', ['runid' => (int) $run->id,
+                        'severity' => log_view::WARNING, 'hours' => 0]))->out(false)
                 );
             }
         }
@@ -118,6 +126,35 @@ class recovery_advisor {
             );
         }
 
+        // Sittings on hold or failed for good (#181 AK06, decision of 30.11.2026): not "nothing left" — each can be
+        // continued, or discarded and started again, on its run's page.
+        if ($experimentid > 0) {
+            $failed = $DB->get_records_sql(
+                "SELECT a.runid, COUNT(1) AS n
+                   FROM {local_catquizlab_attempt} a
+                   JOIN {local_catquizlab_run} r ON r.id = a.runid
+                   JOIN {course_modules} cm ON cm.id = r.testcmid
+                  WHERE r.experimentid = :experimentid AND a.status = :failed AND r.status <> :cancelled
+               GROUP BY a.runid
+               ORDER BY a.runid",
+                ['experimentid' => $experimentid, 'failed' => attempt_scheduler::STATUS_FAILED,
+                    'cancelled' => registry::STATUS_CANCELLED]
+            );
+            if ($failed !== []) {
+                $first = reset($failed);
+
+                return self::problem(
+                    get_string('recovery:problemincomplete', $component, (object) [
+                        'sittings' => array_sum(array_map(static fn($r): int => (int) $r->n, $failed)),
+                        'runs' => count($failed),
+                    ]),
+                    get_string('recovery:actionincomplete', $component),
+                    null,
+                    (new \moodle_url('/local/catquizlab/runs.php', ['runid' => (int) $first->runid]))->out(false)
+                );
+            }
+        }
+
         // Workers that died holding nothing: tidy, not urgent, and only worth
         // mentioning because their rows make the worker list confusing.
         if ((int) $workers['crashed'] > 0 && (int) $workers['live'] === 0) {
@@ -138,7 +175,7 @@ class recovery_advisor {
      * @param string $label What the button should say.
      * @param string|null $command The posted action, where it is one.
      * @param string|null $url Where it goes, for actions that only navigate.
-     * @return array
+     * @return array<mixed>
      */
     protected static function problem(
         string $problem,

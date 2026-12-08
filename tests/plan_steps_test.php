@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\plan_steps;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\plan_steps::class)]
 /**
  * Plan step tests.
  *

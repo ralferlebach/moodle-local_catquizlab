@@ -24,6 +24,8 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\run_orchestrator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_generator::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_integrity::class)]
 /**
  * Each digital twin once per run, however often or concurrently it is provisioned (#116).
  *

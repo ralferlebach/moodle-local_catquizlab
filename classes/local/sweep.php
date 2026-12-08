@@ -44,7 +44,7 @@ class sweep {
     /**
      * Swept factor name => dotted path into the experiment definition it sets.
      *
-     * @var array
+     * @var array<string, array{0: string, 1?: string}>
      */
     protected const FACTOR_PATHS = [
         'variant'  => ['pool', 'variant'],
@@ -107,8 +107,8 @@ class sweep {
      * seed), estimatedsecondsperattempt (int, for the capacity estimate) and
      * maxcells (int|null, deterministic cap on the number of cells).
      *
-     * @param array $spec The sweep specification.
-     * @return array{cells: array[], runs: array[], excluded: int, capacity: array} The expansion.
+     * @param array<mixed> $spec The sweep specification.
+     * @return array{cells: array<array<mixed>>, runs: array<array<mixed>>, excluded: int, capacity: array<mixed>} The expansion.
      * @throws \invalid_parameter_exception On an unknown or empty factor.
      */
     public static function expand(array $spec): array {
@@ -181,10 +181,10 @@ class sweep {
     /**
      * Form the factor product, drop excluded combinations and apply the cell cap.
      *
-     * @param array $factors Factor name => levels.
-     * @param array $excluderules Exclusion rules.
+     * @param array<mixed> $factors Factor name => levels.
+     * @param array<mixed> $excluderules Exclusion rules.
      * @param int|null $maxcells Optional deterministic cap on the number of cells.
-     * @return array A pair: the kept combinations (sorted by cell key) and the excluded count.
+     * @return array<mixed> A pair: the kept combinations (sorted by cell key) and the excluded count.
      */
     protected static function select_combinations(array $factors, array $excluderules, ?int $maxcells): array {
         $factornames = array_keys($factors);
@@ -215,9 +215,9 @@ class sweep {
     /**
      * Cartesian product of factor levels.
      *
-     * @param array $factors Factor name => levels.
+     * @param array<mixed> $factors Factor name => levels.
      * @param string[] $factornames Factor names in the desired iteration order.
-     * @return array List of combinations (factorname => level).
+     * @return array<mixed> List of combinations (factorname => level).
      */
     protected static function product(array $factors, array $factornames): array {
         $result = [[]];
@@ -238,8 +238,8 @@ class sweep {
      *
      * A rule matches when every key it specifies equals the combination's value.
      *
-     * @param array $combo The combination.
-     * @param array $rules Exclusion rules.
+     * @param array<mixed> $combo The combination.
+     * @param array<mixed> $rules Exclusion rules.
      * @return bool
      */
     protected static function is_excluded(array $combo, array $rules): bool {
@@ -264,7 +264,7 @@ class sweep {
     /**
      * Stable, canonical key for a combination (sorted factorname=level pairs).
      *
-     * @param array $combo The combination.
+     * @param array<mixed> $combo The combination.
      * @return string
      */
     protected static function cellkey(array $combo): string {
@@ -292,9 +292,9 @@ class sweep {
     /**
      * Merge a combination's factor levels into the base definition.
      *
-     * @param array $base The base experiment definition.
-     * @param array $combo The combination.
-     * @return array The per-cell experiment definition.
+     * @param array<mixed> $base The base experiment definition.
+     * @param array<mixed> $combo The combination.
+     * @return array<mixed> The per-cell experiment definition.
      */
     protected static function apply_factors(array $base, array $combo): array {
         $definition = $base;
@@ -324,10 +324,10 @@ class sweep {
             }
 
             $path = self::FACTOR_PATHS[$name];
-            if (count($path) === 1) {
+            if (!isset($path[1])) {
                 $definition[$path[0]] = $level;
             } else {
-                [$outer, $inner] = $path;
+                [$outer, $inner] = [$path[0], $path[1]];
                 $definition[$outer] = ($definition[$outer] ?? []);
                 $definition[$outer][$inner] = $level;
             }
@@ -400,8 +400,8 @@ class sweep {
      * manifest and the reproducibility package document the values the run
      * actually used rather than the ones it started from.
      *
-     * @param array $definition The cell, after the factors have been applied.
-     * @return array
+     * @param array<mixed> $definition The cell, after the factors have been applied.
+     * @return array<mixed>
      */
     protected static function apply_strategy_budgets(array $definition): array {
         $bystrategy = (array) ($definition['budgetsbystrategy'] ?? []);
@@ -449,8 +449,8 @@ class sweep {
      * the base). Total attempts = cells x replications x persons. Expected
      * duration multiplies that by the assumed seconds per attempt.
      *
-     * @param array $base The base definition.
-     * @param array[] $cells The produced cells.
+     * @param array<mixed> $base The base definition.
+     * @param array<array<mixed>> $cells The produced cells.
      * @param int $replications Replications per cell.
      * @param int $secondsperattempt Assumed seconds per attempt.
      * @return array{cells: int, runs: int, attempts: int, secondsperattempt: int, estimatedseconds: int}

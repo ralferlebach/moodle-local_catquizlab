@@ -55,7 +55,7 @@ class system_health {
     /**
      * The whole health picture.
      *
-     * @return array{status: string, checks: array[], blockers: int, warnings: int}
+     * @return array{status: string, ok: bool, checks: array<array<mixed>>, blockers: int, warnings: int}
      */
     public static function health(): array {
         $checks = array_merge(
@@ -87,7 +87,7 @@ class system_health {
     /**
      * Is the CAT engine present?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function engine_checks(): array {
         $component = 'local_catquizlab';
@@ -117,7 +117,7 @@ class system_health {
     /**
      * Is there a course to provision into?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function course_checks(): array {
         global $DB;
@@ -160,7 +160,7 @@ class system_health {
     /**
      * Can a worker be started, and will it be able to work?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function worker_checks(): array {
         $component = 'local_catquizlab';
@@ -228,7 +228,7 @@ class system_health {
     /**
      * Is work moving, or only waiting?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function pipeline_checks(): array {
         global $DB;
@@ -319,7 +319,7 @@ class system_health {
      * @param string $status One of OK, WARN, FAIL.
      * @param string $detail What was found.
      * @param string|null $actionurl Where to go to fix it.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check(
         string $id,

@@ -12,22 +12,19 @@
 # real checks — a syntax check, the unit tests and an offline self test that
 # also starts a browser — replace it.
 #
-# "e2e" plays a real attempt through the real UI and therefore needs a running
-# Moodle with the CAT engine installed. It is opt-in, because it cannot work
-# without those plugins being reachable.
+# "e2e" plays real sittings through the real UI and therefore needs a running
+# Moodle with the CAT engine installed: on every push and pull request to main
+# (the release gate, re-audit 16.10.2026 AK 4) and by hand. It runs twice,
+# each supported Moodle line: 4.5 legacy, 5.2 and 5.3 with the 1.3
+# engine set, all pinned (.github/engine-pins.env). The web server runs at the
+# production memory limit, 512M (AK 6).
 ##############################################################################
 
 name: Worker CI
 
 on:
   push:
-    paths:
-      - 'worker/**'
-      - '.github/workflows/worker-e2e.yml'
   pull_request:
-    paths:
-      - 'worker/**'
-      - '.github/workflows/worker-e2e.yml'
   workflow_dispatch:
     inputs:
       run_e2e:
@@ -38,15 +35,37 @@ on:
         # would have caught something is the one that skipped it.
         default: true
         required: false
+      memory_limit:
+        description: 'PHP memory_limit of the web server (the production reference is 512M)'
+        required: false
+        default: '512M'
+      engine_heads:
+        description: 'Test the engine branch heads instead of the pinned commits'
+        type: boolean
+        required: false
+        default: false
+      # Accepted one-time measurements, kept reproducible but not run on a push (#188, docs/dev/ci-inventar.md): the
+      # 300-sitting load of #100 and the 40 000-sitting backlog with 11 and 25 claimers of #163. Their functional
+      # regressions run in every job (claims exclusive, the line's order, navigation and faults).
+      historical:
+        description: 'Also run the accepted historical load measurements (#100 300 sittings, #163 backlog 11/25)'
+        type: boolean
+        required: false
+        default: false
+
+# A release run on main is not cancelled by the next push: its result is the evidence of its commit (#188).
+concurrency:
+  group: worker-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   toolchain:
     name: "Worker toolchain and unit tests"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -58,9 +77,62 @@ jobs:
         working-directory: worker
         run: npm run check
 
+      # With the long sittings of #172/#173 against a stand-in for Moodle: the real worker process and a real browser,
+      # 999, 1000, 1001 and 2500 answers in one sitting, a retry from 264 to 2500, and the faults that end an
+      # execution before any answer (test/long_run.test.js, about 20 minutes).
+      # The same run (npm test is "node --test") also measures the worker's JavaScript coverage (#190 AK05): Node's own
+      # V8 coverage, LCOV, the tests and their stand-ins (test/, testlib/) excluded. JavaScript coverage is reported
+      # here, apart; it is not part of the PHP figure and not sent to Coveralls.
       - name: Run worker unit tests
         working-directory: worker
-        run: npm test
+        timeout-minutes: 45
+        env:
+          CATQUIZLAB_LONG_RUN: '1'
+        run: |
+          set -o pipefail
+          mkdir -p coverage
+          node --test --experimental-test-coverage \
+              --test-coverage-exclude='test/**' --test-coverage-exclude='testlib/**' \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+
+      # The worker's productive files are its top-level scripts; one that no test loads is named, not counted as covered.
+      - name: "Issue 190 — worker JavaScript coverage (separate from PHP)"
+        if: always()
+        working-directory: worker
+        run: |
+          set -o pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, os
+          files, cur = {}, None
+          for line in open('coverage/lcov.info'):
+              line = line.strip()
+              if line.startswith('SF:'):
+                  cur = os.path.relpath(line[3:])
+              elif line.startswith('LF:'):
+                  files.setdefault(cur, [0, 0])[0] = int(line[3:])
+              elif line.startswith('LH:'):
+                  files.setdefault(cur, [0, 0])[1] = int(line[3:])
+          found = sum(v[0] for v in files.values())
+          hit = sum(v[1] for v in files.values())
+          print('### Worker JavaScript coverage (Node test runner, LCOV)\n')
+          print(f'{hit} of {found} lines in {len(files)} files loaded by the tests: '
+                f'{round(100.0 * hit / found, 2) if found else 0} % (not part of the PHP coverage)\n')
+          for name, (lf, lh) in sorted(files.items()):
+              print(f'- {name}: {lh}/{lf}')
+          missing = sorted(f for f in glob.glob('*.js') if f not in files)
+          print(f'\nProductive scripts no test loads (not in the figure): {", ".join(missing) or "none"}')
+          PY
+
+      - name: Keep the worker JavaScript coverage
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          overwrite: true
+          name: coverage-js-worker
+          path: worker/coverage
+          retention-days: 90
+          if-no-files-found: warn
 
       # This is what the old step was actually meant to prove: that Puppeteer
       # resolved and its Chromium download works on this runner. It contacts no
@@ -69,14 +141,75 @@ jobs:
         working-directory: worker
         run: npm run selftest
 
-  e2e:
-    name: "Worker end-to-end (needs the CAT engine)"
+  # The engine sets the end-to-end matrix runs (#188 AK03): the release legs always; a candidate leg only where the
+  # branch heads of its engine line differ from the release pins — the same commits twice prove nothing new, and the
+  # leg left out is said as "identical" (engine-sets.json), never as passed. Heads that cannot be read: it runs.
+  engine-sets:
+    name: "Engine sets of this run"
     runs-on: ubuntu-24.04
-    needs: toolchain
-    if: github.event_name == 'workflow_dispatch' && inputs.run_e2e
+    outputs:
+      include: ${{ steps.sets.outputs.include }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: sets
+        run: |
+          set -o pipefail
+          cat > matrix.json <<'JSON'
+          [
+            {"stack": "legacy", "pins": "release", "moodle": "MOODLE_405_STABLE", "coreroot": "moodle", "dirroot": "moodle", "webroot": "moodle"},
+            {"stack": "legacy", "pins": "candidate", "moodle": "MOODLE_405_STABLE", "coreroot": "moodle", "dirroot": "moodle", "webroot": "moodle"},
+            {"stack": "moodle5", "pins": "release", "moodle": "MOODLE_502_STABLE", "coreroot": "moodle", "dirroot": "moodle/public", "webroot": "moodle/public"},
+            {"stack": "moodle5", "pins": "candidate", "moodle": "MOODLE_502_STABLE", "coreroot": "moodle", "dirroot": "moodle/public", "webroot": "moodle/public"},
+            {"stack": "moodle53", "pins": "release", "moodle": "MOODLE_503_STABLE", "coreroot": "moodle", "dirroot": "moodle/public", "webroot": "moodle/public"},
+            {"stack": "moodle53", "pins": "candidate", "moodle": "MOODLE_503_STABLE", "coreroot": "moodle", "dirroot": "moodle/public", "webroot": "moodle/public"}
+          ]
+          JSON
+          python3 .github/scripts/engine-sets.py .github/engine-pins.env .github/engine-pins-candidate.env matrix.json \
+              | tee -a "$GITHUB_OUTPUT"
+          cat engine-sets.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          overwrite: true
+          name: engine-sets
+          path: engine-sets.json
+          retention-days: 90
+
+  e2e:
+    name: "Worker end-to-end (${{ matrix.stack }}, ${{ matrix.pins }} engine set)"
+    runs-on: ubuntu-24.04
+    # Bounded (#188 AK04): 41–55 minutes per leg in the 0.7.98 gate; the long steps have limits of their own.
+    timeout-minutes: 180
+    needs: [toolchain, engine-sets]
+    # By hand, and as the release gate: every push and pull request to main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    strategy:
+      fail-fast: false
+      matrix:
+        # Three roots, kept apart (#135):
+        # - coreroot: where config.php and core's admin/cli/*.php live;
+        # - dirroot:  where plugins live ($CFG->dirroot) and their cli/*.php run;
+        # - webroot:  what the web server serves.
+        # On Moodle 4.5 all three are the checkout. From Moodle 5.1 plugins and
+        # the web entry points are under public/, while core's command-line
+        # scripts stay at the top: moodle/admin/cli/install_database.php, not
+        # moodle/public/admin/cli/… — running the installer from dirroot found
+        # nothing to run.
+        # Two engine sets per stack (#136): `release`, the pinned set of .github/engine-pins.env, and `candidate`,
+        # the branch heads at the moment of the run (.github/engine-pins-candidate.env, not pinned; the manifest
+        # names what was found). Every step runs against both: the release legs are the gate, the candidate legs
+        # say the same day when a new engine state breaks the lab.
+        # Moodle 4.5: local_catquiz 1.2.1, the live line.
+        # Moodle 5.2 and 5.3: local_catquiz 1.3.0, host v-3.0; plugins and web under public/.
+        # The legs themselves: the engine-sets job's list (release always, candidate where its heads differ).
+        include: ${{ fromJSON(needs.engine-sets.outputs.include) }}
+    env:
+      PHP_MEMORY_LIMIT: ${{ github.event.inputs.memory_limit || '512M' }}
     services:
       postgres:
-        image: postgres:16
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: moodle
@@ -90,11 +223,17 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: plugin
 
-      - uses: actions/setup-node@v4
+      # A machine too small for the job ends here with the reason, before anything is installed (#188 AK04).
+      - name: Resource preflight
+        env:
+          PREFLIGHT_REPORT: ${{ github.workspace }}/preflight.json
+        run: bash plugin/.github/scripts/preflight.sh --min-mem-mib 3072 --min-disk-mib 6144 --min-cpus 2 --db pgsql
+
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -102,35 +241,34 @@ jobs:
         with:
           php-version: '8.3'
           extensions: pgsql, gd, soap, intl, mbstring, curl, zip, bcmath
+          # The command line keeps room; the web server runs at PHP_MEMORY_LIMIT.
           ini-values: max_input_vars=8000, memory_limit=1024M
 
       - name: Check out Moodle
-        run: git clone --depth 1 -b MOODLE_405_STABLE https://github.com/moodle/moodle.git moodle
+        run: git clone --depth 1 -b ${{ matrix.moodle }} https://github.com/moodle/moodle.git moodle
 
+      # The engine set of this Moodle line (release: pinned; candidate: the
+      # branch heads), with the hub subplugins; the manifest records the
+      # commits tested.
       - name: Check out the CAT engine and its host activity
+        env:
+          ENGINE_DIR: ${{ github.workspace }}/${{ matrix.dirroot }}
+          ENGINE_LAYOUT: moodle
+          ENGINE_SUBMODULES: '1'
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
+          PINS_FILE: ${{ github.workspace }}/plugin/.github/${{ matrix.pins == 'candidate' && 'engine-pins-candidate.env' || 'engine-pins.env' }}
+          ENGINE_FOLLOW_HEADS: ${{ github.event.inputs.engine_heads == 'true' && '1' || '0' }}
+          MOODLE_BRANCH: ${{ matrix.moodle }}
         run: |
-          # The branch the live installation runs, not main: catquiz 1.2.1 on
-          # ALiSe-v-1.2.0-legacy dropped local_catquiz_attemptscale and stopped
-          # writing debug_info, and a CI testing against main tested an engine
-          # nobody uses. Its two hub subplugins are git submodules; a plain
-          # clone leaves their directories empty, and Moodle then fails on a
-          # plugin without a version.php.
-          git clone --depth 1 --recurse-submodules --shallow-submodules \
-              -b "${CATQUIZ_BRANCH:-ALiSe-v-1.2.0-legacy}" \
-              https://github.com/ralferlebach/moodle-local_catquiz.git \
-              moodle/local/catquiz
-          git clone --depth 1 https://github.com/ralferlebach/moodle-mod_adaptivequiz.git \
-              moodle/mod/adaptivequiz
-          git clone --depth 1 https://github.com/ralferlebach/moodle-adaptivequizcatmodel_catquiz.git \
-              moodle/mod/adaptivequiz/catmodel/catquiz
-          git clone --depth 1 https://github.com/ralferlebach/moodle-local_wunderbyte_table.git \
-              moodle/local/wunderbyte_table
-          cp -r plugin moodle/local/catquizlab
+          echo "Engine set: ${{ matrix.pins }} ($(basename "$PINS_FILE"))"
+          bash plugin/.github/scripts/fetch-engine.sh
+          echo "local_catquizlab  ${GITHUB_SHA}" >> "$ENGINE_MANIFEST"
+          cp -r plugin ${{ matrix.dirroot }}/local/catquizlab
 
       - name: Configure Moodle
         run: |
           mkdir -p "$HOME/moodledata"
-          cat > moodle/config.php <<'PHP'
+          cat > ${{ matrix.coreroot }}/config.php <<'PHP'
           <?php
           unset($CFG);
           global $CFG;
@@ -150,19 +288,56 @@ jobs:
           require_once(__DIR__ . '/lib/setup.php');
           PHP
 
+      # Each root holds what the steps below will look for in it. A layout
+      # mistake fails here, by name, instead of as "Could not open input file"
+      # three steps later (#135).
+      - name: Check the three roots
+        run: |
+          check() { if [ ! -e "$1" ]; then echo "::error::$2: $1 is missing"; missing=1; fi; }
+          missing=0
+          check "${{ matrix.coreroot }}/config.php" "coreroot holds config.php"
+          check "${{ matrix.coreroot }}/admin/cli/install_database.php" "coreroot holds core's command-line scripts"
+          check "${{ matrix.coreroot }}/admin/cli/cron.php" "coreroot holds core's command-line scripts"
+          check "${{ matrix.dirroot }}/local/catquizlab/version.php" "dirroot holds the plugin"
+          check "${{ matrix.dirroot }}/local/catquiz/version.php" "dirroot holds the engine"
+          check "${{ matrix.dirroot }}/mod/adaptivequiz/version.php" "dirroot holds the host activity"
+          check "${{ matrix.dirroot }}/local/catquizlab/cli/e2e_prepare.php" "dirroot holds the plugin's command-line scripts"
+          check "${{ matrix.webroot }}/index.php" "webroot holds the web entry point"
+          check "${{ matrix.webroot }}/config.php" "webroot reaches config.php"
+          echo "coreroot=${{ matrix.coreroot }} dirroot=${{ matrix.dirroot }} webroot=${{ matrix.webroot }}"
+          exit $missing
+
       - name: Install Moodle
-        working-directory: moodle
+        id: install
+        working-directory: ${{ matrix.coreroot }}
         run: |
           php admin/cli/install_database.php --agree-license \
               --adminpass='Admin123!' --adminemail=admin@example.com \
               --fullname="CATLab E2E" --shortname="CATLabE2E"
+          # A schema that exists, read back, before anything is measured (#135 AK 4):
+          # core, the engine, the host and this plugin, each with its version.
+          for component in core local_catquiz mod_adaptivequiz local_catquizlab; do
+            if [ "$component" = core ]; then v=$(php admin/cli/cfg.php --name=version);
+            else v=$(php admin/cli/cfg.php --component="$component" --name=version); fi
+            if [ -z "$v" ]; then echo "::error::$component is not installed"; exit 1; fi
+            echo "$component $v" | tee -a "${{ github.workspace }}/installed-versions.txt"
+          done
+
+      # What cron would do after an installation. On Moodle 5 the installer
+      # queues the transfer of question banks into question bank activities;
+      # until it has run, mod_adaptivequiz shows "Item bank is not configured
+      # properly" instead of a start button, and the worker finds no way to
+      # start an attempt (#135). On Moodle 4.5 this runs whatever is queued.
+      - name: Run the installation's ad-hoc tasks
+        working-directory: ${{ matrix.coreroot }}
+        run: php admin/cli/adhoc_task.php --execute
 
       # Everything the worker needs is prepared by the plugin's own CLI rather
       # than assembled in YAML, so the E2E job exercises the same provisioning
       # path an operator uses.
       - name: Provision an experiment, a run and a worker token
         id: prepare
-        working-directory: moodle
+        working-directory: ${{ matrix.dirroot }}
         # Filtered, not trusted. Everything this script writes lands in
         # $GITHUB_OUTPUT, and one line that is not key=value fails the whole
         # step with a parse error instead of the real problem — which has now
@@ -174,13 +349,19 @@ jobs:
           php local/catquizlab/cli/e2e_prepare.php --persons=1 \
             | tee /tmp/prepare.log \
             | grep -E '^[a-z_]+=' >> "$GITHUB_OUTPUT"
+          # The worker token stays out of the log (#149): masked for every later step and for the step output that
+          # GitHub prints with debug logging ("Set output token = …"); the 9bd6152 logs had it in clear.
+          token=$(sed -n 's/^token=//p' /tmp/prepare.log | head -n 1)
+          if [ -n "$token" ]; then echo "::add-mask::$token"; fi
 
       - name: Show what preparation reported
         if: always()
-        run: cat /tmp/prepare.log || true
+        # Everything but the token, which is masked anyway.
+        run: sed -E 's/^(token=).*/\1(not shown)/' /tmp/prepare.log || true
 
       - name: Start the web server
-        working-directory: moodle
+        id: web
+        working-directory: ${{ matrix.webroot }}
         run: |
           # More than one worker. PHP's development server answers one request
           # at a time by default, and the self-test makes an HTTP call to this
@@ -188,21 +369,44 @@ jobs:
           # until it times out and reports the token as not answering. On a
           # real web server this never happens, which is why the same self-test
           # is green on a production site and red here.
-          PHP_CLI_SERVER_WORKERS=4 nohup php -S 127.0.0.1:8000 -t . > /tmp/webserver.log 2>&1 &
-          for i in $(seq 1 20); do
-            if curl -sf -o /dev/null http://127.0.0.1:8000/; then exit 0; fi
+          PHP_CLI_SERVER_WORKERS=4 nohup php -d memory_limit="${PHP_MEMORY_LIMIT}" -S 127.0.0.1:8000 -t . \
+              > /tmp/webserver.log 2>&1 &
+          # The web server's processes, sampled every two seconds: resident memory for AK 6.
+          # shellcheck disable=SC2016 # expanded by the inner shell, on purpose
+          nohup bash -c 'echo "unixtime,pid,rss_kb" > /tmp/php-rss.csv; while true; do
+              ps -C php -o pid=,rss= | while read -r pid rss; do echo "$(date +%s),$pid,$rss"; done >> /tmp/php-rss.csv;
+              sleep 2; done' > /dev/null 2>&1 &
+          start=$(date +%s)
+          for _ in $(seq 1 20); do
+            # The measuring window opens only once the server answers (#135 AK 5).
+            if curl -sf -o /dev/null http://127.0.0.1:8000/; then echo "$start" > /tmp/e2e-start; exit 0; fi
             sleep 1
           done
           echo "The web server did not come up." >&2
           cat /tmp/webserver.log >&2
           exit 1
 
+      # A stall is diagnosed where it happens (#188 AK04; restart_changed, 0.7.98 gate): a catquizlab CLI call running
+      # longer than 20 minutes (this job's long sittings run for minutes by design), or the web server silent for 5
+      # minutes while a worker runs, is dumped once — processes, wait channels, sockets, the database's sessions and
+      # locks — to hang/. It stops nothing, ends by itself and is recorded as this job's own process, so that the owned
+      # cleanup at the end stops it and nothing else.
+      - name: Issue 188 — stall watch (evidence only)
+        env:
+          PGPASSWORD: moodle
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/hang" "$GITHUB_WORKSPACE/owned-pids"
+          nohup bash plugin/.github/scripts/hang-watch.sh --out "$GITHUB_WORKSPACE/hang/hang-watch.txt" \
+              --log /tmp/webserver.log --busy 'run_attempt\.js' --cli-seconds 1200 --silent-seconds 300 --port 8000 \
+              --db pgsql --dbname moodle --dbuser postgres --max-seconds 10800 > /dev/null 2>&1 &
+          bash plugin/.github/scripts/own-process.sh "$GITHUB_WORKSPACE/owned-pids" "$!"
+
       - name: Install worker dependencies
-        working-directory: moodle/local/catquizlab/worker
+        working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
         run: npm install --no-audit --no-fund
 
       - name: Play one attempt through the real UI
-        working-directory: moodle/local/catquizlab/worker
+        working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
         # The token in the environment, not on the command line, where every
         # process listing shows it (#111).
         env:
@@ -213,8 +417,87 @@ jobs:
               --max-jobs=1
 
       - name: Verify the queue reports the attempt as finished
-        working-directory: moodle
+        working-directory: ${{ matrix.dirroot }}
         run: php local/catquizlab/cli/e2e_prepare.php --verify --runid=${{ steps.prepare.outputs.runid }}
+
+      # Eight claimers at the same instant, 200 claims: no sitting may be handed
+      # out twice. Before 0.7.42 the claim was not atomic; locally 200 claims
+      # got 52 sittings, and in the 300-sitting load test two executions played
+      # one sitting (HTTP 404, "submission out of sequence"). The run's sittings
+      # are failed afterwards, so no later step plays them.
+      - name: Claims are exclusive — eight claimers at once, no sitting handed out twice
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=300 | grep -E '^runid=' | cut -d= -f2)
+          php local/catquizlab/cli/claim_race.php --runid="$runid" --processes=8 --claims=25
+
+      # R2-P0-1 (#173 AK09/DoD03, #184 DoD02): the binding of a sitting's engine
+      # attempt against real concurrent PHP processes, each with its own database
+      # connection and lock holder, calling the worker's web services as anything
+      # with a worker token can: six processes binding at once (one binding), an
+      # old and a new generation of the same slot id (only the new one changes
+      # anything), a usage of another component, of another context, a deleted
+      # usage, an attempt the host ended, another account's and a second attempt
+      # (each refused with its reason, nothing bound), and a bind racing the
+      # reap of its worker in both orders; direct claims of a worker not yet
+      # admitted (start more than an hour ahead) and of one asked to stop (#184);
+      # the tick's hygiene in four processes while a start completes (#178).
+      # Everything outside the cases unchanged.
+      - name: R2-P0-1/P0-2/P1-2 and Issue 178 — binding, claims, hygiene, the start barrier and a rolled-back start against concurrent processes
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=16 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
+          php local/catquizlab/cli/identity_race.php --runid="$runid" --processes=6 \
+            --report="$GITHUB_WORKSPACE/evidence/identity-race.json" | tee "$GITHUB_WORKSPACE/evidence/identity-race.txt"
+
+      # Issue 163: a claim hands out only sittings of the experiment holding the
+      # execution line. On the live installation the line was held by one
+      # experiment for a day while every worker played another's sittings: the
+      # claim read every ready run, oldest due time first. Here, under a backlog
+      # like that one (twenty experiments started outside the line, sittings
+      # queued earlier, some in play), every claim must be the holder's, in the
+      # order they were queued; 11 and 25 claimers at once hand out none twice
+      # and none of another experiment; the holder through, the line moves on
+      # and the others wait at its end in the order they were queued. Times per
+      # claim, for the counts and the forecast, and the query plan are kept.
+      # The regression in every run: a small backlog, four claimers at once — the holder's sittings only, in their
+      # order, none twice. The historical measurement (twenty experiments of 2000, 11 and 25 claimers, #163 accepted)
+      # runs only when asked for (input "historical").
+      - name: Issue 163 — claims follow the execution line, under a backlog, four claimers at once
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/claim_bench.php --old=4 --per=200 --claims=40 --processes=4 | tee /tmp/claim-bench.txt
+
+      - name: Issue 163 — historical backlog measurement, 11 and 25 claimers at once (by hand only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.historical }}
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/claim_bench.php --old=20 --per=2000 --claims=120 --processes=11,25 \
+              | tee /tmp/claim-bench-historical.txt
+
+      # Issue 163 with real workers: a run started outside the line, queued
+      # first, and an experiment started afterwards with "Start experiment".
+      # The started one holds the line and is played first; the other is given
+      # a place behind it and is played after the holder's last sitting has
+      # ended — moved on by the workers' own claims, without a tick or a click.
+      - name: Issue 163 — two experiments, real workers, the holder first and nothing beside it
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          outside=$(php local/catquizlab/cli/e2e_prepare.php --persons=4 --name="Line: started outside" | grep -E '^runid=' | cut -d= -f2)
+          holder=$(php local/catquizlab/cli/e2e_prepare.php --persons=4 --name="Line: started" | grep -E '^runid=' | cut -d= -f2)
+          php local/catquizlab/cli/line_order_check.php --outside="$outside" --holder="$holder" --workers=4 --minutes=15 \
+            | tee /tmp/line-order.txt
 
       # One attempt through the UI proves the worker can play a question. It
       # does not prove that an experiment reaches results, and for five
@@ -222,37 +505,350 @@ jobs:
       # heartbeat refused since 0.6.14, and a status card claiming a simulation
       # that was not running all passed every check this repository had.
       - name: Play one experiment per strategy, definition to results
-        working-directory: moodle
+        working-directory: ${{ matrix.dirroot }}
         env:
-          MOODLE_ROOT: ${{ github.workspace }}/moodle
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
           MINUTES: 4
         run: bash local/catquizlab/cli/smoke_all.sh
 
 
-      - name: Issue 100 — load test, several hundred sittings without a navigation failure
-        working-directory: moodle
-        timeout-minutes: 35
+      # Issue 138 AK3: the order engine attempt → trace → collected under real
+      # concurrency. Eight sittings are played and kept; then their end is played
+      # again in separate PHP processes at once — workers reporting completion
+      # again and again, the pipeline tick, a run re-collection, the lease
+      # recovery — while a reader process watches every row, and the engine's
+      # attempt only reappears after twelve seconds (a late trace). Checked per
+      # sitting: never collected before its engine attempt was back, never
+      # without its trace or engine attempt, collected exactly once with the
+      # same trace, the engine attempt not doubled. Put back as it was after.
+      - name: Issue 138 — collection under concurrency, a late trace, a reader
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 15
         env:
-          MOODLE_ROOT: ${{ github.workspace }}/moodle
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/smoke.php --strategy=fastest --persons=8 --minutes=8 --require-all --keep \
+              | tee /tmp/race-smoke.log
+          sed -n 's/.*Defined experiment \([0-9]*\).*/\1/p' /tmp/race-smoke.log | head -1 > /tmp/race-experiment
+          php local/catquizlab/cli/race_collect.php --sittings=8 --reporters=4 --seconds=40 --delay=12 \
+              | tee /tmp/race-collect.json
+
+      # Issue 161 DoD 2 (and #145 AK 1): the experiment just played, deleted
+      # deeply as on a site — stopped and queued by the confirmation, carried
+      # out by the background task with the real course_delete_module() and
+      # the activity's own callbacks. Before: every run's footprint in the
+      # engine, the activity and Moodle, the rows of others sharing an attempt
+      # number, and the engine's ownerless rows. After: the experiment gone,
+      # nothing of the footprint left, every row of others there, no kind of
+      # ownerless engine row grown, and the deletion record complete.
+      - name: Issue 161 — deep deletion against the real engine, checked before and after
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          exp=$(cat /tmp/race-experiment)
+          test -n "$exp" || { echo "No experiment from the step before." >&2; exit 1; }
+          php local/catquizlab/cli/deep_delete_check.php --experimentid="$exp" --phase=before > /tmp/deep-delete-before.json
+          php local/catquizlab/cli/deep_delete_check.php --experimentid="$exp" --phase=queue
+          php "${{ github.workspace }}/${{ matrix.coreroot }}/admin/cli/adhoc_task.php" --execute \
+              --classname='\local_catquizlab\task\delete_experiment'
+          php local/catquizlab/cli/deep_delete_check.php --experimentid="$exp" --phase=after \
+              --before=/tmp/deep-delete-before.json | tee /tmp/deep-delete-check.txt
+          php local/catquizlab/cli/deletion_report.php --experimentid="$exp" --expect-deleted | tee -a /tmp/deep-delete-check.txt
+
+      # Issue 151 DoD 2 and DoD 5: one start, then nobody. A definition saved
+      # and started once, as an administrator; after that only cron, run as
+      # an installation runs it (separate processes), and on the way what a
+      # weekend alone brings: cron stopped for a while, every worker process
+      # killed once the first sitting is in. PASS only when the experiment
+      # finished by itself — every sitting collected, results there, its place
+      # in the line closed.
+      - name: Issue 151 — one start, then nobody (cron stopped, workers killed) until finished
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 40
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/one_start_check.php --persons=3 --minutes=35 | tee /tmp/one-start.txt
+
+      # Issues 165/166: an experiment stopped while its workers play it, then
+      # resumed — what "Stop experiment" and "Resume experiment" do — and left
+      # to cron. The stop comes with a sitting in play; its worker's report
+      # after the stop must change nothing. PASS only when the stop closed what
+      # was open as cancelled (nothing failed), and after the resume every
+      # planned sitting is collected once, the ones from before the stop with
+      # the same trace, no simulated person with two finished engine attempts,
+      # a second resume finding nothing, the place in the line closed.
+      - name: Issues 165/166 — stopped while played, resumed, finished by cron; nothing collected twice, nothing lost
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 40
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/resume_check.php --persons=12 --minutes=35 | tee /tmp/resume-check.txt
+
+      - name: Issue 110 — one long attempt, 120 questions in one sitting
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 15
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        # The classical test plays the whole pool: three subscales of 40 items,
+        # 120 questions in one sitting. The HTTP 500s of #110 came in long
+        # classic runs; a short smoke test never gets there. Any failed
+        # execution, retried or not, fails the step.
+        run: >-
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=1
+          --minanswers=60 --minutes=12 --no-navigation-failures
+
+      - name: Issues 141/142/160/180 — two strategies in parallel, long classic sittings resumed after a retry, every forecast against the actual end
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 30
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          # #180 DoD03 (re-audit 05.12.2026): every sitting's first execution ends after 29 answers and its retry
+          # resumes the same engine attempt — the progress page and the snapshots read before, during and after the
+          # retry, the answers kept, nothing counted twice, the export after it consistent. The retries without their
+          # random spread, and the load guard off (both set below and put back): the six injected ends are half of the
+          # twelve executions, the guard would count them as capacity failures and halve the four workers, and the
+          # two runs would no longer be in flight at once (local run on 07.12.2026: 0 parallel snapshots). The guard
+          # itself is tested in worker_capacity_test and loadguard_release_test.
+          CATQUIZLAB_FAULTS: endexecution@30
+        # A classic run of three 120-question sittings and a fastest run, played by the same four workers. Every
+        # 5 s a progress snapshot as the page gets it: runs add up to the experiment, the question count never
+        # falls without a failure, nothing reads as complete before it is, the experiment's remaining time is its
+        # last run's; the page's poll, read right after, is never behind. At the end every forecast against the
+        # run's actual end. Alongside, a browser signed in as a temporary manager reads the progress page (header
+        # and run rows) every 5 s: never falling, never ahead of the server, no 100 % with sittings queued (#141).
+        # Any contradiction, or no moment with two runs in flight, fails the step; snapshots, page readings and
+        # the summary are kept as evidence. The same three twins play both strategies: every item both runs put to
+        # the same twin, under its own question id in each, must be answered alike, and every played answer must be
+        # the one drawn from its common random number (#155); the step export of the played questions is kept.
+        run: |
+          # Core's admin/cli lives in the core root, not in dirroot (moodle/public on Moodle 5).
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          cfg --component=local_catquizlab --name=loadguard_minfailures --set=0
+          trap 'cfg --component=local_catquizlab --name=retry_spread --unset;
+                cfg --component=local_catquizlab --name=loadguard_minfailures --unset' EXIT
+          php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=3 \
+            --minanswers=60 --concurrency=4 --minutes=25 --no-navigation-failures --expect-injected-ends=6 \
+            --eta-probe=/tmp/eta-probe.jsonl --watch-page=/tmp/watch-page.jsonl --pairs=/tmp/pairs.csv
+
+      - name: AK 6 — one long ALLSUBS sitting, 100+ questions, at the production memory limit
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 25
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        # ALLSUBS keeps every subscale in play: minimum 100, maximum 105, three
+        # subscales of 67 items. With the classic step above, the two kinds of
+        # long sitting the 512M fatals of #110 came from.
+        run: >-
+          php local/catquizlab/cli/smoke.php --strategy=allsubs --persons=1
+          --minanswers=100 --minutes=20 --no-navigation-failures
+
+      - name: Issues 134/155/110 — a lost response, a lost request and a response too late are reconciled, nothing answered twice, paired answers kept
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 18
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          # In each sitting the fifth POST to attempt.php is processed by the
+          # server but its response never reaches the browser; the ninth never
+          # reaches the server; the twelfth is processed and its response held
+          # back past both of the worker's waits (navigation and next page,
+          # 2 × 30 s), like the 56–65 s POSTs of CLARA (#110).
+          # All three must be reconciled with the server, the page reloaded
+          # through the activity and the sitting finished, every question
+          # answered exactly once: two sittings, six reconciliations, two of
+          # them timeouts — one each, no loop. The same twin plays both
+          # strategies; the items both put to it must be answered alike, and
+          # every recorded answer, the reconciled ones included, must be the one
+          # drawn (#155 DoD3).
+          CATQUIZLAB_FAULTS: lostresponse@5,lostrequest@9,slowresponse@12
+        run: >-
+          php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=1
+          --minanswers=15 --minutes=12 --expect-recovered=6
+          --expect-recovered-reasons=submit_cdp_timeout:2,submit_connect_failed:4 --pairs=/tmp/pairs-recovery.csv
+
+      - name: Issue 187 — a server error on an answer is reconciled, one before a resumed sitting's page is transient; same engine attempt, no identity verdict, no pause
+        working-directory: ${{ matrix.dirroot }}
+        # Two retries per sitting, each after its backoff (60 s, 120 s).
+        timeout-minutes: 22
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          # Four sittings played by four workers. In each sitting's first execution the server itself answers the
+          # fourth answer POST with HTTP 500 before it stores anything (the lab's request hook of a test site, asked
+          # for by a header): reconciled as not stored and sent again. The eighth answer ends the execution; in the
+          # second execution the server answers the first view of the activity with HTTP 500 — the CLARA case of
+          # 05.12.2026, run 135. That execution fails as the server's transient error with its primary error kept
+          # (not "no Continue", not identity_mismatch), the third goes on in the same engine attempt and question
+          # usage to the end: no sitting held, no run paused, every question answered exactly once.
+          CATQUIZLAB_FAULTS: servererror@4,endexecution@8,resumeerror@1
+        run: |
+          # A test site for the server's fault; the retries without their random spread (#120), so that the two
+          # retries of each sitting come after their backoff alone. Both put back afterwards.
+          # Core's admin/cli lives in the core root, not in dirroot (moodle/public on Moodle 5).
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --name=local_catquizlab_testfaults --set=1
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          trap 'cfg --name=local_catquizlab_testfaults --unset;
+            cfg --component=local_catquizlab --name=retry_spread --unset' EXIT
+          php local/catquizlab/cli/smoke.php --strategy=fastest --persons=4 --concurrency=4 \
+            --minanswers=15 --minutes=16 --no-navigation-failures --expect-injected-ends=4 \
+            --expect-server-errors=4 --expect-recovered=4 --expect-recovered-reasons=submit_http_5xx:4
+
+      - name: Issue 179 — the host's time limit closes an attempt, the retry collects it as technical, an explicit recovery plays a new generation; a regular adaptive end beside it
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 25
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          # Each sitting's first execution ends after five answers (the retry goes on from the engine's count). While
+          # the first run's sitting waits for its retry, the engine's own clean-up task closes its engine attempt by
+          # the time limit; the second run's sitting is the positive control, ending regularly.
+          CATQUIZLAB_FAULTS: endexecution@6
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          # Core's admin/cli lives in the core root, not in dirroot (moodle/public on Moodle 5).
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          trap 'cfg --component=local_catquizlab --name=retry_spread --unset' EXIT
+          php local/catquizlab/cli/smoke.php --strategies=fastest,relsubs --persons=1 --minanswers=15 --prepare-only \
+            --keep --summary=/tmp/timeout-prepared.json
+          e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' /tmp/timeout-prepared.json)
+          php local/catquizlab/cli/timeout_recovery_check.php --experimentid="$e" --minutes=20 \
+            | tee "$GITHUB_WORKSPACE/evidence/timeout-recovery.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$GITHUB_WORKSPACE/evidence/timeout-recovery-lifecycle.ndjson"
+
+      # Accepted and closed (#100): by hand only (input "historical"). The navigation and fault regressions of every
+      # run stay — the strategies played to their results, the long sittings, the lost and late responses above.
+      - name: Issue 100 — load test, 300 sittings to the end without a navigation failure (by hand only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.historical }}
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 90
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
         # 300 sittings, four workers, some 6000 question transitions. Every
         # execution is counted, including ones a retry later covered: a single
         # "Execution context was destroyed", "did not reach the finish page" or
-        # "fetch failed" fails the step.
+        # "fetch failed" fails the step. All 300 must be played to the end
+        # (--require-all, #139 AK 7): with 30 minutes the Moodle 5.x jobs
+        # collected 249 to 260 and stopped there, which said nothing about the
+        # rest. The step ends as soon as the last sitting is in; the window is
+        # wide for slower machines (a two-core machine needs some 55 minutes).
         run: >-
           php local/catquizlab/cli/smoke.php --strategy=fastest --persons=300
-          --concurrency=4 --minutes=30 --no-navigation-failures
+          --concurrency=4 --minutes=80 --no-navigation-failures --require-all
 
       - name: Issue 102 — the ability range reaches the engine's root scale
-        working-directory: moodle
+        working-directory: ${{ matrix.dirroot }}
         # A truncated N(0, 1.5) within [-4, 4]: the root scale the engine holds
         # must have exactly that range, read back from local_catquiz_catscales.
         run: php local/catquizlab/cli/smoke.php --strategy=fastest --case=102 --provisioning-only
 
       - name: Issue 104 — effective parameters reach the created activities
-        working-directory: moodle
+        working-directory: ${{ matrix.dirroot }}
         # classic unlimited, allsubs 80, relsubs 40: read back from the engine's
         # record of each created test, not from the definition.
         run: php local/catquizlab/cli/smoke.php --case=104 --provisioning-only
+      # Issue 149 AK 2: no secret in any log the plugin writes. The probe sends
+      # the plugin's pages requests with a probe value in every place a secret
+      # can hide (listed names in every spelling, twice, an unlisted parameter,
+      # an e-mail address, a line break, a POST body), traced as the worker's
+      # are, and reads every log the plugin wrote for it; the web server's own
+      # log is reported apart. Then the logs of the whole run above — request
+      # traces and worker logs — are read for any secret parameter with a value.
+      - name: Issue 149 — no secret in any log the plugin wrote
+        if: always() && steps.web.outcome == 'success'
+        working-directory: ${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/probe_log_secrets.php --server-log=/tmp/webserver.log | tee /tmp/log-secrets.txt
+          files=$(find "$HOME"/moodledata/catquizlab/requests "$HOME"/moodledata/local_catquizlab/worker-logs -type f \
+              \( -name '*.jsonl' -o -name '*.log' \) 2>/dev/null | sort | paste -sd, -)
+          test -n "$files" || { echo "No log of the plugin to read." >&2; exit 1; }
+          php local/catquizlab/cli/scan_logs_for_secrets.php --all --file="$files" | tee -a /tmp/log-secrets.txt
+
+      # The server's side of everything above, from its own trace of the
+      # worker's requests: no HTTP 5xx, no PHP fatal — at PHP_MEMORY_LIMIT — and
+      # PHP's peak memory per page, beside the resident memory of the web
+      # server's processes (AK 6).
+      - name: AK 6 — no 5xx, no fatal; PHP peak and process memory
+        # Only what was measured: a job that never reached its web server has
+        # no figures, and "0 requests, 0 HTTP 5xx" from it is not a result (#135 AK 5).
+        if: always() && steps.web.outcome == 'success'
+        working-directory: ${{ matrix.dirroot }}
+        run: |
+          from=$(cat /tmp/e2e-start 2>/dev/null || echo $(( $(date +%s) - 10800 )))
+          php local/catquizlab/cli/request_report.php --from="$from" --json > /tmp/request-report.json || true
+          echo "memory_limit of the web server: ${PHP_MEMORY_LIMIT}"
+          awk -F, 'NR > 1 && $3 > max { max = $3 } END { printf "web server processes: max resident %.1f MB\n", max / 1024 }' \
+              /tmp/php-rss.csv | tee /tmp/php-rss-summary.txt
+          php local/catquizlab/cli/request_report.php --from="$from" --max-5xx=0 --max-fatals=0 | tee /tmp/request-report.txt
+
+      # Evidence before anything is cleaned up (#188 AK04): a failed, timed-out or cancelled step gets its process and
+      # lock dump now, while its processes still run; it goes into the evidence below with the preflight's history.
+      - name: Issue 188 — process and lock dump of a failed or hanging step
+        if: failure() || cancelled()
+        env:
+          PGPASSWORD: moodle
+        run: |
+          bash plugin/.github/scripts/hang-dump.sh --out "$GITHUB_WORKSPACE/hang/failure-dump.txt" \
+              --tag "job ${{ job.status }} before its evidence was packaged" --log /tmp/webserver.log --port 8000 \
+              --db pgsql --dbname moodle --dbuser postgres || true
+
+      - name: Keep the evidence
+        if: always()
+        run: |
+          mkdir -p evidence
+          cp engine-manifest.txt installed-versions.txt /tmp/request-report.* /tmp/php-rss.csv /tmp/php-rss-summary.txt \
+              /tmp/eta-probe.jsonl /tmp/eta-probe.jsonl.summary.json /tmp/watch-page.jsonl /tmp/watch-page.jsonl.log \
+              /tmp/pairs.csv /tmp/pairs-recovery.csv /tmp/log-secrets.txt /tmp/race-collect.json \
+              /tmp/deep-delete-before.json /tmp/deep-delete-check.txt /tmp/one-start.txt /tmp/resume-check.txt \
+              /tmp/claim-bench.txt /tmp/line-order.txt \
+              evidence/ 2>/dev/null || true
+          if [ "${{ steps.web.outcome }}" != "success" ]; then
+            # Said in the artefact itself, so that nobody reads an empty report as a clean one.
+            echo "NOT RUN: the job stopped before its web server answered (install: ${{ steps.install.outcome }}, web server: ${{ steps.web.outcome }})." \
+                | tee evidence/NOT-RUN.txt
+            rm -f evidence/request-report.* evidence/php-rss*
+            echo "::warning::No request, memory or 5xx figures were measured in this job."
+          fi
+          cp /tmp/webserver.log evidence/ 2>/dev/null || true
+          echo "memory_limit=${PHP_MEMORY_LIMIT}" > evidence/php-settings.txt
+          cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          overwrite: true
+          name: catquizlab-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}
+          path: evidence
+          retention-days: 14
+          if-no-files-found: warn
+
+      # Gate 3 (re-audit 18.11.2026): what this job tested, every component with its version and commit.
+      - name: Release manifest of this job
+        if: always()
+        env:
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          JOB_NAME: "worker-e2e ${{ matrix.stack }} ${{ matrix.pins }}"
+        run: |
+          mkdir -p manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}.json"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}
+          path: manifest
+          retention-days: 90
+
       - name: Collect logs on failure
         if: failure()
         run: |
@@ -265,3 +861,9 @@ jobs:
             echo "=== $log ==="
             tail -50 "$log" || true
           done
+
+      # The job's own processes (the stall watch) stopped, nothing looked up by name, nothing else touched (#188 AK04);
+      # the evidence was uploaded and the logs printed above.
+      - name: Issue 188 — owned cleanup
+        if: always()
+        run: bash plugin/.github/scripts/owned-cleanup.sh "$GITHUB_WORKSPACE/owned-pids"

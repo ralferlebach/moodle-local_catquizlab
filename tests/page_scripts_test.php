@@ -35,6 +35,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversNothing]
 /**
  * Page script tests.
  *
@@ -63,6 +64,7 @@ final class page_scripts_test extends \advanced_testcase {
         return $cases;
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('script_provider')]
     /**
      * A page script parses.
      *
@@ -80,6 +82,7 @@ final class page_scripts_test extends \advanced_testcase {
         $this->assertNotEmpty($tokens);
     }
 
+    #[\PHPUnit\Framework\Attributes\DataProvider('script_provider')]
     /**
      * A variable used as an array is not reassigned a plain string first.
      *

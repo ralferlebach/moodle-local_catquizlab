@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\local_analysis;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\local_analysis::class)]
 /**
  * Local-analysis tests.
  *
@@ -359,20 +360,6 @@ final class local_analysis_test extends \advanced_testcase {
         $this->assertSame(2, $aggregate['spearman']['n']);
         $this->assertArrayHasKey(1, $aggregate['topk']);
         $this->assertEqualsWithDelta(0.5, $aggregate['topk'][1]['agreement']['mean'], 0.000001);
-    }
-
-    /**
-     * The tab title follows the strategy's purpose.
-     *
-     * @return void
-     */
-    public function test_detection_labels_follow_the_strategy(): void {
-        $this->resetAfterTest();
-
-        $this->assertSame('Deficit detection', local_analysis::detection_labels('lowestsub')['title']);
-        $this->assertSame('Strength detection', local_analysis::detection_labels('highestsub')['title']);
-        $this->assertSame('Subscale coverage', local_analysis::detection_labels('allsubs')['title']);
-        $this->assertNotEmpty(local_analysis::detection_labels('fastest')['goal']);
     }
 
     /**

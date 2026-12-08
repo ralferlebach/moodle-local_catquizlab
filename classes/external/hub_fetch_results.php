@@ -55,7 +55,7 @@ class hub_fetch_results extends external_api {
      * Fetch recalculated results for a submitted run.
      *
      * @param string $runref Run reference used at submission time.
-     * @return array The fetch result.
+     * @return array<mixed> The fetch result.
      */
     public static function execute(string $runref): array {
         $params = self::validate_parameters(self::execute_parameters(), [

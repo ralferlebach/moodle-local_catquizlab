@@ -22,6 +22,8 @@ use local_catquizlab\local\strategy_parameters;
 use local_catquizlab\local\sweep;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\strategy_parameters::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\provisioning_check::class)]
 /**
  * Effective parameters reach the created activity, provably (#104).
  *

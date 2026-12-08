@@ -44,6 +44,9 @@ let renderedShape = null;
 /** @var {number} Which experiment the page is showing. */
 let experimentId = 0;
 
+/** @type {number} The page of the overview's sections (#158). */
+let overviewPage = 0;
+
 /** @var {number} Consecutive failed polls. */
 let failures = 0;
 
@@ -59,6 +62,32 @@ let timer = null;
  * @param {string} region The data-region name.
  * @param {string|number} value What to show.
  */
+/**
+ * The question bar (#141): text, kind and width as the server computed them.
+ *
+ * @param {Object|undefined} questions The snapshot's question figures.
+ */
+const setQuestions = (questions) => {
+    if (!questions) {
+        return;
+    }
+    setRegion('catquizlab-questions-text', questions.text);
+    setRegion('catquizlab-questions-kind', questions.kindlabel);
+    setRegion('catquizlab-questions-apart', questions.aparttext || '');
+    const bar = document.querySelector('[data-region="catquizlab-questions-bar"]');
+    if (bar) {
+        bar.style.width = `${questions.percent}%`;
+        bar.setAttribute('aria-valuenow', String(questions.percent));
+        bar.setAttribute('aria-valuetext', questions.text);
+    }
+    const box = document.querySelector('[data-region="catquizlab-questions"]');
+    if (box) {
+        box.setAttribute('data-kind', questions.kind);
+        // The count as a number, for whatever reads the page without parsing words (#141 DoD 2).
+        box.setAttribute('data-done', String(questions.done));
+    }
+};
+
 const setRegion = (region, value) => {
     const node = document.querySelector(`[data-region="${region}"]`);
     if (!node) {
@@ -73,6 +102,330 @@ const setRegion = (region, value) => {
     // always present are notices people stop reading.
     if (node.hasAttribute('style') || node.classList.contains('alert')) {
         node.style.display = String(value) === '' ? 'none' : '';
+    }
+};
+
+/**
+ * The run rows: the server renders the card and the page swaps it in.
+ *
+ * Two hidden spans used to be updated beside a visible card that never changed. There is deliberately no status
+ * logic here to disagree with the server's.
+ *
+ * @param {Array} runs The runs of the snapshot.
+ */
+const applyRunCards = (runs) => {
+    (runs || []).forEach((run) => {
+        const cell = document.querySelector(`[data-region="catquizlab-run-${run.runid}-card"]`);
+        if (cell && run.cardhtml && cell.innerHTML.trim() !== run.cardhtml.trim()) {
+            cell.innerHTML = run.cardhtml;
+        }
+
+        const bar = document.querySelector(`[data-region="catquizlab-run-${run.runid}-bar"]`);
+        if (bar) {
+            bar.style.width = `${run.percent}%`;
+            bar.setAttribute('aria-valuenow', String(run.percent));
+        }
+    });
+};
+
+/**
+ * The experiment's status bar (#128): the same snapshot as everything below.
+ *
+ * @param {Object} state The status of the snapshot.
+ * @returns {boolean} Whether the page must be reloaded: a different next step means a different button.
+ */
+const applyStatusBar = (state) => {
+    const bar = document.querySelector('[data-region="catquizlab-status"]');
+    if (bar) {
+        if (bar.getAttribute('data-next') && bar.getAttribute('data-next') !== state.next) {
+            return true;
+        }
+        bar.setAttribute('data-phase', state.phase);
+    }
+    setRegion('catquizlab-status-label', state.label);
+    setRegion('catquizlab-status-runs', state.runs);
+    setRegion('catquizlab-status-sittings', state.sittings);
+    setRegion('catquizlab-status-problems', state.problemtext);
+    setRegion('catquizlab-status-reason', state.reason);
+    setRegion('catquizlab-status-asof', state.computedtext);
+    setRegion('catquizlab-status-technical', state.technical);
+    return false;
+};
+
+/**
+ * The times (#125): text from the server, nothing computed here.
+ *
+ * @param {Object} time The times of the snapshot.
+ */
+const applyTimes = (time) => {
+    setRegion('catquizlab-eta-started', time.text.started);
+    setRegion('catquizlab-eta-elapsed', time.text.elapsed);
+    setRegion('catquizlab-eta-finish', time.text.finish);
+    setRegion('catquizlab-eta-remaining', time.text.remaining);
+    setRegion('catquizlab-eta-own', time.text.own);
+    setRegion('catquizlab-eta-status', time.text.status);
+    setRegion('catquizlab-eta-reason', time.text.reason);
+    setRegion('catquizlab-eta-method', time.text.method);
+    setRegion('catquizlab-eta-asof', M.util.get_string('eta:asof', 'local_catquizlab', time.text.computed));
+    const box = document.querySelector('[data-region="catquizlab-eta"]');
+    if (box) {
+        box.setAttribute('data-reliability', time.reliability);
+    }
+    applyRunTimes(time.runs);
+};
+
+/**
+ * Each run's times (#160): its own work apart from when it will be done.
+ *
+ * @param {Array|undefined} runs The runs' times.
+ */
+const applyRunTimes = (runs) => {
+    (runs || []).forEach((run) => {
+        setRegion(`catquizlab-run-${run.runid}-started`, run.text.started);
+        setRegion(`catquizlab-run-${run.runid}-elapsed`, run.text.elapsed);
+        setRegion(`catquizlab-run-${run.runid}-remaining`, run.text.remaining);
+        setRegion(`catquizlab-run-${run.runid}-finish`, run.text.finish);
+        setRegion(`catquizlab-run-${run.runid}-own`, run.text.own);
+        setRegion(`catquizlab-run-${run.runid}-owntime`, run.text.owntime);
+        setRegion(`catquizlab-run-${run.runid}-ahead`, (run.text.ahead || '') + (run.text.reason || ''));
+        if (run.text.basis !== undefined) {
+            setRegion(`catquizlab-run-${run.runid}-basis`, run.text.basis);
+        }
+    });
+};
+
+/**
+ * A progress bar: width, value and what a screen reader says for it.
+ *
+ * @param {string} region The bar's region.
+ * @param {number} percent How far along.
+ * @param {string|undefined} valuetext The value in words, with its unit.
+ */
+const setBar = (region, percent, valuetext) => {
+    const bar = document.querySelector(`[data-region="${region}"]`);
+    if (!bar) {
+        return;
+    }
+    bar.style.width = `${percent}%`;
+    bar.setAttribute('aria-valuenow', String(percent));
+    if (valuetext) {
+        bar.setAttribute('aria-valuetext', valuetext);
+    }
+};
+
+/**
+ * Each run's row: sittings, questions, status, bar.
+ *
+ * @param {Array|undefined} runs The runs.
+ */
+const applyRunRows = (runs) => {
+    (runs || []).forEach((run) => {
+        setRegion(`catquizlab-run-${run.runid}-progress`, run.sittingsshort || `${run.done} / ${run.total}`);
+        if (run.questions) {
+            setRegion(`catquizlab-run-${run.runid}-questions`, run.questions.text);
+            const count = document.querySelector(`[data-region="catquizlab-run-${run.runid}-questions"]`);
+            if (count && run.questions.done !== undefined) {
+                count.setAttribute('data-done', String(run.questions.done));
+            }
+            setRegion(`catquizlab-run-${run.runid}-apart`, run.questions.aparttext || '');
+        }
+        if (run.statuslabel !== undefined) {
+            setRegion(`catquizlab-run-${run.runid}-status`, run.statuslabel);
+        }
+        // The run's bar is its questions where their total is known (#181), its sittings otherwise.
+        const percent = run.barpercent !== undefined ? run.barpercent : run.percent;
+        setBar(`catquizlab-run-${run.runid}-bar`, percent, run.bartext || run.sittingstext);
+        setRegion(`catquizlab-run-${run.runid}-bartext`, run.bartext || '');
+        const bar = document.querySelector(`[data-region="catquizlab-run-${run.runid}-bar"]`);
+        if (bar) {
+            bar.classList.toggle('bg-danger', Boolean(run.held));
+        }
+    });
+};
+
+/**
+ * All experiments (#158): the totals, each experiment and each of its runs, written into the regions the page has.
+ * Sections are never re-rendered, so one somebody opened stays open.
+ *
+ * @param {Object} overview The overview of the snapshot.
+ */
+const applyOverview = (overview) => {
+    const totals = overview.totals;
+    setRegion('catquizlab-overview-population', totals.text);
+    setRegion('catquizlab-overview-count', `${totals.done} / ${totals.total}`);
+    setBar('catquizlab-overview-bar', totals.percent, totals.sittingstext);
+    setRegion('catquizlab-overview-questions', totals.questions.text);
+    setBar('catquizlab-overview-questions-bar', totals.questions.percent, totals.questions.text);
+    (totals.states || []).forEach((state) => setRegion(`catquizlab-overview-state-${state.state}`, state.count));
+    setRegion('catquizlab-overview-finish', overview.time.text.finish);
+    setRegion('catquizlab-overview-remaining', overview.time.text.remaining);
+    setRegion('catquizlab-overview-status', overview.time.text.status);
+    setRegion('catquizlab-overview-reason', overview.time.text.reason);
+    const eta = document.querySelector('[data-region="catquizlab-overview-eta"]');
+    if (eta) {
+        eta.setAttribute('data-reliability', overview.time.reliability);
+    }
+    (overview.experiments || []).forEach((e) => {
+        const prefix = `catquizlab-exp-${e.experimentid}`;
+        setRegion(`${prefix}-label`, e.label);
+        setRegion(`${prefix}-reason`, e.reason);
+        setRegion(`${prefix}-count`, `${e.done} / ${e.total}`);
+        setBar(`${prefix}-bar`, e.percent, e.sittingstext);
+        setBar(`${prefix}-questions-bar`, e.questions.percent, e.questions.text);
+        setRegion(`${prefix}-questions`, e.questions.text);
+        ['started', 'elapsed', 'finish', 'remaining', 'own'].forEach((key) => setRegion(`${prefix}-${key}`, e.time.text[key]));
+        const section = document.querySelector(`[data-region="${prefix}"]`);
+        if (section) {
+            section.setAttribute('data-state', e.state);
+        }
+        applyRunRows(e.runs);
+        applyRunTimes(e.time.runs);
+    });
+};
+
+/**
+ * Keep the sections somebody opened or closed that way, across polls and across a reload when the page's shape
+ * changes (#158 AK7). Per tab; where storage is not available, the page simply opens as rendered.
+ */
+const rememberSections = () => {
+    document.querySelectorAll('details[data-experimentid]').forEach((section) => {
+        const key = `catquizlab-exp-open-${section.getAttribute('data-experimentid')}`;
+        try {
+            const stored = window.sessionStorage.getItem(key);
+            if (stored !== null) {
+                section.open = stored === '1';
+            }
+        } catch (e) {
+            // No storage: nothing to restore.
+        }
+        section.addEventListener('toggle', () => {
+            try {
+                window.sessionStorage.setItem(key, section.open ? '1' : '0');
+            } catch (e) {
+                // No storage: the state lasts until the next reload.
+            }
+        });
+    });
+};
+
+/**
+ * The progress snapshot: the same numbers the page was rendered with, recomputed server-side.
+ *
+ * There is no arithmetic on this side, so the header and the rows cannot drift apart.
+ *
+ * @param {Object} progress The progress of the snapshot.
+ */
+const applyProgress = (progress) => {
+    setRegion('catquizlab-progress-label', progress.label);
+    setRegion('catquizlab-progress-count', `${progress.done} / ${progress.total}`);
+    setRegion('catquizlab-progress-reason', progress.reason || '');
+    setRegion('catquizlab-progress-results', progress.resultstext || '');
+    setRegion('catquizlab-progress-workerstates', (progress.now && progress.now.workerstates) || '');
+
+    const overall = document.querySelector('[data-region="catquizlab-progress-bar"]');
+    if (overall) {
+        overall.style.width = `${progress.percent}%`;
+        overall.setAttribute('aria-valuenow', String(progress.percent));
+        if (progress.sittingstext) {
+            overall.setAttribute('aria-valuetext', progress.sittingstext);
+        }
+    }
+
+    // Questions (#141): the denominator and its kind come from the server.
+    setQuestions(progress.questions);
+
+    if (progress.time) {
+        applyTimes(progress.time);
+    }
+    setRegion('catquizlab-eta-stale', '');
+
+    applyRunRows(progress.runs);
+};
+
+/**
+ * A failed poll: said, not swallowed.
+ *
+ * Stopping silently left somebody watching a page that had quietly stopped being live, which is worse than a
+ * transient network error: they read stale numbers as current ones.
+ */
+const pollFailed = () => {
+    failures++;
+
+    // The figures on the page are now older than they look (#125).
+    setRegion('catquizlab-eta-stale', M.util.get_string('eta:stale', 'local_catquizlab'));
+
+    if (failures < 3) {
+        return;
+    }
+    setRegion('catquizlab-liveerror', M.util.get_string('live:interrupted', 'local_catquizlab'));
+    stop();
+
+    // A way back that is not a full reload. The message said updating
+    // had stopped and offered nothing but F5.
+    const box = document.querySelector('[data-region="catquizlab-liveerror"]');
+    if (box && !box.querySelector('button')) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm btn-outline-secondary ml-2';
+        button.textContent = M.util.get_string('live:reconnect', 'local_catquizlab');
+        button.addEventListener('click', () => {
+            failures = 0;
+            setRegion('catquizlab-liveerror', '');
+            start();
+        });
+        box.appendChild(button);
+    }
+};
+
+/**
+ * Update the page from one snapshot of the server.
+ *
+ * @param {Object} status The snapshot.
+ */
+const applySnapshot = (status) => {
+    failures = 0;
+    setRegion('catquizlab-liveerror', '');
+
+    setRegion('catquizlab-liveworkers', status.liveworkers);
+    setRegion('catquizlab-queued', status.queued);
+    setRegion('catquizlab-running', status.running);
+    setRegion('catquizlab-collected', status.collected);
+    setRegion('catquizlab-failed', status.failed);
+    setRegion('catquizlab-heldsittings', status.heldsittings);
+    setRegion('catquizlab-cancelled', status.cancelled);
+
+    (status.regions || []).forEach((region) => {
+        setRegion(region.name, region.text);
+    });
+
+    applyRunCards(status.runs);
+
+    if (status.status && applyStatusBar(status.status)) {
+        window.location.reload();
+        return;
+    }
+
+    if (status.overview) {
+        applyOverview(status.overview);
+    }
+    if (status.progress) {
+        applyProgress(status.progress);
+    }
+
+    if (status.experiment) {
+        setRegion('catquizlab-experiment-state', status.experiment.label);
+        setRegion(
+            'catquizlab-experiment-progress',
+            `${status.experiment.done} / ${status.experiment.total}`
+        );
+    }
+
+    if (renderedShape === null) {
+        renderedShape = status.shape;
+    } else if (renderedShape !== status.shape) {
+        // The page has more or fewer rows than it was rendered with. That
+        // is the one change patching cannot make honestly.
+        window.location.reload();
     }
 };
 
@@ -99,106 +452,11 @@ const poll = async() => {
             // The experiment the page is showing. Polling globally while the
             // table beside it showed one experiment made the two disagree by
             // construction.
-            args: {experimentid: experimentId},
+            args: {experimentid: experimentId, page: overviewPage},
         }])[0];
-
-        failures = 0;
-        setRegion('catquizlab-liveerror', '');
-
-        setRegion('catquizlab-liveworkers', status.liveworkers);
-        setRegion('catquizlab-queued', status.queued);
-        setRegion('catquizlab-running', status.running);
-        setRegion('catquizlab-collected', status.collected);
-        setRegion('catquizlab-failed', status.failed);
-
-        (status.regions || []).forEach((region) => {
-            setRegion(region.name, region.text);
-        });
-
-        // The run rows: the server renders the card and the page swaps it in.
-        // Two hidden spans used to be updated beside a visible card that never
-        // changed. There is deliberately no status logic here to disagree with
-        // the server's.
-        (status.runs || []).forEach((run) => {
-            const cell = document.querySelector(`[data-region="catquizlab-run-${run.runid}-card"]`);
-            if (cell && run.cardhtml && cell.innerHTML.trim() !== run.cardhtml.trim()) {
-                cell.innerHTML = run.cardhtml;
-            }
-
-            const bar = document.querySelector(`[data-region="catquizlab-run-${run.runid}-bar"]`);
-            if (bar) {
-                bar.style.width = `${run.percent}%`;
-                bar.setAttribute('aria-valuenow', String(run.percent));
-            }
-        });
-
-        // The progress snapshot: the same numbers the page was rendered with,
-        // recomputed server-side. There is no arithmetic on this side, so the
-        // header and the rows cannot drift apart.
-        if (status.progress) {
-            setRegion('catquizlab-progress-label', status.progress.label);
-            setRegion('catquizlab-progress-count', `${status.progress.done} / ${status.progress.total}`);
-            setRegion('catquizlab-progress-reason', status.progress.reason || '');
-
-            const overall = document.querySelector('[data-region="catquizlab-progress-bar"]');
-            if (overall) {
-                overall.style.width = `${status.progress.percent}%`;
-                overall.setAttribute('aria-valuenow', String(status.progress.percent));
-            }
-
-            (status.progress.runs || []).forEach((run) => {
-                setRegion(`catquizlab-run-${run.runid}-progress`, `${run.done} / ${run.total}`);
-
-                const bar = document.querySelector(`[data-region="catquizlab-run-${run.runid}-bar"]`);
-                if (bar) {
-                    bar.style.width = `${run.percent}%`;
-                    bar.setAttribute('aria-valuenow', String(run.percent));
-                    bar.classList.toggle('bg-danger', Boolean(run.held));
-                }
-            });
-        }
-
-        if (status.experiment) {
-            setRegion('catquizlab-experiment-state', status.experiment.label);
-            setRegion(
-                'catquizlab-experiment-progress',
-                `${status.experiment.done} / ${status.experiment.total}`
-            );
-        }
-
-        if (renderedShape === null) {
-            renderedShape = status.shape;
-        } else if (renderedShape !== status.shape) {
-            // The page has more or fewer rows than it was rendered with. That
-            // is the one change patching cannot make honestly.
-            window.location.reload();
-        }
+        applySnapshot(status);
     } catch (error) {
-        // Said, not swallowed. Stopping silently left somebody watching a page
-        // that had quietly stopped being live, which is worse than a transient
-        // network error: they read stale numbers as current ones.
-        failures++;
-
-        if (failures >= 3) {
-            setRegion('catquizlab-liveerror', M.util.get_string('live:interrupted', 'local_catquizlab'));
-            stop();
-
-            // A way back that is not a full reload. The message said updating
-            // had stopped and offered nothing but F5.
-            const box = document.querySelector('[data-region="catquizlab-liveerror"]');
-            if (box && !box.querySelector('button')) {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'btn btn-sm btn-outline-secondary ml-2';
-                button.textContent = M.util.get_string('live:reconnect', 'local_catquizlab');
-                button.addEventListener('click', () => {
-                    failures = 0;
-                    setRegion('catquizlab-liveerror', '');
-                    start();
-                });
-                box.appendChild(button);
-            }
-        }
+        pollFailed();
     }
 };
 
@@ -226,10 +484,13 @@ const stop = () => {
  *
  * @param {string} shape The shape the page was rendered with.
  * @param {number} experimentid The experiment the page is showing, or 0.
+ * @param {number} page The page of the overview's sections, with experiment 0.
  */
-export const init = (shape, experimentid) => {
+export const init = (shape, experimentid, page) => {
     renderedShape = shape || null;
     experimentId = parseInt(experimentid, 10) || 0;
+    overviewPage = parseInt(page, 10) || 0;
+    rememberSections();
     failures = 0;
     startedAt = Date.now();
 

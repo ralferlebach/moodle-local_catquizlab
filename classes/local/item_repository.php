@@ -44,7 +44,7 @@ class item_repository {
      *
      * @param int $contextid The engine context id of the CAT test.
      * @param int $questionid The Moodle question id of the presented item.
-     * @return array|null The shaped parameters, or null when unavailable / not found.
+     * @return array<mixed>|null The shaped parameters, or null when unavailable / not found.
      */
     public static function for_question(int $contextid, int $questionid): ?array {
         global $DB;
@@ -68,7 +68,7 @@ class item_repository {
      *
      * @param int $contextid The engine context id of the CAT test.
      * @param int $catscaleid The root scale id of the subtree.
-     * @return array Map of question id to shaped parameters.
+     * @return array<mixed> Map of question id to shaped parameters.
      */
     public static function for_scale(int $contextid, int $catscaleid): array {
         global $DB;
@@ -106,7 +106,7 @@ class item_repository {
      * a Rasch item without those columns behaves as the 1PL model expects.
      *
      * @param \stdClass $row The raw row (questionid, catscaleid, model, difficulty, discrimination, guessing).
-     * @return array The shaped parameters.
+     * @return array<mixed> The shaped parameters.
      */
     public static function shape_params(\stdClass $row): array {
         $shape = [
@@ -114,10 +114,10 @@ class item_repository {
             'catscaleid'     => (int) ($row->catscaleid ?? 0),
             'model'          => (string) ($row->model ?? ''),
             'difficulty'     => (float) ($row->difficulty ?? 0.0),
-            'discrimination' => isset($row->discrimination) && $row->discrimination !== null
+            'discrimination' => isset($row->discrimination)
                 ? (float) $row->discrimination
                 : 1.0,
-            'guessing'       => isset($row->guessing) && $row->guessing !== null
+            'guessing'       => isset($row->guessing)
                 ? (float) $row->guessing
                 : 0.0,
             'polytomous'     => false,

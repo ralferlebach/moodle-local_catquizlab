@@ -48,9 +48,9 @@ class engine_information {
      * @return bool
      */
     public static function available(): bool {
-        return class_exists('\local_catquiz\catscale')
-            && method_exists('\local_catquiz\catscale', 'get_testpotential')
-            && class_exists('\local_catquiz\local\model\model_item_param_list');
+        return class_exists(\local_catquiz\catscale::class)
+            && method_exists(\local_catquiz\catscale::class, 'get_testpotential')
+            && class_exists(\local_catquiz\local\model\model_item_param_list::class);
     }
 
     /**
@@ -101,7 +101,7 @@ class engine_information {
         return self::$pools[$key];
     }
 
-    /** @var array<string, array> Per pool: item id => [model instance, parameters], fetched once. */
+    /** @var array<string, array<mixed>> Per pool: item id => [model instance, parameters], fetched once. */
     protected static array $prepared = [];
 
     /**
@@ -112,7 +112,7 @@ class engine_information {
      * is most of the cost. The values are the same; they are only fetched once.
      *
      * @param mixed $pool A model_item_param_list.
-     * @return array<int, array{0: object, 1: array}>
+     * @return array<int, array{0: ?\local_catquiz\local\model\model_model, 1: array<mixed>}>
      */
     protected static function prepared($pool): array {
         $key = spl_object_hash($pool);
@@ -153,7 +153,10 @@ class engine_information {
         try {
             $information = [];
             foreach (self::prepared($pool) as $id => [$model, $params]) {
-                $information[$id] = $model->fisher_info(['ability' => $theta], $params);
+                if ($model === null) {
+                    throw new \coding_exception('No model for item ' . $id);
+                }
+                $information[$id] = (float) $model->fisher_info(['ability' => $theta], $params);
             }
         } catch (\Throwable $e) {
             return ['tiatn' => null, 'remaining' => null, 'remainingmin' => null];
@@ -191,7 +194,7 @@ class engine_information {
             return null;
         }
         try {
-            return (float) \local_catquiz\catscale::get_testpotential($theta, $pool, $n);
+            return \local_catquiz\catscale::get_testpotential($theta, $pool, $n);
         } catch (\Throwable $e) {
             return null;
         }
@@ -217,6 +220,9 @@ class engine_information {
             return 0.0;
         }
         try {
+            if (!$pool instanceof \local_catquiz\local\model\model_item_param_list) {
+                throw new \coding_exception('No item list');
+            }
             $rest = clone $pool;
             foreach ($played as $componentid) {
                 if (in_array((int) $componentid, array_map('intval', $rest->get_item_ids()), true)) {
@@ -224,7 +230,7 @@ class engine_information {
                 }
             }
 
-            return (float) \local_catquiz\catscale::get_testpotential($theta, $rest, $remaining);
+            return \local_catquiz\catscale::get_testpotential($theta, $rest, $remaining);
         } catch (\Throwable $e) {
             return null;
         }

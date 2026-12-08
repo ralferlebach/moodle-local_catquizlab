@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_runner::class)]
 /**
  * Experiment runner tests.
  *
@@ -109,9 +110,15 @@ final class experiment_runner_test extends \advanced_testcase {
 
         // A bare "provisioning failed" for an experiment of thirty runs is
         // not something anybody can act on.
+        $this->assertNotEmpty($result['blockers'], 'the preparation is blocked here');
         foreach ($result['blockers'] as $blocker) {
             $this->assertArrayHasKey('reason', $blocker);
             $this->assertNotSame('', $blocker['reason']);
+            // The stage of a run that failed its setup (#190 AK01: found by the static analysis — it was always empty,
+            // and the page said "Run #5 (…) at : …").
+            if ((int) ($blocker['runid'] ?? 0) > 0) {
+                $this->assertNotSame('', $blocker['stage'], json_encode($blocker));
+            }
         }
     }
 
@@ -196,6 +203,11 @@ final class experiment_runner_test extends \advanced_testcase {
             $runid = (int) $generator->create_run()->id;
             $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $runid]);
             $ids[] = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+            // Ready with its sittings queued, as its setup leaves it (#163: a holder without any is through).
+            $person = $generator->create_person(['runid' => $runid]);
+            $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => $person->id,
+                'status' => \local_catquizlab\local\attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'nextruntime' => 0,
+                'timecreated' => time(), 'timemodified' => time()]);
         }
 
         $first = \local_catquizlab\local\execution_queue::enqueue($ids[0]);
@@ -219,11 +231,12 @@ final class experiment_runner_test extends \advanced_testcase {
     }
 
     /**
-     * An experiment that is not ready cannot be queued.
+     * Prepared or not, an experiment joins the line (#151); one that needs recovery does not.
      *
      * @return void
      */
-    public function test_only_a_ready_experiment_joins_the_queue(): void {
+    public function test_an_unprepared_experiment_joins_the_queue_a_blocked_one_does_not(): void {
+        global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
 
@@ -231,9 +244,15 @@ final class experiment_runner_test extends \advanced_testcase {
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
         $experimentid = (int) $generator->create_experiment()->id;
 
-        // It would otherwise reach the front of the line and fail there, having
-        // held up everything behind it.
+        // Not prepared: it is prepared when its turn comes.
         $result = \local_catquizlab\local\execution_queue::enqueue($experimentid);
+        $this->assertTrue($result['ok']);
+
+        // A failed run needs a person: it would reach the front of the line and have nothing to do there.
+        $runid = (int) $generator->create_run()->id;
+        $blocked = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+        $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FAILED, ['id' => $runid]);
+        $result = \local_catquizlab\local\execution_queue::enqueue($blocked);
         $this->assertFalse($result['ok']);
         $this->assertSame('not-ready', $result['reason']);
     }

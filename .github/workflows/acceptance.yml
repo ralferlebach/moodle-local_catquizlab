@@ -1,0 +1,2105 @@
+##############################################################################
+# Acceptance measurements – local_catquizlab (re-audit 18.11.2026)
+#
+# What the re-audit asked for as automated evidence instead of manual runs on
+# the live installation, each job on its own installation set up the same way
+# (.github/scripts/acceptance-setup.sh: Moodle, the pinned CAT engine, this
+# plugin, a database, Apache with PHP-FPM at 512M and mod_status):
+#
+#   scheduler   #163  11 and 25 real workers, several experiments and runs, a
+#                     backlog of >1000 due sittings, stop/resume, the circuit
+#                     breaker, 30 minutes of polling on a fake clock — on
+#                     PostgreSQL and MariaDB; the claim's query budget and plan;
+#                     the read-only inventory (section 3); the scan of existing
+#                     logs (#149) on synthetic logs.
+#   load        #110  CLASSIC, ALLSUBS, HIGHESTSUB and a short mode at 1, 5, 12,
+#                     25 and 50 workers; server, database and browser figures
+#                     every 2 s; lost and late responses under 12 workers.
+#   trace       #164  engine tracing × lab debug, 2 × 2, FASTEST and HIGHESTSUB,
+#                     cold and warm cache, ABCD then DCBA; every request
+#                     compared; a trace table of 200 000 rows and retention.
+#   engine-*    #136/#137  two attempts in one browser session, other users,
+#                     cache purge and TTL (release pins and the branch heads);
+#                     attempts left open across the engine upgrade previous →
+#                     release; the cost of a sitting by length and pool size,
+#                     previous against release (.github/engine-pins*.env).
+#   long-run-*  #172–#176  a classical sitting of 2502 items (long-run-2500),
+#                     twenty of 1101 at once (long-run-twenty); every first execution
+#                     ended at its 1100th answer and continued (long-run-retry); the
+#                     same twins played through twice and interrupted, compared
+#                     twin by twin, CLASSIC and FASTEST (long-run-paired); a broken
+#                     invariant against a transient fault (long-run-failure). Side
+#                     by side, each with its own Moodle.
+#   setup-recovery #186  six runs of 111 scales and 2500 items set up in parallel;
+#                     CLARA's stress test 2 end to end — five failed setups, the
+#                     breaker's reset, one Continue, six of six — on both lines.
+#   manifest          every job's components and commits in one file.
+#
+# Every job uploads what it measured; nothing here is judged by eye. Since
+# 0.7.98 (#188) this workflow runs by hand only, one campaign per dispatch;
+# its default is the release report: Release CI, Worker CI and Interface
+# end-to-end, every mandatory cell green on the same commit
+# (docs/dev/release-gate.md, docs/dev/ci-inventar.md).
+##############################################################################
+
+name: Acceptance measurements
+
+# By hand only (#188, operator decision 05.12.2026): no push, no pull request, no schedule, and nothing else starts it.
+# One campaign per dispatch, chosen from the list — no "all"; the default is the release report alone, which measures
+# nothing. Accepted one-time measurements are kept here, reproducible, but are not run again without a new order
+# (docs/dev/ci-inventar.md).
+on:
+  workflow_dispatch:
+    inputs:
+      campaign:
+        description: 'What to run: the release report alone, or one measurement campaign (issue / job family)'
+        type: choice
+        required: true
+        default: release-report
+        options:
+          - release-report
+          - scheduler
+          - load
+          - long-run-2500
+          - long-run-twenty
+          - long-run-retry
+          - worker-admission
+          - long-run-paired
+          - long-run-failure
+          - readiness-adapters
+          - setup-recovery
+          - trace
+          - engine-session
+          - engine-migration
+          - engine-bench
+          - clara-bench
+      line:
+        description: 'Engine line of the campaigns that run on both (legacy: Moodle 4.5; moodle53: Moodle 5.3)'
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - legacy
+          - moodle53
+      load_workers:
+        description: 'Worker steps of the load matrix (#110)'
+        required: false
+        default: '1 5 12 25 50'
+      release_runs:
+        description: 'Release report: the run ids of the gate workflows (moodle-release.yml=ID worker-e2e.yml=ID ui-e2e.yml=ID); empty: the latest finished run of each on this commit, of any event'
+        required: false
+        default: ''
+      # What the ui-e2e run judged by the report was asked for (#188 AK05): a screen reader requested there is a
+      # mandatory cell here — absent or red, the report fails; not requested, it is NOT_REQUESTED, never PASS.
+      screenreader:
+        description: 'Release report: the screen readers the ui-e2e run was dispatched with (none, nvda, voiceover, both)'
+        type: choice
+        required: false
+        default: none
+        options:
+          - none
+          - nvda
+          - voiceover
+          - both
+      reader_stack:
+        description: 'Release report: the reader_stack the ui-e2e run was dispatched with'
+        type: choice
+        required: false
+        default: legacy
+        options:
+          - legacy
+          - moodle5
+          - moodle53
+          - all
+
+# A manual campaign is not cancelled by a push or by another campaign (the twenty segments of 0.7.96 were): one group
+# per campaign and ref, never cancelled in progress.
+concurrency:
+  group: acceptance-${{ inputs.campaign }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PHP_MEMORY_LIMIT: 512M
+
+jobs:
+  # The selection, checked (#188): a known campaign and line, said in the summary; the engine lines the campaigns that
+  # run on both lines are run on.
+  select:
+    name: "Selection"
+    runs-on: ubuntu-24.04
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
+    steps:
+      - name: The campaign asked for
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+        run: |
+          case "$CAMPAIGN" in
+            release-report|scheduler|load|long-run-2500|long-run-twenty|long-run-retry|worker-admission|long-run-paired|\
+            long-run-failure|readiness-adapters|setup-recovery|trace|engine-session|engine-migration|engine-bench|clara-bench) ;;
+            *) echo "Unknown campaign: $CAMPAIGN"; exit 1 ;;
+          esac
+          echo "Campaign: $CAMPAIGN, line: $LINE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: lines
+        env:
+          LINE: ${{ inputs.line }}
+        run: |
+          legacy='{"line":"legacy","moodle":"MOODLE_405_STABLE","pg":"postgres:16"}'
+          m53='{"line":"moodle53","moodle":"MOODLE_503_STABLE","pg":"postgres:17"}'
+          case "$LINE" in
+            legacy) echo "lines=[$legacy]" >> "$GITHUB_OUTPUT" ;;
+            moodle53) echo "lines=[$m53]" >> "$GITHUB_OUTPUT" ;;
+            both) echo "lines=[$legacy,$m53]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unknown line: $LINE"; exit 1 ;;
+          esac
+
+  scheduler:
+    name: "Issue 163 — scheduler, ${{ matrix.workers }} real workers (${{ matrix.db }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'scheduler' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [pgsql, mariadb]
+        workers: [11, 25]
+        include:
+          - { workers: 11, persons: 6 }
+          - { workers: 25, persons: 13 }
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb:
+        image: mariadb:10.11
+        env: { MYSQL_ROOT_PASSWORD: root }
+        ports: ['3306:3306']
+        options: --health-cmd="mariadb-admin ping --silent" --health-interval=10s --health-retries=10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle 4.5, the release engine set, ${{ matrix.db }}, Apache + PHP-FPM
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: '${{ matrix.db }}', WEB: apache }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      - name: Issue 163 — experiments, runs, backlog, stop/resume, breaker, polling, ${{ matrix.workers }} real workers
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 90
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/scheduler_check.php --workers=${{ matrix.workers }} --persons=${{ matrix.persons }} \
+              --backlog=1200 --minutes=35 --out="$GITHUB_WORKSPACE/evidence/scheduler" \
+              | tee "$GITHUB_WORKSPACE/evidence-scheduler.txt"
+
+      # The claim's cost and plan on this database (PostgreSQL: EXPLAIN ANALYZE; MariaDB: EXPLAIN), under a backlog of
+      # twenty experiments outside the line, with 11 and 25 claimers at once.
+      - name: Issue 163 — the claim's query budget and plan on ${{ matrix.db }}
+        if: matrix.workers == 11
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          php local/catquizlab/cli/claim_bench.php --old=20 --per=2000 --claims=120 --processes=11,25 \
+              | tee "$GITHUB_WORKSPACE/evidence/claim-bench.txt"
+
+      # Re-audit section 3: one read-only inventory; no contradiction allowed after everything above.
+      - name: The read-only inventory (no write, no contradiction)
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          php local/catquizlab/cli/acceptance_inventory.php --json > "$GITHUB_WORKSPACE/evidence/inventory.json" || true
+          php local/catquizlab/cli/acceptance_inventory.php --csv > "$GITHUB_WORKSPACE/evidence/inventory.csv" || true
+          php local/catquizlab/cli/acceptance_inventory.php
+
+      # Issue 149: the scan an operator runs over the logs a server still has, here over synthetic ones in every format
+      # it reads (tests/fixtures/logs149). Counts, categories and hours as expected.json says; no value in the report.
+      - name: Issue 149 — scan of existing logs (synthetic logs, counts only)
+        if: matrix.db == 'pgsql' && matrix.workers == 11
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set +e
+          php local/catquizlab/cli/scan_logs_for_secrets.php --dir=local/catquizlab/tests/fixtures/logs149 --all --json \
+              > "$GITHUB_WORKSPACE/evidence/log-scan-149.json"
+          code=$?
+          set -e
+          test "$code" = 3 || { echo "::error::Expected exit code 3 (secrets found in the synthetic logs), got $code"; exit 1; }
+          if grep -q S3CR3T149 "$GITHUB_WORKSPACE/evidence/log-scan-149.json"; then
+            echo "::error::A value from the logs is in the report"; exit 1
+          fi
+          python3 - "$GITHUB_WORKSPACE/evidence/log-scan-149.json" local/catquizlab/tests/fixtures/logs149/expected.json <<'PY'
+          import json, sys
+          r, e = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+          got = {k: r['total'][k] for k in ('files', 'lines', 'lineswithsecrets', 'categories', 'first', 'last')}
+          assert got == e['total'], (got, e['total'])
+          files = {f['file'].split('logs149/')[1]: {k: f[k] for k in ('lineswithsecrets', 'categories', 'untimed',
+                   'fatallineswithquery')} for f in r['files']}
+          assert files == e['files'], (files, e['files'])
+          print('The scan counted as expected:', json.dumps(got))
+          PY
+          php local/catquizlab/cli/scan_logs_for_secrets.php --dir=local/catquizlab/tests/fixtures/logs149 --all || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "scheduler ${{ matrix.db }} ${{ matrix.workers }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-scheduler-${{ matrix.db }}-${{ matrix.workers }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence-scheduler.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-scheduler-${{ matrix.db }}-${{ matrix.workers }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-scheduler-${{ matrix.db }}-${{ matrix.workers }}
+          path: manifest
+          retention-days: 30
+
+  load:
+    name: "Issue 110 — load, ${{ matrix.mode }}, 1/5/12/25/50 workers, Apache + PHP-FPM 512M"
+    needs: [select]
+    if: ${{ inputs.campaign == 'load' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [classic, allsubs, highestsub, control]
+        include:
+          # CLASSIC and ALLSUBS as the long sittings of the incidents (100 questions); HIGHESTSUB as on CLARA;
+          # the short mode (ALLSUBS, 2–4 questions) as the comparison. Lost and late responses with the classic job.
+          # resume (0.7.79, CI e605b2e: classic at 50 workers lost a sitting to a retry counted from 0): each sitting
+          # loses its first execution and is retried into the same engine attempt.
+          - { mode: classic, minanswers: 100, faults: '12', resume: '12' }
+          - { mode: allsubs, minanswers: 100, faults: '', resume: '' }
+          - { mode: highestsub, minanswers: 60, faults: '', resume: '' }
+          - { mode: control, minanswers: 4, faults: '', resume: '' }
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # The engine's request tracing on: strategy:select_question per request for the report (its cost is #164's).
+      - name: Engine tracing on for the selector's times
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+
+      # The verdict of a step against every case it must tell apart (re-audit 19.11.2026): pass, capacity, and each
+      # failure — 5xx, fatal, failed, stalled, held back, unfinished, none valid, a check of smoke.php.
+      - name: Issue 110 — the step verdict's self-test
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: python3 local/catquizlab/cli/load_step_verdict.py --self-test
+
+      - name: Issue 110 — ${{ matrix.mode }} at 1, 5, 12, 25 and 50 workers
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 300
+        env:
+          WORKERS: ${{ github.event.inputs.load_workers || '1 5 12 25 50' }}
+          MODES: ${{ matrix.mode }}
+          PER: '1'
+          MINANSWERS: ${{ matrix.minanswers }}
+          MINUTES: '40'
+          FAULTS: ${{ matrix.faults }}
+          RESUME_AT: ${{ matrix.resume }}
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+          OUT: ${{ github.workspace }}/evidence/load
+        run: |
+          set -o pipefail
+          # The runner's own agent first (CI 21.11.2026, 0.7.75: classic and highestsub lost at the 50-worker step,
+          # "The hosted runner lost communication with the server", no log, no artefact): it may not be the one the
+          # kernel kills or starves. The agent: never chosen by the OOM killer, ahead in the CPU queue; the load (smoke,
+          # the workers, their browsers — children of this step) behind it and first in line for the OOM killer. A
+          # browser killed that way fails its execution, and the step's verdict says so.
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)'); do
+            sudo choom -n -1000 -p "$pid" || true
+            sudo renice -n -5 -p "$pid" > /dev/null || true
+          done
+          echo 500 > /proc/self/oom_score_adj
+          # Memory and CPU of the whole machine every 30 s, to read when a step goes wrong.
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          vmstat -t -w 30 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" 2>&1 &
+          nice -n 10 bash local/catquizlab/cli/load_matrix.sh | tee "$GITHUB_WORKSPACE/evidence-load.txt"
+
+      - name: The selector's time and the capacity events of the whole job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          php local/catquizlab/cli/trace_report.php --from=$(( $(date +%s) - 21600 )) > "$GITHUB_WORKSPACE/evidence/traces.txt" || true
+          php local/catquizlab/cli/capacity_report.php --hours=6 > "$GITHUB_WORKSPACE/evidence/capacity.txt" || true
+          php local/catquizlab/cli/acceptance_inventory.php --json > "$GITHUB_WORKSPACE/evidence/inventory.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "load ${{ matrix.mode }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-load-${{ matrix.mode }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+          tail -c 2000000 /tmp/apache-access.log > evidence/apache-access-tail.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-load-${{ matrix.mode }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-load-${{ matrix.mode }}
+          path: manifest
+          retention-days: 30
+
+  long-run-2500:
+    name: "Issue 172 — one classical sitting of 2502 items (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-2500' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
+        # PostgreSQL 17, each with its release pins.
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 200
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # CLARA run 103 (27.11.2026): 18 classical sittings of a 2500-item test stopped at 1000 answers, a retry at 1264.
+      # One sitting of the whole pool (2502 items over three subscales), about an hour; checked on the server: collected, its trace holding every answer, its engine attempt bound, complete and its account's only
+      # one, no execution failed, the engine's person parameters gone after collection.
+      - name: Issue 172 — one classical sitting of 2502 items
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 170
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence/long"
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=1 --pool=2500 --minanswers=2502 --minutes=150 \
+            --no-navigation-failures --require-all --keep --summary="$GITHUB_WORKSPACE/evidence/long/one.json" \
+            | tee "$GITHUB_WORKSPACE/evidence/long/one.txt"
+          exp=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' \
+            "$GITHUB_WORKSPACE/evidence/long/one.json")
+          php local/catquizlab/cli/long_run_check.php --experimentid="$exp" --answers=2502 \
+            | tee "$GITHUB_WORKSPACE/evidence/long/one-check.txt"
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-2500 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-2500-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-2500-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-2500-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  # #172–#176, since 0.7.86 four jobs side by side instead of one after the other (CI of 0.7.85, 28.11.2026: the
+  # twenty past 1000 alone took the 140 minutes it had, and everything after it waited). Each job sets up its own
+  # Moodle and is judged alone.
+  # #172 DoD02 (R2-P0-3): twenty classical sittings of 2502 items at once — the whole 2500-item test, as on CLARA — on both
+  # engine lines. They take a runner's four cores longer than the 360 minutes a GitHub job may have (0.7.92: twenty of
+  # 1101 took 181 minutes, the engine's time per answer growing with the answers given), so they are played in up to
+  # three segments, each a job: played until the segment's time is up, then stopped as "Stop experiment" stops it; the
+  # site's database and data directory go to the next segment, which restores them and resumes as "Resume experiment"
+  # does — every sitting continues its own engine attempt from the engine's count (cli/long_run_segment.php). The same
+  # twenty sittings, in parallel, to their 2502nd answer: nothing substituted, every stop and resume in the run's log.
+  # The segment in which the last sitting ends checks the run (cli/long_run_check.php) and keeps its lifecycle.
+  long-run-twenty-1:
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 3 (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-twenty' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 358
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Anything left to play
+        id: todo
+        run: |
+          mkdir -p state evidence/long
+          echo "todo=true" >> "$GITHUB_OUTPUT"
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        if: steps.todo.outputs.todo == 'true'
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Play segment 1
+        id: play
+        if: steps.todo.outputs.todo == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=20 --concurrency=20 --pool=2500 \
+            --minanswers=2502 --prepare-only --keep --summary="$out/twenty-prepared.json" | tee "$out/twenty-prepared.txt"
+          e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/twenty-prepared.json")
+          resume=""
+          php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=290 --concurrency=20 ${resume:+"$resume"} \
+            --summary="$out/segment-1.json" | tee "$out/segment-1.txt"
+          stopworkers
+          done=$(python3 -c 'import json,sys; print("true" if json.load(open(sys.argv[1]))["done"] else "false")' \
+            "$out/segment-1.json")
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          echo "experiment=$e" >> "$GITHUB_OUTPUT"
+      - name: The run checked (the segment in which the last sitting ended)
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/long"
+          e="${{ steps.play.outputs.experiment }}"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=2502 --allow-transient \
+            | tee "$out/twenty-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 1 --line "${{ matrix.line }}" --summary "$out/segment-1.json"
+      # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
+      - name: The site for segment 2
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
+        run: |
+          set -euo pipefail
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
+          sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
+            --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
+          sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 1 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-1.json
+          ls -la state
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          overwrite: true
+          name: long-run-twenty-state-${{ matrix.line }}-1
+          path: state
+          if-no-files-found: error
+          retention-days: 7
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-twenty-1 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-1-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-twenty-1-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-twenty-1-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-twenty-2:
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 3 (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    needs: [select, long-run-twenty-1]
+    # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-1.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 358
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: long-run-twenty-state-${{ matrix.line }}-1
+          path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 1 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
+      - name: Anything left to play
+        id: todo
+        run: |
+          set -euo pipefail
+          mkdir -p state evidence/long
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 2 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        if: steps.todo.outputs.todo == 'true'
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      # The site as the segment before left it: its database (pg_restore in the service container, whose client
+      # matches the server) and its data directory; the code and the engine are the same commits (this checkout,
+      # the release pins), set up above.
+      - name: The site of the segment before
+        if: steps.todo.outputs.todo == 'true'
+        run: |
+          set -euo pipefail
+          sudo service apache2 stop || true
+          sudo service php8.3-fpm stop || true
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
+          docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
+          sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
+          sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
+          sudo chmod -R a+rwX "$HOME/moodledata"
+          sudo service php8.3-fpm start
+          sudo service apache2 start
+          (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
+      - name: Play segment 2
+        id: play
+        if: steps.todo.outputs.todo == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          e="${{ steps.todo.outputs.experiment }}"
+          resume="--resume"
+          php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
+            --summary="$out/segment-2.json" | tee "$out/segment-2.txt"
+          stopworkers
+          done=$(python3 -c 'import json,sys; print("true" if json.load(open(sys.argv[1]))["done"] else "false")' \
+            "$out/segment-2.json")
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          echo "experiment=$e" >> "$GITHUB_OUTPUT"
+      - name: The run checked (the segment in which the last sitting ended)
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/long"
+          e="${{ steps.play.outputs.experiment }}"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=2502 --allow-transient \
+            | tee "$out/twenty-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 2 --line "${{ matrix.line }}" --summary "$out/segment-2.json"
+      # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
+      - name: The site for segment 3
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
+        run: |
+          set -euo pipefail
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
+          sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
+            --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
+          sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 2 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-2.json
+          ls -la state
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@v6
+        if: success()
+        with:
+          overwrite: true
+          name: long-run-twenty-state-${{ matrix.line }}-2
+          path: state
+          if-no-files-found: error
+          retention-days: 7
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-twenty-2 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-2-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-twenty-2-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-twenty-2-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-twenty-3:
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 3 (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    needs: [select, long-run-twenty-2]
+    # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-2.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 358
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: long-run-twenty-state-${{ matrix.line }}-2
+          path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 2 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
+      - name: Anything left to play
+        id: todo
+        run: |
+          set -euo pipefail
+          mkdir -p state evidence/long
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 3 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        if: steps.todo.outputs.todo == 'true'
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      # The site as the segment before left it: its database (pg_restore in the service container, whose client
+      # matches the server) and its data directory; the code and the engine are the same commits (this checkout,
+      # the release pins), set up above.
+      - name: The site of the segment before
+        if: steps.todo.outputs.todo == 'true'
+        run: |
+          set -euo pipefail
+          sudo service apache2 stop || true
+          sudo service php8.3-fpm stop || true
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
+          docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
+          sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
+          sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
+          sudo chmod -R a+rwX "$HOME/moodledata"
+          sudo service php8.3-fpm start
+          sudo service apache2 start
+          (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
+      - name: Play segment 3
+        id: play
+        if: steps.todo.outputs.todo == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          e="${{ steps.todo.outputs.experiment }}"
+          resume="--resume"
+          php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
+            --summary="$out/segment-3.json" | tee "$out/segment-3.txt"
+          stopworkers
+          done=$(python3 -c 'import json,sys; print("true" if json.load(open(sys.argv[1]))["done"] else "false")' \
+            "$out/segment-3.json")
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          echo "experiment=$e" >> "$GITHUB_OUTPUT"
+      - name: The run checked (the segment in which the last sitting ended)
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/long"
+          e="${{ steps.play.outputs.experiment }}"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=2502 --allow-transient \
+            | tee "$out/twenty-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 3 --line "${{ matrix.line }}" --summary "$out/segment-3.json"
+      - name: Finished within three segments
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done != 'true'
+        run: |
+          echo "::error::The twenty sittings did not reach their end in three segments."
+          exit 1
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-twenty-3 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-3-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-twenty-3-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-twenty-3-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-retry:
+    name: "Issues 173/176 — a retry and faults past 1000 answers, continued from the engine's count; its lifecycle (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-retry' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
+        # PostgreSQL 17, each with its release pins.
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 220
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # #173 DoD 2: every first execution ends at its 1100th answer POST — that POST never reaches the server
+      # (endexecution@1100) —; the retry continues the same engine attempt from the engine's count, more than 1000, and
+      # finishes it. long_run_check.php compares each retry's start with the count the execution before it ended at
+      # (what the engine took), and asks it to be past 1000. Not a fixed 1099: on the Moodle 5 host the start button is
+      # POSTed to attempt.php too, so the 1100th POST is the 1099th answer (CI 03.12.2026, moodle53: both at 1098).
+      - name: Issue 173 — a retry past 1000 answers, continued from the engine's count
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 90
+        env:
+          CATQUIZLAB_FAULTS: endexecution@1100
+        run: |
+          set -o pipefail
+          # Workers of an earlier smoke run keep their environment (CATQUIZLAB_FAULTS) for as long as they live: none is
+          # left to play this run's sittings with another run's faults.
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=2 --pool=1300 --minanswers=1302 --minutes=80 \
+            --no-navigation-failures --require-all --keep --expect-injected-ends=2 --summary="$out/resumed.json" \
+            | tee "$out/resumed.txt"
+          e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/resumed.json")
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=1302 --min-baseline=1001 \
+            --allowed-failures=execution_context_destroyed | tee "$out/resumed-check.txt"
+
+      # R2-P0-3 (#173 DoD02, #179 DoD03): faults past 1000 answers, CLASSIC sittings of 1302 items, in two runs. First the
+      # 1050th answer's response is lost (processed, never seen), the 1100th request never reaches the server and the
+      # 1150th response comes too late for both of the worker's waits: each reconciled with the server, nothing answered
+      # twice. (A worker reconciles at most three submissions in one execution: a fourth ends the execution, and a retry
+      # goes on from the engine's count — the pretest of 02.12.2026 showed it; that is the retry above.) Then the response
+      # to the very last answer is lost, so that the engine attempt is complete before the worker comes back in: it is
+      # finished and collected from the same engine attempt, not played again.
+      - name: R2 — lost, late and missing responses past 1000 answers, and a sitting complete before the worker returns
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 120
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          exp() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$1"; }
+          stopworkers
+          CATQUIZLAB_FAULTS=lostresponse@1050,lostrequest@1100,slowresponse@1150 php local/catquizlab/cli/smoke.php \
+            --strategy=classic --persons=1 --pool=1300 --minanswers=1302 --minutes=55 --no-navigation-failures \
+            --require-all --keep --expect-recovered=3 \
+            --expect-recovered-reasons=submit_cdp_timeout:1,submit_connect_failed:2 --summary="$out/faults.json" \
+            | tee "$out/faults.txt"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$(exp "$out/faults.json")" --answers=1302 \
+            | tee "$out/faults-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$(exp "$out/faults.json")" > "$out/faults-lifecycle.ndjson"
+          stopworkers
+          CATQUIZLAB_FAULTS=lostresponse@1302 php local/catquizlab/cli/smoke.php --strategy=classic --persons=1 \
+            --pool=1300 --minanswers=1302 --minutes=55 --no-navigation-failures --require-all --keep --expect-recovered=1 \
+            --summary="$out/complete-before-return.json" | tee "$out/complete-before-return.txt"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$(exp "$out/complete-before-return.json")" --answers=1302 \
+            | tee "$out/complete-before-return-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$(exp "$out/complete-before-return.json")" \
+            > "$out/complete-before-return-lifecycle.ndjson"
+          stopworkers
+
+      # #176 DoD 3: the lifecycle of the retried sittings, complete, without the requests beside it.
+      - name: Issue 176 — the lifecycle of the retried sittings, complete
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/long"
+          if [ -f "$out/resumed.json" ]; then
+            e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/resumed.json")
+            php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/resumed-lifecycle.ndjson"
+            tail -n 1 "$out/resumed-lifecycle.ndjson"
+          fi
+
+      - name: The requests of this job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-retry ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-retry-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-retry-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-retry-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  worker-admission:
+    name: "Issue 184 — the worker admission with real workers: plan, interval, outage, intruder (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'worker-admission' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # Twenty-four sittings of 100 answers for four workers: work is left after the outage, so that the launch has
+      # sittings to start workers for (with eight sittings the queue was empty by then and nothing was launched at all).
+      # #184 DoD02/DoD03 (re-audit 03.12.2026 §3.6): four real workers five seconds apart — a load this runner and a
+      # 2-CPU machine carry. Every start planned by the server, the interval kept, no sitting before its planned start;
+      # an intruder refused and written down once; every process killed, nothing planned on slots still held, after the
+      # heartbeat timeout the slots planned again from then, the interval apart: no window made up, no burst. 400/500
+      # slots stay simulated (worker_admission_test, admission_testclock_test).
+      - name: Issue 184 — planned starts, the interval, an outage and an intruder, with four real workers
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/admission"
+          mkdir -p "$out"
+          php local/catquizlab/cli/smoke.php --strategy=classic --persons=24 --concurrency=4 --minanswers=100 \
+            --prepare-only --keep --summary="$out/prepared.json" | tee "$out/prepared.txt"
+          e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/prepared.json")
+          php local/catquizlab/cli/admission_check.php --experimentid="$e" --workers=4 --stagger=5 \
+            --json="$out/admission.json" | tee "$out/admission.txt"
+
+      - name: The requests of this job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/admission"
+          mkdir -p "$out"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 3600 )) --json > "$out/requests.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "worker-admission ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-admission-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-worker-admission-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-worker-admission-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-paired:
+    name: "Issue 174 — paired resume, uninterrupted against interrupted, all six strategies (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-paired' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
+        # PostgreSQL 17, each with its release pins.
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # #174 AK 3, DoD 2: the same twins played through, played through again (the control), and interrupted after 20
+      # answers and resumed — CLASSIC and an adaptive mode (FASTEST). Twin by twin: the items, the answers, the ability
+      # after every step, the final ability, SE and stop reason, against a tolerance fixed in the script.
+      - name: Issue 174 — paired comparison, uninterrupted against interrupted and resumed, all six strategies
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          # Workers of an earlier smoke run keep their environment (CATQUIZLAB_FAULTS) for as long as they live: none is
+          # left to play this run's sittings with another run's faults.
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          exp() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$1"; }
+          for kind in clean control; do
+            stopworkers
+            php local/catquizlab/cli/smoke.php --strategies=classic,fastest,allsubs,relsubs,lowestsub,highestsub --persons=3 --minanswers=40 --minutes=40 \
+              --no-navigation-failures --require-all --keep --summary="$out/paired-$kind.json" | tee "$out/paired-$kind.txt"
+            stopworkers
+          done
+          CATQUIZLAB_FAULTS=endexecution@20 php local/catquizlab/cli/smoke.php --strategies=classic,fastest,allsubs,relsubs,lowestsub,highestsub --persons=3 \
+            --minanswers=40 --minutes=40 --no-navigation-failures --require-all --keep --expect-injected-ends=18 \
+            --summary="$out/paired-resumed.json" | tee "$out/paired-resumed.txt"
+          php local/catquizlab/cli/paired_resume_check.php --clean="$(exp "$out/paired-clean.json")" \
+            --resumed="$(exp "$out/paired-resumed.json")" --control="$(exp "$out/paired-control.json")" --json \
+            | tee "$out/paired-compare.json"
+
+      - name: The requests of this job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-paired ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-paired-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-paired-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-paired-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-failure:
+    name: "Issue 175 — twenty sittings, a broken invariant against a transient fault (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-failure' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
+        # PostgreSQL 17, each with its release pins.
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # #175 DoD 2: twenty sittings at once, twice. A broken invariant (the answer never stored, the same question
+      # back after every answer): every sitting held after one execution with its code, nothing put back in the
+      # queue, the run paused by the breaker with that cause. A transient fault (the execution ends after 5 answers):
+      # every sitting retried once and collected, nothing held.
+      - name: Issue 175 — twenty sittings, a broken invariant against a transient fault
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          # Workers of an earlier smoke run keep their environment (CATQUIZLAB_FAULTS) for as long as they live: none is
+          # left to play this run's sittings with another run's faults.
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          exp() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$1"; }
+          CATQUIZLAB_FAULTS=notstored@5 php local/catquizlab/cli/smoke.php --strategy=classic --persons=20 --concurrency=20 \
+            --minanswers=20 --minutes=10 --keep --summary="$out/held.json" > "$out/held.txt" 2>&1 || true
+          php local/catquizlab/cli/failure_policy_check.php --experimentid="$(exp "$out/held.json")" --expect=held --json \
+            | tee "$out/held-check.json"
+          stopworkers
+          CATQUIZLAB_FAULTS=endexecution@5 php local/catquizlab/cli/smoke.php --strategy=classic --persons=20 \
+            --concurrency=20 --minanswers=20 --minutes=20 --require-all --keep \
+            --summary="$out/retried.json" | tee "$out/retried.txt"
+          php local/catquizlab/cli/failure_policy_check.php --experimentid="$(exp "$out/retried.json")" --expect=retried \
+            --json | tee "$out/retried-check.json"
+
+      - name: The requests of this job
+        if: always()
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-failure ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-failure-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-failure-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-failure-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  # #182 DoD03, AK07 (R2-P1-1): the database readiness check against real servers — MariaDB 10.11 and 11.4, MySQL 8.0,
+  # PostgreSQL 16 and 17 — each as a user with rights on its own schema only (no PROCESS, no SUPER, no extra role),
+  # through Moodle's own driver for it; and the auto_min semantics of the MariaDB versions, read on throwaway servers.
+  # The name stays within 100 bytes: GitHub cuts a longer job name to 97 bytes and "...", and the release manifest
+  # then finds no job of this name (CI of 208fddf, 03.12.2026). Checked by werkzeug/job_names_check.py.
+  readiness-adapters:
+    name: "Issue 182 — readiness check, MariaDB 10.11/11.4, MySQL 8.0, PostgreSQL 16/17, restricted user"
+    needs: [select]
+    if: ${{ inputs.campaign == 'readiness-adapters' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      postgres17:
+        image: postgres:17
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: rdy }
+        ports: ['5433:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+      mariadb1011:
+        image: mariadb:10.11
+        env: { MARIADB_ROOT_PASSWORD: root }
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+      mariadb114:
+        image: mariadb:11.4
+        env: { MARIADB_ROOT_PASSWORD: root }
+        ports: ['3307:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
+      mysql80:
+        image: mysql:8.0
+        env: { MYSQL_ROOT_PASSWORD: root }
+        ports: ['3308:3306']
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -proot" --health-interval 10s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - name: Moodle 4.5, the release engine set, PostgreSQL, PHP's built-in server
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: builtin }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: A restricted user and a small schema on each server
+        run: |
+          set -euo pipefail
+          sql="CREATE DATABASE IF NOT EXISTS rdy DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE USER IF NOT EXISTS 'rdy'@'%' IDENTIFIED BY 'rdy';
+            GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES ON rdy.* TO 'rdy'@'%';
+            FLUSH PRIVILEGES;
+            CREATE TABLE IF NOT EXISTS rdy.m_local_catquizlab_attempt (id BIGINT PRIMARY KEY AUTO_INCREMENT, status INT, tracebytes BIGINT, tracejson LONGTEXT) ENGINE=InnoDB;
+            CREATE TABLE IF NOT EXISTS rdy.m_question_attempts (id BIGINT PRIMARY KEY AUTO_INCREMENT, x INT) ENGINE=InnoDB;
+            CREATE TABLE IF NOT EXISTS rdy.m_legacy_myisam (id INT PRIMARY KEY) ENGINE=MyISAM;
+            CREATE TABLE IF NOT EXISTS rdy.other_table (id INT PRIMARY KEY) ENGINE=InnoDB;
+            INSERT INTO rdy.m_local_catquizlab_attempt (status, tracebytes) VALUES (20, 1000), (20, 3000);"
+          for port in 3306 3307 3308; do mysql -h 127.0.0.1 -P "$port" -uroot -proot -e "$sql"; done
+          for port in 5432 5433; do
+            db=$([ "$port" = 5432 ] && echo postgres || echo rdy)
+            PGPASSWORD=moodle psql -h 127.0.0.1 -p "$port" -U postgres -d "$db" -qc "CREATE ROLE rdy LOGIN PASSWORD 'rdy'"
+            [ "$port" = 5432 ] && PGPASSWORD=moodle psql -h 127.0.0.1 -p 5432 -U postgres -qc "CREATE DATABASE rdy OWNER rdy"
+            [ "$port" = 5433 ] && PGPASSWORD=moodle psql -h 127.0.0.1 -p 5433 -U postgres -d rdy -qc "ALTER SCHEMA public OWNER TO rdy"
+            PGPASSWORD=rdy psql -h 127.0.0.1 -p "$port" -U rdy -d rdy -qc "CREATE TABLE m_local_catquizlab_attempt (id BIGSERIAL
+              PRIMARY KEY, status INT, tracebytes BIGINT, tracejson TEXT); CREATE TABLE m_question_attempts (id BIGSERIAL PRIMARY
+              KEY, x INT); CREATE TABLE other_table (id INT PRIMARY KEY); INSERT INTO m_local_catquizlab_attempt (status,
+              tracebytes) VALUES (20, 1000), (20, 3000);"
+          done
+          cat > targets.json <<'JSON'
+          [{"name": "mariadb-10.11", "driver": "mariadb", "host": "127.0.0.1", "port": 3306, "user": "rdy", "pass": "rdy", "dbname": "rdy", "vendor": "mariadb", "myisam": 1},
+           {"name": "mariadb-11.4", "driver": "mariadb", "host": "127.0.0.1", "port": 3307, "user": "rdy", "pass": "rdy", "dbname": "rdy", "vendor": "mariadb", "myisam": 1},
+           {"name": "mysql-8.0", "driver": "mysqli", "host": "127.0.0.1", "port": 3308, "user": "rdy", "pass": "rdy", "dbname": "rdy", "vendor": "mysql", "myisam": 1},
+           {"name": "postgres-16", "driver": "pgsql", "host": "127.0.0.1", "port": 5432, "user": "rdy", "pass": "rdy", "dbname": "rdy", "vendor": "postgres"},
+           {"name": "postgres-17", "driver": "pgsql", "host": "127.0.0.1", "port": 5433, "user": "rdy", "pass": "rdy", "dbname": "rdy", "vendor": "postgres"}]
+          JSON
+      - name: Issue 182 — the readiness check on each server, as the restricted user
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          php local/catquizlab/cli/readiness_adapters.php --targets="$GITHUB_WORKSPACE/targets.json" \
+            --report="$GITHUB_WORKSPACE/evidence/readiness-adapters.json" | tee "$GITHUB_WORKSPACE/evidence/readiness-adapters.txt"
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "readiness-adapters"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-readiness-adapters.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-readiness-adapters
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-readiness-adapters
+          path: manifest
+          retention-days: 30
+
+  setup-recovery:
+    name: "Issue 186 — six runs set up in parallel with a large pool, a failed setup, one Continue, six of six (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'setup-recovery' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both engine lines: the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and PostgreSQL 17.
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    # 150 minutes and 40 for the step added on 04.12.2026 (the Continue that dies), 30 for the protected run played.
+    timeout-minutes: 220
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # #186 AK04/DoD03: six runs of 111 scales and 2500 items set up at the same instant by six processes — CLARA's
+      # stress test 2, where five of six failed with "engine-item-not-visible". Every setup must pass; the queries and
+      # seconds of every stage and the engine's diagnosis are in the report.
+      - name: Issue 186 — six setups in parallel, 111 scales and 2500 items each
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          php local/catquizlab/cli/materialise_profile.php --runs=6 --mode=parallel --categories=10 --subcategories=10 \
+            --items=25 --persons=2 --out="$out/parallel-2500.json" | tee "$out/parallel-2500.txt"
+
+      # #186 DoD02: CLARA's case end to end. Six strategies, the scale tree of stress test 2 (111 scales); one run set
+      # up and finished, five whose materialisation is made to fail (the engine's own seam: their pools' revision
+      # changes under every load) and then get the circuit breaker's reset, as on CLARA. One Continue; the five set up
+      # in five parallel task processes; cron and the workers play everything. PASS only with six of six finished,
+      # every planned sitting collected, results there, no question twice, the finished run unchanged, the line closed
+      # and no setup task left. Three items per subscale (300), not 25: the classical run plays its whole pool, and
+      # with 2500 items its two sittings alone were ~5000 answers for one worker — locally (03.12.2026) the first
+      # sitting after the Continue stood at 589 answers after 22 minutes, far from the step's 70 for all of them. The
+      # large pool's setup in parallel is the step above; this one is the Continue, the five setups again and the play
+      # to six of six. Three workers play, as a site with three slots does.
+      - name: Issue 186 — a failed setup, one Continue, six of six
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 110
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --component=local_catquizlab --name=worker_concurrency --set=3)
+          # --play (re-audit 05.12.2026 §4): the run to protect is played by the workers to its end — traces,
+          # results, host attempts, usages, CAT attempts — before the breaker's reset of the five and the Continue;
+          # no protection is claimed for a run finished by its status alone.
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=3 \
+            --play | tee "$out/seed.txt"
+          experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed.txt" | cut -d= -f2)
+          finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed.txt" | cut -d= -f2)
+          test -n "$experiment" && test -n "$finished"
+          php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --play-only --minutes=30 --every=20 | tee "$out/played.txt"
+          # Re-audit 03.12.2026 §3.5 (DoD02): before the one Continue, three of the five failed runs get what else a
+          # site can be left with — a planned run whose row is gone (deleted with all it had), a run with its sittings
+          # whose activity is gone, a run with its sittings one of whose people is gone. The same one Continue must
+          # create the first, rebuild the other two and bring all six to the end.
+          php local/catquizlab/cli/recovery_cases.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --cases=missingcell,noactivity,noperson --json="$out/cases.json" | tee "$out/cases.txt"
+          php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" --runners=5 \
+            --minutes=70 --every=20 --played --json="$out/continue.json" | tee "$out/continue.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/lifecycle.ndjson" || true
+
+      # #186 DoD02/AK03 (re-audit 03.12.2026 §3.5): a Continue whose process dies right after the reset of a failed
+      # setup — killed (SIGKILL) at experiment_continue's fault point, which only a site marked as a test site allows
+      # ($CFG->local_catquizlab_testfaults). The intent was written before the reset and the experiment put in the line
+      # before anything was changed: the installation alone (cron, no second Continue) must set the reset run up, the
+      # finished run and the four the dead Continue never reached unchanged.
+      - name: Issue 186 — a Continue that dies after the reset, the line alone sets the run up
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 40
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/setup"
+          mkdir -p "$out"
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --name=local_catquizlab_testfaults --set=1)
+          php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=3 \
+            | tee "$out/seed-crash.txt"
+          experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed-crash.txt" | cut -d= -f2)
+          finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed-crash.txt" | cut -d= -f2)
+          test -n "$experiment" && test -n "$finished"
+          php local/catquizlab/cli/recovery_cases.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --cases=crash --minutes=20 --every=20 --json="$out/crash.json" | tee "$out/crash.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/crash-lifecycle.ndjson" || true
+          (cd "$CORE_ROOT" && php admin/cli/cfg.php --name=local_catquizlab_testfaults --unset)
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "setup-recovery ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-setup-recovery-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-setup-recovery-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-setup-recovery-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  trace:
+    name: "Issue 164 — engine tracing × lab debug, 2 × 2 (${{ matrix.cache }} cache)"
+    needs: [select]
+    if: ${{ inputs.campaign == 'trace' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [cold, warm]
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM 512M
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      # Same code, engine, pool shape, seeds (the smoke experiment's fixed seed), worker limit and server in every
+      # cell; ABCD then DCBA; cold: caches purged before each cell.
+      # Fail closed, proven first: every failure case of a cell, the matrix and the comparison on made-up files
+      # (re-audit 19.11.2026: a parser error, a list for a map, a missing cell, an empty sample, missing files).
+      - name: Issue 164 — the checks' self-tests
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          python3 local/catquizlab/cli/trace_matrix_check.py --self-test
+          python3 local/catquizlab/cli/trace_matrix_compare.py --self-test
+
+      - name: Issue 164 — the 2 × 2 matrix, FASTEST and HIGHESTSUB, ABCD then DCBA
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 240
+        env:
+          WORKERS: '4'
+          PER: '3'
+          STRATEGIES: fastest highestsub
+          REPEAT: '2'
+          COLD: ${{ matrix.cache == 'cold' && '1' || '0' }}
+          MINUTES: '20'
+          MOODLE_ROOT: ${{ env.MOODLE_ROOT }}
+          OUT: ${{ github.workspace }}/evidence/trace-matrix
+        run: |
+          set -o pipefail
+          rc=0
+          bash local/catquizlab/cli/trace_matrix.sh | tee "$GITHUB_WORKSPACE/evidence-trace.txt" || rc=$?
+          cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          exit $rc
+
+      - name: Issue 164 — a trace table of 200 000 rows, retention, no secret in a trace
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/trace_volume_check.php --rows=200000 --days=30 --retention=14 --json \
+              | tee "$GITHUB_WORKSPACE/evidence/trace-volume.json"
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "trace ${{ matrix.cache }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-trace-${{ matrix.cache }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence-trace.txt evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-trace-${{ matrix.cache }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-trace-${{ matrix.cache }}
+          path: manifest
+          retention-days: 30
+
+  engine-session:
+    name: "Issues 136/137 — two attempts in one session, other users, caches (${{ matrix.stack }}, ${{ matrix.pins }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-session' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [legacy, moodle5, moodle53]
+        pins: [release, candidate]
+        include:
+          - { stack: legacy, moodle: MOODLE_405_STABLE }
+          - { stack: moodle5, moodle: MOODLE_502_STABLE }
+          - { stack: moodle53, moodle: MOODLE_503_STABLE }
+    services:
+      postgres:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+
+      - name: Two adaptive quizzes, two learners
+        id: seed
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: php local/catquizlab/cli/engine_session_seed.php | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install Playwright
+        working-directory: ${{ env.MOODLE_ROOT }}/local/catquizlab/tests/playwright
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      # Issue 136 AK 2/AK 3, #137 AK 5: attempt A started, attempt B started in the same browser session, answered in
+      # turns; a second learner beside; the caches purged in the middle; and (TTL) a wait of 610 s with A open, then
+      # A continued. Every question asked once per attempt, every answer kept where it was given, progress and the
+      # engine's attempt record of each unchanged by the other.
+      - name: Issues 136/137 — interleaved attempts in one session, another learner, purge and TTL
+        working-directory: ${{ env.MOODLE_ROOT }}/local/catquizlab/tests/playwright
+        timeout-minutes: 30
+        env:
+          MOODLE_URL: ${{ env.WEB_URL }}
+          ENGINE_SESSION: ${{ steps.seed.outputs.session }}
+          TTL_WAIT_SECONDS: '610'
+          MOODLE_ROOT: ${{ env.MOODLE_ROOT }}
+          CORE_ROOT: ${{ env.CORE_ROOT }}
+        run: npx playwright test engine_session.spec.js --reporter=list
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "engine-session ${{ matrix.stack }} ${{ matrix.pins }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-engine-session-${{ matrix.stack }}-${{ matrix.pins }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts/engine-session" evidence/ 2>/dev/null || true
+          # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
+          # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
+          cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-engine-session-${{ matrix.stack }}-${{ matrix.pins }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-engine-session-${{ matrix.stack }}-${{ matrix.pins }}
+          path: manifest
+          retention-days: 30
+
+  engine-migration:
+    name: "Issue 136 AK 7 — attempts open across the engine upgrade previous → release (${{ matrix.stack }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-migration' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { stack: legacy, moodle: MOODLE_405_STABLE }
+          - { stack: moodle5, moodle: MOODLE_502_STABLE }
+          - { stack: moodle53, moodle: MOODLE_503_STABLE }
+    services:
+      postgres:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle (${{ matrix.moodle }}) with the PREVIOUS engine set, Apache + PHP-FPM 512M
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: previous, DB: pgsql, WEB: apache }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Two adaptive quizzes, two learners
+        id: seed
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: php local/catquizlab/cli/engine_session_seed.php | tee -a "$GITHUB_OUTPUT"
+      - name: Install Playwright
+        working-directory: ${{ env.MOODLE_ROOT }}/local/catquizlab/tests/playwright
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Before — two attempts left open in one session (previous engine)
+        working-directory: ${{ env.MOODLE_ROOT }}/local/catquizlab/tests/playwright
+        env:
+          MOODLE_URL: ${{ env.WEB_URL }}
+          ENGINE_SESSION: ${{ steps.seed.outputs.session }}
+          MIGRATION_PHASE: open
+          MOODLE_ROOT: ${{ env.MOODLE_ROOT }}
+          CORE_ROOT: ${{ env.CORE_ROOT }}
+        run: npx playwright test engine_migration.spec.js --reporter=list
+
+      # Only the engine's code changes: the release set (.github/engine-pins.env) replaces the previous one in place
+      # (engine-pins-previous.env, the release set until 0.7.72), Moodle's upgrade runs, the web server is restarted;
+      # the database, moodledata and the browser session stay.
+      - name: The engine upgraded in place to the RELEASE set
+        run: |
+          before=$(cd "$CORE_ROOT" && php admin/cli/cfg.php --component=local_catquiz --name=version)
+          for d in local/catquiz mod/adaptivequiz local/wunderbyte_table; do rm -rf "${MOODLE_ROOT:?}/$d"; done
+          ENGINE_DIR="$MOODLE_ROOT" ENGINE_LAYOUT=moodle ENGINE_SUBMODULES=1 ENGINE_MANIFEST="$GITHUB_WORKSPACE/engine-manifest-after.txt" \
+              PINS_FILE="$GITHUB_WORKSPACE/plugin/.github/engine-pins.env" MOODLE_BRANCH=${{ matrix.moodle }} \
+              bash plugin/.github/scripts/fetch-engine.sh
+          (cd "$CORE_ROOT" && php admin/cli/upgrade.php --non-interactive)
+          after=$(cd "$CORE_ROOT" && php admin/cli/cfg.php --component=local_catquiz --name=version)
+          echo "local_catquiz $before -> $after" | tee engine-upgrade.txt
+          test "$after" -gt "$before" || { echo "::error::The engine was not upgraded ($before -> $after)"; exit 1; }
+          sudo service php8.3-fpm restart
+
+      - name: After — both attempts continued from where they were (release engine)
+        working-directory: ${{ env.MOODLE_ROOT }}/local/catquizlab/tests/playwright
+        env:
+          MOODLE_URL: ${{ env.WEB_URL }}
+          ENGINE_SESSION: ${{ steps.seed.outputs.session }}
+          MIGRATION_PHASE: continue
+          MOODLE_ROOT: ${{ env.MOODLE_ROOT }}
+          CORE_ROOT: ${{ env.CORE_ROOT }}
+        run: npx playwright test engine_migration.spec.js --reporter=list
+
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "engine-migration ${{ matrix.stack }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-engine-migration-${{ matrix.stack }}.json"
+          cp engine-manifest.txt engine-manifest-after.txt engine-upgrade.txt installed-versions.txt evidence/ 2>/dev/null || true
+          # The readings before and after; not the browser session's cookies.
+          mkdir -p evidence/engine-migration
+          cp "$MOODLE_ROOT"/local/catquizlab/tests/playwright/engine-migration/{before,after}.json evidence/engine-migration/ 2>/dev/null || true
+          # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
+          # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
+          cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-engine-migration-${{ matrix.stack }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-engine-migration-${{ matrix.stack }}
+          path: manifest
+          retention-days: 30
+
+  engine-bench:
+    name: "Issue 136 DoD 3 — a sitting's cost by length and pool, 512 MiB (${{ matrix.stack }}, ${{ matrix.pins }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-bench' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [legacy, moodle53]
+        # The cost of the release set against the one before it (#136 DoD 3).
+        pins: [previous, release]
+        include:
+          - { stack: legacy, moodle: MOODLE_405_STABLE }
+          - { stack: moodle53, moodle: MOODLE_503_STABLE }
+    services:
+      postgres:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Issue 136 DoD 3 — 10/50/100/150 questions × pools of 100/500/1000 items
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 220
+        env:
+          POOLS: 100 500 1000
+          STEPS: 10 50 100 150
+          STRATEGY: fastest
+          PERSONS: '2'
+          OUT: ${{ github.workspace }}/evidence/engine-bench
+        run: |
+          set -o pipefail
+          bash local/catquizlab/cli/engine_bench.sh | tee "$GITHUB_WORKSPACE/evidence-bench.txt"
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "engine-bench ${{ matrix.stack }} ${{ matrix.pins }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence-bench.txt evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}
+          path: manifest
+          retention-days: 30
+
+  clara-bench:
+    # The CLARA incident of 15.11.2026 as a benchmark (#110 re-audit 22.11.2026, section 3 A): HIGHESTSUB with a pool of
+    # about 2 500 items, as on CLARA, where the selector took about a minute per question and the browsers ran into
+    # their 60 s. The release engine set at 1/5/12/25 workers with a faults step and a query-log step (the gate), the
+    # previous engine set at 1 and 25 workers on the same seeds (the comparison: what the incident looked like; not
+    # gated). clara-report judges both.
+    name: "Issue 110 — CLARA-like: HIGHESTSUB, 2 500 items, ${{ matrix.leg }} (${{ matrix.pins }} engine set)"
+    needs: [select]
+    if: ${{ inputs.campaign == 'clara-bench' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [after, before]
+        include:
+          - { leg: after, pins: release, workers: '1 5 12 25', per: '2', gate: '1', faults: '5', querylog: '5', resume: '5',
+              minutes: '40' }
+          - { leg: before, pins: previous, workers: '1 25', per: '1', gate: '0', faults: '', querylog: '', resume: '',
+              minutes: '30' }
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Moodle 4.5, the ${{ matrix.pins }} engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      - name: Engine tracing on (the selector's time per question)
+        working-directory: ${{ env.CORE_ROOT }}
+        run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
+      - name: Issue 110 — the self-tests of the step verdict and of the benchmark's judgement
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          python3 local/catquizlab/cli/load_step_verdict.py --self-test
+          python3 local/catquizlab/cli/clara_bench.py --self-test
+      - name: The limits in force (PHP through the web server, PHP-FPM, Apache, the database)
+        env:
+          PHPV: '8.3'
+        run: |
+          mkdir -p evidence
+          bash plugin/.github/scripts/server-limits.sh | tee evidence/limits.json
+          # The runner as it was (#170 AK 3): the two legs run on two hosted runners, and the report says how far
+          # they compare — CPUs, CPU model, memory — instead of taking them for one machine.
+          LEG='${{ matrix.leg }}' PINSET='${{ matrix.pins }}' python3 -c 'import json, os, re
+          info = open("/proc/cpuinfo").read()
+          model = re.search(r"^model name\s*:\s*(.+)$", info, re.M)
+          mem = re.search(r"^MemTotal:\s+(\d+) kB", open("/proc/meminfo").read(), re.M)
+          json.dump({"plugin": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
+                     "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "runner": os.environ.get("RUNNER_NAME"),
+                     "image": os.environ.get("ImageVersion"), "cpus": os.cpu_count(),
+                     "cpu_model": model.group(1).strip() if model else None,
+                     "mem_total_mb": int(mem.group(1)) // 1024 if mem else None, "kernel": os.uname().release,
+                     "leg": os.environ["LEG"], "pins": os.environ["PINSET"]},
+                    open("evidence/host.json", "w"), indent=2)'
+      - name: Issue 110 — HIGHESTSUB, 2 500 items, ${{ matrix.workers }} workers (${{ matrix.leg }})
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 200
+        env:
+          WORKERS: ${{ matrix.workers }}
+          MODES: highestsub
+          PER: ${{ matrix.per }}
+          POOL: '2500'
+          MINANSWERS: '20'
+          MINUTES: ${{ matrix.minutes }}
+          FAULTS: ${{ matrix.faults }}
+          QUERYLOG_AT: ${{ matrix.querylog }}
+          RESUME_AT: ${{ matrix.resume }}
+          GATE: ${{ matrix.gate }}
+          REQUIRED_SAFE: ${{ matrix.leg == 'after' && '25' || '0' }}
+          WEBLIMIT: ${{ env.PHP_MEMORY_LIMIT }}
+          OUT: ${{ github.workspace }}/evidence/load
+        run: |
+          set -o pipefail
+          # The runner's agent first, the load behind it (as the load job, CI 21.11.2026).
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)'); do
+            sudo choom -n -1000 -p "$pid" || true
+            sudo renice -n -5 -p "$pid" > /dev/null || true
+          done
+          echo 500 > /proc/self/oom_score_adj
+          vmstat -t -w 30 > "$GITHUB_WORKSPACE/evidence/vmstat.txt" 2>&1 &
+          nice -n 10 bash local/catquizlab/cli/load_matrix.sh | tee "$GITHUB_WORKSPACE/evidence-load.txt"
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "clara-bench ${{ matrix.leg }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-clara-bench-${{ matrix.leg }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+          rm -f evidence/load/*-requests.csv
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-clara-bench-${{ matrix.leg }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-clara-bench-${{ matrix.leg }}
+          path: manifest
+          retention-days: 30
+
+  clara-report:
+    name: "Issue 110 — CLARA-like benchmark: before and after, the eight open points"
+    runs-on: ubuntu-24.04
+    needs: [select, clara-bench]
+    if: ${{ !cancelled() && inputs.campaign == 'clara-bench' && needs.clara-bench.result != 'skipped' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: catquizlab-acceptance-clara-bench-*
+          path: legs
+      # Fail closed (#170): the data set is checked before it is judged — every cell once, every file readable, the
+      # samples, counts and latencies consistent, both legs on their pinned engine sets and on this commit. The
+      # report is then read back: every point there, the waiver WAIVED, nothing FAIL.
+      - name: The gate's own negative matrix first (#170 DoD 1)
+        run: python3 plugin/cli/clara_bench.py --self-test --protocol report/negative-matrix.md
+      - name: Judge both legs (clara_bench.py)
+        run: |
+          set -o pipefail
+          python3 plugin/cli/clara_bench.py --after legs/catquizlab-acceptance-clara-bench-after \
+              --before legs/catquizlab-acceptance-clara-bench-before --out report --commit "$GITHUB_SHA" \
+              --pins-release plugin/.github/engine-pins.env --pins-previous plugin/.github/engine-pins-previous.env \
+              | tee report.txt
+      - name: The report read back (clara_bench.py --verify-report)
+        if: always()
+        run: |
+          cat report/clara-bench.md >> "$GITHUB_STEP_SUMMARY" || echo "no clara-bench.md" >> "$GITHUB_STEP_SUMMARY"
+          python3 plugin/cli/clara_bench.py --verify-report report
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-clara-report
+          path: report
+          retention-days: 90
+
+  # The release report (#188 AK05): every mandatory cell of the regular gate workflows on this commit — Release CI,
+  # Worker CI, Interface end-to-end — and the campaign asked for in this dispatch, judged cell by cell by
+  # .github/scripts/release_policy.py with .github/release-policy.json: passed only when each mandatory cell ran and
+  # succeeded and left its manifest of this commit and the release pins. A campaign not asked for is NOT_REQUESTED, never
+  # PASS; a missing, skipped, cancelled or red mandatory cell fails the report. Nothing is waited for: a gate workflow
+  # without a finished run on the commit is MISSING (the 90 minutes of polling per workflow are gone), and nothing is
+  # started from here. Normal push and pull request runs count as well as dispatched ones.
+  manifest:
+    name: "Release report (every mandatory cell of this commit, one file)"
+    runs-on: ubuntu-24.04
+    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    # Nothing here waits for a run (#188 AK05): every call is bounded, and the job as a whole as well.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+      # One directory per artifact (no merge): two manifests of one cell stay two files and are judged as a duplicate.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: manifest-*
+          path: manifests/acceptance.yml
+      - name: The runs of the gate workflows on this commit, and their manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
+        run: |
+          set -uo pipefail
+          : > runs.txt
+          for wf in moodle-release.yml worker-e2e.yml ui-e2e.yml; do
+            id=$(tr ' ' '\n' <<<"$RELEASE_RUNS" | sed -n "s/^${wf}=//p" | head -1)
+            if [ -z "$id" ]; then
+              # The latest finished run on the commit, of whatever event: push, pull request or dispatch.
+              id=$(timeout 120 gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" \
+                  --status completed --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+            fi
+            case "$id" in ''|*[!0-9]*) [ -n "$id" ] && echo "not a run id: $wf=$id"; id=none ;; esac
+            echo "$wf $id" | tee -a runs.txt
+            if [ "$id" != none ]; then
+              # Every manifest artifact of the run, each in its own directory; a failed download leaves the cells
+              # without a manifest, and those fail.
+              timeout 300 gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "manifests/$wf" \
+                  || echo "manifests of $wf run $id: download failed"
+            fi
+          done
+          echo "acceptance.yml $GITHUB_RUN_ID self" >> runs.txt
+          python3 - <<'PY'
+          import glob, json, os, subprocess
+          repo = os.environ['GITHUB_REPOSITORY']
+
+          def api(path, jq):
+              out = subprocess.run(['timeout', '120', 'gh', 'api', '--paginate', path, '--jq', jq],
+                                   capture_output=True, text=True)
+              if out.returncode != 0:
+                  raise RuntimeError(f'gh api {path}: exit {out.returncode} {out.stderr.strip()[:200]}')
+              return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+
+          runs = {}
+          for line in open('runs.txt'):
+              wf, rid, *flag = line.split()
+              if rid == 'none':
+                  runs[wf] = None
+                  continue
+              # The run's identity (#188 AK05): the workflow file, the commit, the attempt and the conclusion are
+              # checked by the report, not assumed from the id that was passed or found.
+              try:
+                  run = api(f'repos/{repo}/actions/runs/{rid}',
+                            '{id, name, path, head_sha, run_attempt, status, conclusion, event}')[0]
+                  jobs = api(f'repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100',
+                             '.jobs[] | {name, status, conclusion, run_attempt}')
+                  runs[wf] = dict(run, run=rid, self=bool(flag), jobs=jobs)
+              except (RuntimeError, IndexError, ValueError) as error:
+                  runs[wf] = {'run': rid, 'error': str(error), 'jobs': []}
+          if runs.get('acceptance.yml') and not runs['acceptance.yml'].get('error'):
+              # This run's own attempt is the one running now.
+              if str(runs['acceptance.yml'].get('run_attempt')) != os.environ.get('GITHUB_RUN_ATTEMPT'):
+                  runs['acceptance.yml']['error'] = (f"attempt {runs['acceptance.yml'].get('run_attempt')} read, "
+                                                     f"{os.environ.get('GITHUB_RUN_ATTEMPT')} running")
+          json.dump(runs, open('runs.json', 'w'), indent=2)
+          manifests = []
+          for path in sorted(glob.glob('manifests/**/manifest-*.json', recursive=True)):
+              try:
+                  manifests.append(json.load(open(path)))
+              except ValueError as error:
+                  manifests.append({'job': path, 'githubjob': None, 'runid': None, 'unreadable': str(error)})
+          json.dump(manifests, open('manifests.json', 'w'), indent=2)
+          print(f'{len(manifests)} manifest file(s)')
+          PY
+      # Fail closed (#188 AK05): the report's exit status is the step's, through the pipe to tee (pipefail and
+      # PIPESTATUS), and a report that could not be made (exit 2) fails as well.
+      - name: The release report, judged cell by cell
+        shell: bash
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+          SCREENREADER: ${{ inputs.screenreader }}
+          READER_STACK: ${{ inputs.reader_stack }}
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || timeout 300 python3 -m pip install --quiet --user --break-system-packages pyyaml
+          python3 plugin/.github/scripts/release_policy.py plugin/.github/release-policy.json plugin/.github/workflows \
+              runs.json manifests.json "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" release-report.json \
+              "line=$LINE" "screenreader=${SCREENREADER:-none}" "reader_stack=${READER_STACK:-legacy}" \
+              | tee release-report.txt
+          status=("${PIPESTATUS[@]}")
+          echo "release report exit ${status[0]}, tee ${status[1]}"
+          [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          overwrite: true
+          name: release-manifest
+          path: |
+            release-report.json
+            release-report.txt
+            runs.json
+            manifests.json
+          retention-days: 90

@@ -20,6 +20,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_log;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
 /**
  * Every change of a run's status is recorded, and there is one way to make it (#90).
  *
@@ -168,7 +169,10 @@ final class run_status_log_test extends \advanced_testcase {
             [\local_catquizlab\local\attempt_history::REQUEUED, \local_catquizlab\local\attempt_history::ABANDONED],
             array_column($entries, 'outcome')
         );
-        $this->assertMatchesRegularExpression('/^failed; retry after \d+ s, at /', $entries[0]->detail);
+        $this->assertMatchesRegularExpression(
+            '/^failed; retry after \d+ s \(backoff \d+ s \+ spread \d+ s\), at /',
+            $entries[0]->detail
+        );
         $this->assertStringContainsString('no tries left after', $entries[1]->detail);
     }
 

@@ -29,6 +29,7 @@ use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\person_generator;
 use local_catquizlab\local\user_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\course_provisioner::class)]
 /**
  * Course provisioner tests.
  *

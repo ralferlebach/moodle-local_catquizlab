@@ -67,6 +67,36 @@ class job_complete extends external_api {
                 VALUE_DEFAULT,
                 ''
             ),
+            'workerid'        => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The reporting worker: a report from one that no longer holds the lease is recorded, not applied (#133).',
+                VALUE_DEFAULT,
+                ''
+            ),
+            'reason'          => new external_value(
+                PARAM_ALPHANUMEXT,
+                'Why it failed, as a code of the reason catalogue (#175); without it, or with an unknown one, the '
+                    . 'code is read from the message as before.',
+                VALUE_DEFAULT,
+                ''
+            ),
+            // Last, as in execute(): Moodle hands the parameters over in this order (a report of 0.7.85 before
+            // this order failed in every web service call: its code went into the execution, #173).
+            'executionid'     => new external_value(
+                PARAM_INT,
+                'The execution\'s identity the worker was handed the sitting with (the claim\'s "executionid"). With '
+                    . 'the worker, the lease the report is applied under (#173, re-audit 27.11.2026); without it the '
+                    . 'report is fenced.',
+                VALUE_DEFAULT,
+                0
+            ),
+            'generation'      => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The reporting process\'s generation (#184): a report of an earlier process of the same worker id is '
+                    . 'not applied. \'\' from workers before contract 4.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -78,8 +108,12 @@ class job_complete extends external_api {
      * @param int $runtimems Wall-clock runtime in milliseconds.
      * @param int $engineattemptid The adaptivequiz_attempt id, when known.
      * @param string $message The worker's reason, when the attempt did not finish.
-     * @param string $diagnostics The browser's record, as JSON.
-     * @return array The acknowledgement.
+     * @param string $diagnostics What the browser saw, as JSON.
+     * @param string $workerid The reporting worker; '' from workers before 0.7.38.
+     * @param string $reason The failure's code (#175); '' to read it from the message.
+     * @param int $execution The execution's identity the worker was handed the sitting with (#173).
+     * @param string $generation The reporting process's generation (#184).
+     * @return array<mixed> The acknowledgement.
      */
     public static function execute(
         int $attemptid,
@@ -87,10 +121,12 @@ class job_complete extends external_api {
         int $runtimems = 0,
         int $engineattemptid = 0,
         string $message = '',
-        string $diagnostics = ''
+        string $diagnostics = '',
+        string $workerid = '',
+        string $reason = '',
+        int $execution = 0,
+        string $generation = ''
     ): array {
-        global $DB;
-
         $params = self::validate_parameters(self::execute_parameters(), [
             'attemptid'       => $attemptid,
             'status'          => $status,
@@ -98,11 +134,47 @@ class job_complete extends external_api {
             'engineattemptid' => $engineattemptid,
             'message'         => $message,
             'diagnostics'     => $diagnostics,
+            'workerid'        => $workerid,
+            'reason'          => $reason,
+            'executionid'     => $execution,
+            'generation'      => $generation,
         ]);
 
         $context = \context_system::instance();
         self::validate_context($context);
         require_capability('local/catquizlab:worker', $context);
+
+        // One end of a sitting at a time (#138): the same report sent twice (#134), the lease recovery and the look for
+        // a missing trace take the same lock, and each reads the sitting again under it. A sitting held for longer
+        // than the wait is not changed here; its lease runs out and the recovery collects it from the engine.
+        [$had, $answer] = \local_catquizlab\local\sitting_lock::run(
+            (int) $params['attemptid'],
+            \local_catquizlab\local\sitting_lock::REPORT_WAIT,
+            static fn(): array => self::apply($params)
+        );
+        if (!$had) {
+            return [
+                'acknowledged' => false,
+                'message'      => get_string('job:busy', 'local_catquizlab'),
+            ];
+        }
+
+        return $answer;
+    }
+
+    /**
+     * Apply a report, with the sitting's lock held.
+     *
+     * @param array<mixed> $params The validated parameters of execute().
+     * @return array<mixed> The acknowledgement.
+     */
+    protected static function apply(array $params): array {
+        global $DB;
+
+        $attemptid = (int) $params['attemptid'];
+        $status = (string) $params['status'];
+        $runtimems = (int) $params['runtimems'];
+        $engineattemptid = (int) $params['engineattemptid'];
 
         $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
         if (!$attempt) {
@@ -112,13 +184,87 @@ class job_complete extends external_api {
             ];
         }
 
-        // The worker reads the engine attempt id off the finish page, which it
-        // does not always render. The server can look it up instead: it knows
-        // the run's activity and the person's user, which is all the engine
-        // needs. Making the worker scrape a value the server already has was
-        // the fragile half of this contract.
-        if ($status === 'finished' && $engineattemptid <= 0) {
-            $engineattemptid = self::engine_attempt_for($attempt);
+        // A report of an earlier process of the worker id (#184): under the sitting's lock, which a new registration
+        // of the id takes too when it voids that process's executions (worker_registry::acquire_slot()). Until 0.7.98
+        // this fence applied only when the report named a generation; a report without one was taken whatever process
+        // held the id now (re-audit 08.12.2026, AK01). Now a report without a generation is refused where the row has
+        // one; a row without one (a process registered before 0.7.98, still running across the upgrade) matches a
+        // report without one.
+        $generation = (string) $params['generation'];
+        $reporterid = (string) $params['workerid'];
+        $holder = $reporterid === '' ? null : $DB->get_record(
+            'local_catquizlab_worker',
+            ['workerid' => $reporterid],
+            'id, status, generation'
+        );
+        if ($holder && (string) ($holder->generation ?? '') !== $generation) {
+            return [
+                'acknowledged' => false,
+                'message'      => get_string('job:staleworker', 'local_catquizlab'),
+            ];
+        }
+        // No positive result of an unknown or reaped process either (AK01): its report is fenced like one whose lease
+        // has gone — recorded, applied in nothing it says; what is left the server decides from its own state below
+        // (a complete engine attempt of the sitting's own is collected, once).
+        $unadmitted = '';
+        if ($reporterid !== '' && !$holder) {
+            $unadmitted = 'worker-unknown';
+        } else if ($holder && (int) $holder->status === \local_catquizlab\local\worker_registry::STATUS_CRASHED) {
+            $unadmitted = 'worker-reaped';
+        }
+
+        // Applied is only the report of the execution that holds the lease (#133, #173): this worker, the execution
+        // it was handed the sitting as, and a lease that has not run out (lease_fence). Until 0.7.84 the worker's name
+        // was asked for alone, and only when it was sent: an old execution of a worker started again under the same
+        // name, or a report without a name, was applied to the sitting of the execution after it. A fenced report is
+        // recorded and changes nothing it says — not the status, not the trace, not the binding. What is left to do,
+        // the server decides from its own state (recover_after_fenced_report()): a lapsed lease is handed back, a
+        // sitting whose own engine attempt is complete is collected — once, however often the report comes.
+        $reporter = (string) $params['workerid'];
+        $execution = (int) $params['executionid'];
+        $fence = \local_catquizlab\local\lease_fence::check($attempt, $reporter, $execution);
+        if ($fence === \local_catquizlab\local\lease_fence::HOLDS && $unadmitted !== '') {
+            // The lease holds, the process does not (unknown or reaped): fenced for that, said as such.
+            $fence = $unadmitted;
+        }
+        if ($fence !== \local_catquizlab\local\lease_fence::HOLDS) {
+            \local_catquizlab\local\attempt_history::record($attemptid, \local_catquizlab\local\attempt_history::STALE, [
+                'workerid' => $reporter !== '' ? $reporter : null,
+                'executionid' => $execution,
+                'detail' => sprintf(
+                    'report of %s, execution #%d (%s), fenced (%s), not applied: %s',
+                    $reporter !== '' ? $reporter : '?',
+                    $execution,
+                    $status,
+                    $fence,
+                    (string) $params['message']
+                ),
+                'extra' => (array) (json_decode((string) $params['diagnostics'], true) ?: []) + ['fence' => $fence,
+                    'reported' => ['status' => $status, 'engineattemptid' => $engineattemptid, 'runtimems' => $runtimems],
+                    'server' => \local_catquizlab\local\engine_identity::snapshot($attemptid, 'job_complete:fenced')],
+            ]);
+            $recovered = attempt_scheduler::recover_after_fenced_report($attemptid, $execution);
+
+            return [
+                'acknowledged' => false,
+                'message'      => get_string('job:stale', 'local_catquizlab'),
+                'fence'        => $fence,
+                'recovered'    => $recovered,
+            ];
+        }
+
+        // The engine attempt a finished report is collected from is the sitting's own (#173): the one bound to it,
+        // or — for a sitting no execution bound — the account's only attempt on the activity. The worker's id, when
+        // it sends one, has to be that one; a report naming another attempt, or a sitting with two unbound attempts,
+        // is not collected: it is failed with the reason and held for a person to look at.
+        // What the server itself reads of the sitting's engine attempt now (#176 AK02): kept with the outcome, beside
+        // what the worker reports — the worker's count is the worker's, this is the engine's.
+        $server = \local_catquizlab\local\engine_identity::snapshot($attemptid, 'job_complete');
+        $identityproblem = '';
+        if ($status === 'finished') {
+            $resolved = \local_catquizlab\local\engine_identity::for_collection($attemptid, $engineattemptid);
+            $engineattemptid = (int) $resolved['id'];
+            $identityproblem = (string) $resolved['reason'];
         }
 
         // A finished attempt has an engine attempt behind it. Without one there
@@ -128,69 +274,75 @@ class job_complete extends external_api {
         $finished = ($status === 'finished') && $engineattemptid > 0;
         if ($status === 'finished' && $engineattemptid <= 0) {
             debugging(
-                'Worker reported attempt ' . $attemptid . ' as finished without an engine attempt id.',
+                'Worker reported attempt ' . $attemptid . ' as finished without an engine attempt of its own ('
+                    . $identityproblem . ').',
                 DEBUG_DEVELOPER
             );
         }
+        // Why it failed, as a code, decided before anything else happens to the sitting (#175): the retry decision
+        // and the breaker read it, so it is recorded first.
+        $message = (string) ($params['message'] ?? '');
+        if ($status === 'finished' && !$finished) {
+            $message = '[identity:' . ($identityproblem !== '' ? $identityproblem : 'none') . '] '
+                . get_string('job:noengineidentity', 'local_catquizlab', $identityproblem)
+                . ($message !== '' ? ' | ' . $message : '');
+        }
+        // The worker's diagnosis, without what only the server says: the failed requests are the server's (#187 AK02).
+        $reported = array_diff_key(
+            (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []),
+            array_flip(['primary', 'primaryunbound', 'earlierfailure'])
+        );
+        // The request of this execution that failed on the server before what the worker reports (#187 AK02/AK05): its
+        // status and the exception behind it, kept with the worker's own report — the primary error beside the
+        // follow-up error the worker saw.
+        $failures = $finished ? [] : self::failed_requests($attempt, $execution);
+        $extra = $failures + $reported;
+        $code = $finished ? '' : \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra);
 
+        // Collected means: with a trace (#138). Set where the collector has one.
+        $collected = false;
         if ($finished) {
-            $update = (object) [
-                'id'           => $attemptid,
-                'status'       => attempt_scheduler::STATUS_COLLECTED,
-                'timemodified' => time(),
-            ];
-            if ($runtimems > 0) {
-                $update->runtimems = $runtimems;
-            }
-            if ($engineattemptid > 0) {
-                $update->engineattemptid = $engineattemptid;
-            }
-            $DB->update_record('local_catquizlab_attempt', $update);
+            // The runtime and the engine attempt are written with the new status, in one update (#138): no reader
+            // sees a sitting with its engine attempt and still "running", or "collected" without its trace.
+            $set = $runtimems > 0 ? ['runtimems' => $runtimems] : [];
 
             // Pull the engine trace into the attempt when possible (no-op without the engine).
             if ($engineattemptid > 0) {
-                attempt_collector::collect($attemptid);
-
-                // The sitting is in this plugin's tables now. The engine's
-                // person parameters for this simulated person go, so the next
-                // person is estimated from their own answers and not from the
-                // people before them — and so the context never fills with
-                // identical abilities whose standard deviation is zero.
-                \local_catquizlab\local\user_provisioner::forget_engine_person_params(
-                    (int) $attempt->runid,
-                    (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $attempt->personid])
+                // The status "collected" and the trace become visible together: the collector
+                // writes both in one update. The status used to be set first, and a
+                // reader in between saw a collected sitting with no trace — the
+                // smoke test read 0 answered questions for a CLASSIC sitting of 120
+                // (#136, local run against the engine heads, 18.10.2026).
+                // Collected only with a trace (#138). Without one the sitting waits for it — not collected,
+                // not valid, not finished — and is looked at again by the pipeline tick.
+                // The engine's person parameters of this person are not touched here (#174): the collector removes
+                // them once the trace is stored, and a sitting still waiting for its trace needs them — its standard
+                // errors are read from them.
+                $collected = attempt_scheduler::collect_or_hold(
+                    $attemptid,
+                    $reporter,
+                    $engineattemptid,
+                    $set,
+                    'worker-report'
                 );
             }
         } else {
-            // Requeue with backoff while tries remain, otherwise fail for good.
-            attempt_scheduler::retry_or_fail($attemptid);
-
-            // A failed sitting leaves the engine's person parameters behind
-            // too, and they count towards the same prior.
-            \local_catquizlab\local\user_provisioner::forget_engine_person_params(
-                (int) $attempt->runid,
-                (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $attempt->personid])
-            );
-        }
-
-        // Every terminal attempt asks the lifecycle whether the run is done.
-        // It answers at most once — a retried worker or a re-collected attempt
-        // must not queue the aggregation twice.
-        // The worker's own reason for a failure, kept where the interface can
-        // show it. Without this a retried attempt gives no clue why, and the
-        // person looking has only a rising try count.
-        if (!$finished && $params['status'] !== 'finished') {
+            // The worker's own reason for a failure, kept where the interface can
+            // show it. Without this a retried attempt gives no clue why, and the
+            // person looking has only a rising try count.
             \local_catquizlab\local\attempt_scheduler::record_error(
                 $attemptid,
-                (string) ($params['message'] ?? 'worker reported failure')
+                $message !== '' ? $message : 'worker reported failure'
             );
         }
 
-        // What this execution did, kept where a retry cannot erase it.
+        // What this execution did, kept where a retry cannot erase it — and, for a failure, with its code, before the
+        // retry decision and the breaker read it (#175).
         $logid = \local_catquizlab\local\attempt_history::record(
             $attemptid,
             $finished
-                ? \local_catquizlab\local\attempt_history::COLLECTED
+                ? ($collected ? \local_catquizlab\local\attempt_history::COLLECTED
+                    : \local_catquizlab\local\attempt_history::TRACE_PENDING)
                 : \local_catquizlab\local\attempt_history::FAILED,
             [
                 // The worker is not a parameter of this call; it holds the
@@ -198,12 +350,25 @@ class job_complete extends external_api {
                 'workerid'        => (string) ($attempt->leaseowner ?? ''),
                 'engineattemptid' => (int) ($params['engineattemptid'] ?? 0),
                 'runtimems'       => (int) ($params['runtimems'] ?? 0),
-                'detail'          => (string) ($params['message'] ?? ''),
+                'detail'          => $finished ? (string) ($params['message'] ?? '') : $message,
                 'tryno'           => (int) $attempt->tries,
-                // The browser's own record, kept with the diagnosis (#100).
-                'extra'           => (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []),
+                'reasoncode'      => $finished ? null : $code,
+                // The browser's own record, kept with the diagnosis (#100) —
+                // and how long the lease was held, from the claim (#133).
+                'extra'           => $failures + $reported
+                    + ['lease' => self::lease_held($attemptid, (int) $attempt->tries, (int) ($attempt->leaseexpires ?? 0)),
+                        'server' => $server],
             ]
         );
+
+        // Every submission that ended uncertainly and was reconciled with the
+        // server keeps a row of its own, with its cause (#134).
+        if (!empty($extra['reconciliations']) && is_array($extra['reconciliations'])) {
+            \local_catquizlab\local\attempt_history::record_reconciliations($attemptid, $extra['reconciliations'], [
+                'workerid' => (string) ($attempt->leaseowner ?? ''),
+                'tryno' => (int) $attempt->tries,
+            ]);
+        }
 
         // A failure documented in moodledata beside the worker's artefacts,
         // with the run's design, the reason code and a log excerpt (#107). A
@@ -213,8 +378,22 @@ class job_complete extends external_api {
                 $attemptid,
                 \local_catquizlab\local\attempt_history::FAILED,
                 (string) $DB->get_field('local_catquizlab_attemptlog', 'reasoncode', ['id' => $logid]),
-                (string) ($params['message'] ?? '')
+                $message
             );
+        }
+
+        // What becomes of a failed sitting, by its code (#175). A worker that found an invariant broken — an answer
+        // beyond the run's pool, no progress the server confirms, another identity than the sitting's — fails the
+        // same way when played again: the sitting is held, its engine attempt and person parameters kept, until a
+        // person puts it back. Anything else is retried with backoff while tries remain, as before. The engine's
+        // person parameters are kept in both cases (#174): the retry continues the same engine attempt, which goes
+        // on from its own intermediate estimates.
+        if (!$finished) {
+            if (\local_catquizlab\local\circuit_breaker::holds($code)) {
+                attempt_scheduler::hold($attemptid, $code);
+            } else {
+                attempt_scheduler::retry_or_fail($attemptid);
+            }
         }
 
         // The lease is over either way: the attempt is no longer being played.
@@ -239,37 +418,66 @@ class job_complete extends external_api {
     }
 
     /**
-     * Find the engine attempt of a lab attempt.
+     * The execution's failed requests the server kept (#187 AK02), as the report keeps them: the primary error only where
+     * it is bound to the sitting and still open.
      *
-     * @param \stdClass $attempt The lab attempt row.
-     * @return int The engine attempt id, or 0 when there is none.
+     * - primary: the open failure — the first failed request since the last page served to the execution, made by the
+     *   sitting's person or by the worker reporting now. It decides the class of a navigation failure.
+     * - primaryunbound: an open failure made by another account or by none (the correlation headers are the client's
+     *   own; anybody can send them): kept for the diagnosis, deciding nothing.
+     * - earlierfailure: the execution's first failed request where the worker went on after it (recovered): it did not
+     *   cause what is reported now.
+     *
+     * The account's number is not kept with them.
+     *
+     * @param \stdClass $attempt The sitting (id, personid, tries).
+     * @param int $execution The execution's identity.
+     * @return array<string, array<mixed>>
      */
-    protected static function engine_attempt_for(\stdClass $attempt): int {
+    protected static function failed_requests(\stdClass $attempt, int $execution): array {
+        global $DB, $USER;
+
+        $attemptid = (int) $attempt->id;
+        $tries = (int) $attempt->tries;
+        $out = [];
+        $open = \local_catquizlab\local\request_trace::primary($attemptid, $tries, $execution);
+        $first = \local_catquizlab\local\request_trace::first_failure($attemptid, $tries, $execution);
+        if ($open !== null) {
+            $userid = (int) ($open['userid'] ?? 0);
+            $person = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => (int) $attempt->personid]);
+            $bound = $userid > 0 && ($userid === $person || $userid === (int) $USER->id);
+            unset($open['userid']);
+            $out[$bound ? 'primary' : 'primaryunbound'] = $open;
+        }
+        if ($first !== null) {
+            unset($first['userid']);
+            if ($open === null || $first != $open) {
+                $out['earlierfailure'] = $first + ['recovered' => true];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * How long this execution held its sitting, and how much lease it had left (#133).
+     *
+     * @param int $attemptid The sitting.
+     * @param int $tryno The execution.
+     * @param int $leaseexpires When its lease would have run out.
+     * @return array<mixed> heldseconds, leftseconds.
+     */
+    protected static function lease_held(int $attemptid, int $tryno, int $leaseexpires): array {
         global $DB;
 
-        $userid = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $attempt->personid]);
-        $run = $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid]);
-        if ($userid <= 0 || !$run || empty($run->testcmid)) {
-            return 0;
-        }
+        $started = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid, 'tryno' => $tryno,
+            'outcome' => \local_catquizlab\local\attempt_history::STARTED], 'id DESC', 'id, timecreated', 0, 1);
+        $since = $started === [] ? 0 : (int) reset($started)->timecreated;
 
-        $cm = get_coursemodule_from_id('adaptivequiz', (int) $run->testcmid, 0, false, IGNORE_MISSING);
-        if (!$cm) {
-            return 0;
-        }
-
-        // The most recent attempt of this user on this activity. A simulated
-        // person sits one test once, so "most recent" is unambiguous here.
-        $rows = $DB->get_records(
-            'adaptivequiz_attempt',
-            ['instance' => (int) $cm->instance, 'userid' => $userid],
-            'id DESC',
-            'id',
-            0,
-            1
-        );
-
-        return $rows ? (int) reset($rows)->id : 0;
+        return [
+            'heldseconds' => $since > 0 ? time() - $since : null,
+            'leftseconds' => $leaseexpires > 0 ? $leaseexpires - time() : null,
+        ];
     }
 
     /**
@@ -284,6 +492,17 @@ class job_complete extends external_api {
             // angle brackets and newlines, and the input side already had to
             // be widened for exactly that.
             'message'      => new external_value(PARAM_RAW, 'Human-readable status.'),
+            'fence'        => new external_value(
+                PARAM_ALPHANUMEXT,
+                'Why the report was not applied: the reporter does not hold the lease (#173); empty when it was.',
+                VALUE_OPTIONAL
+            ),
+            'recovered'    => new external_value(
+                PARAM_ALPHA,
+                'What the server did from its own state after a fenced report: reclaimed, collected, tracepending; '
+                    . 'empty for nothing.',
+                VALUE_OPTIONAL
+            ),
         ]);
     }
 }

@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\run_orchestrator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_container::class)]
 /**
  * Experiment-container tests.
  *

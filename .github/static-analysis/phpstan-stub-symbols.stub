@@ -1,0 +1,53 @@
+<?php
+// The Moodle core classes that the stubs (moodle-core.stub, phpstan-moodle's stubs) name, for PHPStan only
+// (phpstan.neon: stubFiles; #190 AK01). PHPStan validates every stub file in a container of its own, which finds
+// classes in the stub files alone and not through Moodle's class loader, so it reports each class a stub names but
+// does not declare as unknown — although all of them exist in Moodle 4.5 and 5.x. Declared here empty, under their
+// real names (never a class alias), they resolve for that validation; for the analysis itself a stub only lends its
+// PHPDoc, and these carry none, so they change nothing about how the plugin's code is checked. Not for Psalm, whose
+// stubs replace the class they declare.
+
+namespace {
+    abstract class xmldb_object {
+    }
+
+    class xmldb_field extends xmldb_object {
+    }
+
+    interface part_of_admin_tree {
+    }
+
+    class file_storage {
+    }
+
+    class stored_file {
+    }
+}
+
+namespace core {
+    class url {
+    }
+
+    abstract class context {
+    }
+}
+
+namespace core\task {
+    abstract class scheduled_task {
+    }
+}
+
+namespace core\lock {
+    class lock {
+    }
+}
+
+namespace core_cache {
+    interface loader_interface {
+    }
+}
+
+namespace core_admin\local\settings {
+    interface linkable_settings_page {
+    }
+}

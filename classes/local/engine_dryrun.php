@@ -42,7 +42,7 @@ class engine_dryrun {
      * Try to select the first question for a run's first simulated person.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, questionid: int, reason: string, exception: array|null}
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     public static function first_question(int $runid): array {
         global $DB, $USER, $CFG;
@@ -77,7 +77,7 @@ class engine_dryrun {
             1
         );
         $person = $people === [] ? null : reset($people);
-        if (!$person) {
+        if (!$person instanceof \stdClass) {
             return self::verdict(false, 0, 'no-simulated-person');
         }
 
@@ -88,6 +88,8 @@ class engine_dryrun {
 
         $previoususer = $USER;
         $transaction = $DB->start_delegated_transaction();
+        $questionid = 0;
+        $message = '';
 
         try {
             // A real attempt row, because the engine writes to it when it has
@@ -124,6 +126,8 @@ class engine_dryrun {
 
             // Nothing this did is kept: it was a question, not an attempt.
             $transaction->rollback(new \moodle_exception('dryrun', 'local_catquizlab'));
+            // Not reached: rollback() throws the exception it is given.
+            throw new \coding_exception('The dry run was not rolled back.');
         } catch (\moodle_exception $rolledback) {
             // The rollback above throws the exception it was given; that one
             // is ours and means the dry run completed.
@@ -133,8 +137,8 @@ class engine_dryrun {
                 return self::from_throwable($rolledback, $CFG->dirroot);
             }
 
-            if ((int) ($questionid ?? 0) === 0) {
-                return self::verdict(false, 0, 'engine-refused: ' . (string) ($message ?? ''));
+            if ((int) $questionid === 0) {
+                return self::verdict(false, 0, 'engine-refused: ' . (string) $message);
             }
 
             return self::verdict(true, (int) $questionid, '');
@@ -162,7 +166,7 @@ class engine_dryrun {
      *
      * @param int $userid The simulated person.
      * @param int $instanceid The adaptivequiz instance.
-     * @return array{ok: bool, questionid: int, reason: string, exception: array|null, attemptid: int}
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null, attemptid: int}
      */
     public static function replay(int $userid, int $instanceid): array {
         global $DB, $USER, $CFG;
@@ -180,7 +184,7 @@ class engine_dryrun {
             1
         );
         $attempt = $attempts === [] ? null : reset($attempts);
-        if (!$attempt) {
+        if (!$attempt instanceof \stdClass) {
             return self::verdict(false, 0, 'no-attempt-for-person') + ['attemptid' => 0];
         }
 
@@ -191,6 +195,8 @@ class engine_dryrun {
 
         $previoususer = $USER;
         $transaction = $DB->start_delegated_transaction();
+        $questionid = 0;
+        $message = '';
 
         try {
             $USER = $user;
@@ -203,15 +209,28 @@ class engine_dryrun {
 
             $USER = $previoususer;
             $transaction->rollback(new \moodle_exception('dryrun', 'local_catquizlab'));
+            // Not reached: rollback() throws the exception it is given.
+            throw new \coding_exception('The dry run was not rolled back.');
         } catch (\moodle_exception $rolledback) {
             $USER = $previoususer;
 
             if ($rolledback->errorcode !== 'dryrun') {
+                // The engine's own exception, not ours: the transaction is still
+                // open and must be rolled back here. It was not, and the request
+                // ended with it open — "active database transaction detected
+                // during request shutdown" in the server's error log (#110).
+                try {
+                    $transaction->rollback($rolledback);
+                } catch (\Throwable $ignored) {
+                    // Moodle's rollback() rethrows what it is given; that is the point here.
+                    $ignored = null;
+                }
+
                 return self::from_throwable($rolledback, $CFG->dirroot) + ['attemptid' => (int) $attempt->id];
             }
 
-            if ((int) ($questionid ?? 0) === 0) {
-                return self::verdict(false, 0, 'engine-refused: ' . (string) ($message ?? ''))
+            if ((int) $questionid === 0) {
+                return self::verdict(false, 0, 'engine-refused: ' . (string) $message)
                     + ['attemptid' => (int) $attempt->id];
             }
 
@@ -234,7 +253,7 @@ class engine_dryrun {
      *
      * @param \Throwable $e What was thrown.
      * @param string $dirroot Moodle's root, stripped from paths.
-     * @return array
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     protected static function from_throwable(\Throwable $e, string $dirroot): array {
         $strip = static function (string $path) use ($dirroot): string {
@@ -274,7 +293,7 @@ class engine_dryrun {
      * @param bool $ok Whether a question came back.
      * @param int $questionid Which one.
      * @param string $reason Why not, otherwise.
-     * @return array
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     protected static function verdict(bool $ok, int $questionid, string $reason): array {
         return ['ok' => $ok, 'questionid' => $questionid, 'reason' => $reason, 'exception' => null];

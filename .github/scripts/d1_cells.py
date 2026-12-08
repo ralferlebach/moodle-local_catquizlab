@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""D1: the cells of the campaign, which of them a dispatch plays, and how (#177 AK01/AK03/DoD01/DoD02, #183 AK04/AK05/
+DoD03; order of 08.12.2026: only the cells still missing, one consolidated measurement).
+
+A cell is DB:VARIANT:ANSWERS:WORKERS —
+  DB       pgsql | mariadb
+  VARIANT  release  the commit dispatched, its release engine set
+           labbase  the same commit and engine set, with the oracle's question lookup as it was before #183 AK01 (the
+                    whole question usage loaded per answer, d1-lab-baseline.py): the lab's optimisation alone differs
+           engprev  the same commit with the previous engine set (the engine's change alone differs)
+  ANSWERS  25 | 100 | 625 | 2500 (classical sittings: each sitting answers that many questions)
+  WORKERS  1 | 5 | 20 | 30 (above 30 only with the operator's approval: not accepted here)
+
+The original matrix of #183 DoD03 is {pgsql, mariadb} x {labbase, release} x {25, 100, 625, 2500} x {1, 5, 20, 30}:
+64 cells, before (labbase) and after (release) paired cell by cell. No cell of it has a valid measurement yet
+(analyse/d1-zellen.md): COVERED is empty, and a cell is only ever moved there with the evidence that carries it.
+
+Selection (the dispatch's `cells` input): "missing" (the original matrix without COVERED), "all", or a list of cells,
+each part may be "*" (pgsql:*:2500:30). Unknown values end the plan red, nothing is guessed.
+
+Plan: cells of up to 625 answers, and of 2500 answers at 1 or 5 workers, are steps of one job per DB, variant and
+answer count (load_matrix.sh plays the steps one after another); a cell of 2500 answers at 20 or 30 workers does not
+fit one job (estimate below) and is played in segments, as the long run of #172 is (d1-segment.sh, up to 4 segments).
+
+    d1_cells.py plan --cells "missing" [--github-output FILE]    the jobs, as JSON for the workflow's matrices
+    d1_cells.py estimate --cells "missing"                       minutes per cell and in all
+    d1_cells.py self-test
+"""
+import json
+import sys
+
+DBS = ('pgsql', 'mariadb')
+VARIANTS = ('release', 'labbase', 'engprev')
+ANSWERS = (25, 100, 625, 2500)
+WORKERS = (1, 5, 20, 30)
+ORIGINAL_VARIANTS = ('labbase', 'release')
+
+# Cells already measured validly (same campaign design: paired, Apache + PHP-FPM, both legs on the same commit and
+# engine set, full telemetry). None so far; see analyse/d1-zellen.md for every existing measurement and why it does
+# not carry a D1 cell. An entry: 'db:variant:answers:workers': 'evidence (run/job/artefact)'.
+COVERED = {}
+
+# Seconds per answer of one sitting at answer position p, by workers on the CI runner (4 CPUs, Apache + PHP-FPM 64):
+# a + b * p. From the evidence (analyse/d1-zellen.md, section "Laufzeit"): W1 from the single sittings of 2502 answers
+# (3271 s legacy, Acceptance 47519877490 job 145673839952) and the local 0.7.85 profile (attempt.php +0.54 ms per
+# answer); W20 from segment 1 of the twenty sittings (5.9 s at 306, 9.0 at 965, 13.1 at 1809 answers, same run); W5
+# from the #110 throughput (240.9 vs 113.3 answers/min at W1); W30 from W20 times 1.5 (the throughput saturates from
+# 12 workers on: 259.5/255.4/222.2 answers/min at 12/25/50). An estimate for the time budget, not a measurement.
+RATE = {1: (0.60, 0.00056), 5: (1.40, 0.0013), 20: (4.43, 0.0048), 30: (6.6, 0.0072)}
+# MariaDB and the labbase oracle are not measured: a margin.
+MARGIN = 1.35
+SETUP_MIN = 25
+JOB_LIMIT_MIN = 330
+SEGMENT_MIN = 290
+SEGMENTS = 4
+
+
+def cell_seconds(answers, workers):
+    a, b = RATE[workers]
+    return answers * (a + b * answers / 2.0)
+
+
+def cell_minutes(answers, workers):
+    return cell_seconds(answers, workers) * MARGIN / 60.0
+
+
+def segmented(answers, workers):
+    return answers == 2500 and workers >= 20
+
+
+def parse_cell(text):
+    parts = text.split(':')
+    if len(parts) != 4:
+        raise ValueError(f'not a cell (DB:VARIANT:ANSWERS:WORKERS): {text!r}')
+    return parts
+
+
+def expand(token):
+    db, variant, answers, workers = parse_cell(token)
+    dbs = DBS if db == '*' else (db,)
+    variants = ORIGINAL_VARIANTS if variant == '*' else (variant,)
+    answerss = ANSWERS if answers == '*' else (answers,)
+    workerss = WORKERS if workers == '*' else (workers,)
+    out = []
+    for d in dbs:
+        if d not in DBS:
+            raise ValueError(f'unknown database {d!r}')
+        for v in variants:
+            if v not in VARIANTS:
+                raise ValueError(f'unknown variant {v!r}')
+            for a in answerss:
+                if not str(a).isdigit() or int(a) not in ANSWERS:
+                    raise ValueError(f'unknown answer count {a!r}')
+                for w in workerss:
+                    if not str(w).isdigit() or int(w) not in WORKERS:
+                        raise ValueError(f'unknown worker count {w!r} (above 30 only with the operator\'s approval)')
+                    out.append((d, v, int(a), int(w)))
+    return out
+
+
+def original():
+    return [(d, v, a, w) for d in DBS for v in ORIGINAL_VARIANTS for a in ANSWERS for w in WORKERS]
+
+
+def key(cell):
+    return '%s:%s:%d:%d' % cell
+
+
+def select(spec):
+    spec = ' '.join(spec.split())
+    if spec == '':
+        raise ValueError('no cells selected')
+    if spec == 'all':
+        cells = original()
+    elif spec == 'missing':
+        cells = [c for c in original() if key(c) not in COVERED]
+    else:
+        cells = []
+        for token in spec.split(' '):
+            cells.extend(expand(token))
+    seen = []
+    for c in cells:
+        if c not in seen:
+            seen.append(c)
+    return seen
+
+
+def plan(cells):
+    """steps: one job per (db, variant, answers) with its workers; chains: one segmented cell each."""
+    groups = {}
+    chains = []
+    for c in cells:
+        d, v, a, w = c
+        if segmented(a, w):
+            minutes = cell_minutes(a, w)
+            segments = int(-(-minutes // SEGMENT_MIN))
+            if segments > SEGMENTS:
+                raise ValueError(f'{key(c)}: about {minutes:.0f} min, more than {SEGMENTS} segments')
+            chains.append({'db': d, 'variant': v, 'answers': a, 'workers': w, 'cell': key(c),
+                           'line': f'd1-{d}-{v}-{a}-w{w}', 'estimate': round(minutes), 'segments': segments})
+            continue
+        groups.setdefault((d, v, a), []).append(w)
+    steps = []
+    for (d, v, a), ws in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
+        ws = sorted(ws)
+        minutes = sum(cell_minutes(a, w) for w in ws)
+        # The time limit of each step: twice the estimate of the step, at least 20 minutes.
+        steplimit = max(20, int(2 * max(cell_minutes(a, w) for w in ws)) + 1)
+        total = SETUP_MIN + minutes
+        if total > JOB_LIMIT_MIN:
+            raise ValueError(f'{d}:{v}:{a}: about {total:.0f} min for workers {ws}, more than one job takes')
+        steps.append({'db': d, 'variant': v, 'answers': a, 'workers': ' '.join(str(w) for w in ws),
+                      'cells': ' '.join(key((d, v, a, w)) for w in ws), 'minutes': steplimit,
+                      'estimate': round(total)})
+    # Every leg's pair must be in the plan: a cell without its other leg is no comparison (#183 DoD03).
+    unpaired = []
+    for c in cells:
+        d, v, a, w = c
+        other = 'labbase' if v in ('release',) else 'release'
+        if v == 'engprev':
+            other = 'release'
+        if (d, other, a, w) not in cells:
+            unpaired.append(key(c))
+    return {'steps': steps, 'chains': chains, 'unpaired': unpaired}
+
+
+def estimate_text(cells):
+    p = plan(cells)
+    lines = []
+    total = 0
+    for s in p['steps']:
+        lines.append(f"job   {s['db']}:{s['variant']}:{s['answers']} workers {s['workers']}: ~{s['estimate']} min")
+        total += s['estimate']
+    longest_chain = 0
+    for c in p['chains']:
+        runner = c['estimate'] + SETUP_MIN * c['segments'] + 10 * c['segments']
+        lines.append(f"chain {c['cell']}: ~{c['estimate']} min playing, {c['segments']} segment(s), ~{runner} runner-min")
+        total += runner
+        longest_chain = max(longest_chain, c['segments'] * (SEGMENT_MIN + SETUP_MIN + 15))
+    longest_job = max([s['estimate'] for s in p['steps']] + [0])
+    lines.append(f"cells {len(cells)}, jobs {len(p['steps'])}, chains {len(p['chains'])}, "
+                 f"runner time ~{total / 60:.1f} h, wall time at least ~{max(longest_job, longest_chain) / 60:.1f} h "
+                 f"(with enough parallel runners)")
+    if p['unpaired']:
+        lines.append('UNPAIRED: ' + ' '.join(p['unpaired']))
+    return '\n'.join(lines)
+
+
+def self_test():
+    cases = 0
+    failed = 0
+
+    def check(label, ok):
+        nonlocal cases, failed
+        cases += 1
+        if not ok:
+            failed += 1
+        print(('ok   ' if ok else 'FAIL ') + label)
+
+    cells = select('missing')
+    check('the original matrix has 64 cells, all missing', len(cells) == 64 and len(select('all')) == 64)
+    p = plan(cells)
+    check('2500 answers at 20 and 30 workers are chains: 8', len(p['chains']) == 8)
+    check('every chain fits 4 segments', all(c['segments'] <= SEGMENTS for c in p['chains']))
+    check('steps: 2 DBs x 2 variants x 4 answer counts = 16 jobs', len(p['steps']) == 16)
+    check('2500 answers at 1 and 5 workers in one job', any(s['answers'] == 2500 and s['workers'] == '1 5'
+                                                            for s in p['steps']))
+    check('every job fits its time limit', all(s['estimate'] <= JOB_LIMIT_MIN for s in p['steps']))
+    check('the full matrix is paired', p['unpaired'] == [])
+    one = select('pgsql:release:625:20')
+    check('one cell selected', one == [('pgsql', 'release', 625, 20)])
+    check('a single leg is said unpaired', plan(one)['unpaired'] == ['pgsql:release:625:20'])
+    check('a wildcard expands', len(select('mariadb:*:2500:*')) == 8)
+    for bad in ('pgsql:release:625:50', 'oracle:release:25:1', 'pgsql:release:300:5', 'pgsql:rel:25:1',
+                'pgsql:release:25', '', 'pgsql:release:x:1'):
+        try:
+            select(bad)
+            ok = False
+        except ValueError:
+            ok = True
+        check(f'refused: {bad!r}', ok)
+    check('duplicates are played once', len(select('pgsql:release:25:1 pgsql:release:25:1')) == 1)
+    COVERED['pgsql:release:25:1'] = 'test'
+    try:
+        check('a covered cell leaves "missing"', len(select('missing')) == 63
+              and ('pgsql', 'release', 25, 1) not in select('missing'))
+        check('an explicit list still plays a covered cell', select('pgsql:release:25:1') == [('pgsql', 'release', 25, 1)])
+    finally:
+        del COVERED['pgsql:release:25:1']
+    check('estimate: 2500 at W30 needs 4 segments',
+          [c['segments'] for c in plan(select('pgsql:release:2500:30'))['chains']] == [4])
+    print(f'{cases - failed} of {cases} cases as expected.')
+    return 0 if failed == 0 else 1
+
+
+def main(argv):
+    if argv[1:2] == ['self-test']:
+        return self_test()
+    if len(argv) < 2 or argv[1] not in ('plan', 'estimate'):
+        print(__doc__)
+        return 2
+    args = dict(zip(argv[2::2], argv[3::2]))
+    try:
+        cells = select(args.get('--cells', 'missing'))
+        if argv[1] == 'estimate':
+            print(estimate_text(cells))
+            return 0
+        p = plan(cells)
+    except ValueError as e:
+        print(f'D1 plan: {e}', file=sys.stderr)
+        return 1
+    if p['unpaired'] and args.get('--allow-unpaired') != 'true':
+        print('D1 plan: cells without their other leg (no comparison): ' + ' '.join(p['unpaired']), file=sys.stderr)
+        return 1
+    out = {'steps': json.dumps(p['steps']), 'chains': json.dumps(p['chains']),
+           'hassteps': 'true' if p['steps'] else 'false', 'haschains': 'true' if p['chains'] else 'false',
+           'cells': ' '.join(key(c) for c in cells)}
+    print(estimate_text(cells))
+    if args.get('--github-output'):
+        with open(args['--github-output'], 'a', encoding='utf-8') as f:
+            for k, v in out.items():
+                f.write(f'{k}={v}\n')
+    else:
+        print(json.dumps(out, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

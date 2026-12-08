@@ -145,7 +145,7 @@ class run_verifier {
         // engine caches its lookup, and a per-item call would be an N+1 query
         // over a pool that can hold thousands of items.
         foreach ($byscale as $catscaleid => $entries) {
-            $contextid = (int) ($entries[0]['contextid'] ?? 0);
+            $contextid = $entries[0]['contextid'];
             $visible = [];
             foreach (cat_item_provisioner::visible_items($catscaleid, $contextid) as $record) {
                 $componentid = $record->componentid ?? $record->id ?? null;
@@ -179,7 +179,7 @@ class run_verifier {
      * verdict per link, so a mismatch names the item it belongs to.
      *
      * @param int $runid The run.
-     * @return array[] One row per item, with a boolean per link.
+     * @return array<array<mixed>> One row per item, with a boolean per link.
      */
     public static function link_report(int $runid): array {
         global $DB;
@@ -256,7 +256,7 @@ class run_verifier {
      * Verify every run of an experiment.
      *
      * @param int $experimentid The experiment.
-     * @return array<int, array> Run id => report.
+     * @return array<int, array<mixed>> Run id => report.
      */
     public static function verify_experiment(int $experimentid): array {
         global $DB;
@@ -272,7 +272,7 @@ class run_verifier {
     /**
      * The first link of the chain that does not carry every item.
      *
-     * @param array $counts The counted links, in chain order.
+     * @param array<mixed> $counts The counted links, in chain order.
      * @return string|null A readable description, or null when the chain holds.
      */
     protected static function first_failure(array $counts): ?string {
@@ -295,10 +295,10 @@ class run_verifier {
     /**
      * Record a per-item note, keeping the list short.
      *
-     * @param array $details The notes so far.
+     * @param array<mixed> $details The notes so far.
      * @param string $itemname The item.
      * @param string $stringkey The language string describing the problem.
-     * @return array
+     * @return array<mixed>
      */
     protected static function note(array $details, string $itemname, string $stringkey): array {
         if (count($details) < 20) {

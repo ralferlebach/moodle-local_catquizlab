@@ -58,7 +58,7 @@ class axis_profiles {
     /**
      * The built-in profiles named in the issue.
      *
-     * @return array<string, array> Name => settings.
+     * @return array<string, array<mixed>> Name => settings.
      */
     public static function builtin(): array {
         return [
@@ -71,10 +71,28 @@ class axis_profiles {
         ];
     }
 
+    /** @var array<string, string> The built-in profiles' stable names (kept in addresses and preferences) => lang keys. */
+    public const BUILTIN_LABELS = [
+        'Ability symmetric [-4, 4]' => 'axes:profile_abilitysym',
+        'Error symmetric [-2, 2]' => 'axes:profile_errorsym',
+        'Integer test length' => 'axes:profile_testlength',
+        'Shared comparison axes' => 'axes:profile_sharedaxes',
+    ];
+
+    /**
+     * A profile's name as shown: a built-in one in the reader's language, one somebody saved as they wrote it.
+     *
+     * @param string $name The profile's stored name.
+     * @return string
+     */
+    public static function label(string $name): string {
+        return isset(self::BUILTIN_LABELS[$name]) ? get_string(self::BUILTIN_LABELS[$name], 'local_catquizlab') : $name;
+    }
+
     /**
      * The user's own profiles.
      *
-     * @return array<string, array> Name => settings.
+     * @return array<string, array<mixed>> Name => settings.
      */
     public static function mine(): array {
         $stored = json_decode((string) get_user_preferences(self::PREFERENCE, '{}'), true);
@@ -86,7 +104,7 @@ class axis_profiles {
      * The profiles saved for an experiment, for everyone working on it (#108).
      *
      * @param int $experimentid The experiment.
-     * @return array<string, array>
+     * @return array<string, array<mixed>>
      */
     public static function of_experiment(int $experimentid): array {
         if ($experimentid <= 0) {
@@ -101,7 +119,7 @@ class axis_profiles {
      * Every profile the user can load: built in, the experiment's, their own.
      *
      * @param int $experimentid The experiment in view, 0 for none.
-     * @return array<string, array>
+     * @return array<string, array<mixed>>
      */
     public static function all(int $experimentid = 0): array {
         $mine = self::mine();
@@ -115,7 +133,7 @@ class axis_profiles {
      *
      * @param int $experimentid The experiment.
      * @param string $name The name.
-     * @param array $settings The settings.
+     * @param array<mixed> $settings The settings.
      * @return void
      */
     public static function save_for_experiment(int $experimentid, string $name, array $settings): void {
@@ -132,7 +150,7 @@ class axis_profiles {
      * Save a profile, or the shared scale.
      *
      * @param string $name The name; SHARED_NAME for the shared scale.
-     * @param array $settings The settings.
+     * @param array<mixed> $settings The settings.
      * @return void
      */
     public static function save(string $name, array $settings): void {
@@ -152,9 +170,9 @@ class axis_profiles {
     /**
      * The settings that apply to a plot: from a profile, the shared scale, or the request.
      *
-     * @param array $request What the plot's form sent.
+     * @param array<mixed> $request What the plot's form sent.
      * @param int $experimentid The experiment in view, for its profiles.
-     * @return array{settings: array, profile: string}
+     * @return array{settings: array<mixed>, profile: string}
      */
     public static function resolve(array $request, int $experimentid = 0): array {
         $profile = (string) ($request['profile'] ?? '');
@@ -165,9 +183,10 @@ class axis_profiles {
         }
         if ($settings['mode'] === self::SHARED) {
             $shared = self::mine()[self::SHARED_NAME] ?? null;
-            $settings = $shared ? self::clean($shared) + ['shared' => true] : ['mode' => self::AUTO, 'sym' => 0];
+            $usable = is_array($shared) && $shared !== [];
+            $settings = $usable ? self::clean($shared) + ['shared' => true] : ['mode' => self::AUTO, 'sym' => 0];
             $settings['shared'] = $shared !== null;
-            $settings['mode'] = $shared ? self::SHARED : self::AUTO;
+            $settings['mode'] = $usable ? self::SHARED : self::AUTO;
         }
 
         return ['settings' => $settings, 'profile' => $profile];
@@ -176,8 +195,8 @@ class axis_profiles {
     /**
      * Only the known fields, as numbers where they are numbers.
      *
-     * @param array $settings Raw settings.
-     * @return array
+     * @param array<mixed> $settings Raw settings.
+     * @return array<mixed>
      */
     public static function clean(array $settings): array {
         $mode = (string) ($settings['mode'] ?? self::AUTO);

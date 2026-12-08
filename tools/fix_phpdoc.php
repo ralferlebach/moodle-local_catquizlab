@@ -74,6 +74,9 @@ foreach ($iterator as $file) {
     }
 
     $content = file_get_contents($path);
+    if ($content === false) {
+        continue;
+    }
 
     if (strpos($content, "@package    {$component}") !== false) {
         ++$skipped;

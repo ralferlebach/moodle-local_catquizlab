@@ -36,6 +36,8 @@ use local_catquizlab\local\preflight;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\preflight::class)]
 /**
  * Lifecycle tests.
  *
@@ -918,7 +920,11 @@ final class run_lifecycle_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $runid]);
         $this->add_attempt($runid, attempt_scheduler::STATUS_QUEUED);
 
-        $job = \local_catquizlab\external\job_claim::execute('w-corr');
+        $job = \local_catquizlab\external\job_claim::execute(
+            'w-corr',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-corr')
+        );
         $this->assertTrue($job['hasjob']);
         $this->assertNotSame('', $job['correlationid']);
         $recorded = $DB->get_field('local_catquizlab_attemptlog', 'correlationid', [
@@ -941,7 +947,11 @@ final class run_lifecycle_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $runid]);
         $this->add_attempt($runid, attempt_scheduler::STATUS_QUEUED);
 
-        $this->assertTrue(\local_catquizlab\external\job_claim::execute('w')['hasjob']);
+        $this->assertTrue(\local_catquizlab\external\job_claim::execute(
+            'w',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w')
+        )['hasjob']);
 
         // Second barrier, independent of how the attempts got into the queue:
         // the claim checks the run's status server-side.
@@ -951,7 +961,11 @@ final class run_lifecycle_test extends \advanced_testcase {
             $DB->set_field('local_catquizlab_run', 'status', $status, ['id' => $runid]);
 
             $this->assertFalse(
-                \local_catquizlab\external\job_claim::execute('w')['hasjob'],
+                \local_catquizlab\external\job_claim::execute(
+                    'w',
+                    \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                    \local_catquizlab\local\worker_registry::generation_of('w')
+                )['hasjob'],
                 'A run in status ' . $status . ' handed out work.'
             );
         }
@@ -1049,7 +1063,11 @@ final class run_lifecycle_test extends \advanced_testcase {
         // The documented lifecycle is READY → first attempt claimed → RUNNING,
         // and the claim is where it happens. It was not happening at all: the
         // run stayed READY while its attempts were being played.
-        $this->assertTrue(\local_catquizlab\external\job_claim::execute('w')['hasjob']);
+        $this->assertTrue(\local_catquizlab\external\job_claim::execute(
+            'w',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w')
+        )['hasjob']);
 
         $this->assertSame(
             registry::STATUS_RUNNING,

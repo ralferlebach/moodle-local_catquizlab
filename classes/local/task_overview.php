@@ -63,12 +63,13 @@ class task_overview {
         '\local_catquizlab\task\collect_attempts',
         '\local_catquizlab\task\schedule_attempts',
         '\local_catquizlab\task\export_run',
+        '\local_catquizlab\task\delete_experiment',
     ];
 
     /**
      * Everything worth knowing about the tasks, for the interface.
      *
-     * @return array{scheduled: array[], adhoc: array[], cron: array, hasadhoc: bool}
+     * @return array{scheduled: array<array<mixed>>, adhoc: array<array<mixed>>, cron: array<mixed>, hasadhoc: bool}
      */
     public static function state(): array {
         return [
@@ -82,7 +83,7 @@ class task_overview {
     /**
      * The scheduled tasks, with when they last ran and when they are due.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function scheduled_tasks(): array {
         $component = 'local_catquizlab';
@@ -128,7 +129,7 @@ class task_overview {
     /**
      * The queued ad-hoc tasks, named after what they will do.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function adhoc_tasks(): array {
         global $DB;
@@ -196,7 +197,7 @@ class task_overview {
     /**
      * Turn a task's stored data into the object it is about.
      *
-     * @param array $data The task's custom data.
+     * @param array<mixed> $data The task's custom data.
      * @return string
      */
     protected static function describe(array $data): string {

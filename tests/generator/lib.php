@@ -54,6 +54,11 @@ class local_catquizlab_generator extends component_generator_base {
         if (isset($record['name'])) {
             $definition['name'] = $record['name'];
         }
+        // Any other part of the definition, laid over the baseline: budgets, pool, persons.
+        if (isset($record['definition']) && is_array($record['definition'])) {
+            $definition = array_replace_recursive($definition, $record['definition']);
+            unset($record['definition']);
+        }
 
         $defaults = [
             'name'         => $definition['name'] ?? ('Experiment '
@@ -98,6 +103,26 @@ class local_catquizlab_generator extends component_generator_base {
         $run->id = $DB->insert_record('local_catquizlab_run', $run);
 
         return $run;
+    }
+
+    /**
+     * A run's root scale in an engine context of its own, as the materialiser provisions it (#174 AK04): the population
+     * guard reads a run's contexts from its scale map, and a run whose test is a stand-in activity has no other (0.7.90:
+     * the forecast applies the guard as job_claim does, #181 AK11).
+     *
+     * @param int $runid The run.
+     * @param int|null $contextid Its engine context; null for one of its own.
+     * @return \stdClass The scale map row including its id.
+     */
+    public function create_root_scale(int $runid, ?int $contextid = null): \stdClass {
+        global $DB;
+
+        $row = (object) ['runid' => $runid, 'catscaleid' => 1, 'parentcatscaleid' => 0,
+            'contextid' => $contextid ?? 1000000 + $runid, 'level' => 0, 'nodekey' => 'root', 'generation' => 1,
+            'name' => 'root', 'timecreated' => time(), 'timemodified' => time()];
+        $row->id = $DB->insert_record('local_catquizlab_scalemap', $row);
+
+        return $row;
     }
 
     /**
@@ -152,5 +177,33 @@ class local_catquizlab_generator extends component_generator_base {
         $person->id = $DB->insert_record('local_catquizlab_person', $person);
 
         return $person;
+    }
+
+    /**
+     * Register a live worker process (#184, re-audit 08.12.2026): a report of a sitting is applied only for a worker
+     * id the registry holds, live, under the reporter's generation. Tests that hand a lease to a worker id directly
+     * register it here, as the claim or the first heartbeat does in a real run. Idempotent: a registered id is kept.
+     *
+     * @param string $workerid The worker id.
+     * @param string $generation Its generation; '' for a process registered before 0.7.98.
+     * @param int $slot Its slot.
+     * @return \stdClass The registry row.
+     */
+    public function create_worker(string $workerid, string $generation = '', int $slot = 1): \stdClass {
+        global $DB;
+
+        $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+        if ($existing) {
+            return $existing;
+        }
+        $now = time();
+        $row = (object) ['workerid' => $workerid, 'slot' => $slot,
+            'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'pid' => null, 'hostname' => null,
+            'jobsdone' => 0, 'stoprequested' => 0, 'currentattempt' => 0, 'workerstate' => 'working',
+            'heartbeat' => $now, 'timestarted' => $now, 'startsat' => 0,
+            'generation' => $generation === '' ? null : $generation, 'timecreated' => $now, 'timemodified' => $now];
+        $row->id = $DB->insert_record('local_catquizlab_worker', $row);
+
+        return $row;
     }
 }

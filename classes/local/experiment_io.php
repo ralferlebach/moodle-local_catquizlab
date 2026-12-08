@@ -94,6 +94,7 @@ class experiment_io {
         return json_encode(
             $payload,
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
+                | JSON_THROW_ON_ERROR
         );
     }
 
@@ -119,7 +120,7 @@ class experiment_io {
      *
      * @param string $json The raw uploaded JSON.
      * @return array{ok: bool, errors: string[], warnings: string[], migrations: string[],
-     *               definition: array, preview: array, conflict: array|null}
+     *               definition: array<mixed>, preview: array<mixed>, conflict: array<mixed>|null}
      */
     public static function inspect(string $json): array {
         $empty = [
@@ -196,7 +197,7 @@ class experiment_io {
      * preview and decide. An experiment that already has runs is never
      * overwritten, because its definition is the record of what those runs did.
      *
-     * @param array $definition The definition, already inspected.
+     * @param array<mixed> $definition The definition, already inspected.
      * @param string $conflict One of the CONFLICT_* constants.
      * @param int|null $targetid The existing experiment when replacing.
      * @return array{id: int, created: bool}
@@ -225,10 +226,10 @@ class experiment_io {
         }
 
         $existing = $DB->get_record('local_catquizlab_experiment', ['id' => $targetid], '*', MUST_EXIST);
-        if (experiment_service::run_count((int) $targetid) > 0) {
+        if (experiment_service::run_count($targetid) > 0) {
             throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', $existing->name);
         }
-        $result = experiment_service::save($definition, (int) $targetid);
+        $result = experiment_service::save($definition, $targetid);
 
         return ['id' => (int) $result['id'], 'created' => false];
     }
@@ -239,10 +240,10 @@ class experiment_io {
      * Migrations are deterministic and are reported to the author, so an import
      * never changes meaning behind their back.
      *
-     * @param array $definition The definition as written.
+     * @param array<mixed> $definition The definition as written.
      * @param int $from The schema version it was written against.
      * @param string[] $migrations Accumulator for the applied migrations (by reference).
-     * @return array The migrated definition.
+     * @return array<mixed> The migrated definition.
      */
     protected static function migrate(array $definition, int $from, array &$migrations): array {
         if ($from < 2) {
@@ -271,8 +272,8 @@ class experiment_io {
     /**
      * Find an existing experiment with the same name.
      *
-     * @param array $definition The definition being imported.
-     * @return array|null ['id' => int, 'name' => string, 'runs' => int], or null when free.
+     * @param array<mixed> $definition The definition being imported.
+     * @return array<mixed>|null ['id' => int, 'name' => string, 'runs' => int], or null when free.
      */
     protected static function find_conflict(array $definition): ?array {
         global $DB;
@@ -336,22 +337,25 @@ class experiment_io {
     /**
      * Derive a name for a new version of an experiment.
      *
-     * @param array $definition The definition being imported.
+     * @param array<mixed> $definition The definition being imported.
      * @return string
      */
     protected static function next_version_name(array $definition): string {
         global $DB;
 
-        $base = trim((string) ($definition['name'] ?? 'Experiment'));
+        $base = trim((string) ($definition['name'] ?? get_string('import:defaultname', 'local_catquizlab')));
         $version = 2;
-        while ($DB->record_exists('local_catquizlab_experiment', ['name' => $base . ' v' . $version])) {
+        $named = static fn(int $v): string => get_string('import:versionname', 'local_catquizlab', (object) [
+            'name' => $base, 'version' => $v,
+        ]);
+        while ($DB->record_exists('local_catquizlab_experiment', ['name' => $named($version)])) {
             $version++;
             if ($version > 999) {
                 break;
             }
         }
 
-        return $base . ' v' . $version;
+        return $named($version);
     }
 
     /**

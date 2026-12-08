@@ -30,8 +30,8 @@ require(__DIR__ . '/../../config.php');
 
 use local_catquizlab\local\report_builder;
 
-$runid = optional_param('runid', 0, PARAM_INT);
-$experimentid = optional_param('experimentid', 0, PARAM_INT);
+$runid = (int) optional_param('runid', 0, PARAM_INT);
+$experimentid = (int) optional_param('experimentid', 0, PARAM_INT);
 
 $component = 'local_catquizlab';
 $context = context_system::instance();
@@ -40,10 +40,10 @@ require_login();
 require_capability('local/catquizlab:view', $context);
 
 $url = new moodle_url('/local/catquizlab/report.php');
-if ($runid) {
-    $url->param('runid', $runid);
-} else if ($experimentid) {
-    $url->param('experimentid', $experimentid);
+if ($runid !== 0) {
+    $url->param('runid', (string) $runid);
+} else if ($experimentid !== 0) {
+    $url->param('experimentid', (string) $experimentid);
 }
 
 $PAGE->set_context($context);
@@ -60,12 +60,12 @@ echo \local_catquizlab\output\shell::render('results', optional_param('experimen
 
 // The same frame as every other CatQuizLab page: opening a run used to
 // drop the reader out of the process they were in the middle of.
-echo \local_catquizlab\output\shell::render('results', (int) ($experimentid ?? optional_param('experimentid', 0, PARAM_INT)));
+echo \local_catquizlab\output\shell::render('results', $experimentid);
 echo $OUTPUT->heading(get_string('report:heading', $component));
 
-if ($runid) {
+if ($runid !== 0) {
     local_catquizlab_render_run_report($runid, $component);
-} else if ($experimentid) {
+} else if ($experimentid !== 0) {
     local_catquizlab_render_experiment_report($experimentid, $component);
 } else {
     echo $OUTPUT->notification(get_string('report:noselection', $component), 'info');
@@ -103,7 +103,7 @@ function local_catquizlab_render_run_report(int $runid, string $component): void
         foreach ($metrics as $metric => $value) {
             $table->data[] = [$metric, $value === null ? '—' : format_float($value, 4)];
         }
-        echo html_writer::table($table);
+        echo \local_catquizlab\output\accessible_table::render($table);
     }
 
     $scalars = report_builder::run_scalars($runid);
@@ -147,15 +147,19 @@ function local_catquizlab_render_experiment_report(int $experimentid, string $co
         get_string('report:runs', $component),
     ];
 
-    foreach ($report as $metric => $data) {
-        $stability = $data['stability'];
+    // A row per metric and cell: the dispersion of a cell is replication noise, pooled over cells it is not
+    // (report_builder::experiment_report()).
+    foreach (report_builder::experiment_table_rows($report) as $row) {
+        $stability = $row['stability'];
         $table->data[] = [
-            $metric,
-            $stability['mean'] === null ? '—' : format_float($stability['mean'], 4),
-            $stability['sd'] === null ? '—' : format_float($stability['sd'], 4),
-            $stability['cv'] === null ? '—' : format_float($stability['cv'], 4),
-            $stability['n'],
+            s($row['metric'] . ' · ' . $row['cell']),
+            ($stability['mean'] ?? null) === null ? '—' : format_float((float) $stability['mean'], 4),
+            ($stability['sd'] ?? null) === null ? '—' : format_float((float) $stability['sd'], 4),
+            ($stability['cv'] ?? null) === null ? '—' : format_float((float) $stability['cv'], 4),
+            (int) ($stability['n'] ?? 0),
         ];
+    }
+    foreach ($report as $metric => $data) {
         if ($data['series'] !== []) {
             $chart->add_series(new \core\chart_series($metric, array_values($data['series'])));
             $labels = range(1, count($data['series']));
@@ -163,7 +167,7 @@ function local_catquizlab_render_experiment_report(int $experimentid, string $co
         }
     }
 
-    echo html_writer::table($table);
+    echo \local_catquizlab\output\accessible_table::render($table);
 
     if ($haschart) {
         $chart->set_labels(array_map('strval', $labels));

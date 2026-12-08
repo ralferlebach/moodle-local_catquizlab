@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\exporter;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\exporter::class)]
 /**
  * Exporter tests.
  *
@@ -110,5 +111,25 @@ final class exporter_test extends \advanced_testcase {
         $xml = exporter::to_xml([['1bad key' => 'v']]);
         $this->assertNotFalse(simplexml_load_string($xml));
         $this->assertStringContainsString('<field_1bad_key>', $xml);
+    }
+
+    /**
+     * A spreadsheet is written to the file asked for (#190 AK01: found by the static analysis — the writer's own file
+     * path was never set, so writing an xlsx or ods matrix threw instead).
+     *
+     * @covers \local_catquizlab\local\exporter::to_spreadsheet_file
+     */
+    public function test_spreadsheet_file_is_written(): void {
+        $this->resetAfterTest();
+        foreach (['excel' => 'xlsx', 'ods' => 'ods'] as $format => $extension) {
+            if (!class_exists('\\dataformat_' . $format . '\\writer')) {
+                continue;
+            }
+            $path = make_request_directory() . '/matrix.' . $extension;
+            $this->assertTrue(exporter::to_spreadsheet_file(['a', 'b'], [['a' => 1, 'b' => 'x']], $format, $path), $format);
+            $this->assertFileExists($path);
+            // Both are zip containers.
+            $this->assertSame('PK', substr((string) file_get_contents($path), 0, 2), $format);
+        }
     }
 }

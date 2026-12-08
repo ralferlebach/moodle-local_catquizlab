@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\response_oracle;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\response_oracle::class)]
 /**
  * Response oracle tests.
  *

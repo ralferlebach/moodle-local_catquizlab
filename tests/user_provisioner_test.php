@@ -27,6 +27,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\user_provisioner;
 use local_catquizlab\local\person_generator;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\user_provisioner::class)]
 /**
  * User provisioner tests.
  *

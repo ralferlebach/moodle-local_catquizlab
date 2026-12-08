@@ -1,0 +1,6 @@
+<?php
+// Fixture (#190 DoD01), never part of the plugin: a request value as the sort of get_records.
+// Expected: TaintedSql
+require(__DIR__ . '/../../../../config.php');
+$sort = optional_param('sort', 'id', PARAM_RAW);
+$rows = $DB->get_records('user', [], $sort);

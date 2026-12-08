@@ -22,6 +22,7 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\person_generator;
 use local_catquizlab\local\test_provisioner;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\ability_distribution::class)]
 /**
  * The distribution of simulated abilities and the scale range (#102, #105).
  *

@@ -37,11 +37,11 @@ class se_diagnostics {
      * SE-aware deficit labels: a subscale is a deficit when its value lies more
      * than `tolerance` standard errors below the reference.
      *
-     * @param array $values The per-subscale values.
+     * @param array<mixed> $values The per-subscale values.
      * @param float $reference The reference ability (e.g. the person's global level or 0).
-     * @param array $ses The standard error per subscale, aligned with $values.
+     * @param array<mixed> $ses The standard error per subscale, aligned with $values.
      * @param float $tolerance The tolerance in standard errors (1.0, 2.0, ...).
-     * @return array Boolean deficit labels aligned with $values.
+     * @return array<mixed> Boolean deficit labels aligned with $values.
      */
     public static function deficit_labels_se(array $values, float $reference, array $ses, float $tolerance = 1.0): array {
         $labels = [];
@@ -55,11 +55,11 @@ class se_diagnostics {
     /**
      * Share of subscales whose estimate lies within `tolerance` standard errors of the truth.
      *
-     * @param array $truevalues True values.
-     * @param array $estvalues Estimated values, aligned.
-     * @param array $ses Standard errors, aligned.
+     * @param array<mixed> $truevalues True values.
+     * @param array<mixed> $estvalues Estimated values, aligned.
+     * @param array<mixed> $ses Standard errors, aligned.
      * @param float $tolerance The tolerance in standard errors.
-     * @return array n, within (count) and the fraction.
+     * @return array<mixed> n, within (count) and the fraction.
      */
     public static function agreement_within_se(array $truevalues, array $estvalues, array $ses, float $tolerance = 1.0): array {
         $truevalues = array_values($truevalues);

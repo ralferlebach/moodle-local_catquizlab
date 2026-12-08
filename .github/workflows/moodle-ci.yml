@@ -4,7 +4,7 @@
 # Triggered on push / PR to any branch EXCEPT main — i.e. the integration
 # branch "development" and all feature branches (dev workflow).
 #
-# Matrix: Moodle 4.5 · 5.2  ×  PHP 8.1–8.3  ×  mariadb · pgsql
+# Matrix: Moodle 4.5 / 5.2 / 5.3 × PHP 8.2–8.4 (supported combinations) × MariaDB / PostgreSQL
 #
 # The plugin declares NO hard plugin dependencies: local_catquiz and
 # mod_adaptivequiz are detected at runtime (classes/local/environment.php), so
@@ -17,9 +17,9 @@
 # idempotent. The lint jobs stay engine-free, so a broken engine checkout can
 # never make the coding standard look red.
 #
-# The plugin ships Mustache templates (templates/) but no JS bundle and no AMD
-# modules, so the Mustache lint runs and the bundle-reproducibility job does
-# not. The jMeter/k6 load workflow is not used. The Puppeteer worker has its
+# The plugin ships Mustache templates (templates/) and AMD modules (amd/src, built
+# into amd/build): the Mustache lint and all Grunt tasks run (ESLint, the AMD
+# build check, stylelint, Gherkin lint; #190 AK03). The jMeter/k6 load workflow is not used. The Puppeteer worker has its
 # own workflow (worker-e2e.yml), which separates a network-free toolchain job
 # from a real end-to-end run.
 ##############################################################################
@@ -35,7 +35,11 @@ on:
       - main
 
 env:
-  MOODLE_CI: '^4'
+  # Pinned, not '^4' (#171): moodle-plugin-ci 4.5.12 brought moodle-cs 3.9.2, which forbids unserialize(); the
+  # floating constraint turned the lint red on 7cb86911 without a change to the plugin, and the local lint gate,
+  # still on 4.5.11, could not see it. The same version is installed for the local gate, and the gate checks that
+  # both say the same. Raise it here and there together, deliberately.
+  MOODLE_CI: '4.5.12'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   PGPASSWORD: moodle
 
@@ -49,9 +53,9 @@ jobs:
     name: "Worker syntax check"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -61,6 +65,229 @@ jobs:
           node --check run_attempt.js
           node -e "JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('package.json OK')"
 
+  # ── The benchmark gate, fail closed (#170) ───────────────────────────────
+  # The CLARA-like benchmark's judgement (cli/clara_bench.py) checks its data set before it judges it. Its negative
+  # matrix — every way a data set can be incomplete or wrong, each injected into a complete one and run through the
+  # command line — must end nonzero case by case, the complete one zero; the protocol is kept as an artifact (#170
+  # DoD 1, DoD 3). Cheap: no Moodle, no database, seconds.
+  gate-selftest:
+    name: "Issue 170 — benchmark gate: negative matrix, reference replay"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: The CLARA benchmark gate's negative matrix (each injected defect must end nonzero)
+        run: |
+          set -o pipefail
+          mkdir -p gate-selftest
+          python3 cli/clara_bench.py --self-test --protocol gate-selftest/negative-matrix.md \
+              | tee gate-selftest/clara-bench-self-test.txt
+          cat gate-selftest/negative-matrix.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The load step verdict's self-test
+        run: |
+          set -o pipefail
+          python3 cli/load_step_verdict.py --self-test | tee gate-selftest/load-step-verdict-self-test.txt
+
+      # #170 DoD 2: the reference run (Acceptance 45038234242 on e605b2e7, 22.11.2026) replayed from its original
+      # artifact ZIPs, byte for byte, in tests/fixtures/clara-reference-e605b2e7/: digests as written in
+      # cli/clara_reference.py, the legs judged by the current clara_bench.py with profile 0.7.78 (that run's matrix,
+      # accepted for that commit only) and that commit's pins, the report read back, every point as in the original
+      # report. A missing or changed fixture, an unreadable archive, a defect or a point other than the original's
+      # ends nonzero — never a skip.
+      # The fixture's pins against the repository's own history: .github/engine-pins*.env as committed in e605b2e7
+      # (re-audit 26.11.2026, section 2.3) — the pins of that run, not today's.
+      - name: "Issue 170 — the fixture's engine pins are those of e605b2e7 (git history)"
+        run: |
+          set -o pipefail
+          git fetch --no-tags --depth=1 origin e605b2e78797efae7aed2e190efea5b10b0a3ac5
+          for f in engine-pins.env engine-pins-previous.env; do
+              git show "FETCH_HEAD:.github/$f" | cmp - "tests/fixtures/clara-reference-e605b2e7/pins/$f"
+              echo "pins/$f: identical with e605b2e7:.github/$f"
+          done
+
+      - name: "Issue 170 — the reference run 45038234242 replayed from its original artifacts"
+        run: |
+          set -o pipefail
+          mkdir -p gate-selftest/reference
+          python3 cli/clara_reference.py --fixture tests/fixtures/clara-reference-e605b2e7 \
+              --out gate-selftest/reference | tee gate-selftest/reference/replay.txt
+          cat gate-selftest/reference/reference-replay.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Issue 170 — the replay's negative control (fixture changed or incomplete: nonzero)"
+        if: always()
+        run: |
+          set -o pipefail
+          mkdir -p gate-selftest/reference
+          python3 cli/clara_reference.py --self-test --fixture tests/fixtures/clara-reference-e605b2e7 \
+              --out gate-selftest/reference | tee gate-selftest/reference/negative-control.txt
+          cat gate-selftest/reference/reference-negative-control.md >> "$GITHUB_STEP_SUMMARY"
+
+      # The CI policy of #188, with synthetic runs and events (no workflow started): the release report fails closed
+      # per expected matrix cell (missing leg, duplicate or wrong manifest, no/partial/wrong pins or engine set, a run
+      # of another workflow, commit or attempt, a requested reader or stack missing, a wrong campaign, its exit status
+      # through tee), not-requested campaigns and screen readers are NOT_REQUESTED, never PASS; acceptance runs only by
+      # hand, the readers only when asked for; candidate legs only where the heads differ. Then the resource preflight
+      # and the owned cleanup with ENOSPC and OOM simulated, parallel jobs, the resume after a preflight or evidence
+      # error, and the process and lock dump of a hanging step before its cleanup.
+      - name: "Issue 188 — release report policy, triggers and engine sets (synthetic)"
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+          python3 .github/scripts/test_release_policy.py 2>&1 | tee gate-selftest/ci-policy.txt
+
+      - name: "Issue 188 — resource preflight and owned cleanup (ENOSPC, OOM simulated)"
+        run: |
+          set -o pipefail
+          bash .github/scripts/test_preflight.sh | tee gate-selftest/preflight-smoke.txt
+
+      # #172 DoD02: the long run's state chain between its segments — a red segment hands nothing on, the next one
+      # loads only a verified checkpoint of the same commit, run, line and the segment before (the 0.7.97 case: segment 2
+      # red, segment 3 on segment 1's state), checked on a simulated chain and on acceptance.yml's wiring.
+      - name: "Issue 172 — long-run checkpoint chain (synthetic)"
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+          python3 .github/scripts/test_long_run_checkpoint.py 2>&1 | tee gate-selftest/long-run-checkpoint.txt
+
+      # #190 AK04/AK05: the static analysis gate and the coverage check fail closed — synthetic reports and stand-in
+      # tools (a missing or empty report, a tool that fails or ends 0 without a report or with its own errors, a finding,
+      # a fixture whose finding is missing, a coverage report of other code, without a file, of another commit or an
+      # incomplete parallel set): each must end nonzero, the clean case zero.
+      - name: "Issue 190 — static analysis gate and coverage check (synthetic failures)"
+        run: |
+          set -o pipefail
+          bash .github/scripts/test_static_analysis_gate.sh | tee gate-selftest/static-analysis-gate.txt
+          python3 .github/scripts/test_coverage_check.py 2>&1 | tee gate-selftest/coverage-check.txt
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: catquizlab-gate-selftest
+          path: gate-selftest
+          retention-days: 90
+
+  # ── Static analysis, fail closed (#190) ──────────────────────────────────
+  # PHPStan level 8, Psalm error level 2, a Psalm taint run with the taint model of Moodle's request, SQL, HTML,
+  # JavaScript, header and shell APIs, Semgrep (pinned registry rules for PHP, JavaScript and secrets, and the Moodle
+  # rules of .github/static-analysis/semgrep-moodle.yml), and first the analysers against their fixtures: the unsafe
+  # variants must be found, the safe ones must stay clean. Any finding in the plugin, a tool error, a missing report or
+  # a fixture verdict other than expected ends the job nonzero: no baseline, no continue-on-error. Tools and rules
+  # pinned in .github/static-analysis-pins.env (SHA-256, commits) and .github/static-analysis-semgrep.txt (hashes);
+  # what ran is in static-analysis-pins.json of the artifact. Two API contexts: Moodle 4.5 (the oldest supported API,
+  # PHP 8.2 runtime, analysis target PHP 8.1) and Moodle 5.3 (the newest, public/ layout). Moodle core and the pinned
+  # engine are the type reference, never analysed as the plugin.
+  # In parallel with the other jobs here (feedback on a branch); the release CI puts it before PHPUnit and Behat.
+  static-analysis:
+    name: "Static analysis (${{ matrix.moodle }} / PHP ${{ matrix.php }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { moodle: MOODLE_405_STABLE, php: '8.2' }
+          - { moodle: MOODLE_503_STABLE, php: '8.3' }
+
+    services:
+      mariadb:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'mariadb:11.4' || 'mariadb:10.11' }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mariadb-admin ping --silent"
+          --health-interval=10s --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, pdo, pdo_mysql, gd, xml, zip, intl
+          ini-values: max_input_vars=5000
+          coverage: none
+
+      - name: Install en_AU.UTF-8 locale
+        run: sudo locale-gen en_AU.UTF-8 && sudo update-locale
+
+      - name: Set TRAVIS_BRANCH
+        run: |
+          BRANCH=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
+          echo "TRAVIS_BRANCH=${BRANCH:-main}" >> "$GITHUB_ENV"
+
+      - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
+        run: |
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
+          echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
+
+      # The engine as the type reference: the plugin calls local_catquiz and mod_adaptivequiz, and an analysis without
+      # them would report their classes as unknown (the pinned set, as PHPUnit tests against).
+      - name: Fetch the CAT engine (pinned set)
+        run: bash plugin/.github/scripts/fetch-engine.sh
+        env:
+          ENGINE_DIR: ${{ github.workspace }}/engine
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+
+      - name: Install Moodle, engine and plugin (no test init)
+        run: |
+          moodle-plugin-ci install \
+            --plugin ./plugin \
+            --extra-plugins "$GITHUB_WORKSPACE/engine" \
+            --branch ${{ matrix.moodle }} \
+            --db-type mariadb \
+            --db-host 127.0.0.1 \
+            --db-port 3306 \
+            --db-user root \
+            --db-pass root \
+            --db-name moodle \
+            --no-init
+          # The analysis root: the Moodle checkout with vendor/ (phpstan-moodle needs it); the plugin under public/
+          # from Moodle 5.1 on.
+          test -d "$GITHUB_WORKSPACE/moodle/vendor" || { echo "::error::Moodle without vendor/"; exit 1; }
+          if [ -d "$GITHUB_WORKSPACE/moodle/public/local/catquizlab" ]; then
+            echo "PLUGIN_DIR=$GITHUB_WORKSPACE/moodle/public/local/catquizlab" >> "$GITHUB_ENV"
+          else
+            echo "PLUGIN_DIR=$GITHUB_WORKSPACE/moodle/local/catquizlab" >> "$GITHUB_ENV"
+          fi
+          echo "MOODLE_ROOT=$GITHUB_WORKSPACE/moodle" >> "$GITHUB_ENV"
+          echo "MOODLE_COMMIT=$(git -C "$GITHUB_WORKSPACE/moodle" rev-parse HEAD)" >> "$GITHUB_ENV"
+        env:
+          DB: mariadb
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+
+      - name: Static analysis tools (pinned, checked)
+        env:
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+        run: |
+          set -o pipefail
+          mkdir -p static-analysis
+          bash plugin/.github/scripts/static-analysis-tools.sh "$RUNNER_TEMP/sa-tools" \
+              static-analysis/static-analysis-pins.json | tee -a "$GITHUB_ENV"
+          echo "moodle_commit: $MOODLE_COMMIT" >> static-analysis/moodle-commit.txt
+
+      - name: "Issue 190 — static analysis: fixtures, PHPStan 8, Psalm 2, taint, Semgrep"
+        env:
+          SA_OUT: ${{ github.workspace }}/static-analysis
+        run: bash plugin/.github/static-analysis/run.sh all
+
+      - name: Keep the static analysis reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: static-analysis-${{ matrix.moodle }}
+          path: |
+            static-analysis
+            ${{ github.workspace }}/engine-manifest.txt
+          retention-days: 90
+          if-no-files-found: error
+
   # ── 1a. PHP Lint ────────────────────────────────────────────────────────
   lint-php:
     name: "PHP Lint – ${{ matrix.php }}"
@@ -68,10 +295,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.1', '8.2', '8.3']
+        php: ['8.2', '8.3']
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: plugin
 
@@ -82,8 +309,9 @@ jobs:
           coverage: none
 
       - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
         run: |
-          composer create-project -n --no-dev moodlehq/moodle-plugin-ci ci ${{ env.MOODLE_CI }}
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
           echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
 
@@ -111,7 +339,7 @@ jobs:
           --health-retries=10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: plugin
 
@@ -131,8 +359,9 @@ jobs:
           echo "TRAVIS_BRANCH=${BRANCH:-main}" >> "$GITHUB_ENV"
 
       - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
         run: |
-          composer create-project -n --no-dev moodlehq/moodle-plugin-ci ci ${{ env.MOODLE_CI }}
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
           echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
 
@@ -152,7 +381,7 @@ jobs:
           DB: mariadb
           MOODLE_BRANCH: MOODLE_405_STABLE
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
 
@@ -161,11 +390,11 @@ jobs:
         run: npm install
         working-directory: ${{ github.workspace }}/moodle
 
-      - name: Grunt – Gherkin lint
-        run: |
-          moodle-plugin-ci grunt \
-            --tasks gherkinlint \
-            --max-lint-warnings 0
+      # #190 AK03: all of moodle-plugin-ci's Grunt tasks, not only the Gherkin lint — amd (ESLint over amd/src and the
+      # check that amd/build is the build of amd/src), yui, gherkinlint, stylelint (styles.css). Until 0.7.98 only
+      # gherkinlint ran here, from a time without AMD modules.
+      - name: Grunt – ESLint and AMD build, Gherkin lint, stylelint
+        run: moodle-plugin-ci grunt --max-lint-warnings 0
 
       - name: PHPDoc check
         run: moodle-plugin-ci phpdoc --max-warnings 0
@@ -187,40 +416,43 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # MOODLE_503_STABLE is not yet cut upstream; re-add it once the branch exists.
-        # Moodle 5.0 is out of support upstream and was dropped from the matrix.
-        moodle: [MOODLE_405_STABLE, MOODLE_502_STABLE]
-        php: ['8.1', '8.2', '8.3']
+        # Moodle 5.3 is supported upstream; use DB versions required by 5.3.
+        moodle: [MOODLE_405_STABLE, MOODLE_502_STABLE, MOODLE_503_STABLE]
+        php: ['8.2', '8.3']
         db:
           - { engine: mariadb, type: mariadb, port: 3306, user: root,   pass: root   }
           - { engine: pgsql,   type: pgsql,   port: 5432, user: moodle, pass: moodle }
         exclude:
-          # Moodle 5.2 requires PHP 8.3+.
-          - { moodle: MOODLE_502_STABLE, php: '8.1' }
+          # Moodle 5.2 and 5.3 require PHP 8.3+.
           - { moodle: MOODLE_502_STABLE, php: '8.2' }
+          - { moodle: MOODLE_503_STABLE, php: '8.2' }
+        # Explicit additional PHP 8.4 coverage only for Moodle 5.3.
+        include:
+          - { moodle: MOODLE_503_STABLE, php: '8.4', db: { engine: mariadb, type: mariadb, port: 3306, user: root, pass: root } }
+          - { moodle: MOODLE_503_STABLE, php: '8.4', db: { engine: pgsql, type: pgsql, port: 5432, user: moodle, pass: moodle } }
 
     services:
       mariadb:
-        image: mariadb:10.11
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'mariadb:11.4' || 'mariadb:10.11' }}
         env:
           MYSQL_ROOT_PASSWORD: root
         ports: ['3306:3306']
         options: >-
-          --health-cmd="mysqladmin ping --silent"
+          --health-cmd="mariadb-admin ping --silent"
           --health-interval=10s --health-retries=10
       pgsql:
-        image: postgres:16
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
         env:
           POSTGRES_USER:     moodle
           POSTGRES_PASSWORD: moodle
           POSTGRES_DB:       postgres
         ports: ['5432:5432']
         options: >-
-          --health-cmd="pg_isready -U moodle"
+          --health-cmd="pg_isready -U moodle -d postgres"
           --health-interval=10s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: plugin
 
@@ -240,8 +472,9 @@ jobs:
           echo "TRAVIS_BRANCH=${BRANCH:-main}" >> "$GITHUB_ENV"
 
       - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
         run: |
-          composer create-project -n --no-dev moodlehq/moodle-plugin-ci ci ${{ env.MOODLE_CI }}
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
           echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
 
@@ -249,6 +482,7 @@ jobs:
         run: bash plugin/.github/scripts/fetch-engine.sh
         env:
           ENGINE_DIR: ${{ github.workspace }}/engine
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
           MOODLE_BRANCH: ${{ matrix.moodle }}
 
       - name: Install Moodle, engine and plugin
@@ -265,8 +499,30 @@ jobs:
           DB: ${{ matrix.db.type }}
           MOODLE_BRANCH: ${{ matrix.moodle }}
 
+      # The R re-analysis of the research data package (#157 DoD2) runs inside PHPUnit
+      # (research_package_test::test_the_r_reanalysis_reproduces_the_dashboard) against the package it builds: a 2PL
+      # and a GPCM experiment, three strategies, two replications, two pool variants, two strata. R is pinned to the
+      # version of Ubuntu 24.04 (4.3.3); a different one fails the install instead of passing unnoticed. Base R only.
+      - name: Install R for the re-analysis (pinned)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends r-base-core=4.3.3-2build2
+          Rscript --version
+
       - name: PHPUnit – all tests
         run: moodle-plugin-ci phpunit --fail-on-warning
+        env:
+          # Without R the re-analysis test fails instead of being skipped.
+          CATQUIZLAB_REQUIRE_R: '1'
+
+      - name: Keep the engine manifest
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: engine-manifest-phpunit-${{ matrix.moodle }}-${{ matrix.php }}-${{ matrix.db.engine }}
+          path: ${{ github.workspace }}/engine-manifest.txt
+          retention-days: 30
+          if-no-files-found: warn
 
   # ── 3. Behat ─────────────────────────────────────────────────────────────
   behat:
@@ -276,25 +532,25 @@ jobs:
     strategy:
       fail-fast: false
       # PHP must satisfy each Moodle core's minimum: 4.5 runs on 8.2,
-      # 5.2 requires PHP 8.3+.
+      # Moodle 5.2 and 5.3 require PHP 8.3+.
       matrix:
         include:
           - { moodle: MOODLE_405_STABLE, php: '8.2' }
           - { moodle: MOODLE_502_STABLE, php: '8.3' }
-          # MOODLE_503_STABLE: re-add once the branch is cut upstream.
+          - { moodle: MOODLE_503_STABLE, php: '8.3' }
 
     services:
       mariadb:
-        image: mariadb:10.11
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'mariadb:11.4' || 'mariadb:10.11' }}
         env:
           MYSQL_ROOT_PASSWORD: root
         ports: ['3306:3306']
         options: >-
-          --health-cmd="mysqladmin ping --silent"
+          --health-cmd="mariadb-admin ping --silent"
           --health-interval=10s --health-retries=10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: plugin
 
@@ -314,8 +570,9 @@ jobs:
           echo "TRAVIS_BRANCH=${BRANCH:-main}" >> "$GITHUB_ENV"
 
       - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
         run: |
-          composer create-project -n --no-dev moodlehq/moodle-plugin-ci ci ${{ env.MOODLE_CI }}
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
           echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
 
@@ -323,6 +580,7 @@ jobs:
         run: bash plugin/.github/scripts/fetch-engine.sh
         env:
           ENGINE_DIR: ${{ github.workspace }}/engine
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
           MOODLE_BRANCH: ${{ matrix.moodle }}
 
       - name: Install Moodle, engine and plugin
@@ -350,23 +608,203 @@ jobs:
 
       - name: Upload failure screenshots
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: behat-screenshots-${{ matrix.moodle }}
           path: ${{ github.workspace }}/moodle/behatfaildumps/
           retention-days: 7
 
+      - name: Keep the engine manifest
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: engine-manifest-behat-${{ matrix.moodle }}
+          path: ${{ github.workspace }}/engine-manifest.txt
+          retention-days: 30
+          if-no-files-found: warn
+
   # ── Gate ─────────────────────────────────────────────────────────────────
+  # ── 4. Upgrade from what is installed ─────────────────────────────────────
+  # Issue 167: an installation of 0.7.60 (2026111400, the version CLARA runs)
+  # is given data by its own code — a run provisioned in the real engine,
+  # with items and a pool, and finished and blocked experiments with their
+  # sittings, a stopped experiment and a sitting failed for a technical reason
+  # — then the code of this commit is put in place and upgraded,
+  # twice. cli/upgrade_check.php checks before and after: the version stored,
+  # nothing left to upgrade, the tables exactly as db/install.xml has them,
+  # the columns and index of 2026111500, no row lost or added, items, pools,
+  # runs and sittings from before unchanged in every column they had, their
+  # new identity columns left empty, and the runs and experiments readable.
+  upgrade:
+    name: "Upgrade 0.7.60 → this commit (${{ matrix.moodle }} / ${{ matrix.db.engine }})"
+    runs-on: ubuntu-24.04
+    needs: [lint-php]
+    strategy:
+      fail-fast: false
+      matrix:
+        moodle: [MOODLE_405_STABLE, MOODLE_502_STABLE, MOODLE_503_STABLE]
+        db:
+          - { engine: mariadb, type: mariadb, port: 3306, user: root,   pass: root   }
+          - { engine: pgsql,   type: pgsql,   port: 5432, user: moodle, pass: moodle }
+
+    services:
+      mariadb:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'mariadb:11.4' || 'mariadb:10.11' }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mariadb-admin ping --silent"
+          --health-interval=10s --health-retries=10
+      pgsql:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
+        env:
+          POSTGRES_USER:     moodle
+          POSTGRES_PASSWORD: moodle
+          POSTGRES_DB:       postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U moodle -d postgres"
+          --health-interval=10s --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: plugin
+
+      # 0.7.60 as released (a09be96b, version 2026111400).
+      - uses: actions/checkout@v5
+        with:
+          path: plugin-old
+          ref: a09be96b319120487dbc8456c1036075b19c0f7e
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_mysql, pdo_pgsql, gd, xml, zip, intl
+          ini-values: max_input_vars=5000
+          coverage: none
+
+      - name: Install en_AU.UTF-8 locale
+        run: sudo locale-gen en_AU.UTF-8 && sudo update-locale
+
+      - name: Set TRAVIS_BRANCH
+        run: |
+          BRANCH=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
+          echo "TRAVIS_BRANCH=${BRANCH:-main}" >> "$GITHUB_ENV"
+
+      - name: Install moodle-plugin-ci
+        # Up to four tries: github.com refused one composer clone with 403 on 2026-11-22.
+        run: |
+          bash plugin/.github/scripts/install-plugin-ci.sh "${{ env.MOODLE_CI }}"
+          echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the CAT engine
+        run: bash plugin/.github/scripts/fetch-engine.sh
+        env:
+          ENGINE_DIR: ${{ github.workspace }}/engine
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+
+      - name: Install Moodle, the engine and 0.7.60
+        run: |
+          moodle-plugin-ci install \
+            --plugin ./plugin-old \
+            --extra-plugins "$GITHUB_WORKSPACE/engine" \
+            --db-host 127.0.0.1 \
+            --db-port ${{ matrix.db.port }} \
+            --db-user ${{ matrix.db.user }} \
+            --db-pass ${{ matrix.db.pass }} \
+            --db-name moodle \
+            --no-init
+          # The site itself: --no-init writes the configuration only.
+          php moodle/admin/cli/install_database.php --agree-license --adminpass='Upgrade-1!' \
+            --adminemail=admin@example.com --fullname=Upgrade --shortname=upgrade
+          # Moodle 5.x moves the question banks into activities in ad-hoc tasks after the installation; until they
+          # have run nothing can be prepared (0.7.60's e2e_prepare.php says so and stops). As an installation's cron.
+          php moodle/admin/cli/adhoc_task.php --execute
+          ls -d moodle/public/local/catquizlab 2>/dev/null && echo "PLUGIN=moodle/public/local/catquizlab" >> "$GITHUB_ENV" \
+            || echo "PLUGIN=moodle/local/catquizlab" >> "$GITHUB_ENV"
+        env:
+          DB: ${{ matrix.db.type }}
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+
+      - name: Data, written by 0.7.60's own code
+        run: |
+          grep -E 'release' "$PLUGIN/version.php"
+          php "$PLUGIN/cli/e2e_prepare.php" --persons=3 --name="Upgrade: provisioned" | grep -E '^runid='
+          php "$PLUGIN/cli/seed_progress.php" --state=finished
+          php "$PLUGIN/cli/seed_progress.php" --state=blocked
+          # A stopped experiment (0.7.60 closes its open sittings as failed, with the stop's text) and a sitting
+          # that failed for a technical reason: the upgrade makes the first cancelled (#166), the second stays failed.
+          stopped=$(php "$PLUGIN/cli/seed_progress.php" --state=running | grep -E '^PROGRESS_RUNNING_EXPERIMENTID=' | cut -d= -f2)
+          php "$PLUGIN/cli/stop_experiment.php" --experimentid="$stopped" --yes
+          php "$PLUGIN/cli/seed_failed_attempt.php"
+          # The states CLARA's runs 103 and 120 were found in, on the provisioned run's real activity, and an
+          # account that is not the lab's with its own attempt there (#173 DoD05). The script uses only Moodle's
+          # database API, so that it runs on 0.7.60 too.
+          cp plugin/cli/seed_legacy_recovery.php "$PLUGIN/cli/seed_legacy_recovery.php"
+          php "$PLUGIN/cli/seed_legacy_recovery.php" --out=/tmp/upgrade-legacy-seed.json
+
+      - name: Before
+        run: |
+          cp plugin/cli/upgrade_check.php "$PLUGIN/cli/upgrade_check.php"
+          php "$PLUGIN/cli/upgrade_check.php" --phase=before --out=/tmp/upgrade-before.json | tee /tmp/upgrade-before.txt
+
+      - name: Issue 167 — the code of this commit in place, upgraded, checked
+        run: |
+          set -o pipefail
+          # --checksum: the two checkouts of this job can land in the same second, and a file of the same size
+          # (version.php: 2026111400 → 2026112102, '0.7.60' → '0.7.77') was then skipped by rsync's size-and-time test
+          # — release CI 2026-11-22, 5.2/PostgreSQL: "No upgrade needed", 0.7.60 left in place. Then: nothing may differ.
+          rsync -a --checksum --delete --exclude .git plugin/ "$PLUGIN/"
+          diff -rq --exclude .git plugin/ "$PLUGIN/"
+          # Moodle's upgrade script writes its "no upgrade needed" (and its errors) to STDERR: both into the record.
+          php moodle/admin/cli/upgrade.php --non-interactive 2>&1 | tee /tmp/upgrade-1.txt
+          php "$PLUGIN/cli/upgrade_check.php" --phase=after --before=/tmp/upgrade-before.json | tee /tmp/upgrade-after-1.txt
+
+      - name: Issue 167 — upgraded again changes nothing
+        run: |
+          set -o pipefail
+          # "No upgrade needed …" comes on STDERR with exit code 0 (cli_error(…, 0)); without 2>&1 the grep saw
+          # nothing (release CI 2026-11-16, all six cells red here).
+          php moodle/admin/cli/upgrade.php --non-interactive 2>&1 | tee /tmp/upgrade-2.txt
+          grep -qi 'no upgrade needed' /tmp/upgrade-2.txt
+          php "$PLUGIN/cli/upgrade_check.php" --phase=after --before=/tmp/upgrade-before.json | tee /tmp/upgrade-after-2.txt
+
+      - name: Issue 173 — the run-103 and run-120 states read and recovered by this commit, nothing foreign changed
+        run: |
+          set -o pipefail
+          # After both upgrades (it changes the sittings, which upgrade_check.php compares): run 103's sittings
+          # ambiguous and held, never played or bound; run 120's usage "engine-attempt-missing", kept as it was; the
+          # hygiene, a stop and a resume leave every activity attempt, usage and CAT attempt of the activity — and
+          # the foreign account's — as they were.
+          php "$PLUGIN/cli/legacy_recovery_check.php" --seed=/tmp/upgrade-legacy-seed.json | tee /tmp/upgrade-legacy-recovery.txt
+
+      - name: Keep the upgrade record
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: upgrade-${{ matrix.moodle }}-${{ matrix.db.engine }}
+          path: |
+            /tmp/upgrade-*.txt
+            /tmp/upgrade-before.json
+            /tmp/upgrade-legacy-seed.json
+            ${{ github.workspace }}/engine-manifest.txt
+          retention-days: 30
+          if-no-files-found: warn
+
   ci-complete:
     name: CI complete
-    needs: [worker-check, phpunit, behat]
+    needs: [worker-check, gate-selftest, static-analysis, phpunit, behat, upgrade]
     runs-on: ubuntu-24.04
     if: always()
     steps:
       - name: All matrix jobs must have succeeded
         run: |
-          result="${{ needs.worker-check.result }}-${{ needs.phpunit.result }}-${{ needs.behat.result }}"
-          if [[ "$result" == "success-success-success" ]]; then
+          result="${{ needs.worker-check.result }}-${{ needs.gate-selftest.result }}-${{ needs.static-analysis.result }}-${{ needs.phpunit.result }}-${{ needs.behat.result }}-${{ needs.upgrade.result }}"
+          if [[ "$result" == "success-success-success-success-success-success" ]]; then
             echo "All CI jobs passed."
           else
             echo "CI result: $result – one or more jobs failed or were cancelled."

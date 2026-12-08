@@ -50,7 +50,7 @@ if ($action !== '') {
         array_diff_key($_REQUEST, array_flip(['sesskey'])),
         'ok',
         [],
-        (int) (0 ?? 0)
+        0
     );
 }
 $runid = optional_param('runid', 0, PARAM_INT);
@@ -177,7 +177,7 @@ if ($action !== '') {
         $package = \local_catquizlab\local\debug_trace::export();
 
         send_file(
-            json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
             'catquizlab-debug-' . date('Ymd-His') . '.json',
             0,
             0,
@@ -280,38 +280,28 @@ if ($action !== '') {
         }
 
         $result = \local_catquizlab\local\purger::kill_pipeline();
-        redirect($pageurl, get_string('purge:done', $component, sprintf(
-            '%d tasks, %d workers, %d attempts',
-            $result['tasks'],
-            $result['workers'],
-            $result['attempts']
-        )));
+        redirect($pageurl, get_string('purge:done', $component, get_string('purge:killedpipeline', $component, (object) [
+            'tasks' => $result['tasks'], 'workers' => $result['workers'], 'attempts' => $result['attempts'],
+        ])));
     }
 
     if ($action === 'killtasks') {
         $count = \local_catquizlab\local\purger::kill_tasks();
         redirect($pageurl, $count > 0
-            ? get_string('purge:done', $component, $count . ' tasks')
+            ? get_string('purge:done', $component, get_string('purge:killedtasks', $component, $count))
             : get_string('purge:nothing', $component));
     }
 
     if ($action === 'killworkers') {
         $result = \local_catquizlab\local\purger::kill_workers();
-        redirect($pageurl, get_string('purge:done', $component, sprintf(
-            '%d workers, %d attempts released',
-            $result['workers'],
-            $result['attempts']
-        )));
+        redirect($pageurl, get_string('purge:done', $component, get_string('purge:killedworkers', $component, (object) [
+            'workers' => $result['workers'], 'attempts' => $result['attempts'],
+        ])));
     }
 
     if ($action === 'purgeempty') {
-        $purged = \local_catquizlab\local\engine_hygiene::purge_empty_attempts();
-        redirect(
-            $pageurl,
-            $purged > 0
-                ? get_string('ops:emptypurged', $component, $purged)
-                : get_string('ops:noempty', $component)
-        );
+        // Not any more (#178): deleting attempts without a question usage deleted starts in progress too.
+        redirect($pageurl, get_string('ops:emptydisabled', $component));
     }
 
     if ($action === 'reap') {
@@ -336,19 +326,42 @@ if ($action !== '') {
         );
     }
 
-    if ($action === 'startworkers') {
-        $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
-        $launched = (int) ($result['launched'] ?? 0);
-        redirect(
-            $pageurl,
-            $launched > 0
-                ? get_string('ops:workersstarted', $component, $launched)
-                : get_string('ops:workersnotstarted', $component, $result['reason'] ?? 'not-configured'),
-            null,
-            $launched > 0
-                ? \core\output\notification::NOTIFY_SUCCESS
-                : \core\output\notification::NOTIFY_WARNING
+    // A person ends the load guard's cooldown on purpose (#162): administrators only, with a reason, recorded in the
+    // site log (event loadguard_released) and the installation's lifecycle log. Nothing is switched off or raised
+    // above the configured limit or the safety cap; the pipeline fills the freed slots one after another.
+    if ($action === 'releaseguard') {
+        require_capability('moodle/site:config', $context);
+        $return = optional_param('returnurl', '', PARAM_LOCALURL);
+        $return = $return !== '' ? new moodle_url($return) : $pageurl;
+        if (!optional_param('checked', 0, PARAM_BOOL)) {
+            redirect($return, get_string('loadguard:notchecked', $component), null, \core\output\notification::NOTIFY_ERROR);
+        }
+        $released = \local_catquizlab\local\worker_capacity::release_guard(
+            (int) $USER->id,
+            optional_param('reason', '', PARAM_TEXT)
         );
+        redirect(
+            $return,
+            $released['ok']
+                ? get_string('loadguard:releaseddone', $component, (object) [
+                    'before' => $released['before']['limit'], 'after' => $released['after']['limit'],
+                ])
+                : get_string('loadguard:refused_' . str_replace('-', '', $released['reason']), $component),
+            null,
+            $released['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
+        );
+    }
+
+    if ($action === 'startworkers') {
+        // Back to the page the button was on, with a sentence about what
+        // happened — the setup tab and a code said neither.
+        $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        $said = worker_launcher::explain($result);
+        $return = optional_param('returnurl', '', PARAM_LOCALURL);
+        if ($return === '') {
+            $return = get_local_referer(false) ?: '';
+        }
+        redirect($return !== '' ? new moodle_url($return) : $pageurl, $said['message'], null, $said['type']);
     }
 
     if (($action === 'pauserun' || $action === 'resumerun') && $runid > 0) {
@@ -359,7 +372,21 @@ if ($action !== '') {
         }
 
         $paused = $action === 'pauserun';
-        run_lifecycle::set_paused($runid, $paused);
+        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], '*', MUST_EXIST);
+        // A run the breaker held resumes only through its readiness check and
+        // the release of its failed sittings (#133), whichever button is pressed.
+        if (!$paused && \local_catquizlab\local\circuit_breaker::is_held($run)) {
+            $resumed = \local_catquizlab\local\circuit_breaker::reset_and_continue($runid);
+            redirect(
+                $pageurl,
+                $resumed['ok']
+                    ? get_string('circuit:reset', $component, $resumed['released'])
+                    : get_string('circuit:resumerefused', $component, $resumed['reason'] ?? ''),
+                null,
+                $resumed['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
+            );
+        }
+        run_lifecycle::set_paused($runid, $paused, '', ['by' => 'operator']);
         redirect(
             $pageurl,
             get_string($paused ? 'ops:runpaused' : 'ops:runresumed', $component, $runid)

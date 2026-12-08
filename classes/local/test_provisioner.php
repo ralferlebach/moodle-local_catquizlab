@@ -56,9 +56,9 @@ class test_provisioner {
      * rather than from defaults in this class. Anything the definition does not
      * fix (the naming of the activity, the timing penalty) may still default.
      *
-     * @param array $definition The normalised experiment definition.
-     * @param array $extra Options that are not part of the definition, e.g. 'name'.
-     * @return array Options for {@see self::build_quizsettings()} and {@see self::create()}.
+     * @param array<mixed> $definition The normalised experiment definition.
+     * @param array<mixed> $extra Options that are not part of the definition, e.g. 'name'.
+     * @return array<mixed> Options for {@see self::build_quizsettings()} and {@see self::create()}.
      */
     public static function options_from_definition(array $definition, array $extra = []): array {
         $budgets = (array) ($definition['budgets'] ?? []);
@@ -106,8 +106,8 @@ class test_provisioner {
      * applies it; the lab only has to hand over the right SE bounds and record
      * what it handed over, which is what this returns.
      *
-     * @param array $definition The normalised experiment definition.
-     * @return array The effective parameters, ready to be serialised.
+     * @param array<mixed> $definition The normalised experiment definition.
+     * @return array<mixed> The effective parameters, ready to be serialised.
      */
     public static function effective_parameters(array $definition): array {
         $options = self::options_from_definition($definition);
@@ -143,10 +143,10 @@ class test_provisioner {
                         'maxitems' => $options['maxquestionspersubscale'],
                     ],
             ],
-            'se'               => !empty($options['na']['standarderror'])
+            'se'               => (bool) ($options['na']['standarderror'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : ['min' => $semin, 'max' => $semax],
-            'targetinformation' => !empty($options['na']['standarderror'])
+            'targetinformation' => (bool) ($options['na']['standarderror'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : [
                     'min' => $semax > 0 ? round(1.0 / ($semax * $semax), 5) : null,
@@ -168,7 +168,7 @@ class test_provisioner {
                     'explicit'           => $d['explicit'],
                 ];
             })(ability_distribution::of($definition)),
-            'firstquestion'    => !empty($options['na']['firstquestion'])
+            'firstquestion'    => (bool) ($options['na']['firstquestion'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : (string) ($options['selectfirstquestion'] ?? '0'),
         ];
@@ -180,8 +180,8 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array $options min/max questions, se bounds, per-subscale bounds, strategy.
-     * @return array The catquiz_* settings (nested groups included).
+     * @param array<mixed> $options min/max questions, se bounds, per-subscale bounds, strategy.
+     * @return array<mixed> The catquiz_* settings (nested groups included).
      */
     public static function build_quizsettings(string $name, int $catscaleid, array $subscaleids, array $options = []): array {
         $settings = [
@@ -213,7 +213,7 @@ class test_provisioner {
             ],
             // PF(t): the last-time-played penalty. Default 1 (active) per the design;
             // set 'timepenalty' => false to switch it off for a baseline/operative run.
-            'catquiz_lasttimeplayedpenalty'          => (($options['timepenalty'] ?? true) ? '1' : '0'),
+            'catquiz_lasttimeplayedpenalty'          => ((bool) ($options['timepenalty'] ?? true) ? '1' : '0'),
         ];
 
         // Activate the root scale and each requested subscale.
@@ -250,8 +250,8 @@ class test_provisioner {
      * not made.
      *
      * @param int[] $scaleids Every scale of the test, root first.
-     * @param array $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
-     * @return array The feedback settings.
+     * @param array<mixed> $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
+     * @return array<mixed> The feedback settings.
      */
     protected static function feedback_settings(array $scaleids, array $options = []): array {
         $ranges = max(2, (int) ($options['feedbackranges'] ?? 2));
@@ -321,7 +321,7 @@ class test_provisioner {
      * @param int $runid The run to create the test for.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array $options Optional settings (see build_quizsettings) plus 'name'.
+     * @param array<mixed> $options Optional settings (see build_quizsettings) plus 'name'.
      * @return int|null The new course-module id, or null when unavailable.
      */
     public static function create(int $runid, int $catscaleid, array $subscaleids, array $options = []): ?int {
@@ -342,7 +342,7 @@ class test_provisioner {
 
         require_once($CFG->dirroot . '/course/modlib.php');
 
-        $name = $options['name'] ?? ('CATLab test ' . $runid);
+        $name = $options['name'] ?? get_string('naming:test', 'local_catquizlab', $runid);
         $course = get_course((int) $run->courseid);
         $moduleinfo = self::build_moduleinfo(
             $name,
@@ -353,7 +353,10 @@ class test_provisioner {
         );
 
         $created = add_moduleinfo($moduleinfo, $course);
-        $DB->set_field('local_catquizlab_run', 'testcmid', $created->coursemodule, ['id' => $runid]);
+        if (!$created instanceof \stdClass) {
+            throw new \coding_exception('add_moduleinfo() returned no module');
+        }
+        run_registry::bind_activity($runid, (int) $created->coursemodule);
 
         return (int) $created->coursemodule;
     }
@@ -364,8 +367,8 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $moduleid The adaptivequiz module id.
      * @param \stdClass $course The target course.
-     * @param array $quizsettings The catquiz settings from build_quizsettings().
-     * @param array $options Optional overrides (minquestions, maxquestions, ...).
+     * @param array<mixed> $quizsettings The catquiz settings from build_quizsettings().
+     * @param array<mixed> $options Optional overrides (minquestions, maxquestions, ...).
      * @return \stdClass
      */
     protected static function build_moduleinfo(

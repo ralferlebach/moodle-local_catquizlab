@@ -35,10 +35,15 @@ namespace local_catquizlab\output;
  * approximating with a bar chart.
  *
  * The output is static inline SVG. It needs no JavaScript, prints, and survives
- * being copied into a document. Since an SVG cannot be read by a screen reader
- * in any useful way, every plot carries a title, a description and an
+ * being copied into a document. Every plot carries a title, a description and an
  * accompanying summary table; the visual and the table come from the same
  * values.
+ *
+ * The point markers are what a screen reader meets of the drawing (#143 AK7, #144 AK6/AK9): each one an image
+ * with the description its tooltip shows — how many points, where exactly, whose. Axes, ticks, reference lines and
+ * traces are hidden from assistive technology; the title, the description and the axis labels name what they show.
+ * The markers of a plot are one stop in the tab order; with amd/src/plot_points.js the arrow keys go from marker
+ * to marker, in the order of x and then y, and the marker's description is shown beneath the plot.
  */
 class scatter_chart {
     /** @var int Plot width in user units. */
@@ -59,10 +64,16 @@ class scatter_chart {
     /** @var int Right margin. */
     protected const MARGIN_RIGHT = 18;
 
-    /** @var array{x: float, y: float}[] The points. */
+    /** @var float Estimated width of a character, in em, for keeping labels inside the drawing. */
+    protected const LABEL_EM = 0.6;
+
+    /** @var int Space kept free at the left and right edge of the drawing, for labels. */
+    protected const LABEL_PAD = 4;
+
+    /** @var array{x: float, y: float, label: string}[] The points. */
     protected array $points = [];
 
-    /** @var array The reference lines. */
+    /** @var array<mixed> The reference lines. */
     protected array $references = [];
 
     /** @var string The x axis label, including its unit. */
@@ -83,14 +94,17 @@ class scatter_chart {
     /** @var string How the y axis is scaled. */
     protected string $ymode = axis_scale::LINEAR;
 
-    /** @var array Axis options: xatleast, yatleast, xfromzero, yfromzero, jitter. */
+    /** @var array<mixed> Axis options: xatleast, yatleast, xfromzero, yfromzero, xlocal, ylocal. */
     protected array $axisoptions = [];
 
-    /** @var array[] Several traces in one plot: label, group, points (#109). */
+    /** @var array<array<mixed>> Several traces in one plot: label, group, points (#109). */
     protected array $series = [];
 
-    /** @var array|null Fixed axis ranges: xmin, xmax, ymin, ymax, any of them. */
+    /** @var array<mixed>|null Fixed axis ranges: xmin, xmax, ymin, ymax, any of them. */
     protected ?array $fixed = null;
+
+    /** @var bool Whether the keyboard module for the markers has been asked for on this page. */
+    protected static bool $keyboard = false;
 
     /** @var string[] Colours by group, distinguishable in print as on screen. */
     protected const PALETTE = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666'];
@@ -102,7 +116,7 @@ class scatter_chart {
      *
      * @param string $label What the trace is (sitting, strategy, run …).
      * @param string $group What colours and names it in the legend.
-     * @param array[] $points Its points in order; points without a value are skipped.
+     * @param array<array<mixed>> $points Its points in order; points without a value are skipped.
      * @return self
      */
     public function add_series(string $label, string $group, array $points): self {
@@ -120,7 +134,7 @@ class scatter_chart {
     /**
      * Fix the axis ranges by hand; unset ones follow the data.
      *
-     * @param array $fixed xmin, xmax, ymin, ymax — numbers or null.
+     * @param array<mixed> $fixed xmin, xmax, ymin, ymax — numbers or null.
      * @return self
      */
     public function set_fixed_bounds(array $fixed): self {
@@ -135,19 +149,19 @@ class scatter_chart {
     /** @var string Experiment or run context for the file name. */
     protected string $context = '';
 
-    /** @var array The selected filters, for the metadata. */
+    /** @var array<mixed> The selected filters, for the metadata. */
     protected array $filters = [];
 
     /** @var string The axis profile applied, if any. */
     protected string $profile = '';
 
-    /** @var array Hand-set tick spacing: x, y. */
+    /** @var array<mixed> Hand-set tick spacing: x, y. */
     protected array $spacing = [];
 
-    /** @var array[] The data behind the plot, for the CSV export. */
+    /** @var array<array<mixed>> The data behind the plot, for the CSV export. */
     protected array $exportrows = [];
 
-    /** @var array The settings of the last drawing, for its metadata and JSON. */
+    /** @var array<mixed> The settings of the last drawing, for its metadata and JSON. */
     protected array $settings = [];
 
     /**
@@ -155,8 +169,8 @@ class scatter_chart {
      *
      * @param string $type The plot type, such as "recovery".
      * @param string $context The experiment or run context, such as "exp12".
-     * @param array $filters The filters in force.
-     * @param array[] $rows The data behind the plot, for the CSV.
+     * @param array<mixed> $filters The filters in force.
+     * @param array<array<mixed>> $rows The data behind the plot, for the CSV.
      * @return self
      */
     public function set_export(string $type, string $context, array $filters, array $rows = []): self {
@@ -189,6 +203,142 @@ class scatter_chart {
     /** @var int Points outside the displayed range in the last drawing. */
     protected int $hidden = 0;
 
+    /** @var array<array<mixed>> Points given with a value that is not a finite number (NaN, ±INF): said and exported, not drawn. */
+    protected array $nonfinite = [];
+
+    /** @var float Radius of the marker of a single point, in SVG units. */
+    public const BASE_RADIUS = 2.5;
+
+    /** @var string The documented size function of a marker standing for n identical points (#143). */
+    public const SIZE_FUNCTION = 'r = 2.5 * sqrt(1 + ln(n)); area proportional to 1 + ln(n)';
+
+    /**
+     * The radius of a marker for n points on the same coordinates: its area grows with 1 + ln n.
+     *
+     * One point keeps the radius it always had; 625 identical points are a marker 2.8 times as wide, not 25 —
+     * readable as "many" without covering the plot.
+     *
+     * @param int $n Points the marker stands for.
+     * @return float
+     */
+    public static function marker_radius(int $n): float {
+        return round(self::BASE_RADIUS * sqrt(1 + log(max(1, $n))), 2);
+    }
+
+    /**
+     * Points grouped by their exact coordinates.
+     *
+     * Exact means the stored values, bit for bit, not a rounding of them and not the pixels (#143): 625.0 and
+     * 625.0000000004 are two markers, and two sittings 0.001 apart in their standard error remain two markers. The
+     * only identification is −0 with +0, which are the same number. Tolerance binning is deliberately not offered
+     * here; a plot that wanted it would need its own, separately labelled option.
+     *
+     * The result does not depend on the order of the input: markers are sorted by x, then y, and a marker's label
+     * is the first of its members' labels in byte order, with every member's label kept in 'labels' (sorted), so
+     * the provenance of a marker is complete and the same however the rows arrived.
+     *
+     * @param array<array<mixed>> $points Points with x, y and label.
+     * @return list<array{x: float, y: float, n: int, label: string, labels: list<string>}> Each with x, y, n, label and
+     *     labels.
+     */
+    public static function clusters(array $points): array {
+        $out = [];
+        foreach ($points as $point) {
+            // Adding +0.0 turns −0.0 into +0.0 (IEEE 754); every other value is unchanged.
+            $x = (float) $point['x'] + 0.0;
+            $y = (float) $point['y'] + 0.0;
+            $key = pack('E', $x) . pack('E', $y);
+            if (!isset($out[$key])) {
+                $out[$key] = ['x' => $x, 'y' => $y, 'n' => 0, 'label' => '', 'labels' => []];
+            }
+            $out[$key]['n']++;
+            $out[$key]['labels'][] = (string) ($point['label'] ?? '');
+        }
+        foreach ($out as &$cluster) {
+            sort($cluster['labels'], SORT_STRING);
+            $cluster['label'] = $cluster['labels'][0];
+        }
+        unset($cluster);
+        $out = array_values($out);
+        usort($out, static fn(array $a, array $b): int => [$a['x'], $a['y']] <=> [$b['x'], $b['y']]);
+
+        return $out;
+    }
+
+    /**
+     * A number for a marker's description: as it is up to four decimals, otherwise rounded and marked "≈" (#143 AK4).
+     *
+     * Exact values stay exact (625, 0.3, −0.25); a value that four decimals cannot hold is not passed off as one
+     * that they can — 625.0000000004 reads "≈625", not "625". The exact value is in the marker's data-x/data-y and
+     * in the CSV.
+     *
+     * @param float $value The value.
+     * @return string
+     */
+    public static function readable(float $value): string {
+        $rounded = round($value, 4);
+        $text = rtrim(rtrim(number_format($rounded, 4, '.', ''), '0'), '.');
+        if ($text === '-0') {
+            $text = '0';
+        }
+
+        return ($rounded == $value ? '' : '≈') . $text;
+    }
+
+    /**
+     * What a marker says, in its tooltip and to a screen reader: how many points, where, whose.
+     *
+     * @param array{x: float, y: float, n: int, label: string, labels: list<string>} $cluster From clusters().
+     * @return string
+     */
+    public static function marker_text(array $cluster): string {
+        $n = (int) $cluster['n'];
+        $at = ['n' => $n, 'x' => self::readable((float) $cluster['x']), 'y' => self::readable((float) $cluster['y'])];
+        if ($n <= 1) {
+            $label = (string) $cluster['label'];
+            return get_string(
+                $label === '' ? 'chart:pointonly' : 'chart:pointlabel',
+                'local_catquizlab',
+                (object) ($at + ['label' => $label])
+            );
+        }
+        // One label when all members share it; otherwise every member's, in order, each once with how often it
+        // stands there (#143, #144): a tooltip naming one person or subscale and counting the rest kept the
+        // others from a reader who cannot see the export.
+        $counted = array_count_values($cluster['labels']);
+        $others = count($counted) - 1;
+        $named = [];
+        foreach ($counted as $member => $times) {
+            $named[] = $member . ($times > 1 ? ' ×' . $times : '');
+        }
+
+        return get_string(
+            $others > 0 ? 'chart:clusterlabelmixed' : 'chart:clusterlabel',
+            'local_catquizlab',
+            (object) ($at + ['label' => $cluster['label'], 'others' => $others, 'labels' => implode('; ', $named)])
+        );
+    }
+
+    /**
+     * A number as it is stored: the shortest text that reads back as the same float.
+     *
+     * PHP's string conversion rounds to 14 significant digits, so 625.0000000004 would be written as 625 — the
+     * marker's data attributes would then claim a value it does not have (#143).
+     *
+     * @param float $value The value.
+     * @return string
+     */
+    public static function exact(float $value): string {
+        for ($digits = 15; $digits < 17; $digits++) {
+            $text = sprintf('%.' . $digits . 'G', $value);
+            if ((float) $text === $value) {
+                return $text;
+            }
+        }
+
+        return sprintf('%.17G', $value);
+    }
+
     /**
      * A robust y range: the 1st to the 99th percentile, so that a few outliers
      * do not flatten the rest. Points outside it are not drawn but counted,
@@ -204,10 +354,12 @@ class scatter_chart {
     }
 
     /**
-     * Keep a drawing in the session for its PDF export, under a key.
+     * Keep a drawing for its PDF export, under a key (#108, #147).
      *
-     * The PDF endpoint renders only drawings this plugin made for this user,
-     * never SVG sent by a browser. The last few are kept.
+     * The PDF endpoint renders only drawings this plugin made for this session, never SVG sent by a browser. They
+     * used to be kept in the session itself, the last 24: a page of large plots put megabytes into the session, which
+     * every following request of that user loaded and wrote back — and a tab with more plots than that lost the PDFs
+     * of its first ones. They are kept in an application cache now, under a key bound to the session, for a day.
      *
      * @param string $drawing The SVG.
      * @param string $name The file name.
@@ -217,18 +369,39 @@ class scatter_chart {
         global $SESSION;
 
         $key = substr(sha1($drawing), 0, 16);
-        $kept = (array) ($SESSION->local_catquizlab_plots ?? []);
-        unset($kept[$key]);
-        $kept[$key] = ['svg' => $drawing, 'name' => $name];
-        $SESSION->local_catquizlab_plots = array_slice($kept, -24, null, true);
+        \cache::make('local_catquizlab', 'plotdrawings')->set(self::pdf_cache_key($key), ['svg' => $drawing, 'name' => $name]);
+        // What earlier versions kept in the session goes with the first drawing kept the new way.
+        unset($SESSION->local_catquizlab_plots);
 
         return $key;
     }
 
     /**
+     * A drawing kept for its PDF in this session, or null.
+     *
+     * @param string $key The key {@see keep_for_pdf()} returned.
+     * @return array<mixed>|null svg and name.
+     */
+    public static function kept_for_pdf(string $key): ?array {
+        $kept = \cache::make('local_catquizlab', 'plotdrawings')->get(self::pdf_cache_key($key));
+
+        return is_array($kept) && isset($kept['svg']) ? $kept : null;
+    }
+
+    /**
+     * The cache key of a drawing: only the session that drew it finds it.
+     *
+     * @param string $key The drawing's key.
+     * @return string
+     */
+    protected static function pdf_cache_key(string $key): string {
+        return hash('sha256', session_id() . '|' . $key);
+    }
+
+    /**
      * The settings of the last drawing: plot type, axes with their ranges and ticks.
      *
-     * @return array
+     * @return array<mixed>
      */
     public function last_settings(): array {
         if ($this->settings === []) {
@@ -331,7 +504,7 @@ class scatter_chart {
     /** @var bool Whether the points form a sequence to be joined by a line. */
     protected bool $connected = false;
 
-    /** @var array[] An uncertainty band: x, lower and upper y per point. */
+    /** @var array<array<mixed>> An uncertainty band: x, lower and upper y per point. */
     protected array $band = [];
 
     /** @var string What the band shows, for its legend. */
@@ -352,7 +525,7 @@ class scatter_chart {
     /**
      * Shade a band around the points, such as estimate ± standard error.
      *
-     * @param array[] $band Per point: x, lo, hi.
+     * @param array<array<mixed>> $band Per point: x, lo, hi.
      * @param string $label What it shows.
      * @return self
      */
@@ -372,9 +545,10 @@ class scatter_chart {
      *
      * @param string $x Mode of the x axis.
      * @param string $y Mode of the y axis.
-     * @param array $options xatleast / yatleast: a half-range a symmetric axis
-     *     covers at least; xfromzero / yfromzero: include 0; jitter: a spread
-     *     for points on an integer x axis, in units of that axis.
+     * @param array<mixed> $options xatleast / yatleast: a half-range a symmetric axis
+     *     covers at least; xfromzero / yfromzero: include 0; xlocal / ylocal:
+     *     centre an integer axis on values that lie close together (#143).
+     *     Points are never moved: identical ones share a density marker.
      * @return self
      */
     public function set_axes(string $x, string $y, array $options = []): self {
@@ -401,13 +575,20 @@ class scatter_chart {
     /**
      * Add the points.
      *
-     * @param array $points Each with numeric 'x' and 'y'.
+     * @param array<mixed> $points Each with numeric 'x' and 'y'.
      * @return self
      */
     public function set_points(array $points): self {
         $this->points = [];
+        $this->nonfinite = [];
         foreach ($points as $point) {
             if (isset($point['x'], $point['y']) && is_numeric($point['x']) && is_numeric($point['y'])) {
+                // Not a number or infinite: nowhere to draw it, so it is counted and said, not drawn at an edge.
+                if (!is_finite((float) $point['x']) || !is_finite((float) $point['y'])) {
+                    $this->nonfinite[] = ['x' => (float) $point['x'], 'y' => (float) $point['y'],
+                        'label' => (string) ($point['label'] ?? '')];
+                    continue;
+                }
                 $this->points[] = [
                     'x' => (float) $point['x'],
                     'y' => (float) $point['y'],
@@ -446,6 +627,17 @@ class scatter_chart {
     }
 
     /**
+     * Add the zero axes x = 0 and y = 0, where 0 is in range: for signed values, where the sign is the reading (#144).
+     *
+     * @return self
+     */
+    public function add_zero_axes(): self {
+        $this->references[] = ['kind' => 'zero', 'label' => ''];
+
+        return $this;
+    }
+
+    /**
      * Add a horizontal reference line.
      *
      * @param float $y The y value.
@@ -468,12 +660,35 @@ class scatter_chart {
         if (strpos($svg, '<svg') === false) {
             return $svg;
         }
+        if (strpos($svg, 'data-region="point"') !== false) {
+            // The markers from the keyboard (#143 AK7): one tab stop, the arrow keys within; what the focused marker
+            // stands for is shown beneath the drawing for those who see it (a screen reader says it already).
+            $svg = \html_writer::div(
+                $svg
+                . \html_writer::div('', 'small font-weight-bold mt-1', [
+                    'data-region' => 'catquizlab-point-readout', 'aria-hidden' => 'true', 'hidden' => 'hidden',
+                ])
+                . \html_writer::div(get_string('chart:pointkeys', 'local_catquizlab'), 'small text-muted mt-1', [
+                    'data-region' => 'catquizlab-point-keys',
+                ]),
+                '',
+                ['data-region' => 'catquizlab-chart-points']
+            );
+            self::keyboard();
+        }
         if ($this->hidden > 0) {
             $svg .= \html_writer::div(get_string('chart:hiddenpoints', 'local_catquizlab', (object) [
                 'hidden' => $this->hidden,
                 'total' => count($this->points),
                 'why' => get_string($this->robust ? 'chart:robustrange' : 'chart:manualrange', 'local_catquizlab'),
             ]), 'small text-muted mt-1', ['data-region' => 'catquizlab-hidden-points']);
+        }
+        if ($this->nonfinite !== []) {
+            $svg .= \html_writer::div(
+                get_string('chart:nonfinitepoints', 'local_catquizlab', count($this->nonfinite)),
+                'small text-muted mt-1',
+                ['data-region' => 'catquizlab-nonfinite-points']
+            );
         }
         if ($this->notes !== []) {
             foreach ($this->notes as $note) {
@@ -488,7 +703,7 @@ class scatter_chart {
             $rows = $this->exportrows;
             if ($rows === []) {
                 // Without rows of its own, a plot exports what it draws.
-                foreach ($this->points as $point) {
+                foreach (array_merge($this->points, $this->nonfinite) as $point) {
                     $rows[] = ['series' => '', 'x' => $point['x'], 'y' => $point['y'], 'label' => $point['label'] ?? ''];
                 }
                 foreach ($this->series as $trace) {
@@ -502,6 +717,27 @@ class scatter_chart {
         $svg .= $this->controls;
 
         return $svg;
+    }
+
+    /**
+     * Asks once per page for the module that moves between markers with the arrow keys.
+     *
+     * @return void
+     */
+    protected static function keyboard(): void {
+        // Early in a script there may be no page yet: read, not assumed.
+        $page = $GLOBALS['PAGE'] ?? null;
+        if (self::$keyboard || (defined('CLI_SCRIPT') && CLI_SCRIPT) || !$page instanceof \moodle_page) {
+            return;
+        }
+        try {
+            $page->requires->js_call_amd('local_catquizlab/plot_points', 'init');
+            self::$keyboard = true;
+        } catch (\Throwable $e) {
+            // A page past its header can no longer take a module; the markers still take the focus and say what
+            // they are, only the arrow keys do not move between them.
+            debugging('Plot keyboard module not loaded: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
     }
 
     /**
@@ -524,6 +760,22 @@ class scatter_chart {
         }
 
         $bounds = $this->bounds();
+        $this->hidden = 0;
+        $visible = [];
+        foreach ($this->points as $point) {
+            // Outside the displayed range — a robust or a hand-set one — a
+            // point is not drawn at the edge, where it would read as a value
+            // there, but counted and named beneath the plot.
+            if (
+                $point['y'] < $bounds['ymin'] - 1e-9 || $point['y'] > $bounds['ymax'] + 1e-9
+                || $point['x'] < $bounds['xmin'] - 1e-9 || $point['x'] > $bounds['xmax'] + 1e-9
+            ) {
+                $this->hidden++;
+                continue;
+            }
+            $visible[] = $point;
+        }
+        $clusters = self::clusters($visible);
         $plotwidth = self::WIDTH - self::MARGIN_LEFT - self::MARGIN_RIGHT;
         $plotheight = self::HEIGHT - self::MARGIN_TOP - self::MARGIN_BOTTOM;
         // With an identity line the plotting area is square: the same range on
@@ -559,20 +811,37 @@ class scatter_chart {
                 'y' => ['label' => $this->ylabel, 'mode' => $this->has_identity() ? 'shared' : $this->ymode,
                     'min' => $bounds['ymin'], 'max' => $bounds['ymax'], 'ticks' => $bounds['yticks'],
                     'tick_spacing' => self::spacing($bounds['yticks'])],
-                'manual' => $this->fixed ?: null,
+                'manual' => $this->fixed === null || $this->fixed === [] ? null : $this->fixed,
                 'robust' => $this->robust,
                 'profile' => $this->profile,
+            ],
+            // What the markers stand for, so the figure can be checked against its data (#143).
+            'markers'     => [
+                'points'  => count($visible),
+                'markers' => count($clusters),
+                'largest' => $clusters === [] ? 0 : max(array_column($clusters, 'n')),
+                'hidden'  => $this->hidden,
+                'size'    => self::SIZE_FUNCTION,
             ],
             'exported' => date('c'),
         ];
         $metadata = '<metadata>' . s((string) json_encode($this->settings, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
             . '</metadata>';
         $svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' . self::WIDTH . ' ' . self::HEIGHT . '" '
-            . 'class="local-catquizlab-chart" role="img" '
+            . 'class="local-catquizlab-chart" '
+            // A group, not an image (#143 AK7): an image hides its parts, and the markers are what a screen reader
+            // has to reach. Without markers there is nothing inside to reach, and the drawing stays one image.
+            . ($clusters !== [] ? 'role="group" aria-roledescription="'
+                . s(get_string('chart:roledescription', 'local_catquizlab')) . '" ' : 'role="img" ')
             . 'aria-labelledby="' . $titleid . ' ' . $descid . '" '
             . 'style="max-width:100%;height:auto;">' . $metadata;
         $svg .= '<title id="' . $titleid . '">' . s($this->title) . '</title>';
         $svg .= '<desc id="' . $descid . '">' . s($this->description) . '</desc>';
+
+        // What only the eye needs — axes, ticks, reference lines, traces, legend — is hidden from assistive
+        // technology; it would be read as a run of loose numbers. The title, the description and the axis labels
+        // say what it shows.
+        $svg .= '<g aria-hidden="true">';
 
         // Axes.
         $svg .= $this->line(
@@ -606,10 +875,36 @@ class scatter_chart {
 
         // Reference lines, drawn under the points.
         foreach ($this->references as $reference) {
-            if ($reference['kind'] === 'identity') {
+            if ($reference['kind'] === 'zero') {
+                // Thin and grey: a frame of reference for the sign, beneath the identity line and the points.
+                if ($bounds['xmin'] < 0 && $bounds['xmax'] > 0) {
+                    $svg .= str_replace('/>', ' data-region="zero-axis-x"/>', $this->line(
+                        $sx(0.0),
+                        self::MARGIN_TOP,
+                        $sx(0.0),
+                        self::MARGIN_TOP + $plotheight,
+                        '#888',
+                        1
+                    ));
+                }
+                if ($bounds['ymin'] < 0 && $bounds['ymax'] > 0) {
+                    $svg .= str_replace('/>', ' data-region="zero-axis-y"/>', $this->line(
+                        self::MARGIN_LEFT,
+                        $sy(0.0),
+                        self::MARGIN_LEFT + $plotwidth,
+                        $sy(0.0),
+                        '#888',
+                        1
+                    ));
+                }
+            } else if ($reference['kind'] === 'identity') {
                 $lo = max($bounds['xmin'], $bounds['ymin']);
                 $hi = min($bounds['xmax'], $bounds['ymax']);
-                $svg .= $this->line($sx($lo), $sy($lo), $sx($hi), $sy($hi), '#c0392b', 1.5, '6,4');
+                $svg .= str_replace(
+                    '/>',
+                    ' data-region="identity-line"/>',
+                    $this->line($sx($lo), $sy($lo), $sx($hi), $sy($hi), '#c0392b', 1.5, '6,4')
+                );
                 $svg .= $this->text(
                     $sx($hi) - 4,
                     $sy($hi) - 6,
@@ -677,26 +972,21 @@ class scatter_chart {
                 . ' stroke-opacity="0.8" data-region="trajectory"/>';
         }
 
-        $jitter = (float) ($this->axisoptions['jitter'] ?? 0.0);
-        $this->hidden = 0;
-        foreach ($this->points as $index => $point) {
-            // Outside the displayed range — a robust or a hand-set one — a
-            // point is not drawn at the edge, where it would read as a value
-            // there, but counted and named beneath the plot.
-            if (
-                $point['y'] < $bounds['ymin'] - 1e-9 || $point['y'] > $bounds['ymax'] + 1e-9
-                || $point['x'] < $bounds['xmin'] - 1e-9 || $point['x'] > $bounds['xmax'] + 1e-9
-            ) {
-                $this->hidden++;
-                continue;
-            }
-            // A small, reproducible spread on an integer axis, so that tests
-            // of equal length do not hide behind each other; the value itself
-            // is unchanged.
-            $dx = $jitter > 0 ? ((crc32((string) $index) % 1000) / 999 - 0.5) * 2 * $jitter : 0.0;
-            $title = $point['label'] !== '' ? '<title>' . s($point['label']) . '</title>' : '';
-            $svg .= '<circle cx="' . round($sx($point['x'] + $dx), 2) . '" cy="' . round($sy($point['y']), 2)
-                . '" r="3" fill="#2c3e50" fill-opacity="0.45">' . $title . '</circle>';
+        $svg .= '</g>';
+
+        // Points are drawn where they are (#143): no sideways spread. Points on exactly the same coordinates
+        // become one marker whose area grows with the logarithm of their number, labelled with that number, so a
+        // test length of 625 stays 625 and two hundred equal sittings do not read as one.
+        // Every marker says how many points it stands for, where exactly and whose (#143 AK4) — as its tooltip and, as
+        // an image of its own, to a screen reader. The first marker is the plot's stop in the tab order (#143 AK7).
+        foreach ($clusters as $index => $cluster) {
+            $n = (int) $cluster['n'];
+            $text = s(self::marker_text($cluster));
+            $svg .= '<circle cx="' . round($sx($cluster['x']), 2) . '" cy="' . round($sy($cluster['y']), 2)
+                . '" r="' . self::marker_radius($n) . '" fill="#2c3e50" fill-opacity="' . ($n > 1 ? '0.6' : '0.45') . '"'
+                . ' role="img" tabindex="' . ($index === 0 ? '0' : '-1') . '" aria-label="' . $text . '"'
+                . ' data-x="' . self::exact($cluster['x']) . '" data-y="' . self::exact($cluster['y']) . '"'
+                . ' data-count="' . $n . '" data-region="point"><title>' . $text . '</title></circle>';
         }
 
         // Axis labels.
@@ -719,7 +1009,7 @@ class scatter_chart {
      * The plot as a downloadable SVG and its data as CSV (#109, #108).
      *
      * @param string $basename File name without extension.
-     * @param array[] $rows The data behind the plot, one array per row.
+     * @param array<array<mixed>> $rows The data behind the plot, one array per row.
      * @return string Links, or '' when there is nothing drawn.
      */
     public function download_links(string $basename, array $rows): string {
@@ -727,14 +1017,26 @@ class scatter_chart {
         if (strpos($drawing, '<svg') === false) {
             return '';
         }
-        $drawing = substr($drawing, strpos($drawing, '<svg'));
-        $drawing = substr($drawing, 0, strpos($drawing, '</svg>') + 6);
+        $drawing = substr($drawing, (int) strpos($drawing, '<svg'));
+        $end = strpos($drawing, '</svg>');
+        if ($end === false) {
+            return '';
+        }
+        $drawing = substr($drawing, 0, $end + 6);
         $csv = '';
         if ($rows !== []) {
             $handle = fopen('php://temp', 'r+');
-            fputcsv($handle, array_keys(reset($rows)));
+            if ($handle === false) {
+                throw new \coding_exception('No temporary stream for the chart data.');
+            }
+            fputcsv($handle, array_keys(reset($rows)), ',', '"', '');
             foreach ($rows as $row) {
-                fputcsv($handle, array_values($row));
+                // Numbers as stored, not rounded to 14 digits: the CSV and the markers' data-x/data-y agree (#143).
+                $cells = array_map(
+                    static fn(mixed $cell): mixed => is_float($cell) ? self::exact($cell) : $cell,
+                    array_values($row)
+                );
+                fputcsv($handle, $cells, ',', '"', '');
             }
             rewind($handle);
             $csv = (string) stream_get_contents($handle);
@@ -742,47 +1044,92 @@ class scatter_chart {
         }
         $name = clean_filename($basename);
         $key = self::keep_for_pdf($drawing, $name);
-        $links = \html_writer::link(
+        $items = [\html_writer::link(
             'data:image/svg+xml;base64,' . base64_encode($drawing),
             get_string('chart:downloadsvg', 'local_catquizlab'),
-            ['download' => $name . '.svg', 'class' => 'btn btn-sm btn-outline-secondary mr-2', 'data-download' => 'svg']
-        );
+            ['download' => $name . '.svg', 'data-download' => 'svg']
+        )];
+        // PNG in the browser, from the SVG; PDF on the server, as vectors (#108).
+        $items[] = \html_writer::tag('button', get_string('chart:downloadpng', 'local_catquizlab'), [
+            'type' => 'button', 'data-download' => 'png', 'data-filename' => $name . '.png',
+        ]);
+        $items[] = self::pdf_control($key);
         if ($csv !== '') {
-            $links .= \html_writer::link(
+            $items[] = \html_writer::link(
                 'data:text/csv;charset=utf-8;base64,' . base64_encode($csv),
                 get_string('chart:downloadcsv', 'local_catquizlab'),
-                ['download' => $name . '.csv', 'class' => 'btn btn-sm btn-outline-secondary', 'data-download' => 'csv']
+                ['download' => $name . '.csv', 'data-download' => 'csv']
             );
         }
-
-        // PNG in the browser, from the SVG; PDF on the server, as vectors (#108).
-        $links .= \html_writer::tag('button', get_string('chart:downloadpng', 'local_catquizlab'), [
-            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ml-2', 'data-download' => 'png',
-            'data-filename' => $name . '.png',
-        ]);
-        $links .= \html_writer::link(
-            new \moodle_url('/local/catquizlab/plotpdf.php', ['key' => $key, 'sesskey' => sesskey()]),
-            get_string('chart:downloadpdf', 'local_catquizlab'),
-            ['class' => 'btn btn-sm btn-outline-secondary ml-2', 'data-download' => 'pdf']
-        );
-        // The settings beside the drawing (#108): plot-settings.json.
-        $links .= \html_writer::link(
+        // The settings beside the drawing (#108): plot-settings.json — apart
+        // from the downloads of the figure itself (#130).
+        $settings = \html_writer::link(
             'data:application/json;base64,' . base64_encode((string) json_encode(
                 $this->settings,
                 JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
             )),
             get_string('chart:downloadsettings', 'local_catquizlab'),
-            ['download' => $name . '-plot-settings.json', 'class' => 'btn btn-sm btn-outline-secondary ml-2',
-                'data-download' => 'json']
+            ['download' => $name . '-plot-settings.json', 'class' => 'btn btn-sm btn-link', 'data-download' => 'json']
         );
 
-        return \html_writer::div($links, 'mb-3', ['data-region' => 'catquizlab-plot-export']);
+        return self::download_menu($items, $settings);
+    }
+
+    /**
+     * The PDF download of a kept plot: a small form posting the plot's key and the session key (#149).
+     *
+     * A link carried both in its URL, and so into the browser's history, the access log and the referrer of the next
+     * page. Looks like the other entries of the download menu.
+     *
+     * @param string $key The key from {@see keep_for_pdf()}.
+     * @return string
+     */
+    public static function pdf_control(string $key): string {
+        return \html_writer::tag(
+            'form',
+            \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'key', 'value' => $key])
+                . \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
+                . \html_writer::tag('button', get_string('chart:downloadpdf', 'local_catquizlab'), [
+                    'type' => 'submit', 'class' => 'btn btn-sm btn-link text-left p-1', 'data-download' => 'pdf',
+                ]),
+            ['method' => 'post', 'action' => (new \moodle_url('/local/catquizlab/plotpdf.php'))->out(false),
+                'class' => 'd-inline m-0']
+        );
+    }
+
+    /**
+     * Downloads of a figure under one "Download ▾" (#130): a menu that needs no script and works by keyboard.
+     *
+     * @param string[] $items The links and buttons, each with its data-download.
+     * @param string $aside What stands beside the menu (the plot settings), or ''.
+     * @return string
+     */
+    public static function download_menu(array $items, string $aside = ''): string {
+        $component = 'local_catquizlab';
+        $list = '';
+        foreach ($items as $item) {
+            // Every entry looks the same, link or button.
+            $item = (string) preg_replace('/^<(a|button) /', '<$1 class="btn btn-sm btn-link text-left p-1" ', $item, 1);
+            $list .= \html_writer::tag('li', $item, ['class' => 'list-unstyled']);
+        }
+        $menu = \html_writer::tag(
+            'details',
+            \html_writer::tag('summary', get_string('chart:downloadmenu', $component), [
+                'class' => 'btn btn-sm btn-outline-secondary',
+            ]) . \html_writer::tag('ul', $list, [
+                'class' => 'border rounded bg-white p-1 mt-1 mb-0',
+                'aria-label' => get_string('chart:downloadmenu', $component),
+            ]),
+            ['class' => 'd-inline-block mr-2 align-top', 'data-region' => 'catquizlab-download']
+        );
+
+        return \html_writer::div($menu . $aside, 'mb-3', ['data-region' => 'catquizlab-plot-export']);
     }
 
     /**
      * The plot with its accessible summary table underneath.
      *
-     * @param array $summary Label => value pairs describing the plotted data.
+     * @param array<mixed> $summary Label => value pairs describing the plotted data.
      * @return string
      */
     public function render_with_summary(array $summary): string {
@@ -798,7 +1145,7 @@ class scatter_chart {
             foreach ($summary as $label => $value) {
                 $table->data[] = [$label, $value];
             }
-            $out .= \html_writer::table($table);
+            $out .= \local_catquizlab\output\accessible_table::render($table);
         }
 
         return $out;
@@ -848,7 +1195,7 @@ class scatter_chart {
             $axis = axis_scale::symmetric(array_merge($xs, $ys), $atleast);
             // A hand-set range or spacing applies to both axes at once: the
             // identity line stays the diagonal (#108).
-            if ($this->fixed) {
+            if ($this->fixed !== null && $this->fixed !== []) {
                 $lo = min((float) ($this->fixed['xmin'] ?? $axis['min']), (float) ($this->fixed['ymin'] ?? $axis['min']));
                 $hi = max((float) ($this->fixed['xmax'] ?? $axis['max']), (float) ($this->fixed['ymax'] ?? $axis['max']));
                 $axis = axis_scale::linear([$lo, $hi]);
@@ -878,7 +1225,7 @@ class scatter_chart {
         $y = $this->axis($this->ymode, $ys, 'y');
 
         // Ranges set by hand (#109): the same scale across compared plots.
-        if ($this->fixed) {
+        if ($this->fixed !== null && $this->fixed !== []) {
             $fx = axis_scale::linear([(float) ($this->fixed['xmin'] ?? $x['min']), (float) ($this->fixed['xmax'] ?? $x['max'])]);
             $fy = axis_scale::linear([(float) ($this->fixed['ymin'] ?? $y['min']), (float) ($this->fixed['ymax'] ?? $y['max'])]);
             $x = isset($this->fixed['xmin']) || isset($this->fixed['xmax']) ? $fx : $x;
@@ -922,6 +1269,15 @@ class scatter_chart {
             case axis_scale::SYMMETRIC:
                 return axis_scale::symmetric($values, (float) ($this->axisoptions[$which . 'atleast'] ?? 0));
             case axis_scale::INTEGER:
+                // A count all of whose values lie close together (every sitting 625 questions): centred on them,
+                // 624 625 626, not 0 to 700 with everything squeezed against the right edge (#143). Only where
+                // the plot asks for it, and only where no hand-set range applies.
+                if (!empty($this->axisoptions[$which . 'local']) && $values !== []) {
+                    $local = axis_scale::local_integer($values);
+                    if ($local !== null) {
+                        return $local;
+                    }
+                }
                 return axis_scale::integer($values, $fromzero);
             default:
                 return axis_scale::linear($values, $fromzero);
@@ -966,8 +1322,30 @@ class scatter_chart {
      * @return string
      */
     protected function text(float $x, float $y, string $content, string $anchor, string $colour = '#333'): string {
+        // A label never runs out of the drawing (0.7.50): an SVG clips whatever lies outside its viewBox, so a long
+        // label anchored at its end near the middle lost its beginning — it read as a centred heading cut off on the
+        // left. The width is estimated (no font metrics on the server, about 0.6 em a character); a label that would
+        // leave the drawing is moved back inside, one wider than the drawing is shortened, its full text kept as a
+        // tooltip.
+        $chars = \core_text::strlen($content);
+        $width = $chars * self::LABEL_EM * 11;
+        $room = self::WIDTH - 2 * self::LABEL_PAD;
+        $tooltip = '';
+        if ($width > $room) {
+            $keep = max(1, (int) floor($room / (self::LABEL_EM * 11)) - 1);
+            $tooltip = '<title>' . s($content) . '</title>';
+            $content = rtrim(\core_text::substr($content, 0, $keep)) . '…';
+            $width = (\core_text::strlen($content)) * self::LABEL_EM * 11;
+        }
+        $left = ['start' => $x, 'middle' => $x - $width / 2, 'end' => $x - $width][$anchor] ?? $x;
+        if ($left < self::LABEL_PAD) {
+            $x += self::LABEL_PAD - $left;
+        } else if ($left + $width > self::WIDTH - self::LABEL_PAD) {
+            $x -= $left + $width - (self::WIDTH - self::LABEL_PAD);
+        }
+
         return '<text x="' . round($x, 2) . '" y="' . round($y, 2) . '" text-anchor="' . $anchor
-            . '" font-size="11" fill="' . $colour . '">' . s($content) . '</text>';
+            . '" font-size="11" fill="' . $colour . '">' . $tooltip . s($content) . '</text>';
     }
 
     /**

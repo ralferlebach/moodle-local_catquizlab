@@ -29,6 +29,7 @@ use local_catquizlab\local\purger;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\purger::class)]
 /**
  * Purger tests.
  *
@@ -245,11 +246,11 @@ final class purger_test extends \advanced_testcase {
     }
 
     /**
-     * A run being played is named before the button, not after.
+     * A run being played is named before the button, not after — as stopped first, no longer as a blocker (0.7.49).
      *
      * @return void
      */
-    public function test_the_preview_names_what_blocks_it(): void {
+    public function test_the_preview_names_what_is_stopped_first(): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
@@ -259,9 +260,10 @@ final class purger_test extends \advanced_testcase {
 
         $preview = purger::preview_experiment($experimentid);
 
-        $this->assertFalse($preview['ok']);
-        $this->assertNotEmpty($preview['blockers']);
-        $this->assertStringContainsString((string) $runid, $preview['blockers'][0]);
+        $this->assertTrue($preview['ok']);
+        $this->assertSame([], $preview['blockers']);
+        $this->assertNotEmpty($preview['stopping']);
+        $this->assertStringContainsString((string) $runid, $preview['stopping'][0]);
     }
 
     /**
@@ -385,11 +387,15 @@ final class purger_test extends \advanced_testcase {
     }
 
     /**
-     * A worker mid-attempt is asked to stop, not overruled.
+     * A worker mid-attempt no longer blocks deleting (0.7.49): the experiment is stopped, then deleted.
+     *
+     * Refusing used to leave an experiment that could be neither stopped nor deleted: every tick started new
+     * workers for its waiting sittings. The stop closes the sitting the worker holds, so no claim is stranded,
+     * and the worker hears so at its next heartbeat.
      *
      * @return void
      */
-    public function test_a_playing_worker_is_asked_to_stop(): void {
+    public function test_a_playing_worker_is_stopped_not_waited_for(): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
@@ -406,11 +412,65 @@ final class purger_test extends \advanced_testcase {
 
         $result = purger::delete_experiment($experimentid, true, false);
 
-        // Forcing past it strands the claim and leaves a browser playing a quiz
-        // whose questions are being deleted underneath it.
-        $this->assertFalse($result['ok']);
-        $this->assertSame('workers-stopping', $result['reason']);
+        $this->assertTrue($result['ok']);
         $this->assertTrue(worker_registry::stop_requested('playing'));
-        $this->assertTrue($DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid]));
+        $this->assertFalse($DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid]));
+    }
+
+    /**
+     * The typed name confirms as a person reads it (0.7.50): the name typed exactly as shown had been refused when
+     * the stored one held a double or protected space.
+     *
+     * @return void
+     */
+    public function test_the_typed_name_confirms_as_read(): void {
+        $stored = "Experiment 1 (10 scales x 10 subscales x 20 Items @ 200 persons)  (Kopie)";
+        $shown = format_string($stored);
+        $typed = 'Experiment 1 (10 scales x 10 subscales x 20 Items @ 200 persons) (Kopie)';
+
+        $this->assertTrue(purger::name_confirms($typed, $stored, $shown), 'a doubled space');
+        $this->assertTrue(purger::name_confirms($typed, "Experiment 1 (10 scales x 10 subscales x 20 Items @ 200\u{00A0}persons)"
+            . " (Kopie)", ''), 'a protected space');
+        $this->assertTrue(purger::name_confirms($typed, "Experiment 1 (10 scales x 10 subscales x 20 Items @ 200 per\u{200B}sons)"
+            . " (Kopie)", ''), 'a zero-width space');
+        $this->assertTrue(purger::name_confirms('  ' . strtoupper($typed) . ' ', $stored, ''), 'case and edges');
+        $this->assertTrue(purger::name_confirms('Gruppe A & B', 'x', 'Gruppe A &amp; B'), 'the shown name, as text');
+        $this->assertTrue(purger::name_confirms('Gruppe A & B', 'Gruppe A & B', '<span class="multilang">Gruppe A &amp; B</span>'));
+
+        $this->assertFalse(purger::name_confirms($typed . ' x', $stored, $shown), 'another name');
+        $this->assertFalse(purger::name_confirms('Experiment 1', $stored, $shown), 'a part of it');
+        $this->assertFalse(purger::name_confirms('   ', '', ''), 'nothing');
+    }
+
+    /**
+     * An experiment is gone only when nothing of it is left (#145, AK1): what is left is found, also by its runs' ids
+     * once the runs are gone, and the deletion ends with nothing left.
+     *
+     * @return void
+     */
+    public function test_an_experiment_is_gone_only_when_nothing_is_left(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $runid = $this->make_run(registry::STATUS_READY, 3);
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+        $left = purger::left_of($experimentid, [$runid]);
+        $this->assertSame(1, $left['local_catquizlab_run']);
+        $this->assertSame(3, $left['local_catquizlab_attempt']);
+
+        // A row of a run that no longer exists is still found by the run's id.
+        $DB->delete_records('local_catquizlab_run', ['id' => $runid]);
+        $this->assertSame(['local_catquizlab_attempt' => 3], purger::left_of($experimentid, [$runid]));
+        $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+        $this->assertSame([], purger::left_of($experimentid, [$runid]));
+
+        // The whole path: deleted, and nothing left of it.
+        $runid = $this->make_run(registry::STATUS_READY, 2);
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);
+        $result = purger::delete_experiment($experimentid, false, true);
+        $this->assertTrue($result['ok']);
+        $this->assertFalse($DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid]));
+        $this->assertSame([], purger::left_of($experimentid, [$runid]));
     }
 }

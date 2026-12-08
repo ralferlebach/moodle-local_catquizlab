@@ -1,0 +1,109 @@
+<?xml version="1.0"?>
+<!-- Psalm for local_catquizlab (#190 AK01): error level 2, the plugin's own production PHP; Moodle core through
+     psalm-autoload.php (its class loader) and the generated class-alias stubs. A template: run.sh fills in the
+     @...@ paths and runs Psalm from the plugin directory; the taint analysis is a run of its own (run.sh taint). -->
+<!-- phpVersion: the oldest PHP the plugin runs on (Moodle 4.5: PHP 8.1). -->
+<psalm
+    errorLevel="2"
+    phpVersion="8.1"
+    resolveFromConfigFile="false"
+    autoloader="@CONFIGDIR@/psalm-autoload.php"
+    findUnusedBaselineEntry="false"
+    findUnusedCode="false"
+    cacheDirectory="@TMPDIR@/psalm-cache"
+>
+    <projectFiles>
+        <directory name="." />
+        <ignoreFiles allowMissingFiles="true">
+            <directory name="tests" />
+            <directory name="worker" />
+            <directory name="amd" />
+            <directory name="node_modules" />
+            <directory name=".github" />
+        </ignoreFiles>
+    </projectFiles>
+    <stubs>
+        <file name="@TMPDIR@/moodle-aliases.php" />
+@STUBLIST@        <!-- After the libraries: its corrections win over their docblocks. -->
+        <file name="@CONFIGDIR@/moodle-core.stub" />
+@TAINTSTUB@    </stubs>
+    <plugins>
+        <plugin filename="@CONFIGDIR@/ObjectCastPlugin.php" />
+@TAINTPLUGIN@    </plugins>
+    <globals>
+        <var name="CFG" type="\stdClass" />
+        <var name="DB" type="\moodle_database" />
+        <var name="USER" type="\stdClass" />
+        <var name="PAGE" type="\moodle_page" />
+        <var name="OUTPUT" type="\core\output\core_renderer" />
+        <var name="SITE" type="\stdClass" />
+        <var name="COURSE" type="\stdClass" />
+        <var name="SESSION" type="\stdClass" />
+        <var name="ADMIN" type="\admin_root" />
+        <!-- version.php fills the $plugin object Moodle hands it. -->
+        <var name="plugin" type="\stdClass" />
+    </globals>
+    <issueHandlers>
+        <!-- Moodle includes its libraries through $CFG->libdir and $CFG->dirroot, which Psalm cannot resolve; the
+             files the plugin includes this way are given to Psalm as stubs (gen-psalm-stubs.php), so their functions
+             and classes are known. -->
+        <UnresolvableInclude errorLevel="suppress" />
+        <!-- A cast or check of a value whose type only a docblock states, not PHP: the plugin keeps such guards on
+             purpose where the value comes from the database, a request, JSON or Moodle core, whose docblocks PHP does
+             not enforce (numeric columns arrive as strings on some drivers, core docblocks are not exact). Removing the
+             guard would trust an unverified annotation. A cast or check that a native type makes redundant is still
+             reported (RedundantCast, RedundantCondition) and fixed. -->
+        <RedundantCastGivenDocblockType errorLevel="suppress" />
+        <RedundantConditionGivenDocblockType errorLevel="suppress" />
+        <!-- settings.php is included by Moodle's admin tree (admin_get_root()) inside a function that defines
+             $hassiteconfig and where "global" is needed; Psalm reads the file as if it ran in the global scope. -->
+        <UndefinedGlobalVariable>
+            <errorLevel type="suppress">
+                <referencedVariable name="$hassiteconfig" />
+            </errorLevel>
+        </UndefinedGlobalVariable>
+        <!-- A command-line script states the globals it uses at its top, as Moodle's own scripts do: a no-op in the
+             global scope, but it gives Psalm their configured types again after config.php, whose code Psalm reads
+             and which leaves them untyped. Only the scripts in cli/; a "global" anywhere else is reported. -->
+        <InvalidGlobal>
+            <errorLevel type="suppress">
+                <file name="@PLUGINDIR@/settings.php" />
+                <directory name="@PLUGINDIR@/cli" />
+                <!-- A form class file loads lib/formslib.php (moodleform is not autoloaded) through $CFG at file scope,
+                     as Moodle's own form classes do. -->
+                <file name="@PLUGINDIR@/classes/form/settings_form.php" />
+            </errorLevel>
+        </InvalidGlobal>
+        <!-- A language file fills $string, which get_string() declares before it includes the file (Moodle's string
+             manager); Psalm reads the file on its own and cannot see that. -->
+        <PossiblyUndefinedGlobalVariable>
+            <errorLevel type="suppress">
+                <directory name="@PLUGINDIR@/lang" />
+            </errorLevel>
+        </PossiblyUndefinedGlobalVariable>
+        <!-- Properties Moodle core's base classes declare and fill outside the constructor, by their own design: an
+             event's $context and $logextra (core\event\base::create()/restore()), an admin select's $choices and
+             $optgroups (admin_setting_configselect::load_choices(), lazily). The plugin's subclasses cannot change
+             that. -->
+        <!-- core_privacy's core_user_data_provider documents its parameter as "context" inside its own namespace, which
+             reads as core_privacy\local\request\context, a class that does not exist; the native type is \context. -->
+        <ImplementedParamTypeMismatch>
+            <errorLevel type="suppress">
+                <file name="@PLUGINDIR@/classes/privacy/provider.php" />
+            </errorLevel>
+        </ImplementedParamTypeMismatch>
+        <!-- Moodle 5.0's question bank transfer (question_bank_helper): the class does not exist in Moodle 4.5, the version
+             analysed, so its guard (class_exists) narrows to nothing there. -->
+        <TypeDoesNotContainType>
+            <errorLevel type="suppress">
+                <file name="@PLUGINDIR@/classes/local/environment.php" />
+            </errorLevel>
+        </TypeDoesNotContainType>
+        <PropertyNotSetInConstructor>
+            <errorLevel type="suppress">
+                <directory name="@PLUGINDIR@/classes/event" />
+                <file name="@PLUGINDIR@/classes/admin/course_setting.php" />
+            </errorLevel>
+        </PropertyNotSetInConstructor>
+    </issueHandlers>
+</psalm>

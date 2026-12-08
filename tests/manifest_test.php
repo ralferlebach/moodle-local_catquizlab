@@ -26,6 +26,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\manifest;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\manifest::class)]
 /**
  * Manifest builder tests.
  *

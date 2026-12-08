@@ -16,13 +16,21 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/engine_world.php');
+
 use local_catquizlab\external\job_claim;
 use local_catquizlab\external\job_complete;
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
+use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_history::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_lifecycle::class)]
 /**
  * A sitting that fails, is diagnosed, retried and completed (#98).
  *
@@ -36,6 +44,8 @@ use local_catquizlab\local\run_lifecycle;
  * @covers     \local_catquizlab\local\run_lifecycle
  */
 final class attempt_recovery_test extends \advanced_testcase {
+    use \local_catquizlab\tests\engine_world;
+
     /** @var string A failure as the worker reports it, taken from a live installation. */
     const FAILURE = 'Attempt did not reach the finish page after 1 answer(s). '
         . 'url=https://example.org/mod/adaptivequiz/attempt.php?cmid=12&sesskey=abc123 '
@@ -55,6 +65,8 @@ final class attempt_recovery_test extends \advanced_testcase {
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
         $run = $generator->create_run();
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $run->id]);
+        // What a report is checked against (#173): the run's activity; accounts and engine attempts come per sitting.
+        $this->world_activity((int) $run->id);
 
         $ids = [];
         for ($i = 0; $i < 3; $i++) {
@@ -77,19 +89,68 @@ final class attempt_recovery_test extends \advanced_testcase {
     public function test_a_failed_sitting_is_diagnosed_retried_and_completed(): void {
         global $DB;
         $this->resetAfterTest();
+        // Two workers (#184: an unknown worker past the limit gets nothing).
+        set_config('worker_concurrency', 4, 'local_catquizlab');
         $this->setAdminUser();
 
         [$runid, $ids] = $this->run_of_three();
 
+        // The engine attempts reported here have no engine data behind them, so a finished sitting waits for its trace
+        // (#138); the trace then arrives through the retry the pipeline makes, with the engine's data stood in for.
+        $arrive = static function () use ($DB): void {
+            attempt_scheduler::retry_pending_traces(
+                time() + attempt_scheduler::TRACE_RETRY_DELAY + 1,
+                static function (int $id) use ($DB): array {
+                    $trace = ['items' => [101], 'responses' => [101 => 1.0], 'nitems' => 1];
+                    $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id,
+                        'status' => attempt_scheduler::STATUS_COLLECTED, 'tracejson' => json_encode($trace)]);
+
+                    return $trace;
+                }
+            );
+        };
+
         // Two sittings play through; the third fails on its last try.
         foreach ([0, 1] as $index) {
-            $claim = job_claim::execute('worker-a');
-            job_complete::execute((int) $claim['attemptid'], 'finished', 5000, 900 + $index);
+            $claim = job_claim::execute(
+                'worker-a',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                worker_registry::generation_of('worker-a')
+            );
+            [$engine] = $this->world_engine((int) $claim['attemptid']);
+            job_complete::execute(
+                (int) $claim['attemptid'],
+                'finished',
+                5000,
+                $engine,
+                '',
+                '',
+                'worker-a',
+                '',
+                (int) $claim['executionid'],
+                worker_registry::generation_of('worker-a')
+            );
         }
-        $claim = job_claim::execute('worker-b');
+        $arrive();
+        $claim = job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            worker_registry::generation_of('worker-b')
+        );
         $failing = (int) $claim['attemptid'];
         $DB->set_field('local_catquizlab_attempt', 'tries', attempt_scheduler::MAX_TRIES, ['id' => $failing]);
-        job_complete::execute($failing, 'failed', 0, 0, self::FAILURE);
+        job_complete::execute(
+            $failing,
+            'failed',
+            0,
+            0,
+            self::FAILURE,
+            '',
+            'worker-b',
+            '',
+            (int) $claim['executionid'],
+            worker_registry::generation_of('worker-b')
+        );
 
         $status = (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $failing]);
         $this->assertSame(attempt_scheduler::STATUS_FAILED, $status);
@@ -128,9 +189,26 @@ final class attempt_recovery_test extends \advanced_testcase {
         $this->assertEquals($collectedbefore, $collected());
 
         // Success on the retry.
-        $claim = job_claim::execute('worker-c');
+        $claim = job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            worker_registry::generation_of('worker-c')
+        );
         $this->assertSame($failing, (int) $claim['attemptid']);
-        job_complete::execute($failing, 'finished', 5000, 999);
+        [$engine] = $this->world_engine($failing);
+        job_complete::execute(
+            $failing,
+            'finished',
+            5000,
+            $engine,
+            '',
+            '',
+            'worker-c',
+            '',
+            (int) $claim['executionid'],
+            worker_registry::generation_of('worker-c')
+        );
+        $arrive();
 
         $this->assertTrue(run_lifecycle::is_complete($runid), 'every planned sitting collected, yet not complete');
 
@@ -215,14 +293,24 @@ final class attempt_recovery_test extends \advanced_testcase {
         // calling execute() alone does not show that.
         $claim = \core_external\external_api::clean_returnvalue(
             job_claim::execute_returns(),
-            job_claim::execute('worker-x')
+            job_claim::execute(
+                'worker-x',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                worker_registry::generation_of('worker-x')
+            )
         );
         $this->assertSame(1, (int) $claim['execution']);
         $this->assertGreaterThan(0, (int) $claim['experimentid']);
 
         $attemptid = (int) $claim['attemptid'];
         $DB->set_field('local_catquizlab_attempt', 'tries', attempt_scheduler::MAX_TRIES, ['id' => $attemptid]);
-        job_complete::execute($attemptid, 'failed', 0, 0, 'fetch failed', json_encode([
+        job_complete::execute(
+            $attemptid,
+            'failed',
+            0,
+            0,
+            'fetch failed',
+            json_encode([
             'browser'   => ['events' => [
                 ['at' => 10, 'type' => 'click', 'detail' => 'submit answer 3'],
                 ['at' => 40, 'type' => 'context-lost', 'detail' => 'read question: Execution context was destroyed'],
@@ -231,7 +319,12 @@ final class attempt_recovery_test extends \advanced_testcase {
             'transport' => ['wsfunction' => 'local_catquizlab_oracle_answer', 'status' => 0, 'code' => 'ECONNRESET',
                 'elapsedms' => 1234],
             'artefacts' => ['path' => 'experiment-1/run-2/attempt-3/execution-1', 'files' => ['screenshot-last.jpg']],
-        ]));
+            ]),
+            'worker-x',
+            '',
+            (int) $claim['executionid'],
+            worker_registry::generation_of('worker-x')
+        );
 
         $failure = null;
         foreach (attempt_history::of_attempt($attemptid) as $row) {

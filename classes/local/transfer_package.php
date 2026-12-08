@@ -47,7 +47,7 @@ class transfer_package {
      * @return array{payload: string, hash: string}
      */
     public static function build(int $runid): array {
-        $payload = json_encode(self::assemble($runid), JSON_UNESCAPED_SLASHES);
+        $payload = json_encode(self::assemble($runid), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         return ['payload' => $payload, 'hash' => hash('sha256', $payload)];
     }
 
@@ -66,7 +66,7 @@ class transfer_package {
      * Ingest a package payload as a new local run (hub side).
      *
      * @param string $payload The JSON payload.
-     * @param array $options 'experimentid' to attach to (defaults to the ingest experiment).
+     * @param array<mixed> $options 'experimentid' to attach to (defaults to the ingest experiment).
      * @return int|null The new local run id, or null on a malformed payload.
      */
     public static function ingest(string $payload, array $options = []): ?int {
@@ -148,7 +148,7 @@ class transfer_package {
      * Assemble the package data structure for a run.
      *
      * @param int $runid The run.
-     * @return array
+     * @return array<mixed>
      */
     protected static function assemble(int $runid): array {
         global $DB;
@@ -166,15 +166,24 @@ class transfer_package {
             ];
         }
 
+        // In batches bounded by bytes (#147): the package carries every trace, but not a second copy of them all
+        // in the database driver's buffer.
         $attempts = [];
-        foreach ($DB->get_records('local_catquizlab_attempt', ['runid' => $runid], 'id') as $attempt) {
-            $attempts[] = [
-                'personindex'     => $index[$attempt->personid] ?? null,
-                'status'          => (int) $attempt->status,
-                'tracejson'       => $attempt->tracejson,
-                'runtimems'       => $attempt->runtimems === null ? null : (int) $attempt->runtimems,
-                'engineattemptid' => $attempt->engineattemptid === null ? null : (int) $attempt->engineattemptid,
-            ];
+        $batches = trace_reader::batches(
+            'a.runid = :runid',
+            ['runid' => $runid],
+            'a.id, a.personid, a.status, a.tracejson, a.runtimems, a.engineattemptid'
+        );
+        foreach ($batches as $batch) {
+            foreach ($batch as $attempt) {
+                $attempts[] = [
+                    'personindex'     => $index[$attempt->personid] ?? null,
+                    'status'          => (int) $attempt->status,
+                    'tracejson'       => $attempt->tracejson,
+                    'runtimems'       => $attempt->runtimems === null ? null : (int) $attempt->runtimems,
+                    'engineattemptid' => $attempt->engineattemptid === null ? null : (int) $attempt->engineattemptid,
+                ];
+            }
         }
 
         $results = [];
@@ -206,7 +215,7 @@ class transfer_package {
      * Insert the ingested persons and return index => new id.
      *
      * @param int $runid The new run id.
-     * @param array $persons The package persons.
+     * @param array<mixed> $persons The package persons.
      * @param int $now Timestamp.
      * @return array<int, int>
      */
@@ -231,8 +240,8 @@ class transfer_package {
      * Insert the ingested attempts, mapping person references by index.
      *
      * @param int $runid The new run id.
-     * @param array $attempts The package attempts.
-     * @param array $personids The index => new person id map.
+     * @param array<mixed> $attempts The package attempts.
+     * @param array<mixed> $personids The index => new person id map.
      * @param int $now Timestamp.
      * @return void
      */
@@ -244,11 +253,15 @@ class transfer_package {
             if ($personid === null) {
                 continue;
             }
+            $digest = trace_digest::fields($attempt['tracejson'] ?? null);
             $DB->insert_record('local_catquizlab_attempt', (object) [
                 'runid'           => $runid,
                 'personid'        => $personid,
                 'status'          => (int) ($attempt['status'] ?? 20),
                 'tracejson'       => $attempt['tracejson'] ?? null,
+                'tracebytes'      => isset($attempt['tracejson']) ? strlen((string) $attempt['tracejson']) : null,
+                'digestjson'      => $digest['digestjson'],
+                'digestbytes'     => $digest['digestbytes'],
                 'runtimems'       => $attempt['runtimems'] ?? null,
                 'engineattemptid' => $attempt['engineattemptid'] ?? null,
                 'timecreated'     => $now,
@@ -261,7 +274,7 @@ class transfer_package {
      * Insert the ingested result rows.
      *
      * @param int $runid The new run id.
-     * @param array $results The package results.
+     * @param array<mixed> $results The package results.
      * @param int $now Timestamp.
      * @return void
      */
@@ -288,14 +301,21 @@ class transfer_package {
     protected static function ingest_experiment(): int {
         global $DB;
 
-        $existing = $DB->get_record('local_catquizlab_experiment', ['name' => 'Hub ingest']);
+        // Found by its stored name, in whichever language it was created; created in the site's.
+        $existing = $DB->get_record_select(
+            'local_catquizlab_experiment',
+            'name = :en OR name = :local',
+            ['en' => 'Hub ingest', 'local' => get_string('naming:hubingest', 'local_catquizlab')],
+            '*',
+            IGNORE_MULTIPLE
+        );
         if ($existing) {
             return (int) $existing->id;
         }
 
         $now = time();
         return (int) $DB->insert_record('local_catquizlab_experiment', (object) [
-            'name'         => 'Hub ingest',
+            'name'         => get_string('naming:hubingest', 'local_catquizlab'),
             'tier'         => 'ingested',
             'configjson'   => null,
             'status'       => 0,
@@ -311,8 +331,8 @@ class transfer_package {
      * @param string $huburl The hub wwwroot.
      * @param string $token The web-service token.
      * @param string $function The web-service function name.
-     * @param array $params The function parameters.
-     * @return array|null The decoded response, or null on failure.
+     * @param array<mixed> $params The function parameters.
+     * @return array<mixed>|null The decoded response, or null on failure.
      */
     protected static function post(string $huburl, string $token, string $function, array $params): ?array {
         $url = rtrim($huburl, '/') . '/webservice/rest/server.php';

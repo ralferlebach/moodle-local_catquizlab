@@ -38,8 +38,8 @@ class exporter {
     /**
      * Serialise rows to CSV (comma-separated, LF line endings, RFC 4180 quoting).
      *
-     * @param array $rows List of associative row arrays.
-     * @param array|null $columns Column order/selection; defaults to the first row's keys.
+     * @param array<mixed> $rows List of associative row arrays.
+     * @param array<mixed>|null $columns Column order/selection; defaults to the first row's keys.
      * @return string The CSV text (with a trailing newline), or '' for no rows and no columns.
      */
     public static function to_csv(array $rows, ?array $columns = null): string {
@@ -89,7 +89,7 @@ class exporter {
     /**
      * Serialise rows to a well-formed XML document.
      *
-     * @param array $rows List of associative row arrays.
+     * @param array<mixed> $rows List of associative row arrays.
      * @param string $root The root element name.
      * @param string $rowelement The per-row element name.
      * @return string The XML text.
@@ -117,11 +117,11 @@ class exporter {
     /**
      * Format one CSV line from a list of cells.
      *
-     * @param array $cells The cell values.
+     * @param array<mixed> $cells The cell values.
      * @return string
      */
     protected static function csv_line(array $cells): string {
-        return implode(',', array_map([self::class, 'csv_field'], $cells));
+        return implode(',', array_map(static fn($cell): string => self::csv_field($cell), $cells));
     }
 
     /**
@@ -165,7 +165,7 @@ class exporter {
      * @return string
      */
     protected static function xml_name(string $name, string $fallback): string {
-        $name = preg_replace('/[^A-Za-z0-9_.-]/', '_', $name);
+        $name = (string) preg_replace('/[^A-Za-z0-9_.-]/', '_', $name);
         if ($name === '' || !preg_match('/^[A-Za-z_]/', $name)) {
             $name = $fallback . ($name !== '' ? '_' . $name : '');
         }
@@ -180,7 +180,7 @@ class exporter {
      * bare CI harness). The row preparation feeding it is covered by tests.
      *
      * @param string[] $columns The ordered column keys.
-     * @param array $rows Associative rows keyed by column.
+     * @param array<mixed> $rows Associative rows keyed by column.
      * @param string $format A dataformat name ('excel' for xlsx, 'ods').
      * @param string $filepath The destination file path.
      * @return bool Whether the file was written.
@@ -194,8 +194,13 @@ class exporter {
         $labels = array_combine($columns, $columns);
 
         $writer = new $classname();
-        $writer->set_filename('export');
-        $writer->start_output_to_file($filepath);
+        if (!$writer instanceof \core\dataformat\base) {
+            return false;
+        }
+        // The writer writes where its file path says (core\dataformat\base::set_filepath()); start_output_to_file()
+        // takes no path, and until 0.7.99 the path passed to it was dropped, so no spreadsheet was ever written.
+        $writer->set_filepath($filepath);
+        $writer->start_output_to_file();
         $writer->start_sheet($labels);
         $rownumber = 0;
         foreach ($rows as $row) {

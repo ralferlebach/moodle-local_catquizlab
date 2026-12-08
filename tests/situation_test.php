@@ -29,6 +29,7 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\situation;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\situation::class)]
 /**
  * Situation tests.
  *
@@ -317,6 +318,8 @@ final class situation_test extends \advanced_testcase {
         $this->setAdminUser();
 
         set_config('pathtophp', '');
+        // The real wizard, not an assumption another test class left behind.
+        \local_catquizlab\local\setup_wizard::assume_ready_for_testing(null);
 
         $ids = [];
         foreach (\local_catquizlab\local\setup_wizard::state()['stages'] as $stage) {

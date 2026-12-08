@@ -29,6 +29,8 @@ use local_catquizlab\local\experiment_io;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\sweep;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_service::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_io::class)]
 /**
  * Service and JSON-exchange tests.
  *

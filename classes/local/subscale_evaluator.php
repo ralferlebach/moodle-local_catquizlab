@@ -42,7 +42,7 @@ class subscale_evaluator {
     /**
      * Flatten a person's profile into a subscale map plus the global ability.
      *
-     * @param array $profile The decoded profilejson.
+     * @param array<mixed> $profile The decoded profilejson.
      * @return array{global: float, subscales: array<string, float>} keyed "category:subscale".
      */
     public static function profile_subscales(array $profile): array {
@@ -60,8 +60,8 @@ class subscale_evaluator {
     /**
      * Map engine ability estimates to profile subscale keys via the scale map.
      *
-     * @param array $scaleabilities Map of engine catscale id to estimated ability.
-     * @param array $scalemapindex Map of engine catscale id to "category:subscale".
+     * @param array<mixed> $scaleabilities Map of engine catscale id to estimated ability.
+     * @param array<mixed> $scalemapindex Map of engine catscale id to "category:subscale".
      * @return array<string, float> Estimated ability keyed "category:subscale".
      */
     public static function estimate_subscales(array $scaleabilities, array $scalemapindex): array {
@@ -78,11 +78,11 @@ class subscale_evaluator {
     /**
      * Evaluate one person's subscale recovery.
      *
-     * @param array $profile The person's decoded profile.
-     * @param array $scaleabilities The trace's per-scale ability estimates.
-     * @param array $scalemapindex The engine-scale to subscale-key map.
-     * @param array $options 'threshold' (deficit reference; defaults to global) and 'topk'.
-     * @return array|null The person's diagnostics, or null with fewer than two aligned subscales.
+     * @param array<mixed> $profile The person's decoded profile.
+     * @param array<mixed> $scaleabilities The trace's per-scale ability estimates.
+     * @param array<mixed> $scalemapindex The engine-scale to subscale-key map.
+     * @param array<mixed> $options 'threshold' (deficit reference; defaults to global) and 'topk'.
+     * @return array<mixed>|null The person's diagnostics, or null with fewer than two aligned subscales.
      */
     public static function evaluate_person(
         array $profile,
@@ -165,7 +165,7 @@ class subscale_evaluator {
      * The mean of the estimated subscale abilities is an estimate-only
      * reference — the point is that no ground-truth value enters here.
      *
-     * @param array $estimates The estimated subscale abilities.
+     * @param array<mixed> $estimates The estimated subscale abilities.
      * @return float
      */
     protected static function estimated_global(array $estimates): float {
@@ -178,32 +178,46 @@ class subscale_evaluator {
      * Evaluate a run's subscale recovery and store dpf_* result rows.
      *
      * @param int $runid The run.
-     * @param array $options See evaluate_person.
-     * @return array The aggregated DPF summary.
+     * @param array<mixed> $options See evaluate_person.
+     * @return array<mixed> The aggregated DPF summary.
      */
     public static function evaluate_run(int $runid, array $options = []): array {
         global $DB;
 
         $scalemapindex = self::scalemap_index($runid);
 
-        $sql = "SELECT a.id, a.tracejson, p.profilejson
-                  FROM {local_catquizlab_attempt} a
-                  JOIN {local_catquizlab_person} p ON p.id = a.personid
-                 WHERE a.runid = :runid AND a.tracejson IS NOT NULL";
-        $rows = $DB->get_records_sql($sql, ['runid' => $runid]);
+        // In batches bounded by bytes (#147): the whole run at once was more than a request's memory for long
+        // sittings, and on MySQL/MariaDB the driver holds a whole result in PHP's memory.
+        $rows = (static function () use ($runid): \Generator {
+            $batches = trace_reader::batches(
+                'a.runid = :runid AND a.tracejson IS NOT NULL',
+                ['runid' => $runid],
+                'a.id, ' . trace_reader::digest_fields('a') . ', p.profilejson',
+                'JOIN {local_catquizlab_person} p ON p.id = a.personid',
+                true
+            );
+            foreach ($batches as $batch) {
+                foreach ($batch as $row) {
+                    yield $row;
+                    $row->tracejson = null;
+                    $row->digestjson = null;
+                }
+            }
+        })();
 
         $people = [];
         foreach ($rows as $row) {
-            $trace = json_decode((string) $row->tracejson, true);
+            // The digest is enough: the end estimates per scale (#147).
+            $trace = trace_digest::decode($row);
             $profile = json_decode((string) $row->profilejson, true);
-            $scaleabilities = (is_array($trace) && isset($trace['scaleabilities'])) ? $trace['scaleabilities'] : [];
+            $scaleabilities = isset($trace['scaleabilities']) ? $trace['scaleabilities'] : [];
 
             // The engine's own global estimate is the right reference for the
             // estimated deviations. Falling back to the mean of the subscale
             // estimates keeps this working for traces that predate it, and
             // still uses no ground truth.
             $peroptions = $options;
-            if (is_array($trace) && isset($trace['finaltheta'])) {
+            if (isset($trace['finaltheta'])) {
                 $peroptions['estglobal'] = (float) $trace['finaltheta'];
             }
 
@@ -247,8 +261,8 @@ class subscale_evaluator {
     /**
      * Aggregate per-person diagnostics into a run summary.
      *
-     * @param array $people The per-person diagnostics.
-     * @return array
+     * @param array<mixed> $people The per-person diagnostics.
+     * @return array<mixed>
      */
     protected static function aggregate(array $people): array {
         $confusion = self::pool_confusion($people);
@@ -311,7 +325,7 @@ class subscale_evaluator {
     /**
      * Pool the per-person confusion counts.
      *
-     * @param array $people The per-person diagnostics.
+     * @param array<mixed> $people The per-person diagnostics.
      * @return array{tp: int, fp: int, fn: int, tn: int}
      */
     protected static function pool_confusion(array $people): array {
@@ -354,7 +368,7 @@ class subscale_evaluator {
     /**
      * Mean of the non-null numeric values.
      *
-     * @param array $values The values.
+     * @param array<mixed> $values The values.
      * @return float|null
      */
     protected static function mean(array $values): ?float {
@@ -369,7 +383,7 @@ class subscale_evaluator {
      * Persist the DPF summary as dpf_* result rows at run scope.
      *
      * @param int $runid The run.
-     * @param array $summary The aggregated summary.
+     * @param array<mixed> $summary The aggregated summary.
      * @return void
      */
     protected static function persist(int $runid, array $summary): void {
