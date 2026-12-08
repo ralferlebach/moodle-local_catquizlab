@@ -1,6 +1,6 @@
 # Sperren und ihre Reihenfolge (R2-P0-2, seit 0.7.94)
 
-Alle Sperren laufen über Moodles Lock-Factory (`\core\lock\lock_config::get_lock_factory()`). Stand: Quelltext 0.7.94,
+Alle Sperren laufen über Moodles Lock-Factory (`\core\lock\lock_config::get_lock_factory()`). Stand: Quelltext 0.7.98,
 erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 
 ## Die Sperren
@@ -11,10 +11,17 @@ erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 | `local_catquizlab_claim` / `claim` | `job_claim` | `LOCK_TIMEOUT` |
 | `local_catquizlab_claim` / `claim` | `experiment_stop` | 10 s; ohne Lock wird trotzdem gestoppt |
 | `local_catquizlab_claim` / `claim` | `attempt_collector::cleanup_params()` | **0 s (try-lock)**; belegt → `deferred:claim-lock-busy` |
-| `local_catquizlab_queue` / `advance` | `execution_queue::take_turn()` (aus dem Claim), Tick, `take_front()` | 5 s bzw. 30 s |
-| `local_catquizlab_queue` / `enqueue` | Einreihen | 10 s |
+| `local_catquizlab_queue` / `advance` | `execution_queue::take_turn()` (aus dem Claim), Tick, `take_front()`; seit 0.7.98 auch das Einreihen (`enqueue()`, P01: kein eigener `enqueue`-Lock mehr; ohne Lock `busy`, nichts geschrieben) | 5 s, 10 s bzw. 30 s |
 | `local_catquizlab_loadguard` / … | Kapazität (evaluate 0 s, release 10 s, drain 5 s) | — |
-| `local_catquizlab_prepare`, `_resume`, `_metadata`, `_setup` | Vorbereitung, Fortsetzen, Metadaten, Setup | — |
+| `local_catquizlab_setup` / `run_<id>` | Setup-Task `orchestrate_run` (0 s, belegt → Moodle-Retry), `run_lifecycle::reset()` (10 s), Aggregation `aggregate_results` (10 s, belegt → Moodle-Retry) — seit 0.7.98 eine Sperre für Setup, Reset und Aggregation eines Laufs (P03/P05) | 0 s / 10 s |
+| `local_catquizlab_continue` / `e<id>` | `experiment_continue::continue()` von der Seite (10 s), `continue_work()` der Task (0 s, belegt → Moodle-Retry) | 10 s / 0 s |
+| `local_catquizlab_resume` / `e<id>` | `experiment_resume::resume()` (10 s), `resume_work()` der Task (0 s) | 10 s / 0 s |
+| `local_catquizlab_delete` / `e<id>` | Lösch-Task `delete_experiment` (0 s, belegt → Moodle-Retry) | 0 s |
+| `local_catquizlab_prepare` / `experiment<id>` | `prepare_experiment` (0 s, belegt → `preparebusy`, Moodle-Retry) | 0 s |
+| `local_catquizlab_runs` / `e<id>` | Anlegen der Soll-Läufe (`create_sweep`, `create_missing_runs`) | 10 s |
+| `local_catquizlab_launch` / `plan` | Worker-Planung (`worker_launcher`) | 10 s |
+| `local_catquizlab_hygiene` / `decisions` | Entscheidungen der Engine-Hygiene (`engine_hygiene::record_decisions()`) | 30 s |
+| `local_catquizlab_metadata` | Metadaten | — |
 
 ## Reihenfolge
 
@@ -26,6 +33,17 @@ Verschachtelt werden nur diese Paare:
    des Sweeps gestellt.
 2. **Claim → Warteschlange** (`job_claim` → `execution_queue::take_turn()`): Wartezeit 5 s; ohne Sperre gilt der
    bisherige Halter.
+
+Seit 0.7.98 außerdem, immer von außen nach innen:
+
+3. **Continue → Warteschlange** (`continue()` → `enqueue()`): Die Absicht wird unter beiden Sperren in einer Transaktion
+   geschrieben. Ein Lauf der Queue nimmt nie die Continue-Sperre.
+4. **Continue → Setup** (`rebuild_setup()` → `run_lifecycle::reset()`) und **Continue → Resume**
+   (`continue_runs()` → `experiment_resume::resume()`): Setup und Resume nehmen keine Continue-Sperre.
+5. **Setup-Sperre allein:** Setup, Reset und Aggregation eines Laufs schließen einander aus. Keiner von ihnen nimmt
+   danach die Queue- oder Claim-Sperre; die Übergabe an die Queue (`advance_now()`) folgt nach der Freigabe.
+
+Lange Arbeit (Setup, Löschen, Aggregation) läuft nie unter der Queue- oder der Claim-Sperre.
 
 Der Claim-Pfad (`job_claim`, `experiment_stop::close_sittings()`) nimmt **keine** Bearbeitungssperre, während er die
 Claim-Sperre hält. Damit gibt es keinen Zyklus Bearbeitung ↔ Claim: Selbst wenn der umgekehrte Weg später hinzukäme,

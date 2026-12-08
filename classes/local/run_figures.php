@@ -234,12 +234,22 @@ class run_figures {
         // Since 0.7.96 (re-audit 03.12.2026 §3.11): exactly one start, exactly one collection, and the collection of
         // that very execution (its identity, the start's row). A history without a start (a release that wrote none, a
         // log cut off) or with a second collection is no proof of one whole execution: counted apart, not a sample.
-        $one = "(SELECT COUNT(1) FROM {local_catquizlab_attemptlog} p
-                  WHERE p.attemptid = l.attemptid AND p.outcome = '" . attempt_history::STARTED . "') = 1
-                AND (SELECT COUNT(1) FROM {local_catquizlab_attemptlog} c
-                      WHERE c.attemptid = l.attemptid AND c.outcome = '" . attempt_history::COLLECTED . "') = 1
-                AND l.executionid = (SELECT MAX(q.id) FROM {local_catquizlab_attemptlog} q
-                                      WHERE q.attemptid = l.attemptid AND q.outcome = '" . attempt_history::STARTED . "')";
+        // Since 0.7.98 (re-audit 05.12.2026, #181): the starts and collections of each sitting counted once, in one
+        // grouped pass over the runs' histories joined to every row — not three correlated subqueries per history row,
+        // written twice (whole and legacy). The same condition: exactly one start, exactly one collection, and this
+        // row the collection of that very execution.
+        $one = "h.starts = 1 AND h.collections = 1 AND l.executionid = h.laststart";
+        [$hinsql, $hparams] = $DB->get_in_or_equal($all, SQL_PARAMS_NAMED, 'fh');
+        $hparams += ['hstarted' => attempt_history::STARTED, 'hcollected' => attempt_history::COLLECTED,
+            'hstarted2' => attempt_history::STARTED, 'hcollected2' => attempt_history::COLLECTED,
+            'hstarted3' => attempt_history::STARTED];
+        $history = "LEFT JOIN (SELECT attemptid,
+                                      SUM(CASE WHEN outcome = :hstarted THEN 1 ELSE 0 END) AS starts,
+                                      SUM(CASE WHEN outcome = :hcollected THEN 1 ELSE 0 END) AS collections,
+                                      MAX(CASE WHEN outcome = :hstarted3 THEN id ELSE NULL END) AS laststart
+                                 FROM {local_catquizlab_attemptlog}
+                                WHERE runid {$hinsql} AND outcome IN (:hstarted2, :hcollected2)
+                             GROUP BY attemptid) h ON h.attemptid = l.attemptid";
         $collected = "l.outcome = '" . attempt_history::COLLECTED . "' AND COALESCE(l.runtimems, 0) > 0";
         $whole = "{$collected} AND COALESCE(a.completionjson, '') LIKE '%\"class\":\""
             . completion_contract::REGULAR . "\"%' AND {$one}";
@@ -253,9 +263,10 @@ class run_figures {
                     COUNT(1) AS ended, MAX(l.timecreated) AS lastend
                FROM {local_catquizlab_attemptlog} l
           LEFT JOIN {local_catquizlab_attempt} a ON a.id = l.attemptid
+                    {$history}
               WHERE l.runid {$insql} AND l.outcome IN (:collected2, :failed)
            GROUP BY l.runid",
-            $params + ['collected2' => attempt_history::COLLECTED, 'failed' => attempt_history::FAILED]
+            $params + $hparams + ['collected2' => attempt_history::COLLECTED, 'failed' => attempt_history::FAILED]
         );
         foreach ($finished as $row) {
             $out['runs'][(int) $row->runid]['sample'] = ['n' => (int) $row->n, 's' => (float) $row->s / 1000,
@@ -272,10 +283,11 @@ class run_figures {
                             ROW_NUMBER() OVER (PARTITION BY l.runid ORDER BY l.timecreated DESC, l.id DESC) AS position
                        FROM {local_catquizlab_attemptlog} l
                   LEFT JOIN {local_catquizlab_attempt} a ON a.id = l.attemptid
+                            {$history}
                       WHERE l.runid {$insql} AND {$whole}) x
               WHERE x.position <= :recent
            GROUP BY x.runid",
-            $params + ['recent' => self::RECENT]
+            $params + $hparams + ['recent' => self::RECENT]
         );
         foreach ($recent as $row) {
             $out['runs'][(int) $row->runid]['recent'] = ['n' => (int) $row->n, 's' => (float) $row->s / 1000,
@@ -407,9 +419,10 @@ class run_figures {
             // generation) has no baseline from it (order of 30.11.2026 §7: per execution and host attempt).
             $same = (int) ($row->boundengine ?? 0) > 0 && (int) $row->boundengine === (int) ($row->currentengine ?? 0);
             // And the same question usage (re-audit 03.12.2026 §3.11, #181 AK02): a usage replaced under the same host
-            // attempt is another generation of answers.
-            $same = $same && (!isset($server['qubaid']) || $row->nowquba === null
-                || (int) $server['qubaid'] === (int) $row->nowquba);
+            // attempt is another generation of answers. A usage not known on either side is not the same one
+            // (re-audit 05.12.2026): no generation, no delta — the baseline is unknown, never taken as given.
+            $same = $same && isset($server['qubaid']) && $row->nowquba !== null && (int) $server['qubaid'] > 0
+                && (int) $server['qubaid'] === (int) $row->nowquba;
             $count = $same && isset($server['questionsattempted']) && ($server['found'] ?? false)
                 ? (int) $server['questionsattempted'] : null;
             $countnow = $same && $row->nowanswered !== null ? (int) $row->nowanswered : null;

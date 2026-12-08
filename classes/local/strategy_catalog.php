@@ -619,10 +619,13 @@ class strategy_catalog {
             return self::$enginestrategies;
         }
 
+        // Kept in an application cache, not in the config (#182 DoD02): reading strategies writes nothing to the database.
+        // An empty cache — purged, a new node — purges the engine's list once more, which is only cautious.
         $fingerprint = self::engine_fingerprint();
-        if ((string) get_config('local_catquizlab', 'enginestrategyfingerprint') !== $fingerprint) {
+        $kept = \cache::make('local_catquizlab', 'enginefingerprint');
+        if ((string) $kept->get('strategies') !== $fingerprint) {
             \cache::make('local_catquiz', 'teststrategies')->purge();
-            set_config('enginestrategyfingerprint', $fingerprint, 'local_catquizlab');
+            $kept->set('strategies', $fingerprint);
         }
 
         $objects = [];

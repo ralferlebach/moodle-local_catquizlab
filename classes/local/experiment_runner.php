@@ -115,8 +115,9 @@ class experiment_runner {
         $queued = execution_queue::enqueue($experimentid);
         debug_trace::record('ui', 'start_accepted', ['experimentid' => $experimentid, 'state' => $state] + $queued);
         if (!empty($queued['ok'])) {
-            // The line moves at the next tick that cron runs, not at the next five-minute mark.
-            \local_catquizlab\task\kick_pipeline::queue('start-accepted');
+            // The line moves now (#186, re-audit 05.12.2026 P01): at its turn the experiment's preparation task is
+            // queued by the line itself, not by a maintenance tick queued to find out that it should be.
+            execution_queue::advance_now('start-accepted');
         }
 
         return $answer(
@@ -145,6 +146,16 @@ class experiment_runner {
         $created = 0;
         if (!$DB->record_exists('local_catquizlab_run', ['experimentid' => $experimentid])) {
             $created = (int) (experiment_service::create_sweep($experimentid)['created'] ?? 0);
+        } else {
+            // A sweep written in part — a task that died between rows — is completed by the task's own retry (#186,
+            // re-audit 05.12.2026 P02), not left with its missing cells until somebody presses Continue. Only the
+            // planned cells whose rows are missing, from the stored plan (create_missing_runs(): once, under its lock).
+            $missing = experiment_service::create_missing_runs($experimentid);
+            if (!$missing['ok']) {
+                return ['ok' => false, 'created' => 0, 'started' => 0, 'blocked' => 1,
+                    'reason' => 'create: ' . $missing['reason']];
+            }
+            $created = count($missing['created']);
         }
         $started = run_lifecycle::start_drafts($experimentid);
 

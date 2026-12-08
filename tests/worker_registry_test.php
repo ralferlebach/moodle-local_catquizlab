@@ -553,17 +553,29 @@ final class worker_registry_test extends \advanced_testcase {
         $runid = (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $attemptid]);
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $runid]);
 
-        $this->assertTrue(\local_catquizlab\external\job_claim::execute('w')['hasjob']);
+        $this->assertTrue(\local_catquizlab\external\job_claim::execute(
+            'w',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w')
+        )['hasjob']);
 
         \local_catquizlab\local\run_lifecycle::set_paused($runid, true);
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_QUEUED, ['id' => $attemptid]);
         $DB->set_field('local_catquizlab_attempt', 'nextruntime', 0, ['id' => $attemptid]);
 
         // A pause that still hands work out is not a pause.
-        $this->assertFalse(\local_catquizlab\external\job_claim::execute('w')['hasjob']);
+        $this->assertFalse(\local_catquizlab\external\job_claim::execute(
+            'w',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w')
+        )['hasjob']);
 
         \local_catquizlab\local\run_lifecycle::set_paused($runid, false);
-        $this->assertTrue(\local_catquizlab\external\job_claim::execute('w')['hasjob']);
+        $this->assertTrue(\local_catquizlab\external\job_claim::execute(
+            'w',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w')
+        )['hasjob']);
     }
 
     /**
@@ -1540,7 +1552,14 @@ final class worker_registry_test extends \advanced_testcase {
             \local_catquizlab\local\worker_registry::acquire_slot($slot, 'occupant-' . $slot);
         }
 
-        $reply = \local_catquizlab\external\worker_heartbeat::execute('ghost-worker', 0, 'working');
+        $reply = \local_catquizlab\external\worker_heartbeat::execute(
+            'ghost-worker',
+            0,
+            'working',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('ghost-worker')
+        );
 
         // Its slot was reaped and may already have been given away. Two workers
         // believing they hold one slot is worse than one stopping early.
@@ -1581,14 +1600,28 @@ final class worker_registry_test extends \advanced_testcase {
         worker_registry::report('w1', 0, 'working');
 
         // Asked to stop, and stopping: the record says so, and says why.
-        \local_catquizlab\external\worker_heartbeat::execute('w1', 0, 'stopping', 'stop-requested');
+        \local_catquizlab\external\worker_heartbeat::execute(
+            'w1',
+            0,
+            'stopping',
+            'stop-requested',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w1']);
         $this->assertSame(worker_registry::STATUS_STOPPED, (int) $row->status);
         $this->assertSame('stopped:stop-requested', $row->workerstate);
 
         // A fatal error is recorded as one, not as a worker doing what it was told.
         worker_registry::acquire_slot(1, 'w2');
-        \local_catquizlab\external\worker_heartbeat::execute('w2', 0, 'stopping', 'fatal-error');
+        \local_catquizlab\external\worker_heartbeat::execute(
+            'w2',
+            0,
+            'stopping',
+            'fatal-error',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w2')
+        );
         $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w2']);
         $this->assertSame(worker_registry::STATUS_CRASHED, (int) $row->status);
     }

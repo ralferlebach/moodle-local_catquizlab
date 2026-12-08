@@ -109,7 +109,11 @@ final class external_test extends \advanced_testcase {
 
         // What a report is checked against (#173): the run's activity.
         $this->world_activity((int) $run->id);
-        $claim = job_claim::execute('worker-a');
+        $claim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame((int) $first, $claim['attemptid']);
         $this->assertSame(
@@ -118,12 +122,20 @@ final class external_test extends \advanced_testcase {
         );
 
         // Second claim gets the next; a third finds nothing.
-        $secondclaim = job_claim::execute('worker-a');
+        $secondclaim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertSame((int) $second, $secondclaim['attemptid']);
         // Each execution has an identity of its own (#173).
         $this->assertGreaterThan(0, (int) $claim['executionid']);
         $this->assertNotSame((int) $claim['executionid'], (int) $secondclaim['executionid']);
-        $this->assertFalse(job_claim::execute('worker-a')['hasjob']);
+        $this->assertFalse(job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['hasjob']);
 
         // Completing records the outcome. The engine attempt id is part of the
         // report: a finished attempt has an engine attempt behind it, and
@@ -282,7 +294,11 @@ final class external_test extends \advanced_testcase {
         $this->assertSame(5, $DB->count_records('local_catquizlab_attempt', [
             'runid' => $runid, 'status' => \local_catquizlab\local\attempt_scheduler::STATUS_QUEUED,
         ]));
-        $this->assertFalse(job_claim::execute('worker-b')['hasjob']);
+        $this->assertFalse(job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        )['hasjob']);
 
         // Ten reports of one fault read as one fault.
         $causes = \local_catquizlab\local\circuit_breaker::causes($runid);

@@ -1,0 +1,37 @@
+@local @local_catquizlab
+Feature: The database's readiness on the settings page (#182 AK06, DoD03)
+  As a person who runs experiments
+  I want to see what the database says about the workers I configure, and read it again on request
+  So that a warning or an unread value is in front of me — and infrastructure details only for those who may run
+
+  Scenario: With the right to run experiments the findings are shown, kept, and read again with the session key
+    Given I log in as "admin"
+    And I visit "/local/catquizlab/index.php?tab=settings"
+    Then "[data-region='catquizlab-dbreadiness']" "css_element" should exist
+    And I should see "Database readiness" in the "[data-region='catquizlab-dbreadiness']" "css_element"
+    And "[data-region='catquizlab-dbreadiness'] tr[data-key='connections']" "css_element" should exist
+    And "[data-region='catquizlab-dbreadiness'] table[aria-label='Database readiness']" "css_element" should exist
+    # Each finding with its status in words, never a colour alone.
+    And "[data-region='catquizlab-dbreadiness'] tr[data-status] .badge" "css_element" should exist
+    When I click on "Read again" "link" in the "#region-main" "css_element"
+    Then "[data-region='catquizlab-dbreadiness']" "css_element" should exist
+    And "[data-action='catquizlab-dbrefresh']" "css_element" should exist
+    # Without the session key the parameter reads nothing again and breaks nothing: the kept findings.
+    And I visit "/local/catquizlab/index.php?tab=settings&dbrefresh=1"
+    And "[data-region='catquizlab-dbreadiness']" "css_element" should exist
+
+  Scenario: Without the right to run experiments there are no infrastructure details
+    Given the following "users" exist:
+      | username | firstname | lastname | email                  |
+      | noexec   | No        | Exec     | noexec@example.com     |
+    And the following "role assigns" exist:
+      | user   | role    | contextlevel | reference |
+      | noexec | manager | System       |           |
+    And the following "permission overrides" exist:
+      | capability                | permission | role    | contextlevel | reference |
+      | local/catquizlab:execute  | Prohibit   | manager | System       |           |
+    And I log in as "noexec"
+    When I visit "/local/catquizlab/index.php?tab=settings"
+    Then "[data-region='catquizlab-dbreadiness']" "css_element" should not exist
+    And "[data-action='catquizlab-dbrefresh']" "css_element" should not exist
+    And I should not see "Database readiness"

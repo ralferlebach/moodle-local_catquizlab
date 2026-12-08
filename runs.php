@@ -1360,6 +1360,24 @@ if ($runid > 0) {
                 $text = $facts !== []
                     ? implode(' · ', $facts)
                     : s(\core_text::substr($entry['detail'], 0, 400));
+                // A failed execution in its parts (#187 AK05): primary and follow-up error, engine attempt and question
+                // usage with the answers stored, the execution, and what to do next.
+                if ($entry['failed']) {
+                    $parts = \local_catquizlab\local\attempt_history::failure_parts($entry);
+                    $said = [];
+                    foreach (['primary', 'followup', 'server', 'next'] as $part) {
+                        if ($parts[$part] !== '') {
+                            $said[] = html_writer::tag(
+                                'span',
+                                get_string('failure:' . $part, $component) . ': ' . s($parts[$part]),
+                                ['data-failure' => $part]
+                            );
+                        }
+                    }
+                    $said[] = html_writer::tag('span', s($parts['execution']), ['data-failure' => 'execution']);
+                    $text .= html_writer::div(implode(' · ', $said), 'small', ['data-region' => 'catquizlab-failure',
+                        'data-category' => $parts['category']]);
+                }
 
                 $link = '';
                 if ($entry['correlationid'] !== '') {

@@ -176,7 +176,11 @@ final class claim_order_test extends \advanced_testcase {
         // Thirty claims: all thirty sittings of experiment 21, in the order they were queued.
         $handed = [];
         for ($i = 0; $i < 30; $i++) {
-            $claim = job_claim::execute('worker-' . ($i % 11));
+            $claim = job_claim::execute(
+                'worker-' . ($i % 11),
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of('worker-' . ($i % 11))
+            );
             $this->assertTrue($claim['hasjob'], 'claim ' . $i);
             $this->assertSame($c['e21'], (int) $claim['experimentid']);
             $handed[] = (int) $claim['attemptid'];
@@ -184,7 +188,11 @@ final class claim_order_test extends \advanced_testcase {
         $this->assertSame($c['s21'], $handed);
 
         // Nothing of 21 queued, its thirty in play: nothing is handed out, and the worker is asked to wait for them.
-        $wait = job_claim::execute('worker-x');
+        $wait = job_claim::execute(
+            'worker-x',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-x')
+        );
         $this->assertFalse($wait['hasjob']);
         $this->assertSame(job_claim::IN_PLAY_WAIT, (int) $wait['nextdue']);
         $this->assertSame($c['e21'], execution_queue::holder());
@@ -202,7 +210,11 @@ final class claim_order_test extends \advanced_testcase {
         // Collected: the next claim finds the holder through, the line moves on to 19, and 19's oldest sitting is next.
         [$insql, $params] = $DB->get_in_or_equal($c['s21']);
         $DB->set_field_select('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, "id {$insql}", $params);
-        $next = job_claim::execute('worker-x');
+        $next = job_claim::execute(
+            'worker-x',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-x')
+        );
         $this->assertTrue($next['hasjob']);
         $this->assertSame($c['e19'], (int) $next['experimentid']);
         $this->assertSame($c['run84'], (int) $next['runid']);
@@ -224,7 +236,11 @@ final class claim_order_test extends \advanced_testcase {
      */
     public function test_counts_phase_and_run_cards_say_what_the_claim_does(): void {
         $c = $this->clara();
-        job_claim::execute('worker-a');
+        job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         // The line's move gives experiment 19 its place (the tick does this every minute).
         execution_queue::advance();
 
@@ -261,10 +277,22 @@ final class claim_order_test extends \advanced_testcase {
         [$retry] = $this->sittings($runid, 1, time() - 600, ['tries' => 1, 'nextruntime' => time() + 300]);
         [$second, $third] = $this->sittings($runid, 2, time() - 500);
 
-        $this->assertSame($second, (int) job_claim::execute('worker-a')['attemptid'], 'the retry is not due yet');
+        $this->assertSame($second, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['attemptid'], 'the retry is not due yet');
         $DB->set_field('local_catquizlab_attempt', 'nextruntime', time() - 1, ['id' => $retry]);
-        $this->assertSame($retry, (int) job_claim::execute('worker-a')['attemptid'], 'due now, and queued first');
-        $this->assertSame($third, (int) job_claim::execute('worker-a')['attemptid']);
+        $this->assertSame($retry, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['attemptid'], 'due now, and queued first');
+        $this->assertSame($third, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['attemptid']);
     }
 
     /**
@@ -281,12 +309,20 @@ final class claim_order_test extends \advanced_testcase {
         $open = $this->run_of($experimentid, registry::STATUS_READY, time() - 100);
         [$sitting] = $this->sittings($open, 1, time() - 100);
 
-        $claim = job_claim::execute('worker-a');
+        $claim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($sitting, (int) $claim['attemptid']);
 
         // Only the paused run's sittings left: nothing to wait for until somebody resumes it.
-        $none = job_claim::execute('worker-b');
+        $none = job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        );
         $this->assertFalse($none['hasjob']);
         $this->assertSame(job_claim::IN_PLAY_WAIT, (int) $none['nextdue'], 'one sitting is in play');
     }
@@ -309,7 +345,11 @@ final class claim_order_test extends \advanced_testcase {
         $this->line_entry($second, execution_queue::WAITING, 2, time() - 100);
 
         run_lifecycle::set_paused($run1, true, \local_catquizlab\local\circuit_breaker::PAUSE_REASON . ': test');
-        $claim = job_claim::execute('worker-a');
+        $claim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertSame($s2, (int) $claim['attemptid']);
         $this->assertSame('blocked', $DB->get_field(
             'local_catquizlab_execqueue',
@@ -349,7 +389,11 @@ final class claim_order_test extends \advanced_testcase {
         $this->assertTrue($front['ok']);
         $this->assertSame([$held], $front['preempted']);
         $this->assertSame($test, execution_queue::holder());
-        $this->assertSame($test, (int) job_claim::execute('worker-a')['experimentid']);
+        $this->assertSame($test, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['experimentid']);
         $entries = execution_queue::entries();
         $this->assertSame([$test, $held, $behind], array_column($entries, 'experimentid'));
         $this->assertStringContainsString('cli/smoke.php', $entries[0]['note']);
@@ -357,7 +401,11 @@ final class claim_order_test extends \advanced_testcase {
 
         // Given back: the displaced one holds the line again before the one that was behind it.
         $this->assertTrue(execution_queue::release_front($test, 'test done'));
-        $this->assertSame($held, (int) job_claim::execute('worker-a')['experimentid']);
+        $this->assertSame($held, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['experimentid']);
         $this->assertSame('', (string) $DB->get_field(
             'local_catquizlab_execqueue',
             'reason',
@@ -373,7 +421,11 @@ final class claim_order_test extends \advanced_testcase {
             execution_queue::FRONT . ':' . (time() - 1) . ':cli/smoke.php',
             ['experimentid' => $test, 'state' => execution_queue::RUNNING]
         );
-        $this->assertSame($held, (int) job_claim::execute('worker-b')['experimentid']);
+        $this->assertSame($held, (int) job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        )['experimentid']);
         $this->assertSame('front expired', $DB->get_field(
             'local_catquizlab_execqueue',
             'reason',
@@ -420,13 +472,21 @@ final class claim_order_test extends \advanced_testcase {
 
         // The second tool done: the first is back at the front with its own time limit, the held one still behind.
         execution_queue::release_front($race, 'race done');
-        $this->assertSame($smoke, (int) job_claim::execute('worker-a')['experimentid']);
+        $this->assertSame($smoke, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['experimentid']);
         $this->assertSame($smokefront, $reason($smoke));
         // The second tool's experiment, with sittings left, waits at the end like any started outside the line.
         $this->assertSame([$smoke, $held, $race], array_column(execution_queue::entries(), 'experimentid'));
         // Its own tool gives it back: the held one goes on.
         $this->assertTrue(execution_queue::release_front($smoke, 'smoke done'));
-        $this->assertSame($held, (int) job_claim::execute('worker-a')['experimentid']);
+        $this->assertSame($held, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['experimentid']);
 
         // Given back while displaced: closed where it waits.
         execution_queue::take_front($smoke, 'cli/smoke.php', 600);
@@ -434,7 +494,11 @@ final class claim_order_test extends \advanced_testcase {
         $this->assertTrue(execution_queue::release_front($smoke, 'smoke killed'));
         $this->assertNull(execution_queue::state_of($smoke));
         execution_queue::release_front($race, 'race done');
-        $this->assertSame($held, (int) job_claim::execute('worker-b')['experimentid']);
+        $this->assertSame($held, (int) job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        )['experimentid']);
 
         // Its time ran out while displaced: it holds nothing when the second tool is done.
         execution_queue::take_front($smoke, 'cli/smoke.php', 600);
@@ -448,7 +512,11 @@ final class claim_order_test extends \advanced_testcase {
             [$smoke]
         );
         execution_queue::release_front($race, 'race done');
-        $this->assertSame($held, (int) job_claim::execute('worker-c')['experimentid']);
+        $this->assertSame($held, (int) job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-c')
+        )['experimentid']);
         $this->assertSame('front expired', $DB->get_field(
             'local_catquizlab_execqueue',
             'reason',
@@ -471,7 +539,11 @@ final class claim_order_test extends \advanced_testcase {
 
         $this->assertSame($earlier, execution_queue::next_holder());
         $this->assertSame(1, attempt_scheduler::queue_breakdown()['claimable']);
-        $claim = job_claim::execute('worker-a');
+        $claim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertSame($first, (int) $claim['attemptid']);
         $this->assertSame([$earlier, $later], array_column(execution_queue::entries(), 'experimentid'));
 
@@ -480,7 +552,11 @@ final class claim_order_test extends \advanced_testcase {
         $DB->delete_records('local_catquizlab_execqueue');
         $this->line_entry($draft, execution_queue::WAITING, 1, time());
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['id' => $first]);
-        $none = job_claim::execute('worker-a');
+        $none = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertFalse($none['hasjob']);
         $this->assertSame(0, execution_queue::holder());
         $this->assertSame(execution_queue::WAITING, execution_queue::state_of($draft));
@@ -517,8 +593,16 @@ final class claim_order_test extends \advanced_testcase {
         $test = (int) $this->generator->create_experiment(['name' => 'Smoke'])->id;
         $this->sittings($this->run_of($test, registry::STATUS_READY, time()), 2, time());
         $this->assertTrue(execution_queue::take_front($test, 'cli/smoke.php', 600)['ok']);
-        $this->assertSame($test, (int) job_claim::execute('worker-a')['experimentid']);
-        $this->assertSame($test, (int) job_claim::execute('worker-b')['experimentid']);
+        $this->assertSame($test, (int) job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['experimentid']);
+        $this->assertSame($test, (int) job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        )['experimentid']);
         $this->assertSame($before, $snapshot(), 'while it plays');
         $this->assertTrue(execution_queue::release_front($test, 'cli/smoke.php done'));
         $this->assertSame($before, $snapshot(), 'after it ended');
@@ -527,14 +611,22 @@ final class claim_order_test extends \advanced_testcase {
         $killed = (int) $this->generator->create_experiment(['name' => 'Killed smoke'])->id;
         $this->sittings($this->run_of($killed, registry::STATUS_READY, time()), 2, time());
         execution_queue::take_front($killed, 'cli/smoke.php', 600);
-        job_claim::execute('worker-c');
+        job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-c')
+        );
         $DB->set_field(
             'local_catquizlab_execqueue',
             'reason',
             execution_queue::FRONT . ':' . (time() - 1) . ':cli/smoke.php',
             ['experimentid' => $killed, 'state' => execution_queue::RUNNING]
         );
-        $next = job_claim::execute('worker-d');
+        $next = job_claim::execute(
+            'worker-d',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-d')
+        );
         $this->assertSame($other, (int) $next['experimentid'], 'the line goes on with the one it displaced');
         $after = $snapshot();
         $claimed = (int) $next['attemptid'];

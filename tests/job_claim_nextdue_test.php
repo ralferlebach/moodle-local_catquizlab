@@ -43,7 +43,11 @@ final class job_claim_nextdue_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
 
-        $none = job_claim::execute('worker-a');
+        $none = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertFalse($none['hasjob']);
         $this->assertSame(0, $none['nextdue']);
 
@@ -57,18 +61,30 @@ final class job_claim_nextdue_test extends \advanced_testcase {
             'nextruntime' => time() + 120, 'timecreated' => time(), 'timemodified' => time(),
         ]);
 
-        $wait = job_claim::execute('worker-a');
+        $wait = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertFalse($wait['hasjob']);
         $this->assertGreaterThan(100, $wait['nextdue']);
         $this->assertLessThanOrEqual(120, $wait['nextdue']);
 
         // A sitting of a run that hands out no work is not waited for.
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FAILED, ['id' => $run->id]);
-        $this->assertSame(0, job_claim::execute('worker-a')['nextdue']);
+        $this->assertSame(0, job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        )['nextdue']);
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_READY, ['id' => $run->id]);
 
         $DB->set_field('local_catquizlab_attempt', 'nextruntime', time() - 1, ['id' => $id]);
-        $claim = job_claim::execute('worker-a');
+        $claim = job_claim::execute(
+            'worker-a',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($id, (int) $claim['attemptid']);
     }

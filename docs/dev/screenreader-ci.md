@@ -4,6 +4,13 @@ Seit 0.7.62. Code: `tests/playwright/screenreader_snapshot.spec.js` (Linux, Mood
 (Windows/macOS, Screenreader), Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` in
 `.github/workflows/ui-e2e.yml`.
 
+**Seit 0.7.98 (#188, Betreiberentscheidung 05.12.2026) laufen die Screenreader nur auf ausdrückliche Anforderung.**
+Dazu wird `ui-e2e.yml` von Hand gestartet, mit `screenreader` = `nvda`, `voiceover` oder `both` (Default `none`) und
+`reader_stack` = `legacy`, `moodle5`, `moodle53` oder `all` (Default `legacy`). Push, Pull Request und ein Dispatch mit
+`none` starten keinen Screenreader-Job. Die automatisierten Prüfungen von Tastatur, Fokus und Name/Rolle/Wert laufen in
+den Playwright-Specs des Interface-Laufs weiterhin in jedem Lauf. Fehlt der Snapshot für einen angeforderten Reader,
+schlägt der Job fehl. Im Release-Bericht steht ein nicht angeforderter Reader als NOT_REQUESTED, nicht als PASS.
+
 ## Was geprüft wird
 
 Zwei Stellen der Ergebnisseite mit einem **echten Screenreader**:

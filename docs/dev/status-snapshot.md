@@ -57,3 +57,19 @@ eingereiht/laufend, gleicher Status in Kopf, Karte, Zusammenfassung und Poll,
 Installationszeile in Worten); `tests/playwright/status_bar.spec.js` (laufend,
 blockiert, abgeschlossen, geplant; fünf Tabs und Ergebnis-Untertabs; kein
 nacktes „Show“; benannte Region, Statusrolle, Tastaturfokus).
+
+## Nenner mit nicht angelegten Soll-Läufen (0.7.98, #186 AK05)
+
+Fehlt die Zeile eines geplanten Laufs (`experiment_service::missing_runs()`), zählen seine Bearbeitungen überall als
+geplant:
+- **Status und Fortschritt:** Zustand „blockiert“, die Zellen sind genannt (`progress:reasonnotcreated`).
+- **Fragen:** Die Gesamtzahl ist unbekannt (`UNKNOWN`), ohne Prozent. Die Bearbeitungen stehen unter „noch nicht
+  aufgebaut“.
+- **Zeiten:** vorläufig bzw. wiederaufnehmbar.
+- **Vollständigkeit der Ergebnisse** (`reproducibility::completeness()`): geplant = vorhandene + nicht aufgebaute +
+  nicht angelegte. 0/0 ist nie „vollständig“.
+- **Population der Ergebnisse** (`analysis_population::funnel()`): Die nicht angelegten Läufe, soweit der Filter sie
+  auswählt, sind im Soll ihrer Strategie enthalten und als „noch nicht angelegt“ ausgewiesen.
+
+Test: `experiment_continue_test::test_one_of_six_with_five_never_created_is_nowhere_complete`. Er schlägt mit den
+Klassen von 0.7.97 fehl (RED, `red-186-ak05.txt`).

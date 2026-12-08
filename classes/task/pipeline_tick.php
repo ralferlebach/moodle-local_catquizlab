@@ -178,6 +178,20 @@ class pipeline_tick extends \core\task\scheduled_task {
             }
         }
 
+        self::dispatch_workers($advanced);
+    }
+
+    /**
+     * Start the workers the line's work needs now, and keep what was decided where the interface reads it.
+     *
+     * The tick's last step, and on its own the work a run that became ready asks for (kick_pipeline mode "workers",
+     * #186/#184, re-audit 05.12.2026 P04): starting workers does not wait for, nor go through, the tick's retention,
+     * hygiene and reconciliation sweeps.
+     *
+     * @param array $advanced What the line did (execution_queue::advance()).
+     * @return void
+     */
+    public static function dispatch_workers(array $advanced): void {
         $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
         $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown();
         $why = ($result !== null && (int) ($result['launched'] ?? 0) === 0)

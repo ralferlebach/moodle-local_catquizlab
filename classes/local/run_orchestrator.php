@@ -72,6 +72,9 @@ class run_orchestrator {
     /** @var string Another process has set this run up already: nothing was done (#116). */
     public const REASON_ALREADY_SET_UP = 'already_set_up';
 
+    /** @var string The task belongs to an earlier start of the run (P03): nothing was done. */
+    public const REASON_STALE_SETUP = 'stale_setup';
+
     /** @var string The run was stopped while, or before, it was being set up: nothing more is built for it. */
     public const REASON_STOPPED = experiment_stop::REASON;
 
@@ -131,9 +134,10 @@ class run_orchestrator {
      *
      * @param int $runid The run to set up.
      * @param array $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
+     * @param string|null $generation The setup generation of the task that asks (P03); null when not asked by a task.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>}
      */
-    public static function setup(int $runid, array $options = []): array {
+    public static function setup(int $runid, array $options = [], ?string $generation = null): array {
         global $DB;
 
         // One setup of a run at a time (#116). Two did run at once — the
@@ -166,8 +170,30 @@ class run_orchestrator {
                 ]);
                 return ['ok' => true, 'reason' => self::REASON_ALREADY_SET_UP, 'stages' => [], 'concurrent' => true];
             }
+            if ($generation !== null) {
+                // A setup task sets up only the start that queued it (P03), checked under the setup lock: the run
+                // must still be SCHEDULED and carry the task's generation. A task of an earlier start — a reset, a
+                // stop and a new start in between — or a second copy of a task queued before 0.7.98 for a run that
+                // has a generation now does nothing; the current start's own task sets the run up.
+                $current = run_lifecycle::setup_generation($runid);
+                if ($status !== registry::STATUS_SCHEDULED || $generation !== $current) {
+                    run_log::record($runid, run_log::SETUP_SKIPPED, [
+                        'why' => get_string('reasontext:stale_setup', 'local_catquizlab'), 'status' => $status,
+                        'generation' => $generation, 'current' => $current,
+                    ]);
+                    return ['ok' => false, 'reason' => self::REASON_STALE_SETUP, 'stages' => [], 'concurrent' => true];
+                }
+            }
 
-            return self::setup_locked($runid, $options);
+            $result = self::setup_locked($runid, $options);
+            if ($generation !== null && empty($result['transient']) && empty($result['concurrent'])) {
+                // The outcome is published under the setup lock (P03), by the generation that did the work: a reset
+                // waits for this lock and cannot run between the setup's last stage and its READY or FAILED.
+                run_lifecycle::provisioned($runid, !empty($result['ok']), (string) ($result['reason'] ?? ''));
+                $result['published'] = true;
+            }
+
+            return $result;
         } finally {
             $lock->release();
         }

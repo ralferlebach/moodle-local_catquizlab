@@ -84,7 +84,11 @@ final class worker_admission_test extends \advanced_testcase {
         $this->worker('w-a', 1, time() - 10);
         $this->worker('w-b', 2, time() - 10);
 
-        $claim = job_claim::execute('w-stranger');
+        $claim = job_claim::execute(
+            'w-stranger',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-stranger')
+        );
 
         $this->assertFalse($claim['hasjob']);
         $this->assertSame('unknown', $claim['refusal']);
@@ -108,10 +112,18 @@ final class worker_admission_test extends \advanced_testcase {
             time() - worker_registry::HEARTBEAT_TIMEOUT - 1,
             ['workerid' => 'w-old']
         );
-        $this->assertSame('stale', job_claim::execute('w-old')['refusal']);
+        $this->assertSame('stale', job_claim::execute(
+            'w-old',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-old')
+        )['refusal']);
         $this->worker('w-gone', 2, time() - 1000);
         $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => 'w-gone']);
-        $this->assertSame('stale', job_claim::execute('w-gone')['refusal']);
+        $this->assertSame('stale', job_claim::execute(
+            'w-gone',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-gone')
+        )['refusal']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING]));
     }
 
@@ -138,7 +150,11 @@ final class worker_admission_test extends \advanced_testcase {
         // Without its heartbeats it would be stale by then: a wait is reported, not assumed.
         $DB->set_field('local_catquizlab_worker', 'heartbeat', $now, ['workerid' => 'w-late']);
         $this->assertSame('stale', worker_capacity::admission('w-late', $now + 9490)['state']);
-        $claim = job_claim::execute('w-late');
+        $claim = job_claim::execute(
+            'w-late',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-late')
+        );
         $this->assertSame('notyet', $claim['refusal']);
         $this->assertGreaterThan(3600, $claim['admission']);
         $this->assertSame(0, (int) $DB->get_field_sql('SELECT MAX(tries) FROM {local_catquizlab_attempt}'), 'no try spent');
@@ -158,13 +174,25 @@ final class worker_admission_test extends \advanced_testcase {
         set_config('loadguard', json_encode(['checked' => time(), 'until' => time() + 120, 'failures' => 9,
             'executions' => 10, 'share' => 0.9]), 'local_catquizlab');
 
-        $claim = job_claim::execute('w-4');
+        $claim = job_claim::execute(
+            'w-4',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-4')
+        );
         $this->assertSame('guard', $claim['refusal']);
         $this->assertGreaterThan(0, $claim['admission']);
-        $this->assertTrue(job_claim::execute('w-1')['hasjob'], 'within the lowered limit');
+        $this->assertTrue(job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        )['hasjob'], 'within the lowered limit');
 
         set_config('worker_concurrency', 3, 'local_catquizlab');
-        $this->assertSame('draining', job_claim::execute('w-4')['refusal'], 'above the configured limit');
+        $this->assertSame('draining', job_claim::execute(
+            'w-4',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-4')
+        )['refusal'], 'above the configured limit');
     }
 
     /**
@@ -235,7 +263,11 @@ final class worker_admission_test extends \advanced_testcase {
         $this->worker('w-2', 2, time() + 120);
         $this->worker('w-3', 3, time() + 240);
         $DB->set_field('local_catquizlab_worker', 'heartbeat', time() - 7, ['workerid' => 'w-1']);
-        $claimed = job_claim::execute('w-1');
+        $claimed = job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        );
         $this->assertTrue($claimed['hasjob']);
 
         $summary = worker_registry::summary();
@@ -290,8 +322,16 @@ final class worker_admission_test extends \advanced_testcase {
         foreach (['gen-1', 'gen-2'] as $workerid) {
             worker_registry::heartbeat($workerid);
         }
-        $this->assertTrue(job_claim::execute('gen-1')['hasjob']);
-        $this->assertTrue(job_claim::execute('gen-1')['hasjob']);
+        $this->assertTrue(job_claim::execute(
+            'gen-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('gen-1')
+        )['hasjob']);
+        $this->assertTrue(job_claim::execute(
+            'gen-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('gen-1')
+        )['hasjob']);
         $admitted = $rows(\local_catquizlab\local\run_log::WORKER_ADMITTED);
         $this->assertCount(1, $admitted, 'the first claim of the generation, once');
         $this->assertSame(['gen-1', 1], [$admitted[0]['workerid'], $admitted[0]['slot']]);
@@ -305,17 +345,144 @@ final class worker_admission_test extends \advanced_testcase {
             ['workerid' => 'gen-2']
         );
         for ($i = 0; $i < 3; $i++) {
-            $this->assertSame('stale', job_claim::execute('gen-2')['refusal']);
+            $this->assertSame('stale', job_claim::execute(
+                'gen-2',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of('gen-2')
+            )['refusal']);
         }
         // Both slots live again: an unknown worker is past the limit.
         worker_registry::heartbeat('gen-2');
         for ($i = 0; $i < 3; $i++) {
-            $this->assertSame('unknown', job_claim::execute('intruder')['refusal'] ?? 'handed a sitting');
+            $this->assertSame('unknown', job_claim::execute(
+                'intruder',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of('intruder')
+            )['refusal'] ?? 'handed a sitting');
         }
         $refused = $rows(\local_catquizlab\local\run_log::WORKER_REFUSED);
         $this->assertSame([['gen-2', 'stale'], ['intruder', 'unknown']], array_map(
             static fn(array $r): array => [$r['workerid'], $r['state']],
             $refused
         ));
+    }
+
+    /**
+     * Clear the claim's seam after every test.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        job_claim::$beforelock = null;
+        parent::tearDown();
+    }
+
+    /**
+     * Every claim, heartbeat, report, stop and release names the process's generation, and one of an earlier process
+     * of the same worker id changes nothing (#184, re-audit 05.12.2026): the new registration voids its sitting, and
+     * the current process goes on.
+     *
+     * @covers \local_catquizlab\local\worker_registry::fenced
+     * @covers \local_catquizlab\external\worker_heartbeat::execute
+     * @covers \local_catquizlab\external\job_complete::execute
+     * @return void
+     */
+    public function test_a_process_of_an_earlier_generation_changes_nothing(): void {
+        global $DB;
+        $this->work();
+        $this->worker('w-1', 1, time());
+        $old = worker_registry::generation_of('w-1');
+        $this->assertSame(32, strlen($old));
+        $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old);
+        $this->assertTrue($claim['hasjob']);
+        $this->assertSame($old, $claim['generation']);
+
+        // The same worker id registered again: a new process.
+        $this->assertNotNull(worker_registry::acquire_slot(1, 'w-1'));
+        $new = worker_registry::generation_of('w-1');
+        $this->assertNotSame($old, $new);
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $claim['attemptid']]);
+        $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $sitting->status, 'the old process\'s sitting is free');
+        $this->assertEmpty($sitting->leaseowner);
+
+        $this->assertSame('stale', job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old)['refusal']);
+        $this->assertSame(
+            'stale',
+            job_claim::execute('w-1', job_claim::WORKER_CONTRACT, '')['refusal'],
+            'no generation is not the registered process'
+        );
+        $beat = \local_catquizlab\external\worker_heartbeat::execute(
+            'w-1',
+            (int) $claim['attemptid'],
+            'working',
+            '',
+            (int) $claim['executionid'],
+            $old
+        );
+        $this->assertFalse($beat['known']);
+        $this->assertTrue($beat['stop']);
+        $this->assertTrue($beat['leaselost']);
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w-1']);
+        $this->assertFalse(worker_registry::report('w-1', 0, 'working', $old));
+        worker_registry::record_stop('w-1', 'fatal-error', $old);
+        worker_registry::release('w-1', 'gone', $old);
+        $after = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w-1']);
+        $this->assertSame(
+            [(int) $row->status, (string) $row->workerstate, $row->lasterror, $new],
+            [(int) $after->status, (string) $after->workerstate, $after->lasterror, (string) $after->generation]
+        );
+        $done = \local_catquizlab\external\job_complete::execute(
+            (int) $claim['attemptid'],
+            'finished',
+            0,
+            0,
+            '',
+            '',
+            'w-1',
+            '',
+            (int) $claim['executionid'],
+            $old
+        );
+        $this->assertFalse($done['acknowledged']);
+
+        // The current process: admitted, and its heartbeat applied.
+        worker_registry::heartbeat('w-1', 0, $new);
+        $this->assertTrue(job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $new)['hasjob']);
+        $this->assertTrue(\local_catquizlab\external\worker_heartbeat::execute('w-1', 0, 'idle', '', 0, $new)['known']);
+    }
+
+    /**
+     * The admission is asked again under the claim lock (#184, re-audit 05.12.2026): a process replaced between the
+     * first answer and the lock is not handed a sitting.
+     *
+     * @covers \local_catquizlab\external\job_claim::execute
+     * @return void
+     */
+    public function test_the_admission_is_asked_again_under_the_claim_lock(): void {
+        $this->work();
+        $this->worker('w-1', 1, time());
+        $generation = worker_registry::generation_of('w-1');
+        job_claim::$beforelock = static function (string $workerid): void {
+            worker_registry::acquire_slot(1, $workerid);
+        };
+        $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $generation);
+        $this->assertFalse($claim['hasjob']);
+        $this->assertSame('stale', $claim['refusal']);
+    }
+
+    /**
+     * Nothing of an experiment whose deletion was accepted is handed out, before its purge runs (#161, P08).
+     *
+     * @covers \local_catquizlab\external\job_claim::execute
+     * @return void
+     */
+    public function test_nothing_of_an_experiment_being_deleted_is_handed_out(): void {
+        global $DB;
+        $this->work();
+        $this->worker('w-1', 1, time());
+        $experimentid = (int) $DB->get_field_sql('SELECT MAX(experimentid) FROM {local_catquizlab_run}');
+        $DB->set_field('local_catquizlab_experiment', 'timedeleting', time(), ['id' => $experimentid]);
+        $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, worker_registry::generation_of('w-1'));
+        $this->assertFalse($claim['hasjob']);
     }
 }

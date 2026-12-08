@@ -53,6 +53,11 @@ class worker_launcher {
         if (!empty($config['workerid'])) {
             $argv[] = '--worker-id=' . $config['workerid'];
         }
+        if (!empty($config['generation'])) {
+            // The process's generation (#184): every call it makes names it, and one of an earlier process under the
+            // same worker id is refused. Not a credential — the token is that, and it stays out of the command line.
+            $argv[] = '--generation=' . $config['generation'];
+        }
         if (!empty($config['startdelayms'])) {
             // Wait this long after reporting in before claiming work (#120).
             $argv[] = '--start-delay=' . (int) $config['startdelayms'];
@@ -639,9 +644,12 @@ class worker_launcher {
         $failures = [];
         $plan = [];
         foreach ($planned as ['workerid' => $workerid, 'startsat' => $startsat]) {
+            // The generation its slot was taken with (#184): the process is that generation, nothing before it.
+            $generation = worker_registry::generation_of($workerid);
             $command = self::command_with_environment(
                 $config,
-                self::build_command(['workerid' => $workerid, 'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
+                self::build_command(['workerid' => $workerid, 'generation' => $generation,
+                    'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
             );
 
             // Detached: the caller must not wait for a worker that plays
@@ -675,7 +683,7 @@ class worker_launcher {
             // it wrote on the way down: a worker that dies on startup has
             // already said why, and throwing that away leaves a registry entry
             // for a process that never existed.
-            worker_registry::release($workerid);
+            worker_registry::release($workerid, '', $generation);
             $failures[] = [
                 'workerid' => $workerid,
                 'reason'   => $handshake['reason'],

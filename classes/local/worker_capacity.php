@@ -326,7 +326,7 @@ class worker_capacity {
                 'other' => $detail,
             ])->trigger();
             // The slots it frees are filled by the pipeline, staggered, now rather than at the next five-minute mark.
-            \local_catquizlab\task\kick_pipeline::queue('loadguard-released');
+            \local_catquizlab\task\kick_pipeline::queue_workers('loadguard-released');
 
             return ['ok' => true, 'reason' => '', 'before' => $before, 'after' => $after];
         } finally {

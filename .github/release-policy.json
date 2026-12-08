@@ -1,0 +1,35 @@
+{
+  "comment": "Release report policy (#188 AK05): the mandatory cells of the regular gate workflows on the release commit, the optional ones (NOT_REQUESTED when not started, never PASS), and the acceptance campaigns that can be dispatched by hand, each a family of jobs of acceptance.yml. See .github/scripts/release_policy.py and docs/dev/ci-inventar.md.",
+  "workflows": {
+    "moodle-release.yml": {
+      "mandatory": ["worker-check", "gate-selftest", "lint", "phpunit", "behat", "upgrade", "upgrade-moodle", "ci-complete"],
+      "optional": []
+    },
+    "worker-e2e.yml": {
+      "mandatory": ["toolchain", "e2e"],
+      "optional": []
+    },
+    "ui-e2e.yml": {
+      "mandatory": ["ui-e2e"],
+      "optional": ["screen-reader", "screen-reader-voiceover"]
+    }
+  },
+  "campaigns": {
+    "scheduler": ["scheduler"],
+    "load": ["load"],
+    "long-run-2500": ["long-run-2500"],
+    "long-run-twenty": ["long-run-twenty-1", "long-run-twenty-2", "long-run-twenty-3"],
+    "long-run-retry": ["long-run-retry"],
+    "worker-admission": ["worker-admission"],
+    "long-run-paired": ["long-run-paired"],
+    "long-run-failure": ["long-run-failure"],
+    "readiness-adapters": ["readiness-adapters"],
+    "setup-recovery": ["setup-recovery"],
+    "trace": ["trace"],
+    "engine-session": ["engine-session"],
+    "engine-migration": ["engine-migration"],
+    "engine-bench": ["engine-bench"],
+    "clara-bench": ["clara-bench", "clara-report"]
+  },
+  "report": ["manifest"]
+}

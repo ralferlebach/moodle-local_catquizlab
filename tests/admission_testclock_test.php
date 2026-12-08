@@ -61,7 +61,8 @@ final class admission_testclock_test extends \advanced_testcase {
         $DB->insert_record('local_catquizlab_worker', (object) ($set + ['workerid' => $id, 'slot' => $slot,
             'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => self::T0, 'startsat' => 0, 'currentattempt' => 0,
             'stoprequested' => 0, 'jobsdone' => 0, 'timestarted' => self::T0 - 60, 'timecreated' => self::T0 - 60,
-            'timemodified' => self::T0]));
+            // Registered as the registry registers a process (#184): with a generation of its own.
+            'generation' => 'gen-' . $id, 'timemodified' => self::T0]));
     }
 
     /**
@@ -159,13 +160,21 @@ final class admission_testclock_test extends \advanced_testcase {
             (int) $DB->get_field('local_catquizlab_attempt', 'tries', ['id' => $sitting]),
             $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $sitting])];
 
-        $early = job_claim::execute('w-1');
+        $early = job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        );
         $this->assertSame(['notyet', false], [$early['refusal'], $early['hasjob']]);
         $this->assertGreaterThan(3990, $early['admission']);
         $this->assertSame([attempt_scheduler::STATUS_QUEUED, 0, 0], $untouched(), 'no try, no execution');
 
         worker_registry::request_stop('w-2');
-        $stopped = job_claim::execute('w-2');
+        $stopped = job_claim::execute(
+            'w-2',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-2')
+        );
         $this->assertSame(['draining', false], [$stopped['refusal'], $stopped['hasjob']]);
         $this->assertSame([attempt_scheduler::STATUS_QUEUED, 0, 0], $untouched());
         $this->assertNotContains($now + 4020, worker_registry::planned_starts(), 'asked to stop: it will not begin');
@@ -190,7 +199,11 @@ final class admission_testclock_test extends \advanced_testcase {
 
         // At its start it claims.
         $this->worker('w-3', 3, ['heartbeat' => time(), 'startsat' => time() - 1]);
-        $claim = job_claim::execute('w-3');
+        $claim = job_claim::execute(
+            'w-3',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-3')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($sitting, (int) $claim['attemptid']);
     }

@@ -1,7 +1,9 @@
 # Release-Gate: was vor einem Release grün sein muss
 
-Stand: 0.7.71 (2026111802). Das Gate sind **vier** Workflows, grün auf demselben Commit: Release-CI, Worker-CI,
-Interface-E2E und — neu in 0.7.71 — die Abnahmemessungen (`acceptance.yml`, #110/#136/#137/#149/#163/#164). Dazu je
+Stand: 0.7.98 (2026120502). Das Gate sind **drei** Workflows, grün auf demselben Commit: Release-CI, Worker-CI und
+Interface-E2E; der Release-Bericht (`acceptance.yml`, Kampagne `release-report`, von Hand) bewertet ihre Pflichtzellen
+(#188, `ci-inventar.md`). Die Abnahmemessungen (#110/#136/#137/#149/#163/#164/#172–#176/#184/#186) laufen seit 0.7.98
+nur noch auf ausdrücklichen Auftrag. Dazu je
 Job ein Release-Manifest aller Komponenten (Abschnitt 6), die geprüften Skips (Abschnitt 3) und die eine lesende
 SQL-Inventur (Abschnitt 7). Welche Abnahme welches Issue belegt: `abnahme-messungen.md`.
 
@@ -12,10 +14,10 @@ SQL-Inventur (Abschnitt 7). Welche Abnahme welches Issue belegt: `abnahme-messun
 | Moodle Plugin Release CI (`moodle-release.yml`) | Lint/PHPDoc/Struktur (PHP 8.2, 8.3); PHPUnit in 10 Zellen (4.5 mit PHP 8.2/8.3, 5.2 mit 8.3, 5.3 mit 8.3/8.4, je PostgreSQL und MariaDB); Behat (4.5, 5.2, 5.3); Upgrade 0.7.60 → dieser Commit in 6 Zellen (4.5/5.2/5.3 × PostgreSQL/MariaDB); alles **mit der gepinnten Engine** und mit R | ja | – | – |
 | Moodle Plugin CI (`moodle-ci.yml`) | dasselbe plus informative Linter | – | ja | – |
 | Interface end-to-end (`ui-e2e.yml`) | je Stack (4.5, 5.2, 5.3) ein Experiment über die Oberfläche, **alle** Playwright-Specs, danach das tiefe Löschen (#161); Webserver mit `memory_limit=512M` | ja | – | ja |
-| Interface end-to-end (`ui-e2e.yml`), Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` | NVDA (Windows) und VoiceOver (macOS) je Stack, siehe `screenreader-ci.md` | ja | – | ja |
-| Acceptance measurements (`acceptance.yml`) | Scheduler mit 11 und 25 echten Workern auf PostgreSQL und MariaDB (#163), Last 1/5/12/25/50 Worker je Modus (#110), Langlauf in fünf parallelen Jobs `long-run-*`: 2502 Items allein (`long-run-2500`) und zwanzig zu je 1101 gleichzeitig (`long-run-twenty`, eigener Job mit dem Zeitbudget eines ganzen Jobs), ein Retry über 1000 Antworten (`long-run-retry`), der gepaarte Vergleich ununterbrochen/fortgesetzt (`long-run-paired`) und 20 Bearbeitungen mit deterministischem gegen transienten Fehler (`long-run-failure`) (#172–#176), 2 × 2-Tracing-Matrix kalt/warm (#164), Engine-Sitzungen, -Migration und -Kosten (#136/#137), Bestands-Scan synthetischer Logs (#149), Inventur, ein Release-Manifest aller Gate-Jobs | ja | – | ja |
+| Interface end-to-end (`ui-e2e.yml`), Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` | NVDA (Windows) und VoiceOver (macOS), siehe `screenreader-ci.md` | – (seit 0.7.98, #188) | – | nur mit `screenreader` = nvda/voiceover/both |
+| Acceptance measurements (`acceptance.yml`) | Seit 0.7.98 (#188) **nur von Hand**, eine Kampagne je Lauf (`campaign`); Default `release-report`: der Release-Bericht über alle Pflichtzellen der drei Gate-Workflows, Zelle für Zelle, fail closed. Kampagnen und Abbestellungen: `ci-inventar.md` | – | – | ja |
 | Worker CI (`worker-e2e.yml`) | Werkzeugkette und Node-Tests | ja | ja | ja |
-| Worker CI (`worker-e2e.yml`) | End-to-end je Stack (4.5 Legacy, 5.2, 5.3): Reihenfolge der Ausführungsreihe (#163), Sittings je Strategie, Trace unter Gleichzeitigkeit (#138), Löschen (#161), Ein-Klick-Start (#151), Stopp/Fortsetzen (#165/#166), langer CLASSIC- und ALLSUBS-Lauf, 300 Sittings Last, Log-Redaktion (#149); danach **keine** 5xx und **kein** PHP-Fatal | ja | – | ja |
+| Worker CI (`worker-e2e.yml`) | End-to-end je Stack (4.5 Legacy, 5.2, 5.3): Reihenfolge der Ausführungsreihe (#163), Sittings je Strategie, Trace unter Gleichzeitigkeit (#138), Löschen (#161), Ein-Klick-Start (#151), Stopp/Fortsetzen (#165/#166), langer CLASSIC- und ALLSUBS-Lauf, Log-Redaktion (#149); 300 Sittings Last (#100) und der Rückstau 20×2000 (#163) nur von Hand (`historical`); Candidate-Beine nur bei abweichenden Heads; danach **keine** 5xx und **kein** PHP-Fatal | ja | – | ja |
 
 Für den Branch-Schutz von `main` gehören als Pflicht-Checks dazu:
 „CI complete (release)“, „Interface end-to-end (legacy, release engine set)“ (bis 0.7.72: „… pinned CatQuiz #146“;
@@ -111,6 +113,18 @@ bricht mit derselben Begründung ab.
   neue Code, Upgrade, `cli/upgrade_check.php` vergleicht das Schema mit `db/install.xml` und liest die alten Daten;
   ein zweites `upgrade.php` muss „No upgrade needed“ melden (STDERR mit `2>&1`). Auf PostgreSQL und MariaDB, Moodle
   4.5/5.2/5.3.
+- **Run 103 und Run 120 nach dem Upgrade (seit 0.7.98, #173 DoD05):** Vor dem Upgrade schreibt
+  `cli/seed_legacy_recovery.php` (nur Moodle-DML, läuft mit 0.7.60) folgende Zustände auf die echte Aktivität des
+  eingerichteten Laufs, alles synthetisch, keine CLARA-Daten:
+  - die Form von Run 103: zwei Bearbeitungen mit je zwei Host-Generationen, ohne Bindung, Historie ohne Ausführungs-ID;
+  - die Form von Run 120: eine Fragennutzung und ein CAT-Versuch, der einen fehlenden Host-Versuch nennt;
+  - Fremddaten: ein Konto außerhalb des Labs mit eigenem Versuch, eigener Fragennutzung und eigenem CAT-Versuch.
+
+  Nach beiden Upgrades prüft `cli/legacy_recovery_check.php`:
+  - Run 103 ist `ambiguous-engine-attempt` (Audit und Server), wird angehalten und nicht gespielt oder gebunden;
+  - Run 120 ist `engine-attempt-missing`, nicht `foreign-usage`;
+  - Hygiene, Stopp und Wiederaufnahme lassen alle Engine-Versuche, Fragennutzungen und CAT-Versuche der Aktivität
+    sowie die Fremddaten unverändert. Es gibt keine stille Reparatur.
 - **CLARA:** Der Weg ist derselbe wie im Upgrade-Job, weil er vom selben Stand ausgeht. Das Upgrade auf CLARA selbst
   macht der Betrieb; davor und danach `cli/upgrade_check.php` (siehe dort).
 

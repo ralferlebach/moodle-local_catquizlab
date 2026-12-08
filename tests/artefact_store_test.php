@@ -111,7 +111,11 @@ final class artefact_store_test extends \advanced_testcase {
             'tries' => 0, 'timecreated' => time(), 'timemodified' => time(),
         ]);
 
-        $claim = job_claim::execute('worker-z');
+        $claim = job_claim::execute(
+            'worker-z',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-z')
+        );
         $attemptid = (int) $claim['attemptid'];
 
         // What the worker writes before it reports.

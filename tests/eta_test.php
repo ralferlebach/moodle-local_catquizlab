@@ -214,10 +214,12 @@ final class eta_test extends \advanced_testcase {
         $personid = (int) $DB->insert_record('local_catquizlab_person', (object) ['runid' => $run['runid'],
             'twinid' => 't' . $user->id, 'twinindex' => 1, 'stratum' => 'conforming', 'abilityglobal' => 0,
             'profilejson' => '{}', 'moodleuserid' => $user->id, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
+        $quba = $this->usage();
         $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $run['instance'],
-            'userid' => $user->id, 'uniqueid' => $this->usage(), 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
+            'userid' => $user->id, 'uniqueid' => $quba, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
             'questionsattempted' => $answered, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
-        // Bound, as the worker binds it at the first page (#173): progress counts by that binding (#180).
+        // Bound, as the worker binds it at the first page (#173): progress counts by that binding (#180), of the
+        // question usage the bind read (engine_identity::snapshot() says it; #181 AK02).
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run['runid'],
             'personid' => $personid, 'engineattemptid' => $engine, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1,
             'leaseowner' => 'w', 'leaseexpires' => self::NOW + 3600, 'timecreated' => self::NOW - 100000,
@@ -229,7 +231,7 @@ final class eta_test extends \advanced_testcase {
         $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run['runid'],
             'tryno' => 1, 'executionid' => $execution, 'outcome' => attempt_history::BOUND, 'engineattemptid' => $engine,
             'diagnosis' => json_encode(['server' => ['source' => 'sitting_bind', 'found' => true, 'engineattemptid' => $engine,
-                'questionsattempted' => $baseline]]), 'timecreated' => self::NOW - $since]);
+                'qubaid' => $quba, 'questionsattempted' => $baseline]]), 'timecreated' => self::NOW - $since]);
 
         return $attemptid;
     }
@@ -1139,5 +1141,50 @@ final class eta_test extends \advanced_testcase {
         $this->assertNotNull($pace);
         $this->assertSame(30, $pace['questions'], 'the live sitting\'s 40 less its baseline of 10, not 440 less 10');
         $this->assertSame([1, 10, 40], [$r['flying'], $r['flyingbaseline'], $r['flyinganswered']]);
+    }
+
+    /**
+     * #181 AK02 (re-audit 05.12.2026): a bind whose question usage is not known is no generation of answers to count
+     * from — the pace is unknown, never the count since an unknown start; with the usage it is known again.
+     *
+     * @covers \local_catquizlab\local\run_figures::read
+     * @return void
+     */
+    public function test_a_bind_without_its_usage_gives_no_pace(): void {
+        global $DB;
+        $experimentid = $this->experiment();
+        $run = $this->make_run($experimentid, 0, 'fastest');
+        $this->collected($run, 12, 60, 2, 20);
+        $sitting = $this->flying($run, 600, 40, 10);
+        $this->assertSame(30, run_figures::read([$run['runid']], self::NOW)['runs'][$run['runid']]['flyinganswered'] - 10);
+        $bind = $DB->get_record('local_catquizlab_attemptlog', ['attemptid' => $sitting,
+            'outcome' => attempt_history::BOUND]);
+        $diagnosis = json_decode($bind->diagnosis, true);
+        unset($diagnosis['server']['qubaid']);
+        $DB->set_field('local_catquizlab_attemptlog', 'diagnosis', json_encode($diagnosis), ['id' => $bind->id]);
+        $r = run_figures::read([$run['runid']], self::NOW)['runs'][$run['runid']];
+        $this->assertSame([null, null], [$r['flyingbaseline'], $r['flyinganswered']], 'no usage, no generation');
+    }
+
+    /**
+     * #181 AK07 (re-audit 05.12.2026): without one admitted worker there is no capacity — not the sittings under a
+     * lease nobody may renew — and the forecast says it does not know.
+     *
+     * @covers \local_catquizlab\local\eta::forecast
+     * @return void
+     */
+    public function test_leases_without_an_admitted_worker_are_no_capacity(): void {
+        $experimentid = $this->experiment();
+        $run = $this->make_run($experimentid, 0, 'fastest');
+        $this->workers(0);
+        $this->collected($run, 12, 60, 2, 20);
+        $this->flying($run, 600, 40, 10);
+        $this->flying($run, 600, 30, 5);
+        $this->queued($run, 10, 60);
+        $time = $this->snapshot($experimentid)['time'];
+        $this->assertSame([0, 'none'], [$time['capacity']['physical'], $time['capacity']['basis']]);
+        $this->assertSame(0.0, (float) $time['capacity']['slots']);
+        $this->assertSame(eta::UNRELIABLE, $time['reliability']);
+        $this->assertNull($time['remaining']);
     }
 }

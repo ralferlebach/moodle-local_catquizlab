@@ -35,35 +35,108 @@
 #                     breaker's reset, one Continue, six of six — on both lines.
 #   manifest          every job's components and commits in one file.
 #
-# Every job uploads what it measured; nothing here is judged by eye. The
-# release gate is this workflow together with Release CI, Worker CI and
-# Interface end-to-end, green on the same commit (docs/dev/release-gate.md).
+# Every job uploads what it measured; nothing here is judged by eye. Since
+# 0.7.98 (#188) this workflow runs by hand only, one campaign per dispatch;
+# its default is the release report: Release CI, Worker CI and Interface
+# end-to-end, every mandatory cell green on the same commit
+# (docs/dev/release-gate.md, docs/dev/ci-inventar.md).
 ##############################################################################
 
 name: Acceptance measurements
 
+# By hand only (#188, operator decision 05.12.2026): no push, no pull request, no schedule, and nothing else starts it.
+# One campaign per dispatch, chosen from the list — no "all"; the default is the release report alone, which measures
+# nothing. Accepted one-time measurements are kept here, reproducible, but are not run again without a new order
+# (docs/dev/ci-inventar.md).
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
+      campaign:
+        description: 'What to run: the release report alone, or one measurement campaign (issue / job family)'
+        type: choice
+        required: true
+        default: release-report
+        options:
+          - release-report
+          - scheduler
+          - load
+          - long-run-2500
+          - long-run-twenty
+          - long-run-retry
+          - worker-admission
+          - long-run-paired
+          - long-run-failure
+          - readiness-adapters
+          - setup-recovery
+          - trace
+          - engine-session
+          - engine-migration
+          - engine-bench
+          - clara-bench
+      line:
+        description: 'Engine line of the campaigns that run on both (legacy: Moodle 4.5; moodle53: Moodle 5.3)'
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - legacy
+          - moodle53
       load_workers:
         description: 'Worker steps of the load matrix (#110)'
         required: false
         default: '1 5 12 25 50'
+      release_runs:
+        description: 'Release report: the run ids of the gate workflows (moodle-release.yml=ID worker-e2e.yml=ID ui-e2e.yml=ID); empty: the latest finished run of each on this commit, of any event'
+        required: false
+        default: ''
 
+# A manual campaign is not cancelled by a push or by another campaign (the twenty segments of 0.7.96 were): one group
+# per campaign and ref, never cancelled in progress.
 concurrency:
-  group: acceptance-${{ github.ref }}
-  cancel-in-progress: true
+  group: acceptance-${{ inputs.campaign }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   PHP_MEMORY_LIMIT: 512M
 
 jobs:
+  # The selection, checked (#188): a known campaign and line, said in the summary; the engine lines the campaigns that
+  # run on both lines are run on.
+  select:
+    name: "Selection"
+    runs-on: ubuntu-24.04
+    outputs:
+      lines: ${{ steps.lines.outputs.lines }}
+    steps:
+      - name: The campaign asked for
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+        run: |
+          case "$CAMPAIGN" in
+            release-report|scheduler|load|long-run-2500|long-run-twenty|long-run-retry|worker-admission|long-run-paired|\
+            long-run-failure|readiness-adapters|setup-recovery|trace|engine-session|engine-migration|engine-bench|clara-bench) ;;
+            *) echo "Unknown campaign: $CAMPAIGN"; exit 1 ;;
+          esac
+          echo "Campaign: $CAMPAIGN, line: $LINE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: lines
+        env:
+          LINE: ${{ inputs.line }}
+        run: |
+          legacy='{"line":"legacy","moodle":"MOODLE_405_STABLE","pg":"postgres:16"}'
+          m53='{"line":"moodle53","moodle":"MOODLE_503_STABLE","pg":"postgres:17"}'
+          case "$LINE" in
+            legacy) echo "lines=[$legacy]" >> "$GITHUB_OUTPUT" ;;
+            moodle53) echo "lines=[$m53]" >> "$GITHUB_OUTPUT" ;;
+            both) echo "lines=[$legacy,$m53]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unknown line: $LINE"; exit 1 ;;
+          esac
+
   scheduler:
     name: "Issue 163 — scheduler, ${{ matrix.workers }} real workers (${{ matrix.db }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'scheduler' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -178,6 +251,8 @@ jobs:
 
   load:
     name: "Issue 110 — load, ${{ matrix.mode }}, 1/5/12/25/50 workers, Apache + PHP-FPM 512M"
+    needs: [select]
+    if: ${{ inputs.campaign == 'load' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -285,15 +360,15 @@ jobs:
 
   long-run-2500:
     name: "Issue 172 — one classical sitting of 2502 items (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-2500' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
         # PostgreSQL 17, each with its release pins.
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 200
     services:
       postgres:
@@ -364,13 +439,13 @@ jobs:
   # The segment in which the last sitting ends checks the run (cli/long_run_check.php) and keeps its lifecycle.
   long-run-twenty-1:
     name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 3 (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-twenty' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 358
     services:
       postgres:
@@ -486,15 +561,13 @@ jobs:
   long-run-twenty-2:
     name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 3 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
-    needs: [long-run-twenty-1]
+    needs: [select, long-run-twenty-1]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-1.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 358
     services:
       postgres:
@@ -635,15 +708,13 @@ jobs:
   long-run-twenty-3:
     name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 3 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
-    needs: [long-run-twenty-2]
+    needs: [select, long-run-twenty-2]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-2.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 358
     services:
       postgres:
@@ -759,15 +830,15 @@ jobs:
 
   long-run-retry:
     name: "Issues 173/176 — a retry and faults past 1000 answers, continued from the engine's count; its lifecycle (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-retry' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
         # PostgreSQL 17, each with its release pins.
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 220
     services:
       postgres:
@@ -890,13 +961,13 @@ jobs:
 
   worker-admission:
     name: "Issue 184 — the worker admission with real workers: plan, interval, outage, intruder (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'worker-admission' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 60
     services:
       postgres:
@@ -967,15 +1038,15 @@ jobs:
 
   long-run-paired:
     name: "Issue 174 — paired resume, uninterrupted against interrupted, all six strategies (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-paired' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
         # PostgreSQL 17, each with its release pins.
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 90
     services:
       postgres:
@@ -1054,15 +1125,15 @@ jobs:
 
   long-run-failure:
     name: "Issue 175 — twenty sittings, a broken invariant against a transient fault (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'long-run-failure' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # Both engine lines (R2-P0-3): the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and
         # PostgreSQL 17, each with its release pins.
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
     timeout-minutes: 75
     services:
       postgres:
@@ -1145,6 +1216,8 @@ jobs:
   # then finds no job of this name (CI of 208fddf, 03.12.2026). Checked by werkzeug/job_names_check.py.
   readiness-adapters:
     name: "Issue 182 — readiness check, MariaDB 10.11/11.4, MySQL 8.0, PostgreSQL 16/17, restricted user"
+    needs: [select]
+    if: ${{ inputs.campaign == 'readiness-adapters' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
@@ -1240,16 +1313,16 @@ jobs:
 
   setup-recovery:
     name: "Issue 186 — six runs set up in parallel with a large pool, a failed setup, one Continue, six of six (${{ matrix.line }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'setup-recovery' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         # Both engine lines: the legacy line on Moodle 4.5 and PostgreSQL 16, the Moodle 5 line on 5.3 and PostgreSQL 17.
-        include:
-          - { line: legacy, moodle: MOODLE_405_STABLE, pg: 'postgres:16' }
-          - { line: moodle53, moodle: MOODLE_503_STABLE, pg: 'postgres:17' }
-    # 150 minutes and 40 for the step added on 04.12.2026 (the Continue that dies).
-    timeout-minutes: 190
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    # 150 minutes and 40 for the step added on 04.12.2026 (the Continue that dies), 30 for the protected run played.
+    timeout-minutes: 220
     services:
       postgres:
         image: ${{ matrix.pg }}
@@ -1292,17 +1365,22 @@ jobs:
       # to six of six. Three workers play, as a site with three slots does.
       - name: Issue 186 — a failed setup, one Continue, six of six
         working-directory: ${{ env.MOODLE_ROOT }}
-        timeout-minutes: 80
+        timeout-minutes: 110
         run: |
           set -o pipefail
           out="$GITHUB_WORKSPACE/evidence/setup"
           mkdir -p "$out"
           (cd "$CORE_ROOT" && php admin/cli/cfg.php --component=local_catquizlab --name=worker_concurrency --set=3)
+          # --play (re-audit 05.12.2026 §4): the run to protect is played by the workers to its end — traces,
+          # results, host attempts, usages, CAT attempts — before the breaker's reset of the five and the Continue;
+          # no protection is claimed for a run finished by its status alone.
           php local/catquizlab/cli/seed_setup_failure.php --persons=2 --categories=10 --subcategories=10 --items=3 \
-            | tee "$out/seed.txt"
+            --play | tee "$out/seed.txt"
           experiment=$(grep -E '^CONTINUE_EXPERIMENTID=' "$out/seed.txt" | cut -d= -f2)
           finished=$(grep -E '^CONTINUE_FINISHED_RUNID=' "$out/seed.txt" | cut -d= -f2)
           test -n "$experiment" && test -n "$finished"
+          php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" \
+            --play-only --minutes=30 --every=20 | tee "$out/played.txt"
           # Re-audit 03.12.2026 §3.5 (DoD02): before the one Continue, three of the five failed runs get what else a
           # site can be left with — a planned run whose row is gone (deleted with all it had), a run with its sittings
           # whose activity is gone, a run with its sittings one of whose people is gone. The same one Continue must
@@ -1310,7 +1388,7 @@ jobs:
           php local/catquizlab/cli/recovery_cases.php --experimentid="$experiment" --finishedrunid="$finished" \
             --cases=missingcell,noactivity,noperson --json="$out/cases.json" | tee "$out/cases.txt"
           php local/catquizlab/cli/continue_check.php --experimentid="$experiment" --finishedrunid="$finished" --runners=5 \
-            --minutes=70 --every=20 --json="$out/continue.json" | tee "$out/continue.txt"
+            --minutes=70 --every=20 --played --json="$out/continue.json" | tee "$out/continue.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$experiment" > "$out/lifecycle.ndjson" || true
 
       # #186 DoD02/AK03 (re-audit 03.12.2026 §3.5): a Continue whose process dies right after the reset of a failed
@@ -1360,6 +1438,8 @@ jobs:
 
   trace:
     name: "Issue 164 — engine tracing × lab debug, 2 × 2 (${{ matrix.cache }} cache)"
+    needs: [select]
+    if: ${{ inputs.campaign == 'trace' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -1442,6 +1522,8 @@ jobs:
 
   engine-session:
     name: "Issues 136/137 — two attempts in one session, other users, caches (${{ matrix.stack }}, ${{ matrix.pins }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-session' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -1523,6 +1605,8 @@ jobs:
 
   engine-migration:
     name: "Issue 136 AK 7 — attempts open across the engine upgrade previous → release (${{ matrix.stack }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-migration' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -1623,6 +1707,8 @@ jobs:
 
   engine-bench:
     name: "Issue 136 DoD 3 — a sitting's cost by length and pool, 512 MiB (${{ matrix.stack }}, ${{ matrix.pins }})"
+    needs: [select]
+    if: ${{ inputs.campaign == 'engine-bench' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -1690,6 +1776,8 @@ jobs:
     # previous engine set at 1 and 25 workers on the same seeds (the comparison: what the incident looked like; not
     # gated). clara-report judges both.
     name: "Issue 110 — CLARA-like: HIGHESTSUB, 2 500 items, ${{ matrix.leg }} (${{ matrix.pins }} engine set)"
+    needs: [select]
+    if: ${{ inputs.campaign == 'clara-bench' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -1797,8 +1885,8 @@ jobs:
   clara-report:
     name: "Issue 110 — CLARA-like benchmark: before and after, the eight open points"
     runs-on: ubuntu-24.04
-    needs: [clara-bench]
-    if: ${{ !cancelled() }}
+    needs: [select, clara-bench]
+    if: ${{ !cancelled() && inputs.campaign == 'clara-bench' && needs.clara-bench.result != 'skipped' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1831,11 +1919,18 @@ jobs:
           path: report
           retention-days: 90
 
+  # The release report (#188 AK05): every mandatory cell of the regular gate workflows on this commit — Release CI,
+  # Worker CI, Interface end-to-end — and the campaign asked for in this dispatch, judged cell by cell by
+  # .github/scripts/release_policy.py with .github/release-policy.json: passed only when each mandatory cell ran and
+  # succeeded and left its manifest of this commit and the release pins. A campaign not asked for is NOT_REQUESTED, never
+  # PASS; a missing, skipped, cancelled or red mandatory cell fails the report. Nothing is waited for: a gate workflow
+  # without a finished run on the commit is MISSING (the 90 minutes of polling per workflow are gone), and nothing is
+  # started from here. Normal push and pull request runs count as well as dispatched ones.
   manifest:
-    name: "Release manifest (every gate job of this commit, one file)"
+    name: "Release report (every mandatory cell of this commit, one file)"
     runs-on: ubuntu-24.04
-    needs: [scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
-    if: ${{ !cancelled() }}
+    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions:
       contents: read
       actions: read
@@ -1848,141 +1943,64 @@ jobs:
           pattern: manifest-*
           path: manifests
           merge-multiple: true
-      # The other three gate workflows on the same commit (Release CI, Worker CI, Interface end-to-end): their job
-      # manifests, read when their runs have finished — waited for up to 90 minutes, then what is missing is named.
-      - name: The manifests of the other gate workflows on this commit
+      - name: The runs of the gate workflows on this commit, and their manifests
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
         run: |
           set -uo pipefail
-          : > manifests-missing.txt
-          # The runs whose jobs are checked against their manifests (0.7.89): this one, and the others found below.
-          echo "acceptance.yml $GITHUB_RUN_ID" > runs.txt
+          : > runs.txt
           for wf in moodle-release.yml worker-e2e.yml ui-e2e.yml; do
-            id=""
-            for i in $(seq 1 90); do
-              read -r id status <<<"$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" \
-                  --event "$GITHUB_EVENT_NAME" --limit 1 --json databaseId,status \
-                  --jq '.[0] | "\(.databaseId) \(.status)"' 2>/dev/null)"
-              [ "${status:-}" = completed ] && break
-              [ -z "${id:-}" ] && [ "$i" -ge 10 ] && break
-              sleep 60
-            done
-            if [ -n "${id:-}" ] && [ "${status:-}" = completed ]; then
-              echo "$wf $id" >> runs.txt
-              gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "other-$wf" \
-                  || echo "$wf run $id: no manifest artefact" >> manifests-missing.txt
+            id=$(tr ' ' '\n' <<<"$RELEASE_RUNS" | sed -n "s/^${wf}=//p" | head -1)
+            if [ -z "$id" ]; then
+              # The latest finished run on the commit, of whatever event: push, pull request or dispatch.
+              id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" --status completed \
+                  --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+            fi
+            echo "$wf ${id:-none}" | tee -a runs.txt
+            if [ -n "$id" ]; then
+              gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "other-$wf" || true
               find "other-$wf" -name '*.json' -exec cp {} manifests/ \; 2>/dev/null || true
-            else
-              echo "$wf: no finished run on $GITHUB_SHA (${status:-none})" >> manifests-missing.txt
             fi
           done
-          cat manifests-missing.txt
-          # Every job of those runs, with its result (success, failure, cancelled, skipped, timed out …): the list the
-          # manifests are checked against (order of 30.11.2026, §9.2).
-          : > jobs.ndjson
-          while read -r wf id; do
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
-                --jq ".jobs[] | {workflow: \"$wf\", run: $id, name, status, conclusion}" >> jobs.ndjson \
-              || echo "$wf run $id: its job list could not be read" >> manifests-missing.txt
-          done < runs.txt
-          wc -l jobs.ndjson
-      - name: One manifest, checked
+          echo "acceptance.yml $GITHUB_RUN_ID" >> runs.txt
+          python3 - <<'PY'
+          import json, os, subprocess
+          runs = {}
+          for line in open('runs.txt'):
+              wf, rid = line.split()
+              if rid == 'none':
+                  runs[wf] = None
+                  continue
+              out = subprocess.run(['gh', 'api', '--paginate',
+                                    f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{rid}/jobs?per_page=100",
+                                    '--jq', '.jobs[] | {name, status, conclusion}'],
+                                   capture_output=True, text=True)
+              jobs = [json.loads(l) for l in out.stdout.splitlines() if l.strip()]
+              if out.returncode != 0 or not jobs:
+                  runs[wf] = None if out.returncode != 0 else {'run': rid, 'jobs': []}
+                  continue
+              runs[wf] = {'run': rid, 'jobs': jobs}
+          json.dump(runs, open('runs.json', 'w'), indent=2)
+          import glob
+          json.dump([json.load(open(p)) for p in sorted(glob.glob('manifests/manifest-*.json'))],
+                    open('manifests.json', 'w'), indent=2)
+          PY
+      - name: The release report, judged cell by cell
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          CAMPAIGN: ${{ inputs.campaign }}
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
-          python3 - <<'PY'
-          import glob, json, os
-          jobs = [json.load(open(p)) for p in sorted(glob.glob('manifests/manifest-*.json'))]
-          skips = {p: json.load(open(p)) for p in sorted(glob.glob('manifests/phpunit-skips*.json'))}
-          missing = [l.strip() for l in open('manifests-missing.txt') if l.strip()]
-          sha = os.environ['GITHUB_SHA']
-          problems = [j['job'] + ': plugin commit ' + str(j['catquizlab']['commit']) for j in jobs
-                      if j['catquizlab']['commit'] != sha]
-          # Release jobs test exactly the release pins of their Moodle line (re-audit 16.10.2026, AK 5): the
-          # commits each job's engine manifest names against .github/engine-pins.env.
-          pins = {}
-          for line in open('plugin/.github/engine-pins.env'):
-              if '=' in line and not line.lstrip().startswith('#'):
-                  key, value = line.strip().split('=', 1)
-                  pins[key] = value
-          for j in jobs:
-              e = j.get('engine') or {}
-              if e.get('set') != 'release' or not e.get('local_catquiz'):
-                  continue
-              line = 'LEGACY' if j['moodle']['branch'] == 'MOODLE_405_STABLE' else 'M5'
-              for part, key in (('local_catquiz', 'CATQUIZ'), ('mod_adaptivequiz', 'ADAPTIVEQUIZ'),
-                                ('adaptivequizcatmodel_catquiz', 'CATMODEL')):
-                  got = (e.get(part) or '').split()
-                  want = pins.get(f'{line}_{key}_SHA')
-                  if len(got) < 2 or got[1] != want:
-                      problems.append(f"{j['job']}: {part} {got[1] if len(got) > 1 else None}, release pin {want}")
-          sets = {}
-          for j in jobs:
-              sets.setdefault(j['engine']['set'] or '?', set()).add((j['moodle']['branch'], j['engine']['local_catquiz'],
-                                                                     j['engine']['mod_adaptivequiz'],
-                                                                     j['engine']['adaptivequizcatmodel_catquiz']))
-          # A missing mandatory manifest is no pass (order of 30.11.2026, the 0.7.87 finding). For every run read: each
-          # job that writes a manifest and was not skipped must have left
-          # one (a job writes one when a line of one of its steps calls the manifest script with bash). A job's
-          # instances are its run's jobs whose display name begins with the job's name up to its first expression; the
-          # manifests carry the job key (githubjob) and the run. This job is not one of them: it reads the script's
-          # name in this check but writes no manifest, and it is still running (0.7.90 to 0.7.92 counted it as a job
-          # without a manifest, result None, and failed every acceptance run).
-          import re, yaml
-          writes = re.compile(r'^[ \t]*bash[ \t]+\S*\.github/scripts/release-manifest\.sh(?:[ \t]|$)', re.M)
-          self_job = ('acceptance.yml', os.environ['GITHUB_JOB'])
-          runjobs = [json.loads(l) for l in open('jobs.ndjson') if l.strip()]
-          accounting = []
-          for wf in sorted({r['workflow'] for r in runjobs}):
-              spec = yaml.safe_load(open(f'plugin/.github/workflows/{wf}'))['jobs']
-              run = next(r['run'] for r in runjobs if r['workflow'] == wf)
-              for key, job in spec.items():
-                  if (wf, key) == self_job:
-                      continue
-                  if not any(writes.search(str(step.get('run', ''))) for step in job.get('steps', [])):
-                      continue
-                  prefix = str(job.get('name') or key).split('$' + '{' + '{')[0].strip()
-                  instances = [r for r in runjobs if r['workflow'] == wf and r['name'].startswith(prefix)]
-                  ran = [r for r in instances if r['conclusion'] != 'skipped']
-                  have = [j for j in jobs if str(j.get('githubjob')) == key and str(j.get('runid')) == str(run)]
-                  accounting.append({'workflow': wf, 'run': run, 'job': key, 'instances': len(instances),
-                                     'ran': len(ran), 'manifests': len(have),
-                                     'conclusions': sorted(str(r['conclusion']) for r in instances)})
-                  if len(instances) == 0:
-                      problems.append(f'{wf} {key}: no job of this name in run {run}')
-                  elif len(have) < len(ran):
-                      problems.append(f'{wf} {key}: {len(have)} manifest(s) for {len(ran)} job(s) that ran '
-                                      f'(run {run}, results {sorted(str(r["conclusion"]) for r in ran)})')
-          # A gate workflow without a finished run on this commit, or whose job list cannot be read, is missing too.
-          problems += [f'missing: {m}' for m in missing]
-          needs = json.loads(os.environ.get('NEEDS') or '{}')
-          out = {'commit': sha, 'run': os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']
-                 + '/actions/runs/' + os.environ['GITHUB_RUN_ID'], 'jobs': jobs,
-                 # Rows may hold None (a job without the engine) beside commits: sorted as text (CI 20.11.2026).
-                 'engine_sets': {k: sorted(map(list, v), key=lambda row: [str(x) for x in row])
-                                 for k, v in sets.items()},
-                 'problems': problems,
-                 'workflows': sorted({j.get('workflow') or '?' for j in jobs}), 'missing': missing,
-                 'skips': {os.path.basename(k): v for k, v in skips.items()},
-                 # Every job of every run read, with its result; every manifest job accounted for; this workflow's
-                 # needed jobs and their results.
-                 'joblist': runjobs, 'accounting': accounting,
-                 'needs': {k: v.get('result') for k, v in needs.items()}}
-          json.dump(out, open('release-manifest.json', 'w'), indent=2)
-          print(f'{len(jobs)} jobs of {len(out["workflows"])} workflows, plugin commit {sha}')
-          for m in missing:
-              print('missing:', m)
-          for k, v in out['engine_sets'].items():
-              for line in v:
-                  print(k, *line)
-          if problems or not jobs:
-              raise SystemExit('Manifest problems: ' + '; '.join(problems or ['no job manifest']))
-          PY
+          python3 plugin/.github/scripts/release_policy.py plugin/.github/release-policy.json plugin/.github/workflows \
+              runs.json manifests.json "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" release-report.json \
+              | tee release-report.txt
       - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: release-manifest
-          path: release-manifest.json
+          path: |
+            release-report.json
+            release-report.txt
+            runs.json
+            manifests.json
           retention-days: 90

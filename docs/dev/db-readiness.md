@@ -165,3 +165,17 @@ Benchmark.
 - Die Bedarfsrechnung schätzt Platte für Question-Engine-Zeilen und Traces; Engine-Tabellen (local_catquiz_*) sind
   nicht eingerechnet.
 - CLARA selbst wurde nicht gelesen (keine CLARA-Läufe ohne Freigabe).
+
+## Raten nur innerhalb eines Serverlaufs (0.7.98, #182 AK05)
+
+Ein Zähler wird nur dann als Differenz zweier Messungen bewertet, wenn beide Messungen vom selben Lauf desselben
+Servers stammen (`db_readiness::comparable()`): dieselbe Familie, dieselbe Version und derselbe Startzeitpunkt
+(`bootepoch`, auf `EPOCH_TOLERANCE` = 120 s genau). Den Start liefert unter MariaDB/MySQL `Uptime`
+(`time − Uptime`), unter PostgreSQL `pg_postmaster_start_time()`; daraus wird unter PostgreSQL auch `uptime`
+abgeleitet. Fehlt der Start auf einer Seite, gab es dazwischen einen Neustart (auch wenn der Zähler danach schon über
+dem alten Wert liegt, wie am 29.11.2026 auf CLARA) oder eine andere Version, gilt der Zähler als „seit Start“: genannt,
+nicht bewertet. Ein Zähler unter dem alten Wert gilt wie bisher als „seit Start“.
+
+Neu lesen nur mit Sitzungsschlüssel: Der Link „Erneut lesen“ auf der Einstellungsseite trägt `sesskey`; ohne ihn liefert
+`dbrefresh=1` die gespeicherten Werte. Die Befunde sieht nur, wer Experimente ausführen darf
+(`local/catquizlab:execute`); Behat: `db_readiness.feature`.

@@ -110,6 +110,21 @@ jobs:
               --out gate-selftest/reference | tee gate-selftest/reference/negative-control.txt
           cat gate-selftest/reference/reference-negative-control.md >> "$GITHUB_STEP_SUMMARY"
 
+      # The CI policy of #188, with synthetic runs and events (no workflow started): the release report fails closed
+      # per mandatory cell (missing, red, skipped, wrong commit or pins), not-requested campaigns and screen readers
+      # are NOT_REQUESTED, never PASS; acceptance runs only by hand, the readers only when asked for; candidate legs
+      # only where the heads differ. Then the resource preflight and the owned cleanup with ENOSPC and OOM simulated.
+      - name: "Issue 188 — release report policy, triggers and engine sets (synthetic)"
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+          python3 .github/scripts/test_release_policy.py 2>&1 | tee gate-selftest/ci-policy.txt
+
+      - name: "Issue 188 — resource preflight and owned cleanup (ENOSPC, OOM simulated)"
+        run: |
+          set -o pipefail
+          bash .github/scripts/test_preflight.sh | tee gate-selftest/preflight-smoke.txt
+
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -562,6 +577,11 @@ jobs:
           stopped=$(php "$PLUGIN/cli/seed_progress.php" --state=running | grep -E '^PROGRESS_RUNNING_EXPERIMENTID=' | cut -d= -f2)
           php "$PLUGIN/cli/stop_experiment.php" --experimentid="$stopped" --yes
           php "$PLUGIN/cli/seed_failed_attempt.php"
+          # The states CLARA's runs 103 and 120 were found in, on the provisioned run's real activity, and an
+          # account that is not the lab's with its own attempt there (#173 DoD05). The script uses only Moodle's
+          # database API, so that it runs on 0.7.60 too.
+          cp plugin/cli/seed_legacy_recovery.php "$PLUGIN/cli/seed_legacy_recovery.php"
+          php "$PLUGIN/cli/seed_legacy_recovery.php" --out=/tmp/upgrade-legacy-seed.json
 
       - name: Before
         run: |
@@ -589,6 +609,15 @@ jobs:
           grep -qi 'no upgrade needed' /tmp/upgrade-2.txt
           php "$PLUGIN/cli/upgrade_check.php" --phase=after --before=/tmp/upgrade-before.json | tee /tmp/upgrade-after-2.txt
 
+      - name: Issue 173 — the run-103 and run-120 states read and recovered by this commit, nothing foreign changed
+        run: |
+          set -o pipefail
+          # After both upgrades (it changes the sittings, which upgrade_check.php compares): run 103's sittings
+          # ambiguous and held, never played or bound; run 120's usage "engine-attempt-missing", kept as it was; the
+          # hygiene, a stop and a resume leave every activity attempt, usage and CAT attempt of the activity — and
+          # the foreign account's — as they were.
+          php "$PLUGIN/cli/legacy_recovery_check.php" --seed=/tmp/upgrade-legacy-seed.json | tee /tmp/upgrade-legacy-recovery.txt
+
       - name: Keep the upgrade record
         if: always()
         uses: actions/upload-artifact@v6
@@ -597,6 +626,7 @@ jobs:
           path: |
             /tmp/upgrade-*.txt
             /tmp/upgrade-before.json
+            /tmp/upgrade-legacy-seed.json
             ${{ github.workspace }}/engine-manifest.txt
           retention-days: 30
           if-no-files-found: warn

@@ -83,9 +83,15 @@ class result_aggregator {
      * @return void
      */
     public static function queue(int $runid, ?int $poolsize = null): void {
-        $task = new \local_catquizlab\task\aggregate_results();
-        $task->set_custom_data(['runid' => $runid, 'poolsize' => $poolsize]);
-        \core\task\manager::queue_adhoc_task($task, true);
+        // A re-aggregation (P05): the run's results are computed again from its traces and replaced in one commit; its
+        // status, its generation and the line are left as they are. A run that is aggregating is aggregated by its own
+        // generation's task, as if queued by the lifecycle.
+        \local_catquizlab\task\aggregate_results::queue(
+            $runid,
+            $poolsize,
+            run_lifecycle::aggregation_generation($runid),
+            \local_catquizlab\task\aggregate_results::MODE_REAGGREGATE
+        );
     }
 
     /**

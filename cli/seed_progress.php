@@ -386,6 +386,25 @@ if ($state === 'blocked') {
     run_lifecycle::set_paused((int) $runs[1]->id, true, 'circuit_breaker:submit_http_5xx', ['seeded' => true]);
 }
 
+// The worker playing it (#181 AK07, 0.7.98): the capacity is the workers admitted now, not the leases — a lease nobody
+// may renew is no slot. A running experiment is played by a live worker, so the lease owner is registered as one,
+// playing its first sitting in flight, with a heartbeat now; any other state removes it (a calculating or blocked state
+// has no admitted worker). Its heartbeat runs out after the registry's timeout, as a stopped worker's does.
+$DB->delete_records('local_catquizlab_worker', ['workerid' => 'seed-worker']);
+if (in_array($state, ['running', 'parallel'], true)) {
+    [$insql, $inparams] = $DB->get_in_or_equal(array_map(static fn($run) => (int) $run->id, $runs));
+    $playing = (int) $DB->get_field_select(
+        'local_catquizlab_attempt',
+        'MIN(id)',
+        "runid {$insql} AND status = ? AND leaseowner = ?",
+        array_merge($inparams, [attempt_scheduler::STATUS_RUNNING, 'seed-worker'])
+    );
+    $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'seed-worker', 'slot' => 1,
+        'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'hostname' => 'seed_progress',
+        'workerstate' => 'working', 'currentattempt' => $playing, 'heartbeat' => $now, 'timestarted' => $start,
+        'generation' => random_string(32), 'timecreated' => $start, 'timemodified' => $now]);
+}
+
 if ($state === 'parallel') {
     // A forecast is what this state is seeded for, and a forecast plays the execution line through: a running
     // experiment is the one holding it. Seeded runs are started outside the line, so they only got a place at its end,

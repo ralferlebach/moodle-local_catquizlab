@@ -172,9 +172,22 @@ class analysis_population {
                 $strategies[$strategy][$key] += $value;
             }
         }
+        // The planned runs whose rows are missing (#186 AK05): planned, never scheduled or collected — in the planned
+        // count of their strategy and of the whole, said apart as not created.
+        $notcreated = $query->notcreated();
+        $total['notcreated'] = 0;
+        foreach ($notcreated as $cell) {
+            $strategy = $cell['strategy'];
+            $strategies[$strategy] = $strategies[$strategy] ?? ['runs' => 0] + array_fill_keys(array_keys($total), 0);
+            $strategies[$strategy]['notcreated'] = ($strategies[$strategy]['notcreated'] ?? 0) + $cell['sittings'];
+            $strategies[$strategy]['planned'] += $cell['sittings'];
+            $total['planned'] += $cell['sittings'];
+            $total['notcreated'] += $cell['sittings'];
+        }
         ksort($strategies);
 
         return $total + [
+            'notcreatedruns' => count($notcreated),
             'invalid' => (int) $counts['invalid'],
             // Not judgeable — no verdict — kept apart from invalid (AK 7).
             'unknown' => (int) ($counts['unknown'] ?? 0),

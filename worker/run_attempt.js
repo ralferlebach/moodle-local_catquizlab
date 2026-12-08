@@ -33,7 +33,10 @@
 
 // Selector lists, tried in order until one matches, for theme robustness.
 const QUESTION_SELECTORS = ['.que', 'div[id^="question-"]', '.qtext'];
-/** How often one execution may reconcile an uncertain submission with the server before it gives up (#134). */
+/**
+ * How many uncertain submissions in a row, none of them confirmed stored by the server, one execution reconciles before
+ * it gives up (#134). One the server confirms stored starts the count again (#172/#175, re-audit 07.12.2026).
+ */
 const MAX_RECOVERIES = 3;
 const RADIO_SELECTORS = [
     '.que .answer input[type="radio"]',
@@ -47,13 +50,7 @@ const SUBMIT_SELECTORS = [
     '.submitbtns input[type="submit"]',
     'form[action*="attempt.php"] input[type="submit"]',
 ];
-const START_SELECTORS = [
-    '#id_submitbutton',
-    'form[action*="attempt.php"] input[type="submit"]',
-    'input[type="submit"]',
-    'button[type="submit"]',
-    'a.btn-primary',
-];
+// The start and continue controls are the host's own, read and checked by activityOffer() (#187): no generic list.
 /**
  * An attempt in progress: continue it, never start it again (#136).
  *
@@ -65,10 +62,6 @@ const START_SELECTORS = [
  * continued, so the restart form is excluded by its own field.
  */
 const RESTART_FORM = 'form[action*="attempt.php"] input[name="resume"][value="restart"]';
-const CONTINUE_SELECTORS = [
-    'form[action*="attempt.php"]:not(:has(input[name="resume"][value="restart"])) button[type="submit"]',
-    'form[action*="attempt.php"]:not(:has(input[name="resume"][value="restart"])) input[type="submit"]',
-];
 
 const NAV_TIMEOUT = 30000;
 
@@ -123,8 +116,21 @@ const watchModule = require('./sitting_watch.js');
  * claim handed out (executionid: unique, never reused); the server applies it only for the execution that holds the
  * lease. Contract 3 (order of 01.12.2026, 0.7.93): the server holds this worker's planned start and answers a claim
  * before it with "admission" (seconds); every answer without a sitting carries its reason as a code ("refusal").
+ * Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names this process's generation
+ * (processGeneration); the server applies them only for the process registered under the worker id now.
  */
-const WORKER_CONTRACT = 3;
+const WORKER_CONTRACT = 4;
+
+/** The web service functions that name this process's generation (#184). */
+const GENERATION_FUNCTIONS = ['local_catquizlab_job_claim', 'local_catquizlab_worker_heartbeat',
+    'local_catquizlab_job_complete'];
+
+/**
+ * This process's generation (#184): given by the launcher that registered it (--generation), or — for a worker started
+ * by hand — by the server's answer to its first report. Never taken over from another answer once it has one: a
+ * process of the same worker id registered after this one makes this one stale, and the server says so.
+ */
+let processGeneration = String(args.generation || process.env.CATQUIZLAB_WORKER_GENERATION || '');
 
 /** startAttempt(): the page offers no attempt to continue, and a new one may not be started (#173). */
 const NO_CONTINUE = 'nocontinue';
@@ -211,6 +217,9 @@ async function postWs(url, init, wsfunction, fetchImpl = fetch, say = console.lo
  * @returns {Promise<object>} The decoded response.
  */
 async function callWs(wsfunction, params) {
+    if (GENERATION_FUNCTIONS.includes(wsfunction)) {
+        params = {...params, generation: processGeneration};
+    }
     const {url, body, headers} = buildWsRequest(BASE_URL, TOKEN, wsfunction, params, currentTrace);
     const started = Date.now();
     let response = null;
@@ -235,6 +244,12 @@ async function callWs(wsfunction, params) {
     }
     if (data && data.exception) {
         throw new Error(`${wsfunction}: ${data.message}`);
+    }
+    // A process without a generation takes the one the server registered it with, once (#184).
+    if (processGeneration === '' && data && typeof data.generation === 'string' && data.generation !== ''
+            && GENERATION_FUNCTIONS.includes(wsfunction)) {
+        processGeneration = data.generation;
+        console.log(`Worker ${WORKER_ID}: registered by the server as process generation ${processGeneration.slice(0, 8)}….`);
     }
     return data;
 }
@@ -502,7 +517,10 @@ async function playAttempt(browser, job) {
     }
     if (FAULTS.length > 0) {
         // "endexecution" only in a sitting's first execution: the retry is what it is there to test.
-        await injectFaults(page, FAULTS.filter((fault) => fault.kind !== 'endexecution' || Number(job.execution) <= 1));
+        // "servererror" only there too; "resumeerror" only in the second: its first view of the activity fails on the
+        // server, and the third execution goes on with the same engine attempt (#187 DoD02).
+        await injectFaults(page, FAULTS.filter((fault) => (!['endexecution', 'servererror'].includes(fault.kind)
+            || Number(job.execution) <= 1) && (fault.kind !== 'resumeerror' || Number(job.execution) === 2)));
     }
     let transport = null;
     let artefacts = null;
@@ -739,6 +757,15 @@ async function playAttempt(browser, job) {
             }
             watch.reconciled(verdict);
             answeredCount = watch.answered;
+            if (verdict === 'stored') {
+                // The server took the answer: progress, verified (#172/#175, re-audit 07.12.2026). The bound is on
+                // uncertain submissions in a row that the server did not confirm, not on all of an execution's: in the
+                // 0.7.97 twenty-sitting campaign every one of three slow submits was stored (slots 723, 724, 725) and the
+                // execution still ended "after 3 reconciliation(s)" — four times, and the sitting failed for good while
+                // the server went on taking each answer. A server too slow is the load guard's to answer, not a lost
+                // sitting's.
+                recoveries = 0;
+            }
             if (sessionlost) {
                 await login(page, job.userid, job.username, recorder);
             }
@@ -785,6 +812,8 @@ async function playAttempt(browser, job) {
                 if (late === 'storedlate') {
                     watch.reconciled(late);
                     answeredCount = watch.answered;
+                    // Stored after all: verified progress, as above.
+                    recoveries = 0;
                     reconciliations.push({class: kind, verdict: late, answered: answeredCount - 1, usage: qubaid, slot,
                         ...timing, askedagainat: new Date().toISOString(),
                         session: sessionlost ? 'lost' : 'kept',
@@ -950,8 +979,8 @@ function parseFaults(spec) {
             const [kind, at] = part.split('@');
             return {kind, at: parseInt(at, 10)};
         })
-        .filter((fault) => ['lostresponse', 'lostrequest', 'slowresponse', 'endexecution', 'notstored'].includes(fault.kind)
-            && fault.at > 0);
+        .filter((fault) => ['lostresponse', 'lostrequest', 'slowresponse', 'endexecution', 'notstored', 'servererror',
+            'resumeerror'].includes(fault.kind) && fault.at > 0);
 }
 
 /**
@@ -971,14 +1000,38 @@ function parseFaults(spec) {
 async function injectFaults(page, faults) {
     const client = await page.createCDPSession();
     let posts = 0;
+    let views = 0;
     await client.send('Fetch.enable', {patterns: [
         {urlPattern: '*/mod/adaptivequiz/attempt.php*', requestStage: 'Request'},
         {urlPattern: '*/mod/adaptivequiz/attempt.php*', requestStage: 'Response'},
+        {urlPattern: '*/mod/adaptivequiz/view.php*', requestStage: 'Request'},
     ]});
+    // A request the server itself fails, before it does anything (#187 DoD01/DoD02, tests only): the header asks the
+    // lab's request hook of a test site for an HTTP 500 with an exception — a real server error with its primary line.
+    const serverFault = (event) => client.send('Fetch.continueRequest', {requestId: event.requestId,
+        headers: Object.entries(Object.assign({}, event.request.headers, {'X-CatQuizLab-Fault': 'servererror'}))
+            .map(([name, value]) => ({name, value: String(value)}))}).catch(() => null);
     client.on('Fetch.requestPaused', async(event) => {
         const atresponse = event.responseStatusCode !== undefined || event.responseErrorReason !== undefined;
         let fail = false;
         let slow = false;
+        if (/\/mod\/adaptivequiz\/view\.php/.test(event.request.url)) {
+            views++;
+            if (faults.some((fault) => fault.kind === 'resumeerror' && fault.at === views)) {
+                console.error(`Injected fault: resumeerror at activity view ${views}`);
+                await serverFault(event);
+                return;
+            }
+            await client.send('Fetch.continueRequest', {requestId: event.requestId}).catch(() => null);
+            return;
+        }
+        if (event.request.method === 'POST' && !atresponse
+                && faults.some((fault) => fault.kind === 'servererror' && fault.at === posts + 1)) {
+            posts++;
+            console.error(`Injected fault: servererror at answer POST ${posts}`);
+            await serverFault(event);
+            return;
+        }
         if (event.request.method === 'POST') {
             if (!atresponse) {
                 posts++;
@@ -1158,7 +1211,8 @@ async function startAttempt(page, recorder, mayStart = true) {
     }
     const offer = await activityOffer(page);
     if (offer.error) {
-        throw new Error(`[nav:error-page] The activity page is Moodle's error page: ${offer.error}. Nothing clicked.`);
+        throw new Error(`${errorPageTag(offer.errorcode)} The activity page is Moodle's error page`
+            + `${offer.errorcode ? ` (${offer.errorcode})` : ''}: ${offer.error}. Nothing clicked.`);
     }
     if (!offer.activity) {
         throw new Error(`[nav:not-activity-page] ${offer.url} is not the activity page: nothing clicked.`);
@@ -1202,6 +1256,25 @@ async function startAttempt(page, recorder, mayStart = true) {
 }
 
 /**
+ * The tag of Moodle's error page on the activity page, by its error code (#187 AK01/AK04): a course module that is not
+ * there, a permission that is missing — each repeats the same way whatever the load — told apart from any other.
+ *
+ * @param {string} errorcode Moodle's error code, '' when the page did not say it.
+ * @returns {string}
+ */
+function errorPageTag(errorcode) {
+    if (['invalidcoursemodule', 'invalidrecord', 'invalidrecordunknown', 'invalidcourseid', 'coursemodulenotfound']
+        .includes(errorcode)) {
+        return '[nav:invalid-cm]';
+    }
+    if (['nopermissions', 'requireloginerror', 'accessdenied', 'notenrolled', 'activityiscurrentlyhidden',
+        'sitepolicynotagreed'].includes(errorcode)) {
+        return '[nav:no-permission]';
+    }
+    return '[nav:error-page]';
+}
+
+/**
  * What the host's activity page offers, read from its markup (#187): never a generic submit button or primary link.
  *
  * @param {object} page The Puppeteer page.
@@ -1215,21 +1288,58 @@ async function activityOffer(page) {
         const error = errorbox || /^(Fehler|Error)\b/.test(title)
             ? ((errorbox && errorbox.textContent) || title).replace(/\s+/g, ' ').trim().slice(0, 200) || 'error page'
             : '';
+        // Moodle's error code, from the page's "More information about this error" link or its debug line (#187): a
+        // course module that is not there and a permission that is missing are told apart from any other error page.
+        let errorcode = '';
+        if (error) {
+            const more = document.querySelector('a[href*="/error/"]');
+            const fromlink = more ? (more.getAttribute('href') || '').split(/[?#]/)[0].split('/').pop() : '';
+            const fromtext = ((body && body.textContent) || '').match(/Error code: ([a-z0-9_]+)/i);
+            errorcode = /^[a-z0-9_]+$/i.test(fromlink) ? fromlink : (fromtext ? fromtext[1] : '');
+        }
         const activity = Boolean(body && (body.id === 'page-mod-adaptivequiz-view'
             || location.pathname.endsWith('/mod/adaptivequiz/view.php')));
         const mark = (element, name) => {
             element.setAttribute('data-catquizlab-control', name);
             return `[data-catquizlab-control="${name}"]`;
         };
+        // A matching page URL does not prove that a form or link targets this activity (#187): both pinned hosts render
+        // attempt.php?cmid=…, in single_button with the query as hidden fields; the course module and the resume value
+        // have to be this activity's and an allowed one, and a button with its own formaction is not taken.
+        const cmid = new URL(location.href).searchParams.get('id');
+        const attemptpath = location.pathname.replace(/view\.php$/, 'attempt.php');
+        const formdata = (element, target) => {
+            const form = element.tagName === 'FORM' ? element : null;
+            const values = form ? new FormData(form) : new FormData();
+            // Conflicting query and form values are not a trustworthy target.
+            const param = (name) => {
+                const all = [...target.searchParams.getAll(name), ...values.getAll(name)].map(String);
+                return all.length && all.every((value) => value === all[0]) ? all[0] : all.length ? null : '';
+            };
+            return {cmid: param('cmid'), resume: param('resume')};
+        };
+        const valid = (element, allowed) => {
+            try {
+                const target = new URL(element.getAttribute(element.tagName === 'FORM' ? 'action' : 'href') || '', location.href);
+                if (!cmid || target.origin !== location.origin || target.pathname !== attemptpath) {
+                    return false;
+                }
+                const params = formdata(element, target);
+                return params.cmid === cmid && allowed.includes(params.resume);
+            } catch (error) {
+                return false;
+            }
+        };
+        const buttonOf = (form) => form.querySelector('button[type="submit"]:not([formaction]):not([formmethod]), '
+            + 'input[type="submit"]:not([formaction]):not([formmethod])');
         const region = document.querySelector('[data-region="resume-attempt"]');
         const restart = document.querySelector(restartform);
         const scope = region || (restart ? document : null);
         let cont = null;
         if (scope) {
-            for (const form of scope.querySelectorAll('form[action*="attempt.php"]')) {
-                const isrestart = form.querySelector('input[name="resume"][value="restart"]');
-                const button = form.querySelector('button[type="submit"], input[type="submit"]');
-                if (!isrestart && button) {
+            for (const form of scope.querySelectorAll('form[action]')) {
+                const button = buttonOf(form);
+                if (button && !button.disabled && valid(form, ['', 'newquestion'])) {
                     cont = mark(button, 'continue');
                     break;
                 }
@@ -1237,15 +1347,18 @@ async function activityOffer(page) {
         }
         let start = null;
         if (!scope) {
-            const link = document.querySelector('#region-main a.btn[href*="/mod/adaptivequiz/attempt.php"]')
-                || document.querySelector('a.btn[href*="/mod/adaptivequiz/attempt.php"]');
-            const form = document.querySelector('form[action*="/mod/adaptivequiz/attempt.php"] [type="submit"], '
-                + 'form[action*="/mod/adaptivequiz/startattempt.php"] [type="submit"], #id_submitbutton');
-            if (link || form) {
-                start = mark(link || form, 'start');
+            const main = document.querySelector('#region-main');
+            if (main) {
+                const link = Array.from(main.querySelectorAll('a.btn[href]')).find((candidate) => valid(candidate, ['']));
+                const form = Array.from(main.querySelectorAll('form[action]')).find((candidate) =>
+                    valid(candidate, ['']) && buttonOf(candidate) && !buttonOf(candidate).disabled);
+                // Never use a generic #id_submitbutton, a restart form or an unrelated course module.
+                if (link || form) {
+                    start = mark(link || buttonOf(form), 'start');
+                }
             }
         }
-        return {activity, error, resume: Boolean(scope), resumestate: region ? region.getAttribute('data-state') : '',
+        return {activity, error, errorcode, resume: Boolean(scope), resumestate: region ? region.getAttribute('data-state') : '',
             continue: cont, start, url: location.href};
     }, RESTART_FORM);
 }
@@ -1489,6 +1602,12 @@ async function gotoSettle(page, url) {
     // neither is visible from the page that comes next.
     const landed = page.url();
     const wanted = url.split('?')[0];
+    // The login page is the session, not a page elsewhere (#187): said as such.
+    if (!landed.startsWith(wanted) && /\/login\/(index\.php)?/.test(new URL(landed).pathname)
+            && !/\/login\//.test(new URL(wanted).pathname)) {
+        throw new Error(`[nav:login] Opening ${wanted} led to the login page: the session is gone or the user may not `
+            + 'log in. Nothing clicked.');
+    }
     if (!landed.startsWith(wanted)) {
         throw new Error(
             `[nav:elsewhere] Expected ${url} but landed on ${landed}`
@@ -2131,6 +2250,32 @@ async function selfTest() {
 }
 
 /**
+ * Report a claimed sitting that was not played at all, so that it goes back now (#184).
+ *
+ * @param {object} job The claim.
+ * @param {string} message Why.
+ * @returns {Promise<void>}
+ */
+async function reportUnplayed(job, message) {
+    try {
+        await callWs('local_catquizlab_job_complete', {
+            message: fitMessage(message),
+            attemptid: job.attemptid,
+            status: 'failed',
+            runtimems: 0,
+            engineattemptid: 0,
+            diagnostics: '{}',
+            workerid: WORKER_ID,
+            reason: reasonOf(message),
+            executionid: Number(job.executionid) || 0,
+        });
+    } catch (error) {
+        // Not reported: the lease runs out and the sitting is handed out again; said here, where it is seen.
+        console.error(`Worker ${WORKER_ID}: the unplayed sitting ${job.attemptid} could not be reported: ${error.message}`);
+    }
+}
+
+/**
  * Main polling loop: claim and play attempts until the queue is empty or the
  * job budget is exhausted.
  *
@@ -2138,10 +2283,20 @@ async function selfTest() {
  */
 async function main() {
     const puppeteer = require('puppeteer');
-    const browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox'], protocolTimeout: PROTOCOL_TIMEOUT_S * 1000});
+    // The browser is started when there is a sitting to play, not before (#184, re-audit 05.12.2026): a worker waiting
+    // for its planned start, or finding nothing claimable, holds no browser — 250 workers live and 19 sittings in play
+    // were 250 browsers. Started once, kept for the following sittings, closed when the worker ends.
+    let browser = null;
+    const ownBrowser = async() => {
+        if (!browser) {
+            browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox'],
+                protocolTimeout: PROTOCOL_TIMEOUT_S * 1000});
+        }
+        return browser;
+    };
 
     // Say so, before claiming anything. Everything above this line has now
-    // happened: Node ran, Puppeteer found a browser, and the web service
+    // happened: Node ran, Puppeteer loaded, and the web service
     // answered. Moodle's launcher waits for exactly this, because a
     // backgrounded shell command returning tells it none of those things — and
     // reporting "1 worker started" on that basis is what put "workers: 1"
@@ -2177,9 +2332,19 @@ async function main() {
 
             // Reports every few seconds for as long as this attempt takes, and
             // carries back whether somebody has asked this worker to stop.
+            let own;
+            try {
+                own = await ownBrowser();
+            } catch (error) {
+                // Claimed, and no browser to play it in: the sitting goes back at once as a technical failure — retried
+                // like one, nothing of it played — instead of waiting for its lease to run out.
+                await reportUnplayed(job, `[state:unavailable] The worker's browser did not start: ${error.message}. `
+                    + 'Nothing played.');
+                throw error;
+            }
             const heart = startHeartbeat(job.attemptid, 'working', Number(job.executionid) || 0);
             try {
-                await playAttempt(browser, job);
+                await playAttempt(own, job);
             } finally {
                 heart.stop();
             }
@@ -2199,7 +2364,9 @@ async function main() {
         reason = 'fatal-error';
         throw error;
     } finally {
-        await browser.close();
+        if (browser) {
+            await browser.close();
+        }
     }
 
     // The slot goes back deliberately rather than by timing out: a worker that
@@ -2426,6 +2593,7 @@ module.exports = {
     usernameFor,
     passwordFor,
     loginUrlFor,
+    errorPageTag,
     chooseOptionIndex,
     nextIdleWait,
     submitTiming,

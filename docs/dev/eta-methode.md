@@ -321,3 +321,14 @@ Nacharbeitsauftrag vom 30.11.2026.
   - Überlappend ist schneller als strikt seriell. Den Schluss bestimmt der CLASSIC-Schwanz: 3000 s + 19 Wellen ×
     7500 s.
 - **Nicht hier:** Prognosefehler im echten Langlauf (T3/T5) folgt in R2.
+
+## Stichprobe in einem Durchgang (0.7.98, #181)
+
+Welche Ausführung eine ganze Bearbeitung ist (genau ein Start, genau ein Einsammeln, und zwar dieser Ausführung), liest
+`run_figures::read()` jetzt in einem gruppierten Durchgang über die Historien der Läufe. Bis 0.7.97 waren es drei
+korrelierte Unterabfragen je Historienzeile, im Statement zweimal (ganz und Altbestand). Die Bedingung ist dieselbe.
+Gemessen auf PostgreSQL 16 mit 18 000 Historienzeilen von 6000 Bearbeitungen: 208–278 ms vorher, 12,5–13,6 ms nachher,
+gleiche Ergebnisse (Nachweis `181-run-figures-queryplan.txt`).
+
+Nicht angelegte Soll-Läufe (#186 AK05): Ihre Bearbeitungen stehen nicht in der Prognose. Die Restzeit heißt dann
+„vorläufig“ und nennt sie. Ohne laufende Arbeit gilt „wiederaufnehmbar“, nie „abgeschlossen“.

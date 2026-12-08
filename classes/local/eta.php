@@ -173,6 +173,8 @@ class eta {
         $restartable = array_sum(array_map(static fn(array $run): int => (int) ($run['restartable'] ?? 0), $out['runs']));
         // And planned sittings whose setup failed or was stopped: they wait for a Continue (re-audit 03.12.2026 §3.11).
         $stalled = array_sum(array_map(static fn(array $run): int => (int) ($run['stalled'] ?? 0), $out['runs']));
+        // And the sittings of planned runs whose rows are missing (#186 AK05): no row, no forecast, never "done".
+        $stalled += (int) ($progress['now']['absent'] ?? 0);
         if ($pending === 0 && $held + $restartable + $stalled > 0) {
             $out['reliability'] = self::RECOVERABLE;
             $out['reason'] = 'eta:whyrecoverable';
@@ -210,7 +212,10 @@ class eta {
                 $last = $run;
             }
         }
-        $out['reliability'] = $provisional ? self::PROVISIONAL : self::ESTIMATE;
+        // Planned runs whose rows are missing (#186 AK05) are not in the forecast: it is provisional and says so.
+        $absent = (int) ($progress['now']['absent'] ?? 0);
+        $out['reliability'] = $provisional || $absent > 0 ? self::PROVISIONAL : self::ESTIMATE;
+        $out['notcreated'] = $absent;
         $out['remaining'] = (int) $last['remaining'];
         $out['finish'] = (int) $last['finish'];
         $out['margin'] = (float) $last['margin'];
@@ -1005,14 +1010,17 @@ class eta {
         if (isset($figures['limit'])) {
             $admitted = min($admitted, max(0, (int) $figures['limit']));
         }
-        $physical = $admitted > 0 ? $admitted : $inflight;
+        // The workers admitted are the capacity, and nothing else (re-audit 05.12.2026, #181 AK07): until 0.7.97 a site
+        // without one admitted worker counted its sittings under a lease instead — leases nobody may renew, which put the
+        // capacity above the limit in force. Without an admitted worker there is no capacity: the forecast is unknown.
+        $physical = $admitted;
         // Over the part of the window there was work in: five minutes into a start, five minutes, not ten.
         $span = $from !== null ? max(1, min($window, (int) $figures['now'] - $from)) : $window;
         $measured = $span > 0 ? $busy / $span : 0.0;
         // Never fewer slots than sittings being played right now (the window may hold idle time from before the
-        // workers came), never more than there are workers.
-        $slots = min((float) $physical, max($measured, (float) $inflight));
-        $basis = $measured >= $inflight ? 'window' : 'inflight';
+        // workers came), never more than there are workers admitted.
+        $slots = $physical > 0 ? min((float) $physical, max($measured, (float) $inflight)) : 0.0;
+        $basis = $physical === 0 ? 'none' : ($measured >= $inflight ? 'window' : 'inflight');
 
         return ['slots' => round($slots, 3), 'measured' => round($measured, 3), 'physical' => $physical,
             'window' => $span, 'inflight' => $inflight, 'basis' => $basis, 'waiting' => (int) ($workers['waiting'] ?? 0),
@@ -1155,6 +1163,9 @@ class eta {
                 'low' => self::span((int) $out['range']['low']),
                 'high' => self::span((int) $out['range']['high']),
             ]);
+            if ((int) ($out['notcreated'] ?? 0) > 0) {
+                $out['text']['remaining'] .= ' ' . get_string('eta:notcreatedleft', $component, (int) $out['notcreated']);
+            }
         } else if ($out['reliability'] === self::CALCULATING) {
             $out['text']['finish'] = $out['text']['remaining'] = get_string('eta:calculating', $component);
         }

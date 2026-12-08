@@ -50,7 +50,14 @@ class circuit_breaker {
     /** @var string[] Causes that repeat the same way whatever the load: retrying without a change repeats them. */
     public const DETERMINISTIC_CAUSES = ['engine_exception', 'submit_moodle_error_page', 'login_failed', 'submit_http_404',
         'submit_http_4xx', 'submit_unexpected_redirect', 'submit_state_mismatch', 'budget_violation', 'no_progress',
-        'identity_mismatch'];
+        'identity_mismatch', 'permission_denied', 'invalid_course_module'];
+
+    /**
+     * @var string[] A permission the user lacks, a course module that is not there (#187 AK04): permanent until somebody
+     *     changes the site. Retried, every sitting of the run would fail the same way until its tries are spent: the
+     *     sitting is held at once, as for a broken invariant, and the run after HOLD_THRESHOLD in a row.
+     */
+    public const PERMISSION_CAUSES = ['permission_denied', 'invalid_course_module'];
 
     /**
      * @var string[] Invariants a worker found broken (#175): the sitting is held at once, not retried. Played again it
@@ -126,9 +133,17 @@ class circuit_breaker {
      * Whether a cause is about capacity, about something deterministic, or not known.
      *
      * @param string $cause A reason code.
-     * @return string 'capacity', 'deterministic' or 'unknown'.
+     * @return string 'identity' (a verified foreign or lost identity), 'permission' (a permission or course module the
+     *     site lacks), 'capacity' (transient: a 5xx, navigation, the server not answering), 'deterministic' (anything
+     *     else that repeats the same way) or 'unknown' — the four of #187 AK04 apart.
      */
     public static function category(string $cause): string {
+        if ($cause === 'identity_mismatch') {
+            return 'identity';
+        }
+        if (in_array($cause, self::PERMISSION_CAUSES, true)) {
+            return 'permission';
+        }
         if (in_array($cause, self::CAPACITY_CAUSES, true)) {
             return 'capacity';
         }
@@ -143,7 +158,7 @@ class circuit_breaker {
      * @return bool
      */
     public static function holds(string $cause): bool {
-        return in_array($cause, self::HOLD_CAUSES, true);
+        return in_array($cause, self::HOLD_CAUSES, true) || in_array($cause, self::PERMISSION_CAUSES, true);
     }
 
     /**

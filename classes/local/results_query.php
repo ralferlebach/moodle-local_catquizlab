@@ -1946,6 +1946,52 @@ class results_query {
     }
 
     /**
+     * The planned runs of the experiment whose rows are missing, as far as the filter selects them (#186 AK05).
+     *
+     * Their sittings are planned and not created: a denominator without them reads as complete over the runs that
+     * happen to exist. A factor the plan's cell does not say (tier, budget) does not exclude it — counted rather than
+     * dropped. Only for one experiment and not for one run.
+     *
+     * @return array<string, array{cellkey: string, replication: int, sittings: int, strategy: string}>
+     */
+    public function notcreated(): array {
+        global $DB;
+
+        $experimentid = (int) ($this->filter['experimentid'] ?? 0);
+        if ($experimentid <= 0 || !empty($this->filter['runid'])) {
+            return [];
+        }
+        $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id, cellkey, replication');
+        $out = [];
+        foreach (experiment_service::missing_runs($experimentid, $runs) as $key => $cell) {
+            $definition = (array) ($cell['definition'] ?? []);
+            $row = [
+                'strategy' => (string) ($definition['strategy'] ?? ''),
+                'model' => (string) ($definition['model'] ?? ''),
+                'variant' => (string) ($definition['pool']['variant'] ?? ''),
+                'stratum' => (string) ($definition['persons']['stratum'] ?? ''),
+                'severity' => (string) ($definition['persons']['severity'] ?? ''),
+                'cellkey' => (string) $cell['cellkey'],
+            ];
+            $selected = true;
+            foreach ($row as $factor => $value) {
+                if (!empty($this->filter[$factor]) && $value !== '' && $value !== (string) $this->filter[$factor]) {
+                    $selected = false;
+                }
+            }
+            if (!empty($this->filter['replication']) && (int) $cell['replication'] !== (int) $this->filter['replication']) {
+                $selected = false;
+            }
+            if ($selected) {
+                $out[$key] = ['cellkey' => $row['cellkey'], 'replication' => (int) $cell['replication'],
+                    'sittings' => (int) $cell['sittings'], 'strategy' => $row['strategy']];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Whether a run row satisfies the coordinate filters.
      *
      * @param array $row A described run.

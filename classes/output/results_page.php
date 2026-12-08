@@ -529,7 +529,12 @@ class results_page {
                         'planned' => (int) $completeness['attempts']['planned'],
                         'failed' => (int) $completeness['attempts']['failed'],
                         'cancelled' => (int) ($completeness['attempts']['cancelled'] ?? 0),
-                    ]) . ($completeness['hasunfinished'] ? ' ' . \html_writer::link(
+                    ]) . ((int) ($completeness['runs']['notcreated'] ?? 0) > 0 ? ' ' . get_string(
+                        'repro:notcreated',
+                        $component,
+                        (object) ['runs' => (int) $completeness['runs']['notcreated'],
+                            'sittings' => (int) $completeness['attempts']['notcreated']]
+                    ) : '') . ($completeness['hasunfinished'] ? ' ' . \html_writer::link(
                         $completeness['progressurl'],
                         get_string('repro:openprogress', $component)
                     ) : ''),
@@ -721,6 +726,14 @@ class results_page {
             [get_string('population:withouttrace', $component), (int) ($funnel['tracepending'] ?? 0)
                 + (int) ($funnel['withouttrace'] ?? 0)],
         ];
+        // Planned runs whose rows are missing (#186 AK05): in the planned count, said apart where there are any.
+        if ((int) ($funnel['notcreated'] ?? 0) > 0) {
+            array_splice($rows, 1, 0, [[get_string('population:notcreated', $component), get_string(
+                'population:notcreatedvalue',
+                $component,
+                (object) ['sittings' => (int) $funnel['notcreated'], 'runs' => (int) ($funnel['notcreatedruns'] ?? 0)]
+            )]]);
+        }
         // Left out for their provenance (#168): said where there are any.
         if ((int) ($funnel['excluded'] ?? 0) > 0) {
             $rows[] = [get_string('population:excluded', $component), (int) $funnel['excluded']];

@@ -50,7 +50,33 @@ class kick_pipeline extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        $data = $this->get_custom_data();
+        if ((string) ($data->mode ?? '') === self::MODE_WORKERS) {
+            // A run became ready (#186/#184, re-audit 05.12.2026 P04): the line and the workers, not the maintenance.
+            \local_catquizlab\local\debug_trace::enter_task('\\local_catquizlab\\task\\kick_pipeline');
+            if (!get_config('local_catquizlab', 'enabled')) {
+                return;
+            }
+            pipeline_tick::dispatch_workers(\local_catquizlab\local\execution_queue::advance());
+            return;
+        }
         (new pipeline_tick())->execute();
+    }
+
+    /** @var string The mode that starts workers only. */
+    public const MODE_WORKERS = 'workers';
+
+    /**
+     * Ask for the workers a run that became ready needs, now and once: the line moves and workers start, without the
+     * tick's maintenance (P04).
+     *
+     * @param string $why What happened, for the log.
+     * @return void
+     */
+    public static function queue_workers(string $why): void {
+        $task = new self();
+        $task->set_custom_data(['why' => $why, 'mode' => self::MODE_WORKERS]);
+        \core\task\manager::queue_adhoc_task($task, true);
     }
 
     /**

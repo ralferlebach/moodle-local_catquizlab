@@ -185,6 +185,39 @@ final class engine_identity_test extends \advanced_testcase {
     }
 
     /**
+     * The usage shown, read without a lease (#173 DoD05): a usage behind which no activity attempt is (run 120's orphan),
+     * another account's, another activity's, the account's own — said as bind() says it, and nothing written.
+     *
+     * @return void
+     */
+    public function test_the_usage_shown_is_said_without_a_lease_and_nothing_is_written(): void {
+        global $DB;
+        $this->resetAfterTest();
+        [$attemptid, $userid] = $this->sitting();
+        [, $usage] = $this->engine($userid, 0, 1);
+        $stranger = (int) $this->getDataGenerator()->create_user()->id;
+        [, $strangerusage] = $this->engine($stranger, 0, 1);
+        [, $otheractivity] = $this->engine($userid, 0, 1, 'inprogress', self::INSTANCE + 1);
+        // A usage of the activity with no activity attempt behind it: the activity attempt is missing, not foreign.
+        $orphan = (int) $DB->insert_record('question_usages', (object) ['contextid' => (int) \context_module::instance(
+            $this->cmid
+        )->id, 'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
+        // Not held by anyone: shown() needs no lease.
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid, 'status' => attempt_scheduler::STATUS_FAILED,
+            'leaseowner' => null, 'leaseexpires' => 0]);
+        $before = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
+
+        $this->assertSame(engine_identity::ENGINE_ATTEMPT_MISSING, engine_identity::shown($attemptid, $orphan));
+        $this->assertSame(engine_identity::ENGINE_ATTEMPT_MISSING, engine_identity::shown($attemptid, 0));
+        $this->assertSame(engine_identity::FOREIGN_USER, engine_identity::shown($attemptid, $strangerusage));
+        $this->assertSame(engine_identity::FOREIGN_INSTANCE, engine_identity::shown($attemptid, $otheractivity));
+        $this->assertSame('', engine_identity::shown($attemptid, $usage));
+        $this->assertSame(engine_identity::SITTING_NOT_FOUND, engine_identity::shown($attemptid + 1000, $usage));
+        $this->assertEquals($before, $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]));
+        $this->assertSame(0, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid]));
+    }
+
+    /**
      * Only the lease holder binds; a usage of another account or activity is foreign; two attempts are ambiguous.
      *
      * @return void
@@ -449,7 +482,14 @@ final class engine_identity_test extends \advanced_testcase {
         // Its heartbeat renews nothing and says the lease is lost.
         $leased = time() + 30;
         $DB->set_field('local_catquizlab_attempt', 'leaseexpires', $leased, ['id' => $attemptid]);
-        $beat = worker_heartbeat::execute('w1', $attemptid, 'working', '', 1);
+        $beat = worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            1,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertTrue($beat['leaselost']);
         $this->assertSame('taken', $beat['leasefate']);
         $this->assertSame($leased, (int) $this->row($attemptid)->leaseexpires, 'execution 2\'s lease is untouched');
@@ -478,7 +518,14 @@ final class engine_identity_test extends \advanced_testcase {
         $this->assertNotContains(attempt_history::FAILED, $this->outcomes($attemptid));
 
         // Execution 2, the holder, renews and reports.
-        $this->assertFalse(worker_heartbeat::execute('w1', $attemptid, 'working', '', 2)['leaselost']);
+        $this->assertFalse(worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            2,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        )['leaselost']);
         $this->assertTrue(job_complete::execute($attemptid, 'finished', 9000, $engine, '', '', 'w1', '', 2)['acknowledged']);
         $this->assertContains(
             (int) $this->row($attemptid)->status,
@@ -504,7 +551,14 @@ final class engine_identity_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_attempt', 'leaseexpires', $expired, ['id' => $attemptid]);
 
         // No renewal of a lease that ran out, though nobody has handed the sitting back yet.
-        $beat = worker_heartbeat::execute('w1', $attemptid, 'working', '', 1);
+        $beat = worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            1,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertTrue($beat['leaselost']);
         $this->assertSame('expired', $beat['leasefate']);
         $this->assertSame($expired, (int) $this->row($attemptid)->leaseexpires);
@@ -546,7 +600,14 @@ final class engine_identity_test extends \advanced_testcase {
         [$engine, $usage] = $this->engine($userid, 12, 12, 'complete');
         $this->assertSame(lease_fence::NO_IDENTITY, sitting_bind::execute($attemptid, $usage, 'w1')['fence']);
         $this->assertSame(lease_fence::NO_IDENTITY, sitting_bind::execute($attemptid, $usage, '', 1)['fence']);
-        $this->assertTrue(worker_heartbeat::execute('w1', $attemptid, 'working')['leaselost'], 'no execution, no renewal');
+        $this->assertTrue(worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        )['leaselost'], 'no execution, no renewal');
 
         foreach ([['', 1], ['w1', 0], ['', 0]] as [$worker, $execution]) {
             $report = job_complete::execute($attemptid, 'finished', 1000, $engine, '', '', $worker, '', $execution);
@@ -692,7 +753,14 @@ final class engine_identity_test extends \advanced_testcase {
         $calls = [
             static fn() => sitting_bind::execute($attemptid, $usage, 'w1', 1),
             static fn() => job_complete::execute($attemptid, 'failed', 0, 0, 'x', '', 'w1', '', 1),
-            static fn() => worker_heartbeat::execute('w1', $attemptid, 'working', '', 1),
+            static fn() => worker_heartbeat::execute(
+                'w1',
+                $attemptid,
+                'working',
+                '',
+                1,
+                \local_catquizlab\local\worker_registry::generation_of('w1')
+            ),
         ];
         foreach ($calls as $call) {
             try {
@@ -743,11 +811,14 @@ final class engine_identity_test extends \advanced_testcase {
         $this->setAdminUser();
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 1);
         $this->assertFalse($answer['hasjob']);
-        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 3), $answer['message']);
+        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 4), $answer['message']);
         $this->assertSame('contract', $answer['refusal']);
-        $this->assertSame(3, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
+        $this->assertSame(4, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
         // A worker of contract 2 (0.7.92, without the planned start of the server) drains: nothing new.
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 2);
+        $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
+        // Nor does one of contract 3 (before 0.7.98, without its process generation, #184).
+        $answer = \local_catquizlab\external\job_claim::execute('w-old', 3);
         $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
     }
 
@@ -767,7 +838,11 @@ final class engine_identity_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_READY, ['id' => $runid]);
         [, $usage] = $this->engine($userid, 0, 1);
 
-        $first = \local_catquizlab\external\job_claim::execute('w1');
+        $first = \local_catquizlab\external\job_claim::execute(
+            'w1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertSame($attemptid, (int) $first['attemptid']);
         $this->assertSame(1, (int) $first['execution']);
         $this->assertTrue(sitting_bind::execute($attemptid, $usage, 'w1', (int) $first['executionid'])['found']);
@@ -787,7 +862,11 @@ final class engine_identity_test extends \advanced_testcase {
         $this->assertSame(1, \local_catquizlab\local\run_lifecycle::requeue_failed($runid));
         $this->assertSame(0, (int) $this->row($attemptid)->tries, 'the counter was reset');
 
-        $second = \local_catquizlab\external\job_claim::execute('w1');
+        $second = \local_catquizlab\external\job_claim::execute(
+            'w1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertSame($attemptid, (int) $second['attemptid']);
         $this->assertSame(1, (int) $second['execution'], 'the same try number again');
         $this->assertNotSame((int) $first['executionid'], (int) $second['executionid'], 'never the same identity');
@@ -1019,9 +1098,10 @@ final class engine_identity_test extends \advanced_testcase {
     }
 
     /**
-     * CLARA run 135 (05.12.2026, #187): a page that did not offer the sitting's attempt, or answered with an HTTP
-     * error, while the server has that attempt in progress, is navigation — retried with backoff — not an identity
-     * verdict that holds the sitting and, three in a row, pauses the run. An attempt that is not the sitting's stays one.
+     * CLARA run 135 (05.12.2026, #187): a page that did not offer the sitting's attempt, or answered with a 5xx, while
+     * the server has that attempt in progress, is navigation — retried with backoff — not an identity verdict that holds
+     * the sitting and, three in a row, pauses the run. What repeats whatever the load (4xx, error page, redirect) is
+     * deterministic. An attempt that is not the sitting's stays an identity verdict.
      *
      * @covers \local_catquizlab\local\reason_catalog::failure
      * @covers \local_catquizlab\local\circuit_breaker::category
@@ -1032,8 +1112,16 @@ final class engine_identity_test extends \advanced_testcase {
                 . 'continue; the server now: inprogress (usage 34906, 10 answered).' => 'navigation_error',
             '[nav:http-500] Opening https://x/mod/adaptivequiz/view.php answered HTTP 500. Nothing clicked.' => 'http_error',
             '[nav:error-page] The activity page is Moodle\'s error page: Ungültige Kursmodul-ID. Nothing clicked.'
+                => 'submit_moodle_error_page',
+            '[nav:elsewhere] Expected the activity page of course module 5, landed on /my/?id=.'
+                => 'submit_unexpected_redirect',
+            // A missing permission and a course module that is not there have codes of their own since 0.7.98 (#187).
+            '[nav:http-403] Opening https://x/mod/adaptivequiz/view.php answered HTTP 403. Nothing clicked.'
+                => 'permission_denied',
+            '[nav:http-410] Opening https://x/mod/adaptivequiz/view.php answered HTTP 410. Nothing clicked.'
+                => 'submit_http_4xx',
+            '[nav:unreachable] Could not open https://x/mod/adaptivequiz/view.php: net::ERR_CONNECTION_RESET'
                 => 'navigation_error',
-            '[nav:elsewhere] Expected the activity page of course module 5, landed on /my/?id=.' => 'navigation_error',
             '[identity:usage-mismatch] Before going back in, the server does not know this sitting\'s attempt.'
                 => 'identity_mismatch',
         ];
@@ -1045,5 +1133,11 @@ final class engine_identity_test extends \advanced_testcase {
         $this->assertSame('capacity', local\circuit_breaker::category('http_error'));
         $this->assertNotContains('navigation_error', local\circuit_breaker::HOLD_CAUSES);
         $this->assertNotContains('http_error', local\circuit_breaker::HOLD_CAUSES);
+        // Permission, an invalid course module, a lost session: the same whatever the load — the breaker's
+        // deterministic class, not a hold of the sitting (only a broken invariant holds it).
+        foreach (['submit_http_4xx', 'submit_moodle_error_page', 'submit_unexpected_redirect'] as $code) {
+            $this->assertSame('deterministic', local\circuit_breaker::category($code), $code);
+            $this->assertNotContains($code, local\circuit_breaker::HOLD_CAUSES, $code);
+        }
     }
 }

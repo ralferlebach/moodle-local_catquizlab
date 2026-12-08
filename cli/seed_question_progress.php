@@ -131,6 +131,13 @@ if (empty($bound['found'])) {
 $DB->set_field('adaptivequiz_attempt', 'questionsattempted', $answered, ['id' => $engine]);
 // Started ten minutes ago: a pace of six seconds a question at 100 answered.
 $DB->set_field('local_catquizlab_attemptlog', 'timecreated', time() - 600, ['attemptid' => $attemptid]);
+// The worker playing it, live and admitted (#181 AK07, 0.7.98): the capacity is the workers admitted now, not the
+// leases, so without it the forecast is "no reliable estimate". Its heartbeat runs out after the registry's timeout.
+$DB->delete_records('local_catquizlab_worker', ['workerid' => $worker]);
+$DB->insert_record('local_catquizlab_worker', (object) ['workerid' => $worker, 'slot' => 1,
+    'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'hostname' => 'seed_question_progress',
+    'workerstate' => 'working', 'currentattempt' => $attemptid, 'heartbeat' => time(), 'timestarted' => time() - 600,
+    'generation' => random_string(32), 'timecreated' => time() - 600, 'timemodified' => time()]);
 
 echo 'QPROGRESS_EXPERIMENTID=' . $experimentid . PHP_EOL;
 echo 'QPROGRESS_ENGINEATTEMPTID=' . $engine . PHP_EOL;

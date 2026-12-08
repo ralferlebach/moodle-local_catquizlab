@@ -62,7 +62,11 @@ if (!empty($options['child'])) {
         // a claim still not served after that is reported, never waited for without end (#133 re-audit).
         $tries = 0;
         do {
-            $claim = \local_catquizlab\external\job_claim::execute((string) $options['workerid']);
+            $claim = \local_catquizlab\external\job_claim::execute(
+                (string) $options['workerid'],
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of((string) $options['workerid'])
+            );
             $busy = empty($claim['hasjob']) && !empty($claim['retry']);
             if ($busy) {
                 usleep(20000);

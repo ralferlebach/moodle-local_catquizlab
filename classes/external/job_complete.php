@@ -90,6 +90,13 @@ class job_complete extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'generation'      => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The reporting process\'s generation (#184): a report of an earlier process of the same worker id is '
+                    . 'not applied. \'\' from workers before contract 4.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -105,6 +112,7 @@ class job_complete extends external_api {
      * @param string $workerid The reporting worker; '' from workers before 0.7.38.
      * @param string $reason The failure's code (#175); '' to read it from the message.
      * @param int $execution The execution's identity the worker was handed the sitting with (#173).
+     * @param string $generation The reporting process's generation (#184).
      * @return array The acknowledgement.
      */
     public static function execute(
@@ -116,7 +124,8 @@ class job_complete extends external_api {
         string $diagnostics = '',
         string $workerid = '',
         string $reason = '',
-        int $execution = 0
+        int $execution = 0,
+        string $generation = ''
     ): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'attemptid'       => $attemptid,
@@ -128,6 +137,7 @@ class job_complete extends external_api {
             'workerid'        => $workerid,
             'reason'          => $reason,
             'executionid'     => $execution,
+            'generation'      => $generation,
         ]);
 
         $context = \context_system::instance();
@@ -171,6 +181,19 @@ class job_complete extends external_api {
             return [
                 'acknowledged' => false,
                 'message'      => get_string('job:unknownattempt', 'local_catquizlab'),
+            ];
+        }
+
+        // A report of an earlier process of the worker id (#184): under the sitting's lock, which a new registration
+        // of the id takes too when it voids that process's executions (worker_registry::acquire_slot()).
+        $generation = (string) $params['generation'];
+        if (
+            $generation !== '' && (string) $params['workerid'] !== ''
+            && \local_catquizlab\local\worker_registry::generation_of((string) $params['workerid']) !== $generation
+        ) {
+            return [
+                'acknowledged' => false,
+                'message'      => get_string('job:staleworker', 'local_catquizlab'),
             ];
         }
 
@@ -245,6 +268,16 @@ class job_complete extends external_api {
                 . ($message !== '' ? ' | ' . $message : '');
         }
         $extra = (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []);
+        // The first request of this execution that failed on the server (#187 AK02/AK05): its status and the exception
+        // behind it, kept with the worker's own report — the primary error beside the follow-up error the worker saw.
+        $primary = $finished ? null : \local_catquizlab\local\request_trace::primary(
+            $attemptid,
+            (int) $attempt->tries,
+            (int) $execution
+        );
+        if ($primary !== null) {
+            $extra['primary'] = $primary;
+        }
         $code = $finished ? '' : \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra);
 
         // Collected means: with a trace (#138). Set where the collector has one.
@@ -304,6 +337,7 @@ class job_complete extends external_api {
                 // The browser's own record, kept with the diagnosis (#100) —
                 // and how long the lease was held, from the claim (#133).
                 'extra'           => (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: [])
+                    + ($primary !== null ? ['primary' => $primary] : [])
                     + ['lease' => self::lease_held($attemptid, (int) $attempt->tries, (int) ($attempt->leaseexpires ?? 0)),
                         'server' => $server],
             ]

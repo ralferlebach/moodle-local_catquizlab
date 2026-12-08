@@ -138,7 +138,9 @@ final class eta_schedule_test extends \advanced_testcase {
             'twinid' => 't' . $userid, 'twinindex' => 1, 'stratum' => 'conforming', 'abilityglobal' => 0,
             'profilejson' => '{}', 'moodleuserid' => $userid, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
         $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $run['instance'],
-            'userid' => $userid, 'uniqueid' => 0, 'attemptstate' => $state, 'attemptstopcriteria' => '',
+            'userid' => $userid, 'uniqueid' => (int) $DB->insert_record('question_usages', (object) ['contextid' => 1,
+                'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']),
+            'attemptstate' => $state, 'attemptstopcriteria' => '',
             'questionsattempted' => $answered, 'timecreated' => self::NOW, 'timemodified' => self::NOW]);
 
         return [$personid, $engine];
@@ -198,7 +200,8 @@ final class eta_schedule_test extends \advanced_testcase {
             $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
             $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid, 'runid' => $run['runid'],
                 'tryno' => 1, 'executionid' => $execution, 'outcome' => attempt_history::BOUND, 'engineattemptid' => $engine,
-                'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]]),
+                'diagnosis' => json_encode(['server' => ['found' => true,
+                    'qubaid' => $this->quba_of($engine), 'questionsattempted' => 0]]),
                 'timecreated' => self::NOW]);
         }
     }
@@ -432,5 +435,17 @@ final class eta_schedule_test extends \advanced_testcase {
         $this->assertSame($expected, [$times['fastest']['reliability'], $times['fastest']['text']['reason']]);
         $this->assertNull($times['fastest']['remaining']);
         $this->assertSame(eta::UNRELIABLE, $time['reliability']);
+    }
+
+    /**
+     * The question usage of an engine attempt, as a bind reads it (engine_identity::snapshot(), #181 AK02).
+     *
+     * @param int $engine The engine attempt.
+     * @return int
+     */
+    protected function quba_of(int $engine): int {
+        global $DB;
+
+        return (int) $DB->get_field('adaptivequiz_attempt', 'uniqueid', ['id' => $engine]);
     }
 }

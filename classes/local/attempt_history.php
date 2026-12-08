@@ -287,7 +287,9 @@ class attempt_history {
         $keys = ['browser', 'transport', 'artefacts', 'truncated', 'reconciliations', 'reconciliation', 'lease', 'trace',
             'progress', 'server', 'fence', 'reported', 'hostend', 'hygiene',
             // R2: a cleanup decision with what it expected and found; how a collection was finished; a bind refusal.
-            'cleanup', 'finalisation', 'refusal', 'qubaid'];
+            'cleanup', 'finalisation', 'refusal', 'qubaid',
+            // The execution's first failed request on the server, its primary error (#187 AK02/AK05).
+            'primary'];
         foreach ($keys as $key) {
             if (!empty($extra[$key])) {
                 $diagnosis[$key] = json_decode(self::redact(json_encode($extra[$key], JSON_UNESCAPED_SLASHES)), true);
@@ -571,5 +573,57 @@ class attempt_history {
         $row = reset($rows);
 
         return $row ? (string) ($row->detail ?? '') : '';
+    }
+
+    /**
+     * A failed execution in its parts (#187 AK05): the primary error on the server, the follow-up error the worker saw,
+     * the sitting's engine attempt and question usage with its stored answers as the server had them, the execution,
+     * and what to do next — by the failure's class (circuit_breaker::category()). No token, no answer, no person: the
+     * primary error was redacted when it was written, the rest are ids and counts.
+     *
+     * @param array $entry One of of_attempt()'s.
+     * @return array{primary: string, followup: string, server: string, execution: string, category: string, next: string}
+     */
+    public static function failure_parts(array $entry): array {
+        $component = 'local_catquizlab';
+        $diagnosis = (array) ($entry['diagnosis'] ?? []);
+        $primary = (array) ($diagnosis['primary'] ?? []);
+        $primarytext = '';
+        if ($primary !== []) {
+            $exception = (array) ($primary['exception'] ?? []);
+            $fatal = (array) ($primary['fatal'] ?? []);
+            $what = $exception !== [] ? trim(($exception['class'] ?? '') . (($exception['errorcode'] ?? '') !== ''
+                ? ' [' . $exception['errorcode'] . ']' : '') . ': ' . ($exception['message'] ?? ''))
+                : ($fatal !== [] ? 'PHP fatal: ' . ($fatal['message'] ?? '') : '');
+            $primarytext = get_string('failure:primaryvalue', $component, (object) [
+                'status' => (int) ($primary['status'] ?? 0),
+                'request' => trim(($primary['method'] ?? '') . ' ' . ($primary['path'] ?? '')
+                    . (($primary['wsfunction'] ?? '') !== '' ? ' (' . $primary['wsfunction'] . ')' : '')),
+                'time' => (string) ($primary['time'] ?? ''),
+                'what' => $what !== '' ? \core_text::substr($what, 0, 300) : '–',
+            ]);
+        }
+        $server = (array) ($diagnosis['server'] ?? []);
+        $servertext = '';
+        if ($server !== []) {
+            $servertext = get_string('failure:servervalue', $component, (object) [
+                'engineattemptid' => (int) ($server['engineattemptid'] ?? 0),
+                'qubaid' => (int) ($server['qubaid'] ?? 0),
+                'state' => (string) ($server['state'] ?? '') !== '' ? (string) $server['state'] : '–',
+                'answered' => (int) ($server['questionsattempted'] ?? 0),
+            ]);
+        }
+        $code = (string) ($entry['reasoncode'] ?? '');
+        $category = $code === '' ? '' : circuit_breaker::category($code);
+
+        return [
+            'primary' => $primarytext,
+            'followup' => $code !== '' ? (string) ($entry['reasonlabel'] ?? reason_catalog::label($code)) : '',
+            'server' => $servertext,
+            'execution' => get_string('failure:executionvalue', $component, (object) [
+                'try' => (int) ($entry['tryno'] ?? 0), 'executionid' => (int) ($entry['executionid'] ?? 0)]),
+            'category' => $category,
+            'next' => $category !== '' ? get_string('failure:next' . $category, $component) : '',
+        ];
     }
 }

@@ -434,6 +434,7 @@ if ($tab === 'settings') {
         //
         // Taken from the form itself now, so a field that is added to the form
         // is saved without anybody remembering this list.
+        $before = \local_catquizlab\local\worker_capacity::configured();
         foreach (\local_catquizlab\form\settings_form::saved_fields() as $name) {
             if (isset($data->$name)) {
                 set_config($name, $data->$name, $component);
@@ -441,10 +442,18 @@ if ($tab === 'settings') {
         }
         // A lowered limit takes effect now, by draining, and is logged (#124).
         \local_catquizlab\local\worker_capacity::note_change();
-        redirect(
-            new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']),
-            get_string('settingsform:saved', $component)
-        );
+        // A raised one is checked against the database first (#182 AK06): a warning or an unread value is said on the
+        // page — the database findings below the form, again on every visit — never a dialogue to click away.
+        $notice = get_string('settingsform:saved', $component);
+        $type = \core\output\notification::NOTIFY_SUCCESS;
+        if (\local_catquizlab\local\worker_capacity::configured() > $before) {
+            $overall = \local_catquizlab\local\db_readiness::overall(\local_catquizlab\local\db_readiness::site_findings(true));
+            if (in_array($overall, ['warn', 'unknown'], true)) {
+                $notice .= ' ' . get_string('dbready:afterconcurrency_' . $overall, $component);
+                $type = \core\output\notification::NOTIFY_WARNING;
+            }
+        }
+        redirect(new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']), $notice, null, $type);
     }
 
     $current = [];
@@ -501,6 +510,23 @@ if ($tab === 'experiments') {
     );
 } else {
     $settingsform->display();
+    // The database's readiness for the workers configured and the experiments in the line (#182 AK06): kept and
+    // shown again on every visit; infrastructure details only for those who may run experiments.
+    if ($canexecute) {
+        $configured = \local_catquizlab\local\worker_capacity::configured();
+        echo html_writer::tag('h3', get_string('dbready:forconcurrency', $component, $configured));
+        // Read again on request (#182 AK06): it writes the kept snapshot, so only with the session key. Without the
+        // key the parameter is ignored and the kept findings are shown (confirm_sesskey() without one would throw).
+        $sesskey = optional_param('sesskey', '', PARAM_RAW);
+        $refresh = optional_param('dbrefresh', 0, PARAM_BOOL) && $sesskey !== '' && confirm_sesskey($sesskey);
+        $facts = \local_catquizlab\local\db_readiness::facts($refresh);
+        echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::site_findings());
+        echo html_writer::link(
+            new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings', 'dbrefresh' => 1, 'sesskey' => sesskey()]),
+            get_string('dbready:refresh', $component),
+            ['data-action' => 'catquizlab-dbrefresh']
+        );
+    }
 }
 
 echo $OUTPUT->footer();

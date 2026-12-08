@@ -278,7 +278,11 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
             ['id' => $attemptid]
         ));
         // Paused: nobody is handed it.
-        $this->assertFalse(job_claim::execute('worker-new')['hasjob']);
+        $this->assertFalse(job_claim::execute(
+            'worker-new',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-new')
+        )['hasjob']);
         $before = attempt_history::of_attempt($attemptid);
 
         // Resumed by an operator: the sitting is claimable again, its engine attempt untouched, its history kept.
@@ -295,7 +299,11 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
         // Its retry is due after the backoff the reaper gave it; the clock moves on to it.
         $this->assertGreaterThan(time(), (int) $DB->get_field('local_catquizlab_attempt', 'nextruntime', ['id' => $attemptid]));
         $DB->set_field('local_catquizlab_attempt', 'nextruntime', time() - 1, ['id' => $attemptid]);
-        $claim = job_claim::execute('worker-new');
+        $claim = job_claim::execute(
+            'worker-new',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-new')
+        );
         $this->assertTrue($claim['hasjob'], (string) ($claim['message'] ?? ''));
         $this->assertSame($attemptid, (int) $claim['attemptid']);
 

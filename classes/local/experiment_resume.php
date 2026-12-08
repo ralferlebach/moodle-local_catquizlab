@@ -51,6 +51,10 @@ class experiment_resume {
     /** @var string Why in the run's log and the sittings' history. */
     public const REASON = 'resumed_by_operator';
 
+    /** @var array The counts of a Resume that did nothing. */
+    protected const NONE = ['runs' => 0, 'prepared' => 0, 'requeued' => 0, 'collecting' => 0, 'blocked' => 0, 'held' => 0,
+        'ambiguous' => 0, 'queue' => []];
+
     /**
      * What a resume would do, run by run, before it is done (AK2).
      *
@@ -195,109 +199,180 @@ class experiment_resume {
      *
      * @param int $experimentid The experiment.
      * @param int $onlyrunid One cancelled run of it, or 0 for every run the stop cancelled.
+     * @param bool $intent Whether this call writes its own durable intent; false when called by a Continue, whose
+     *     intent covers it.
      * @return array{ok: bool, reason: string, runs: int, prepared: int, requeued: int, collecting: int, blocked: int,
      *      held: int, queue: array} held: runs that went on but stay paused, as before the stop.
      */
-    public static function resume(int $experimentid, int $onlyrunid = 0): array {
-        global $DB;
-
-        $none = ['runs' => 0, 'prepared' => 0, 'requeued' => 0, 'collecting' => 0, 'blocked' => 0, 'held' => 0,
-            'ambiguous' => 0, 'queue' => []];
+    public static function resume(int $experimentid, int $onlyrunid = 0, bool $intent = true): array {
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_resume')->get_lock('e' . $experimentid, 10);
         if (!$lock) {
-            return ['ok' => false, 'reason' => 'busy'] + $none;
+            return ['ok' => false, 'reason' => 'busy'] + self::NONE;
         }
         try {
             $preview = self::preview($experimentid, $onlyrunid);
             if (!$preview['resumable']) {
-                return ['ok' => false, 'reason' => $preview['reason']] + $none;
+                return ['ok' => false, 'reason' => $preview['reason']] + self::NONE;
             }
-            $engine = self::engine_attempts(array_column($preview['runs'], 'runid'));
-            $ambiguous = self::ambiguous_sittings(array_column($preview['runs'], 'runid'));
-            $done = $none;
-            $transaction = $DB->start_delegated_transaction();
-            foreach ($preview['runs'] as $run) {
-                $runid = (int) $run['runid'];
-                if ($run['action'] === self::BLOCKED) {
-                    $done['blocked']++;
-                    continue;
-                }
-                if ($run['action'] === self::PREPARE) {
-                    run_lifecycle::set_status($runid, registry::STATUS_DRAFT, self::REASON, ['timemodified' => time()]);
-                    $done['prepared']++;
-                    $done['runs']++;
-                    continue;
-                }
-                // Two or more engine attempts of the person, none bound (#173 AK08, re-audit 27.11.2026; CLARA run 103:
-                // all fifty sittings): which one is the sitting's is not known. Not queued again — the next execution
-                // would only find the same — but held, with the reason, until a person decides (cli/sitting_recovery.php).
-                foreach ($ambiguous[$runid] ?? [] as $sittingid => $count) {
-                    $DB->set_field('local_catquizlab_attempt', 'lasterror', '[identity:' . engine_identity::AMBIGUOUS . '] '
-                        . get_string('history:resumeambiguous', 'local_catquizlab', $count), ['id' => $sittingid]);
-                    attempt_scheduler::hold($sittingid, 'identity_mismatch');
-                    $done['ambiguous']++;
-                }
-                // Finished in the engine after the stop: collected from its engine attempt, not played again (AK4).
-                foreach ($engine[$runid] ?? [] as $sittingid => $attempt) {
-                    if (!$attempt['complete']) {
-                        continue;
-                    }
-                    $DB->update_record('local_catquizlab_attempt', (object) ['id' => $sittingid,
-                        'status' => attempt_scheduler::STATUS_TRACEPENDING, 'engineattemptid' => $attempt['id'],
-                        'nextruntime' => time(), 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
-                        'timemodified' => time()]);
-                    attempt_history::record($sittingid, attempt_history::RESUMED, [
-                        'detail' => get_string('history:resumedcollect', 'local_catquizlab'),
-                        'engineattemptid' => $attempt['id'], 'reasoncode' => self::REASON]);
-                    $done['collecting']++;
-                }
-                // The rest of what the stop closed: queued again, at its place (#163: queued first, first played).
-                $ids = $DB->get_fieldset_select(
-                    'local_catquizlab_attempt',
-                    'id',
-                    'runid = :runid AND status = :cancelled',
-                    ['runid' => $runid, 'cancelled' => attempt_scheduler::STATUS_CANCELLED]
-                );
-                foreach (array_chunk(array_map('intval', $ids), 500) as $chunk) {
-                    [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'sitting');
-                    $DB->execute(
-                        "UPDATE {local_catquizlab_attempt}
-                            SET status = :queued, nextruntime = 0, lasterror = NULL, leaseowner = NULL,
-                                leaseexpires = 0, timemodified = :now
-                          WHERE id {$insql} AND status = :cancelled",
-                        $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => time(),
-                            'cancelled' => attempt_scheduler::STATUS_CANCELLED]
-                    );
-                    attempt_history::record_many(
-                        $chunk,
-                        attempt_history::RESUMED,
-                        self::REASON,
-                        get_string('history:experimentresumed', 'local_catquizlab')
-                    );
-                }
-                $done['requeued'] += count($ids);
-                $done['held'] += $run['held'] !== '' ? 1 : 0;
-                // The host's limit as it applies now: the stop did not stop its clock (AK05).
-                host_time_limit::record($runid, 'resumed');
-                run_lifecycle::set_status($runid, registry::STATUS_READY, self::REASON, ['timemodified' => time()]);
-                run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => count($ids), 'why' => self::REASON]);
-                $done['runs']++;
-            }
-            $transaction->allow_commit();
-            run_lifecycle::refresh_experiment_by_id($experimentid);
+            if (!$intent) {
+                $done = self::resume_runs($experimentid, $preview);
+                // In the line like any started experiment (#163), at its end. One still in the line (a run of it
+                // cancelled on its own, or a Continue that put it there) keeps its place.
+                $done['queue'] = execution_queue::state_of($experimentid) !== null
+                    ? ['ok' => true, 'position' => 0, 'reason' => 'already-queued']
+                    : execution_queue::enqueue($experimentid);
+                \local_catquizlab\task\kick_pipeline::queue_workers('experiment-resumed');
 
-            // In the line like any started experiment (#163), at its end; the pipeline goes on at once. One still in
-            // the line (a run of it cancelled on its own) keeps its place: the run is played at the experiment's turn.
-            $done['queue'] = execution_queue::state_of($experimentid) !== null
-                ? ['ok' => true, 'position' => 0, 'reason' => 'already-queued']
-                : execution_queue::enqueue($experimentid);
-            \local_catquizlab\task\kick_pipeline::queue('experiment-resumed');
-            debug_trace::record(debug_trace::LIFECYCLE, 'experiment_resumed', ['experimentid' => $experimentid] + $done);
+                return ['ok' => true, 'reason' => ''] + $done;
+            }
+            // The intent first (re-audit 05.12.2026 P06): the experiment's place in the line and the task that carries
+            // out this Resume, in one commit under the line's lock. Then the runs, in their own transaction; a process
+            // dying before that commit leaves the task, and Moodle does the same Resume (resume_work()).
+            $taskid = 0;
+            $queue = execution_queue::enqueue($experimentid, true, static function (int $entryid) use (
+                $experimentid,
+                $onlyrunid,
+                &$taskid
+            ): void {
+                global $USER;
+                $taskid = \local_catquizlab\task\prepare_experiment::queue(
+                    $experimentid,
+                    (int) ($USER->id ?? 0),
+                    $entryid,
+                    \local_catquizlab\task\prepare_experiment::MODE_RESUME,
+                    $onlyrunid
+                );
+            });
+            if (empty($queue['ok'])) {
+                // Not taken by the line, nothing changed: no run would be played.
+                return ['ok' => false, 'reason' => (string) ($queue['reason'] ?? 'busy'), 'queue' => $queue] + self::NONE;
+            }
+            $done = self::resume_runs($experimentid, $preview);
+            $done['queue'] = $queue;
+            if ($taskid > 0) {
+                \local_catquizlab\task\prepare_experiment::retire($taskid);
+            }
+            \local_catquizlab\task\kick_pipeline::queue_workers('experiment-resumed');
 
             return ['ok' => true, 'reason' => ''] + $done;
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Carry out a Resume whose intent was written and whose request did not finish it — the work of its task.
+     *
+     * @param int $experimentid The experiment.
+     * @param int $onlyrunid One cancelled run of it, or 0 for every run the stop cancelled.
+     * @return array{ok: bool, reason: string} And the counts of resume().
+     */
+    public static function resume_work(int $experimentid, int $onlyrunid = 0): array {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_resume')->get_lock('e' . $experimentid, 0);
+        if (!$lock) {
+            throw new \moodle_exception('resumebusy', 'local_catquizlab', '', $experimentid);
+        }
+        try {
+            $preview = self::preview($experimentid, $onlyrunid);
+            if (!$preview['resumable']) {
+                // Done before the interruption, or nothing left that may be resumed: the intent is spent.
+                return ['ok' => false, 'reason' => $preview['reason']] + self::NONE;
+            }
+            $done = self::resume_runs($experimentid, $preview);
+            \local_catquizlab\task\kick_pipeline::queue_workers('experiment-resumed');
+
+            return ['ok' => true, 'reason' => ''] + $done;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The runs of a Resume, as its preview says, in one transaction; under the Resume lock.
+     *
+     * @param int $experimentid The experiment.
+     * @param array $preview Its preview.
+     * @return array The counts.
+     */
+    protected static function resume_runs(int $experimentid, array $preview): array {
+        global $DB;
+
+        $engine = self::engine_attempts(array_column($preview['runs'], 'runid'));
+        $ambiguous = self::ambiguous_sittings(array_column($preview['runs'], 'runid'));
+        $done = self::NONE;
+        $transaction = $DB->start_delegated_transaction();
+        foreach ($preview['runs'] as $run) {
+            $runid = (int) $run['runid'];
+            if ($run['action'] === self::BLOCKED) {
+                $done['blocked']++;
+                continue;
+            }
+            if ($run['action'] === self::PREPARE) {
+                run_lifecycle::set_status($runid, registry::STATUS_DRAFT, self::REASON, ['timemodified' => time()]);
+                $done['prepared']++;
+                $done['runs']++;
+                continue;
+            }
+            // Two or more engine attempts of the person, none bound (#173 AK08, re-audit 27.11.2026; CLARA run 103:
+            // all fifty sittings): which one is the sitting's is not known. Not queued again — the next execution
+            // would only find the same — but held, with the reason, until a person decides (cli/sitting_recovery.php).
+            foreach ($ambiguous[$runid] ?? [] as $sittingid => $count) {
+                $DB->set_field('local_catquizlab_attempt', 'lasterror', '[identity:' . engine_identity::AMBIGUOUS . '] '
+                    . get_string('history:resumeambiguous', 'local_catquizlab', $count), ['id' => $sittingid]);
+                attempt_scheduler::hold($sittingid, 'identity_mismatch');
+                $done['ambiguous']++;
+            }
+            // Finished in the engine after the stop: collected from its engine attempt, not played again (AK4).
+            foreach ($engine[$runid] ?? [] as $sittingid => $attempt) {
+                if (!$attempt['complete']) {
+                    continue;
+                }
+                $DB->update_record('local_catquizlab_attempt', (object) ['id' => $sittingid,
+                    'status' => attempt_scheduler::STATUS_TRACEPENDING, 'engineattemptid' => $attempt['id'],
+                    'nextruntime' => time(), 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
+                    'timemodified' => time()]);
+                attempt_history::record($sittingid, attempt_history::RESUMED, [
+                    'detail' => get_string('history:resumedcollect', 'local_catquizlab'),
+                    'engineattemptid' => $attempt['id'], 'reasoncode' => self::REASON]);
+                $done['collecting']++;
+            }
+            // The rest of what the stop closed: queued again, at its place (#163: queued first, first played).
+            $ids = $DB->get_fieldset_select(
+                'local_catquizlab_attempt',
+                'id',
+                'runid = :runid AND status = :cancelled',
+                ['runid' => $runid, 'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+            );
+            foreach (array_chunk(array_map('intval', $ids), 500) as $chunk) {
+                [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'sitting');
+                $DB->execute(
+                    "UPDATE {local_catquizlab_attempt}
+                        SET status = :queued, nextruntime = 0, lasterror = NULL, leaseowner = NULL,
+                            leaseexpires = 0, timemodified = :now
+                      WHERE id {$insql} AND status = :cancelled",
+                    $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => time(),
+                        'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+                );
+                attempt_history::record_many(
+                    $chunk,
+                    attempt_history::RESUMED,
+                    self::REASON,
+                    get_string('history:experimentresumed', 'local_catquizlab')
+                );
+            }
+            $done['requeued'] += count($ids);
+            $done['held'] += $run['held'] !== '' ? 1 : 0;
+            // The host's limit as it applies now: the stop did not stop its clock (AK05).
+            host_time_limit::record($runid, 'resumed');
+            run_lifecycle::set_status($runid, registry::STATUS_READY, self::REASON, ['timemodified' => time()]);
+            run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => count($ids), 'why' => self::REASON]);
+            $done['runs']++;
+        }
+        $transaction->allow_commit();
+        run_lifecycle::refresh_experiment_by_id($experimentid);
+        debug_trace::record(debug_trace::LIFECYCLE, 'experiment_resumed', ['experimentid' => $experimentid] + $done);
+
+        return $done;
     }
 
     /**

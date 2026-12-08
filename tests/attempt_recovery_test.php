@@ -111,7 +111,11 @@ final class attempt_recovery_test extends \advanced_testcase {
 
         // Two sittings play through; the third fails on its last try.
         foreach ([0, 1] as $index) {
-            $claim = job_claim::execute('worker-a');
+            $claim = job_claim::execute(
+                'worker-a',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of('worker-a')
+            );
             [$engine] = $this->world_engine((int) $claim['attemptid']);
             job_complete::execute(
                 (int) $claim['attemptid'],
@@ -126,7 +130,11 @@ final class attempt_recovery_test extends \advanced_testcase {
             );
         }
         $arrive();
-        $claim = job_claim::execute('worker-b');
+        $claim = job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        );
         $failing = (int) $claim['attemptid'];
         $DB->set_field('local_catquizlab_attempt', 'tries', attempt_scheduler::MAX_TRIES, ['id' => $failing]);
         job_complete::execute($failing, 'failed', 0, 0, self::FAILURE, '', 'worker-b', '', (int) $claim['executionid']);
@@ -168,7 +176,11 @@ final class attempt_recovery_test extends \advanced_testcase {
         $this->assertEquals($collectedbefore, $collected());
 
         // Success on the retry.
-        $claim = job_claim::execute('worker-c');
+        $claim = job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-c')
+        );
         $this->assertSame($failing, (int) $claim['attemptid']);
         [$engine] = $this->world_engine($failing);
         job_complete::execute($failing, 'finished', 5000, $engine, '', '', 'worker-c', '', (int) $claim['executionid']);
@@ -257,7 +269,11 @@ final class attempt_recovery_test extends \advanced_testcase {
         // calling execute() alone does not show that.
         $claim = \core_external\external_api::clean_returnvalue(
             job_claim::execute_returns(),
-            job_claim::execute('worker-x')
+            job_claim::execute(
+                'worker-x',
+                \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+                \local_catquizlab\local\worker_registry::generation_of('worker-x')
+            )
         );
         $this->assertSame(1, (int) $claim['execution']);
         $this->assertGreaterThan(0, (int) $claim['experimentid']);

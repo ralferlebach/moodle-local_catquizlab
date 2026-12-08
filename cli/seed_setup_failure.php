@@ -48,7 +48,10 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_orchestrator;
 
 [$options] = cli_get_params(['help' => false, 'persons' => 2, 'categories' => 2, 'subcategories' => 2, 'items' => 3,
-    'name' => 'Issue 186 stress test 2'], ['h' => 'help']);
+    'name' => 'Issue 186 stress test 2', 'play' => false], ['h' => 'help']);
+// Option --play (#186 DoD02, re-audit 05.12.2026 §4): the run that worked is left ready, to be played for real by the workers
+// (continue_check.php --play-finished) before the breaker's reset of the five — never finished by a status alone.
+$play = !empty($options['play']);
 if ($options['help']) {
     cli_writeln('Seed six runs, one finished and five whose setup failed (#186). See the file header.');
     exit(0);
@@ -104,21 +107,24 @@ $setup = static function (int $runid): array {
     return $result;
 };
 
-// The one that worked: set up, its sittings collected with a regular end, finished.
+// The one that worked: set up; with --play left ready for the workers, otherwise (the browser's seed, #186 DoD04)
+// its sittings collected with a regular end and finished.
 $finished = array_pop($runs);
 $result = $setup($finished);
 if (empty($result['ok'])) {
     cli_problem("Run {$finished} could not be set up: " . ($result['reason'] ?? ''));
     exit(1);
 }
-$DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $finished]);
-$DB->set_field(
-    'local_catquizlab_attempt',
-    'completionjson',
-    json_encode(['class' => completion_contract::REGULAR]),
-    ['runid' => $finished]
-);
-run_lifecycle::set_status($finished, registry::STATUS_FINISHED, 'seed_setup_failure');
+if (!$play) {
+    $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $finished]);
+    $DB->set_field(
+        'local_catquizlab_attempt',
+        'completionjson',
+        json_encode(['class' => completion_contract::REGULAR]),
+        ['runid' => $finished]
+    );
+    run_lifecycle::set_status($finished, registry::STATUS_FINISHED, 'seed_setup_failure');
+}
 
 // The five: their pools unloadable while they are set up.
 \local_catquiz\catscale::$beforeload = static function (): void {
@@ -129,8 +135,8 @@ foreach ($runs as $runid) {
     cli_writeln("run {$runid}: " . (!empty($result['ok']) ? 'ok' : 'failed: ' . ($result['reason'] ?? '')));
 }
 \local_catquiz\catscale::$beforeload = null;
-// What the operator did on CLARA.
-foreach ($runs as $runid) {
+// What the operator did on CLARA — with --play after the played run is finished (continue_check.php does it then).
+foreach ($play ? [] : $runs as $runid) {
     $reset = circuit_breaker::reset_and_continue($runid);
     cli_writeln("run {$runid}: breaker reset " . (!empty($reset['ok']) ? 'done' : 'refused: ' . ($reset['reason'] ?? '')));
 }

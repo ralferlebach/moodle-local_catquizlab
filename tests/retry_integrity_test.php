@@ -226,7 +226,8 @@ final class retry_integrity_test extends \advanced_testcase {
             $this->assertNotSame($code, reason_catalog::label($code), "$code is labelled");
         }
         foreach (circuit_breaker::HOLD_CAUSES as $code) {
-            $this->assertSame('deterministic', circuit_breaker::category($code));
+            // A verified foreign identity is its own class since 0.7.98 (#187 AK04); the other invariants deterministic.
+            $this->assertSame($code === 'identity_mismatch' ? 'identity' : 'deterministic', circuit_breaker::category($code));
             $this->assertTrue(circuit_breaker::holds($code));
         }
         $this->assertSame('capacity', circuit_breaker::category('state_unavailable'));
@@ -301,7 +302,11 @@ final class retry_integrity_test extends \advanced_testcase {
         $this->assertFalse($old['hasjob']);
         $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', job_claim::WORKER_CONTRACT), $old['message']);
 
-        $job = job_claim::execute('w-new');
+        $job = job_claim::execute(
+            'w-new',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-new')
+        );
         $this->assertTrue($job['hasjob']);
         $this->assertSame(25, $job['budget']);
         $this->assertSame(sitting_budget::KIND_POOL, $job['budgetkind']);

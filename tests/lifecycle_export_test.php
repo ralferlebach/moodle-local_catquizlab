@@ -141,7 +141,11 @@ final class lifecycle_export_test extends \advanced_testcase {
         $columns = $DB->get_columns('adaptivequiz_attempt');
 
         // Execution 1: binds generation A, fails on a broken invariant, held; a person puts it back (try counter reset).
-        $first = job_claim::execute('w1');
+        $first = job_claim::execute(
+            'w1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         [$a, $usagea] = $this->world_engine($sitting, 3, 'inprogress', 4);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $first['executionid'])['found']);
         job_complete::execute(
@@ -158,7 +162,11 @@ final class lifecycle_export_test extends \advanced_testcase {
         $this->assertSame(1, run_lifecycle::requeue_failed((int) $run->id));
 
         // Execution 2, try 1 again: the host closes A on its time limit; the report collects it as a technical end.
-        $second = job_claim::execute('w1');
+        $second = job_claim::execute(
+            'w1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertSame(1, (int) $second['execution']);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $second['executionid'])['found']);
         $DB->update_record('adaptivequiz_attempt', (object) (['id' => $a, 'attemptstate' => 'complete',
@@ -175,7 +183,11 @@ final class lifecycle_export_test extends \advanced_testcase {
         $this->assertTrue(sitting_recovery::decide($sitting, sitting_recovery::NEW_GENERATION, 'play it again', 0, 2)['ok']);
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $sitting, 'status' => attempt_scheduler::STATUS_QUEUED,
             'nextruntime' => 0]);
-        $third = job_claim::execute('w2');
+        $third = job_claim::execute(
+            'w2',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w2')
+        );
         [$c, $usagec] = $this->world_engine($sitting, 0, 'inprogress', 1);
         $bound = sitting_bind::execute($sitting, $usagec, 'w2', (int) $third['executionid']);
         $this->assertTrue($bound['found'], $bound['reason']);
@@ -223,6 +235,162 @@ final class lifecycle_export_test extends \advanced_testcase {
         $this->assertNotEmpty($only);
         $this->assertSame([$executions[1]], array_values(array_unique(array_column($only, 'executionid'))));
         $this->assertContains('attempt_' . attempt_history::STARTED, array_column($only, 'action'));
+    }
+
+    /**
+     * The combined lifecycle of #176 DoD04 with #187 and #161 (re-audit 05.12.2026 §4): a server error before a page
+     * (its primary error, its class), the host's time limit, a reset and a new generation, the engine hygiene's decision
+     * about a failed start, and the run's deletion refused while it is being played — one export, every event with its
+     * execution and generation, paged by cursor without a line twice or lost, no secret.
+     *
+     * @return void
+     */
+    public function test_the_combined_lifecycle_of_a_server_error_a_timeout_a_generation_the_hygiene_and_a_delete(): void {
+        global $DB;
+        $this->resetAfterTest();
+        set_config('worker_concurrency', 4, 'local_catquizlab');
+        $this->setAdminUser();
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run(['status' => registry::STATUS_READY,
+            'manifestjson' => json_encode(['config' => ['definition' => ['strategy' => 'fastest']]])]);
+        $this->world_activity((int) $run->id);
+        $person = $generator->create_person(['runid' => $run->id]);
+        $sitting = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+            'personid' => $person->id, 'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'nextruntime' => 0,
+            'timecreated' => time() - 100, 'timemodified' => time() - 100]);
+        $columns = $DB->get_columns('adaptivequiz_attempt');
+        $claim = static fn(string $w): array => job_claim::execute(
+            $w,
+            job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of($w)
+        );
+
+        // Execution 1: bound to generation A; the server fails the view of the activity (#187), the worker sees no
+        // Continue. The primary error decides: transient, retried.
+        $first = $claim('w1');
+        [$a, $usagea] = $this->world_engine($sitting, 3, 'inprogress', 4);
+        $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $first['executionid'])['found']);
+        request_trace::note_primary(request_trace::record(
+            ['correlationid' => 'c1', 'attemptid' => $sitting,
+            'execution' => (int) $first['execution'], 'executionid' => (int) $first['executionid'], 'method' => 'GET',
+            'path' => '/mod/adaptivequiz/view.php?id=1&sesskey=abc', 'started' => microtime(true) - 1],
+            500,
+            microtime(true),
+            0,
+            0,
+            ['class' => 'dml_read_exception', 'errorcode' => 'dmlreadexception',
+            'message' => 'password=hunter2'],
+            null
+        ));
+        job_complete::execute($sitting, 'failed', 10, 0, '[nav:no-continue] Back at the activity, engine attempt ' . $a
+            . ' was in progress and the page offers none to continue.', '', 'w1', '', (int) $first['executionid']);
+        $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(
+            'local_catquizlab_attempt',
+            'status',
+            ['id' => $sitting]
+        ), 'retried');
+        $DB->set_field('local_catquizlab_attempt', 'nextruntime', 0, ['id' => $sitting]);
+
+        // Execution 2: the host closes A on its time limit; collected as a technical end.
+        $second = $claim('w1');
+        $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $second['executionid'])['found']);
+        $DB->update_record('adaptivequiz_attempt', (object) (['id' => $a, 'attemptstate' => 'complete',
+            'attemptstopcriteria' => 'attemptclosedbytimelimit']
+            + (isset($columns['stopcode']) ? ['stopcode' => 'timelimit'] : [])));
+        job_complete::execute($sitting, 'finished', 10, $a, '', '', 'w1', '', (int) $second['executionid']);
+
+        // A person decides for a new generation (the retry reset); execution 3 binds C and ends regularly.
+        $this->assertTrue(sitting_recovery::decide($sitting, sitting_recovery::NEW_GENERATION, 'play it again', 0, 2)['ok']);
+        $DB->update_record('local_catquizlab_attempt', (object) ['id' => $sitting, 'status' => attempt_scheduler::STATUS_QUEUED,
+            'nextruntime' => 0]);
+        $third = $claim('w2');
+        // While it is played, the engine hygiene finds an empty start of the person (#178): kept, decided, recorded.
+        $empty = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => (int) $DB->get_field_sql(
+            'SELECT cm.instance FROM {course_modules} cm JOIN {local_catquizlab_run} r ON r.testcmid = cm.id WHERE r.id = ?',
+            [$run->id]
+        ), 'userid' => (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $person->id]), 'uniqueid' => 0,
+            'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 0,
+            'timecreated' => time() - 7200, 'timemodified' => time() - 7200]);
+        \local_catquizlab\local\engine_hygiene::record_decisions(\local_catquizlab\local\engine_hygiene::inventory(50));
+
+        // The start was execution 3's own: the host finishes it with its usage, the worker binds it, it ends.
+        $c = $empty;
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $run->id]);
+        $usagec = (int) $DB->insert_record('question_usages', (object) ['contextid' => (int) \context_module::instance($cmid)->id,
+            'component' => 'mod_adaptivequiz', 'preferredbehaviour' => 'deferredfeedback']);
+        $DB->insert_record('question_attempts', (object) ['questionusageid' => $usagec, 'slot' => 1,
+            'behaviour' => 'deferredfeedback', 'questionid' => 1, 'variant' => 1, 'maxmark' => 1, 'minfraction' => 0,
+            'maxfraction' => 1, 'flagged' => 0, 'timemodified' => time()]);
+        $DB->set_field('adaptivequiz_attempt', 'uniqueid', $usagec, ['id' => $c]);
+        $bound = sitting_bind::execute($sitting, $usagec, 'w2', (int) $third['executionid']);
+        $this->assertTrue($bound['found'], $bound['reason']);
+        $DB->update_record('adaptivequiz_attempt', (object) ['id' => $c, 'attemptstate' => 'complete', 'questionsattempted' => 12]);
+        job_complete::execute($sitting, 'finished', 10, $c, '', '', 'w2', '', (int) $third['executionid']);
+
+        // The export, whole and by cursor.
+        $all = [];
+        $end = log_view::stream_lifecycle(['runid' => (int) $run->id], static function (array $line) use (&$all): void {
+            $all[] = $line;
+        });
+        $this->assertNull($end['nextcursor']);
+        $paged = [];
+        $after = '';
+        $pages = 0;
+        do {
+            $page = log_view::stream_lifecycle(['runid' => (int) $run->id, 'after' => $after], static function (array $line) use (
+                &$paged
+            ): void {
+                $paged[] = log_view::cursor_of($line);
+            }, 3);
+            $after = (string) $page['nextcursor'];
+            $pages++;
+        } while ($page['nextcursor'] !== null && $pages < 100);
+        $this->assertSame(array_map([log_view::class, 'cursor_of'], $all), $paged, 'by cursor: none twice, none lost');
+        $this->assertGreaterThan(3, $pages);
+        $actions = array_column($all, 'action');
+        foreach (
+            [attempt_history::FAILED, attempt_history::HOST_CLOSED, attempt_history::DECIDED, attempt_history::HYGIENE_KEPT,
+                attempt_history::BOUND] as $outcome
+        ) {
+            $this->assertContains('attempt_' . $outcome, $actions, $outcome);
+        }
+        // The regular end of execution 3: collected, or waiting for its trace where the engine keeps none (no engine
+        // trace in this world) — either way said, with its execution.
+        $ends = array_values(array_filter($all, static fn($l) => in_array($l['action'], ['attempt_' . attempt_history::COLLECTED,
+            'attempt_' . attempt_history::TRACE_PENDING], true) && $l['executionid'] === (int) $third['executionid']));
+        $this->assertNotEmpty($ends);
+        // The failure: its primary error and its class, with its execution.
+        $failed = array_values(array_filter($all, static fn($l) => $l['action'] === 'attempt_' . attempt_history::FAILED));
+        $this->assertSame([(int) $first['executionid'], 'capacity', 500, 'dmlreadexception'], [$failed[0]['executionid'],
+            $failed[0]['category'], $failed[0]['primary']['status'], $failed[0]['primary']['exception']['errorcode']]);
+        // Three executions, three identities; each generation's binding by execution.
+        $bounds = array_values(array_filter($all, static fn($l) => $l['action'] === 'attempt_' . attempt_history::BOUND));
+        $this->assertSame(
+            [[(int) $first['executionid'], $a], [(int) $second['executionid'], $a], [(int) $third['executionid'], $c]],
+            array_map(static fn($l) => [$l['executionid'], $l['server']['engineattemptid']], $bounds)
+        );
+        $this->assertTrue($DB->record_exists('adaptivequiz_attempt', ['id' => $empty]), 'the hygiene kept the start in progress');
+        $kept = array_values(array_filter($all, static fn($l) => $l['action'] === 'attempt_' . attempt_history::HYGIENE_KEPT));
+        $this->assertSame([(int) $third['executionid']], array_column($kept, 'executionid'), 'recorded once, for execution 3');
+
+        $this->assertDoesNotMatchRegularExpression('/hunter2|sesskey=abc/', json_encode($all), 'no secret in any line');
+
+        // Issue #161: the deep deletion accepted with its mark and its task in one commit; from then on no sitting of the
+        // experiment is handed out, and the lifecycle read after it is the same, complete.
+        $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id, 'personid' => $person->id,
+            'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'nextruntime' => 0, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $this->assertSame(['ok' => true, 'reason' => ''], \local_catquizlab\task\delete_experiment::queue(
+            (int) $run->experimentid,
+            true
+        ));
+        $this->assertEmpty($claim('w3')['attemptid'] ?? 0, 'nothing handed out of an experiment being deleted');
+        $again = [];
+        log_view::stream_lifecycle(['runid' => (int) $run->id], static function (array $line) use (&$again): void {
+            $again[] = log_view::cursor_of($line);
+        });
+        $this->assertSame(array_map([log_view::class, 'cursor_of'], $all), array_slice($again, 0, count($all)));
     }
 
     /**

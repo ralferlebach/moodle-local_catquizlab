@@ -739,6 +739,64 @@ class purger {
     }
 
     /**
+     * The CAT rows of a run whose activity is gone (#161): deleted through the adapter's contract
+     * (adaptivequizcatmodel_catquiz attempt_cleanup::delete_for_instance(): CAT attempts, progress heads and steps,
+     * person parameters of the activity), never by the lab's own DML on the engine's tables.
+     *
+     * Only an activity that is this run's beyond doubt: its adaptive quiz instance is gone, and every CAT attempt that
+     * names it is one of the run's own simulated accounts (engine_footprint::users()). An instance with a CAT attempt of
+     * any other account is not this run's alone: nothing of it is deleted, and the deletion says so (purge_blocked) —
+     * it is not retried, because a retry finds the same rows; the operator decides.
+     *
+     * @param int $runid The run.
+     * @return array<string, int>
+     */
+    protected static function delete_orphaned_cat_rows(int $runid): array {
+        global $DB;
+
+        $dbman = $DB->get_manager();
+        $users = engine_footprint::users($runid);
+        if ($users === [] || !$dbman->table_exists('local_catquiz_attempts')) {
+            return [];
+        }
+        [$usql, $uparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'u');
+        [$csql, $cparams] = $DB->get_in_or_equal(engine_footprint::COMPONENTS, SQL_PARAMS_NAMED, 'c');
+        $instances = array_map('intval', $DB->get_fieldset_sql(
+            "SELECT DISTINCT a.instanceid FROM {local_catquiz_attempts} a
+              WHERE a.userid {$usql} AND a.component {$csql} AND a.instanceid > 0
+                AND NOT EXISTS (SELECT 1 FROM {adaptivequiz} q WHERE q.id = a.instanceid)",
+            $uparams + $cparams
+        ));
+        if ($instances === []) {
+            return [];
+        }
+        $cleanup = '\\adaptivequizcatmodel_catquiz\\local\\attempt_cleanup';
+        if (!class_exists($cleanup) || !method_exists($cleanup, 'delete_for_instance')) {
+            throw new purge_blocked($runid, 'adapter-without-instance-cleanup', $instances);
+        }
+        $removed = 0;
+        foreach ($instances as $instanceid) {
+            [$nusql, $nuparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'n', false);
+            $foreign = $DB->count_records_select(
+                'local_catquiz_attempts',
+                "instanceid = :instanceid AND component {$csql} AND userid {$nusql}",
+                ['instanceid' => $instanceid] + $cparams + $nuparams
+            );
+            if ($foreign > 0) {
+                throw new purge_blocked($runid, 'instance-not-exclusive', [$instanceid]);
+            }
+            $removed += $DB->count_records_select(
+                'local_catquiz_attempts',
+                "instanceid = :instanceid AND component {$csql}",
+                ['instanceid' => $instanceid] + $cparams
+            );
+            $cleanup::delete_for_instance($instanceid);
+        }
+
+        return ['orphanedcat' => $removed];
+    }
+
+    /**
      * The engine-side objects a run created: its activity and its questions.
      *
      * Public because a reset needs exactly this too. A reset that clears the lab
@@ -806,6 +864,11 @@ class purger {
                     throw new purge_incomplete($runid, ['left' => ['course_modules' => [(int) $cm->id]], 'lost' => [],
                         'ok' => false], $e->getMessage());
                 }
+            } else {
+                // The activity is gone already, its CAT rows are not (#161, CLARA 05.12.2026: five experiments "being
+                // deleted" for days). The host's delete callback never ran for them, and every retry ended in the same
+                // check. They go through the adapter's own contract, only where they are this run's beyond doubt.
+                $removed += self::delete_orphaned_cat_rows($runid);
             }
         }
 

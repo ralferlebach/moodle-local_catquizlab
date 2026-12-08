@@ -126,8 +126,34 @@ class request_trace {
             }
         });
         register_shutdown_function([self::class, 'finish']);
+        self::test_fault($server);
 
         return true;
+    }
+
+    /** @var string The header with which a test's worker asks for a server error (#187 DoD01/DoD02). */
+    public const HEADER_FAULT = 'X-CatQuizLab-Fault';
+
+    /**
+     * A server error a test asked for, before the request does anything (#187 DoD01/DoD02): only on a site configured
+     * as a test site ($CFG->local_catquizlab_testfaults), only for a request of a worker's sitting, and only with the
+     * header — an HTTP 500 with an exception, which the line of the request keeps as its primary error. Nothing else of
+     * the site is touched: the request ends before Moodle reads the session or the page runs.
+     *
+     * @param array $server The request's server variables.
+     * @return void
+     * @throws \moodle_exception When asked for.
+     */
+    protected static function test_fault(array $server): void {
+        global $CFG;
+
+        if (empty($CFG->local_catquizlab_testfaults) || self::header($server, self::HEADER_FAULT) !== 'servererror') {
+            return;
+        }
+        if (!headers_sent()) {
+            http_response_code(500);
+        }
+        throw new \moodle_exception('testfault', 'local_catquizlab', '', 'servererror');
     }
 
     /**
@@ -166,6 +192,7 @@ class request_trace {
                     ? (int) $DB->perf_get_queries() : null) + self::edge_figures()
             );
             self::write($line);
+            self::note_primary($line);
         } catch (\Throwable $e) {
             // A line that cannot be written must not become a second failure.
             $e = null;
@@ -347,6 +374,85 @@ class request_trace {
         );
     }
 
+    /** @var string The directory, under DIRECTORY, of each execution's first failed request (#187 AK02/AK05). */
+    public const PRIMARY = 'primary';
+
+    /**
+     * Keep an execution's first failed request apart from the day's file (#187 AK02/AK05): an HTTP error, an exception
+     * behind the page or a fatal error. Its worker reports what it saw after it — a missing control, a page that was not
+     * the one it asked for —, the follow-up error; this is the primary one, read when the failure is reported, by the
+     * sitting and its execution, without scanning the day's file. The first one only: what failed after it follows
+     * from it. No token, no answer, no person: the line is redacted as the day's file is.
+     *
+     * @param array $line A line as record() made it.
+     * @return bool Whether it was kept.
+     */
+    public static function note_primary(array $line): bool {
+        global $CFG;
+
+        $status = (int) ($line['status'] ?? 0);
+        // A 4xx of a page, not of a file the page loads (an icon, a theme's image or script): those do not fail a sitting.
+        $page = !preg_match('#/(pluginfile\.php|draftfile\.php|theme/|lib/)#', (string) ($line['path'] ?? ''));
+        $failed = $status >= 500 || ($status >= 400 && $page) || !empty($line['exception']) || !empty($line['fatal']);
+        $attemptid = (int) ($line['attemptid'] ?? 0);
+        if (!$failed || $attemptid <= 0) {
+            return false;
+        }
+        $dir = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY;
+        if (!is_dir($dir) && !@mkdir($dir, $CFG->directorypermissions ?? 02777, true) && !is_dir($dir)) {
+            return false;
+        }
+        $file = $dir . '/' . self::primary_name($attemptid, (int) ($line['execution'] ?? 0), (int) ($line['executionid'] ?? 0));
+        // Mode "x": only the first; a second failed request of the same execution finds the file there.
+        $handle = @fopen($file, 'x');
+        if ($handle === false) {
+            return false;
+        }
+        $kept = array_intersect_key($line, array_flip(['time', 'correlationid', 'attemptid', 'execution', 'executionid',
+            'method', 'path', 'wsfunction', 'status', 'durationms', 'connection', 'peakmb', 'memorylimit', 'maxexecution']));
+        $exception = (array) ($line['exception'] ?? []);
+        $kept['exception'] = $exception === [] ? null : array_intersect_key($exception, array_flip(['class', 'errorcode',
+            'message', 'file', 'line', 'previous']));
+        $kept['fatal'] = $line['fatal'] ?? null;
+        fwrite($handle, json_encode($kept, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        fclose($handle);
+
+        return true;
+    }
+
+    /**
+     * The first failed request of an execution, as note_primary() kept it; null when none failed (or none was traced).
+     *
+     * @param int $attemptid The sitting.
+     * @param int $execution Its try number.
+     * @param int $executionid The execution's identity (0 from workers before 0.7.85).
+     * @return array|null
+     */
+    public static function primary(int $attemptid, int $execution, int $executionid): ?array {
+        global $CFG;
+
+        $file = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY . '/'
+            . self::primary_name($attemptid, $execution, $executionid);
+        if (!is_readable($file)) {
+            return null;
+        }
+        $line = json_decode((string) @file_get_contents($file, false, null, 0, 65536), true);
+
+        return is_array($line) ? $line : null;
+    }
+
+    /**
+     * The file name of an execution's primary failure.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $execution Its try number.
+     * @param int $executionid The execution's identity.
+     * @return string
+     */
+    protected static function primary_name(int $attemptid, int $execution, int $executionid): string {
+        return $attemptid . '.' . $execution . '.' . $executionid . '.json';
+    }
+
     /** @var int The most lines read() hands back: the newest, the rest stays on disk (#132). */
     public const READ_LIMIT = 5000;
 
@@ -523,6 +629,13 @@ class request_trace {
         $limit = gmdate('Y-m-d', time() - max(1, $days) * 86400);
         foreach (glob($dir . '/*.jsonl') ?: [] as $file) {
             if (basename($file, '.jsonl') < $limit && @unlink($file)) {
+                $removed++;
+            }
+        }
+        // The primary failures with them (#187): kept as long as the day's lines they come from.
+        $before = time() - max(1, $days) * 86400;
+        foreach (glob($dir . '/' . self::PRIMARY . '/*.json') ?: [] as $file) {
+            if ((int) @filemtime($file) < $before && @unlink($file)) {
                 $removed++;
             }
         }

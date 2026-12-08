@@ -66,6 +66,10 @@ class experiment_continue {
     /** @var string Held by the circuit breaker, or failed while played: released. */
     public const RELEASE = 'release';
 
+    /** @var array The counts of a Continue that did nothing. */
+    protected const NONE = ['started' => 0, 'setup' => 0, 'settingup' => 0, 'requeuedtasks' => 0, 'released' => 0,
+        'unpaused' => 0, 'resumed' => 0, 'blocked' => 0, 'created' => 0, 'failed' => [], 'queue' => []];
+
     /** @var string Paused by a person: the pause taken back. */
     public const UNPAUSE = 'unpause';
 
@@ -256,95 +260,157 @@ class experiment_continue {
      *      failed: runid and reason of each action that did not succeed.
      */
     public static function continue(int $experimentid): array {
-        $none = ['started' => 0, 'setup' => 0, 'settingup' => 0, 'requeuedtasks' => 0, 'released' => 0, 'unpaused' => 0,
-            'resumed' => 0, 'blocked' => 0, 'created' => 0, 'failed' => [], 'queue' => []];
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_continue')->get_lock('e' . $experimentid, 10);
         if (!$lock) {
-            return ['ok' => false, 'reason' => 'busy'] + $none;
+            return ['ok' => false, 'reason' => 'busy'] + self::NONE;
         }
         try {
             $preview = self::preview($experimentid);
             if (!$preview['ok']) {
-                return ['ok' => false, 'reason' => $preview['reason']] + $none;
+                return ['ok' => false, 'reason' => $preview['reason']] + self::NONE;
             }
-            $done = $none;
-            // In the line before anything is changed (#186 AK03): a process dying in the middle of the runs leaves an
-            // experiment the line holds — with its marked drafts, which the line starts — not one nobody comes back to.
-            // One still in it keeps its place.
-            $state = execution_queue::state_of($experimentid);
-            $done['queue'] = $state !== null ? ['ok' => true, 'position' => 0, 'reason' => 'already-queued']
-                : execution_queue::enqueue($experimentid, true);
-            if ($preview['totals']['create'] > 0) {
-                // The planned runs whose rows are missing, created once (AK01); then they are drafts like any other.
-                $created = experiment_service::create_missing_runs($experimentid);
-                $done['created'] = count($created['created']);
-                if (!$created['ok']) {
-                    $done['failed'][] = ['runid' => 0, 'reason' => 'create: ' . $created['reason']];
-                }
-                $preview = self::preview($experimentid);
+            $done = self::NONE;
+            // The whole authorised intent before anything is changed (#186 AK03, re-audit 05.12.2026 P06): the
+            // experiment's place in the line and the task that carries out this Continue are written in one commit
+            // under the line's lock — the line entry is the intent's generation. The work is then done here, at once;
+            // a process dying in its middle leaves the task, and Moodle carries the same Continue on (continue_work()).
+            // A stop or a deletion in between ends that entry, and the task does nothing.
+            $taskid = 0;
+            $done['queue'] = execution_queue::enqueue($experimentid, true, static function (int $entryid) use (
+                $experimentid,
+                &$taskid
+            ): void {
+                global $USER;
+                $taskid = \local_catquizlab\task\prepare_experiment::queue(
+                    $experimentid,
+                    (int) ($USER->id ?? 0),
+                    $entryid,
+                    \local_catquizlab\task\prepare_experiment::MODE_CONTINUE
+                );
+            });
+            // Not in the line, nothing changed (#186 AK03, re-audit 05.12.2026 P06): a Continue the line did not take
+            // must not reset, release or resume a single run — nobody would come back to them.
+            if (empty($done['queue']['ok'])) {
+                return ['ok' => false, 'reason' => (string) ($done['queue']['reason'] ?? 'busy')] + $done;
             }
-            $resume = false;
-            foreach ($preview['runs'] as $run) {
-                $runid = (int) $run['runid'];
-                switch ($run['action']) {
-                    case self::BLOCKED:
-                        $done['blocked']++;
-                        break;
-                    case self::RESUME:
-                        $resume = true;
-                        break;
-                    case self::SETTINGUP:
-                        $done['settingup']++;
-                        $done['requeuedtasks'] += self::ensure_setup_task($runid) ? 1 : 0;
-                        break;
-                    case self::START:
-                        $start = run_lifecycle::start($runid);
-                        if (!empty($start['started'])) {
-                            $done['started']++;
-                        } else {
-                            $done['failed'][] = ['runid' => $runid, 'reason' => (string) $start['reason']];
-                        }
-                        break;
-                    case self::SETUP:
-                        $result = self::rebuild_setup($runid);
-                        if ($result['ok']) {
-                            $done['setup']++;
-                        } else {
-                            $done['failed'][] = ['runid' => $runid, 'reason' => $result['reason']];
-                        }
-                        break;
-                    case self::RELEASE:
-                        $release = circuit_breaker::reset_and_continue($runid);
-                        if (!empty($release['ok'])) {
-                            $done['released']++;
-                        } else {
-                            $done['failed'][] = ['runid' => $runid, 'reason' => (string) ($release['reason'] ?? '')];
-                        }
-                        break;
-                    case self::UNPAUSE:
-                        run_lifecycle::set_paused($runid, false, '', ['by' => 'operator', 'why' => self::REASON]);
-                        $done['unpaused']++;
-                        break;
-                }
+            $result = self::continue_runs($experimentid, $preview, $done);
+            // Carried out: the intent's task is done with it. One that cron has started meanwhile finds the runs
+            // continued and changes nothing.
+            if ($taskid > 0) {
+                \local_catquizlab\task\prepare_experiment::retire($taskid);
             }
-            if ($resume) {
-                // The runs a stop cancelled: as a resume does it, under its own lock, in its own transaction (#165).
-                $resumed = experiment_resume::resume($experimentid);
-                $done['resumed'] = (int) ($resumed['runs'] ?? 0);
-                if (empty($resumed['ok'])) {
-                    $done['failed'][] = ['runid' => 0, 'reason' => 'resume: ' . (string) $resumed['reason']];
-                }
-            }
-            run_lifecycle::refresh_experiment_by_id($experimentid);
 
-            // In the line like any started experiment (#163): put there above, before the runs were touched.
-            \local_catquizlab\task\kick_pipeline::queue('experiment-continued');
-            debug_trace::record(debug_trace::LIFECYCLE, 'experiment_continued', ['experimentid' => $experimentid] + $done);
-
-            return ['ok' => true, 'reason' => ''] + $done;
+            return $result;
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Carry out a Continue whose intent was written and whose request did not finish it — the work of its task.
+     *
+     * Under the same lock as a Continue from the page; the actions come from the runs' state now, so that what was
+     * done before the interruption is not done again.
+     *
+     * @param int $experimentid The experiment.
+     * @return array{ok: bool, reason: string} And the counts of continue().
+     */
+    public static function continue_work(int $experimentid): array {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_continue')->get_lock('e' . $experimentid, 0);
+        if (!$lock) {
+            // A Continue is at it now: not done, retried by Moodle.
+            throw new \moodle_exception('continuebusy', 'local_catquizlab', '', $experimentid);
+        }
+        try {
+            $preview = self::preview($experimentid);
+            if (!$preview['ok']) {
+                // Nothing left to continue (or nothing allowed): the intent is spent.
+                return ['ok' => false, 'reason' => $preview['reason']] + self::NONE;
+            }
+
+            return self::continue_runs($experimentid, $preview, self::NONE);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The runs of a Continue, as its preview says; under the Continue lock, the experiment in the line.
+     *
+     * @param int $experimentid The experiment.
+     * @param array $preview Its preview.
+     * @param array $done The counts so far.
+     * @return array{ok: bool, reason: string} And the counts.
+     */
+    protected static function continue_runs(int $experimentid, array $preview, array $done): array {
+        if ($preview['totals']['create'] > 0) {
+            // The planned runs whose rows are missing, created once (AK01); then they are drafts like any other.
+            $created = experiment_service::create_missing_runs($experimentid);
+            $done['created'] = count($created['created']);
+            if (!$created['ok']) {
+                $done['failed'][] = ['runid' => 0, 'reason' => 'create: ' . $created['reason']];
+            }
+            $preview = self::preview($experimentid);
+        }
+        $resume = false;
+        foreach ($preview['runs'] as $run) {
+            $runid = (int) $run['runid'];
+            switch ($run['action']) {
+                case self::BLOCKED:
+                    $done['blocked']++;
+                    break;
+                case self::RESUME:
+                    $resume = true;
+                    break;
+                case self::SETTINGUP:
+                    $done['settingup']++;
+                    $done['requeuedtasks'] += self::ensure_setup_task($runid) ? 1 : 0;
+                    break;
+                case self::START:
+                    $start = run_lifecycle::start($runid);
+                    if (!empty($start['started'])) {
+                        $done['started']++;
+                    } else {
+                        $done['failed'][] = ['runid' => $runid, 'reason' => (string) $start['reason']];
+                    }
+                    break;
+                case self::SETUP:
+                    $result = self::rebuild_setup($runid);
+                    if ($result['ok']) {
+                        $done['setup']++;
+                    } else {
+                        $done['failed'][] = ['runid' => $runid, 'reason' => $result['reason']];
+                    }
+                    break;
+                case self::RELEASE:
+                    $release = circuit_breaker::reset_and_continue($runid);
+                    if (!empty($release['ok'])) {
+                        $done['released']++;
+                    } else {
+                        $done['failed'][] = ['runid' => $runid, 'reason' => (string) ($release['reason'] ?? '')];
+                    }
+                    break;
+                case self::UNPAUSE:
+                    run_lifecycle::set_paused($runid, false, '', ['by' => 'operator', 'why' => self::REASON]);
+                    $done['unpaused']++;
+                    break;
+            }
+        }
+        if ($resume) {
+            // The runs a stop cancelled: as a resume does it, under its own lock, in its own transaction (#165).
+            $resumed = experiment_resume::resume($experimentid, 0, false);
+            $done['resumed'] = (int) ($resumed['runs'] ?? 0);
+            if (empty($resumed['ok'])) {
+                $done['failed'][] = ['runid' => 0, 'reason' => 'resume: ' . (string) $resumed['reason']];
+            }
+        }
+        run_lifecycle::refresh_experiment_by_id($experimentid);
+
+        // In the line like any started experiment (#163): put there above, before the runs were touched.
+        \local_catquizlab\task\kick_pipeline::queue_workers('experiment-continued');
+        debug_trace::record(debug_trace::LIFECYCLE, 'experiment_continued', ['experimentid' => $experimentid] + $done);
+
+        return ['ok' => true, 'reason' => ''] + $done;
     }
 
     /**
@@ -411,7 +477,23 @@ class experiment_continue {
         if (self::setup_tasks($runid) > 0) {
             return false;
         }
-        \local_catquizlab\task\orchestrate_run::queue($runid);
+        // The replacement carries the run's current setup generation (P03), so that it is the one task that may set
+        // the run up; a run scheduled before 0.7.98 has none yet and gets one here, which also retires any copy of
+        // an older task that turns up again.
+        $generation = run_lifecycle::setup_generation($runid);
+        if ($generation === '') {
+            $generation = random_string(20);
+            $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true)
+                ?: [];
+            $manifest['lifecycle']['setupgeneration'] = $generation;
+            $DB->set_field(
+                'local_catquizlab_run',
+                'manifestjson',
+                json_encode($manifest, JSON_UNESCAPED_SLASHES),
+                ['id' => $runid]
+            );
+        }
+        \local_catquizlab\task\orchestrate_run::queue($runid, [], 0, 0, $generation);
         run_log::record($runid, run_log::SETUP_SKIPPED, ['why' => 'setup task lost: queued again']);
 
         return true;

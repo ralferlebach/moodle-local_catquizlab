@@ -163,7 +163,8 @@ final class question_progress_test extends \advanced_testcase {
                 $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $attemptid,
                     'runid' => $run['runid'], 'tryno' => 1, 'outcome' => attempt_history::BOUND,
                     'executionid' => $execution, 'engineattemptid' => $engine,
-                    'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]]),
+                    'diagnosis' => json_encode(['server' => ['found' => true,
+                    'qubaid' => $this->quba_of($engine), 'questionsattempted' => 0]]),
                     'timecreated' => self::T0 + $started]);
             }
         }
@@ -624,7 +625,8 @@ final class question_progress_test extends \advanced_testcase {
                 $first = $log(['tryno' => 1, 'outcome' => attempt_history::STARTED, 'timecreated' => self::T0 - 3000]);
                 $log(['tryno' => 1, 'outcome' => attempt_history::BOUND, 'executionid' => $first,
                     'engineattemptid' => $engine, 'timecreated' => self::T0 - 2900,
-                    'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => 0]])]);
+                    'diagnosis' => json_encode(['server' => ['found' => true,
+                    'qubaid' => $this->quba_of($engine), 'questionsattempted' => 0]])]);
                 $log(['tryno' => 1, 'outcome' => attempt_history::FAILED, 'runtimems' => 900000,
                     'engineattemptid' => $engine, 'timecreated' => self::T0 - 2100]);
                 $log(['tryno' => 1, 'outcome' => attempt_history::REQUEUED, 'timecreated' => self::T0 - 2100]);
@@ -637,7 +639,8 @@ final class question_progress_test extends \advanced_testcase {
             $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
             $log(['tryno' => $tryno, 'outcome' => attempt_history::BOUND, 'executionid' => $execution,
                 'engineattemptid' => $engine, 'timecreated' => self::T0,
-                'diagnosis' => json_encode(['server' => ['found' => true, 'questionsattempted' => $resumed ? 50 : 0]])]);
+                'diagnosis' => json_encode(['server' => ['found' => true,
+                    'qubaid' => $this->quba_of($engine), 'questionsattempted' => $resumed ? 50 : 0]])]);
         }
         $this->sitting($run, attempt_scheduler::STATUS_QUEUED);
         $this->sitting($run, attempt_scheduler::STATUS_QUEUED);
@@ -770,11 +773,15 @@ final class question_progress_test extends \advanced_testcase {
         $snapshot = live_progress::snapshot($this->experimentid);
         $row = array_column($snapshot['runs'], null, 'runid')[$run['runid']];
         $this->assertSame([1, 1], [$row['heldsittings'], $row['failed']], 'table');
-        // Said beside the run's sittings, in the poll too: on hold and failed for good apart, and the executions apart
-        // from the sittings — the exhausted sitting's failed execution ended without a whole sitting.
+        // Said beside the run's sittings, in the poll too: on hold and failed for good apart. The execution ends the
+        // forecast does not use as samples are no failures: only in the technical line (#180 AK05, re-audit 05.12.2026).
         $this->assertSame(get_string('progress:runheld', 'local_catquizlab', 1) . ' · '
-            . get_string('progress:runfailed', 'local_catquizlab', 1) . ' · '
-            . get_string('progress:runpartial', 'local_catquizlab', 1), $row['sittingsapart']);
+            . get_string('progress:runfailed', 'local_catquizlab', 1), $row['sittingsapart']);
+        $this->assertSame(1, $snapshot['now']['notsampled']);
+        $this->assertStringContainsString(
+            get_string('status:technicalnotsampled', 'local_catquizlab', 1),
+            \local_catquizlab\local\experiment_status::snapshot($this->experimentid, true)['technical']
+        );
         $this->assertStringEndsWith(' · ' . $row['sittingsapart'], $row['sittingsshort']);
         $pollrow = array_column($poll['runs'], null, 'runid')[$run['runid']];
         $this->assertSame([1, 1], [$pollrow['heldsittings'], $pollrow['failed']], 'poll row');
@@ -1044,5 +1051,17 @@ final class question_progress_test extends \advanced_testcase {
 
         $this->assertSame(1, $figures['sample']['n'], 'one whole execution');
         $this->assertSame(5, $figures['partial'], 'the others apart (one sitting had two collections)');
+    }
+
+    /**
+     * The question usage of an engine attempt, as a bind reads it (engine_identity::snapshot(), #181 AK02).
+     *
+     * @param int $engine The engine attempt.
+     * @return int
+     */
+    protected function quba_of(int $engine): int {
+        global $DB;
+
+        return (int) $DB->get_field('adaptivequiz_attempt', 'uniqueid', ['id' => $engine]);
     }
 }

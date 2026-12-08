@@ -60,7 +60,9 @@ if ($from <= 0) {
 $figures = ['from' => $from, 'until' => $until, 'requests' => 0, 'status' => [], 'http5xx' => 0, 'fatals' => 0,
     'exceptions' => 0, 'aborted' => 0, 'peakmb' => ['max' => null, 'p50' => null, 'p95' => null], 'bypage' => [],
     'problems' => [], 'problemsomitted' => 0, 'rssmb' => ['max' => null, 'p50' => null, 'p95' => null],
-    'queries' => ['max' => null, 'p50' => null, 'p95' => null], 'processes' => 0, 'sittings' => 0, 'correlations' => 0];
+    'queries' => ['max' => null, 'p50' => null, 'p95' => null], 'processes' => 0, 'sittings' => 0, 'correlations' => 0,
+    // Server errors a test asked for (request_trace::test_fault(), #187 DoD02): counted apart, never as the server's.
+    'injected' => 0];
 // Every request that ended in 4xx/5xx, with an exception, a fatal or a broken
 // connection is named, not only counted: "exceptions: 4" and "status 404: 4"
 // in a green run said that something happened, not what (#135 re-audit).
@@ -102,6 +104,10 @@ foreach (request_trace::each($from, $until) as $line) {
     }
     $status = (int) ($line['status'] ?? 0);
     $figures['status'][$status] = ($figures['status'][$status] ?? 0) + 1;
+    if ((string) ($line['exception']['errorcode'] ?? '') === 'testfault') {
+        $figures['injected']++;
+        continue;
+    }
     $figures['http5xx'] += $status >= 500 ? 1 : 0;
     $figures['fatals'] += empty($line['fatal']) ? 0 : 1;
     $figures['exceptions'] += empty($line['exception']) ? 0 : 1;
@@ -287,14 +293,15 @@ if (!empty($options['json'])) {
     echo json_encode($figures, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
 } else {
     cli_writeln(sprintf(
-        'Requests %s–%s: %d; HTTP 5xx: %d; PHP fatals: %d; exceptions: %d; aborted: %d',
+        'Requests %s–%s: %d; HTTP 5xx: %d; PHP fatals: %d; exceptions: %d; aborted: %d; injected by a test: %d',
         gmdate('Y-m-d H:i:s', $from),
         gmdate('Y-m-d H:i:s', $until),
         $figures['requests'],
         $figures['http5xx'],
         $figures['fatals'],
         $figures['exceptions'],
-        $figures['aborted']
+        $figures['aborted'],
+        $figures['injected']
     ));
     cli_writeln(sprintf(
         'PHP peak memory (MB): max %s, p95 %s, p50 %s (the requests\' memory_limit %s; the command line\'s %s)',

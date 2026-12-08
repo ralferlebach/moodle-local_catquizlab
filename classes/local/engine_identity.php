@@ -334,27 +334,9 @@ class engine_identity {
         if ($fence !== lease_fence::HOLDS) {
             return $refuse(self::NOT_LEASE_HOLDER, 0, $fence);
         }
-        [$userid, $instance, $why] = self::owner($sitting);
+        [$why, $shown, $userid, $instance] = self::classify_shown($sitting, $qubaid);
         if ($why !== '') {
-            return $refuse($why);
-        }
-        $shown = $qubaid > 0 ? $DB->get_record(
-            'adaptivequiz_attempt',
-            ['uniqueid' => $qubaid],
-            'id, userid, instance, uniqueid, attemptstate, questionsattempted, timemodified'
-        ) : false;
-        // Not one of the account's attempts on the activity: which way it is not, said apart (#173 AK09).
-        $why = self::foreign($shown, $userid, $instance);
-        if ($why !== '') {
-            return $refuse($why);
-        }
-        if (in_array((int) $shown->id, self::retired($sittingid), true)) {
-            return $refuse(self::RETIRED, (int) $shown->id);
-        }
-        // The usage itself: there, the activity module's, in the activity's context (R2-P0-1).
-        $why = self::usage_belongs((int) $shown->uniqueid, (int) $sitting->runid);
-        if ($why !== '') {
-            return $refuse($why, (int) $shown->id);
+            return $refuse($why, $shown ? (int) $shown->id : 0);
         }
         // Its count and usage as the readers will take them: a binding is only made to what describe() finds.
         $answer = self::describe($shown, true);
@@ -419,6 +401,67 @@ class engine_identity {
         }
 
         return $answer + ['newly' => true, 'fence' => ''];
+    }
+
+    /**
+     * What the server says about a question usage shown for a sitting, without a lease and without writing (#173 DoD05).
+     *
+     * The same checks bind() makes before it looks at a binding — the sitting's account and activity, the activity
+     * attempt behind the usage (missing, another account's, another activity's), retired from the sitting, the usage
+     * itself — for a reader that holds no lease: an upgrade check reading what an older version left, an audit.
+     *
+     * @param int $sittingid The sitting.
+     * @param int $qubaid The question usage shown.
+     * @return string '' when the usage is one of the account's attempts on the run's activity, else why not (a reason
+     *     code of this class; LOOKUP_FAILED when the database could not be asked).
+     */
+    public static function shown(int $sittingid, int $qubaid): string {
+        global $DB;
+
+        try {
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $sittingid], 'id, runid, personid, engineattemptid');
+            if (!$sitting) {
+                return self::SITTING_NOT_FOUND;
+            }
+
+            return self::classify_shown($sitting, $qubaid)[0];
+        } catch (\dml_exception $e) {
+            return self::LOOKUP_FAILED;
+        }
+    }
+
+    /**
+     * The checks of a usage shown for a sitting, shared by bind() and shown().
+     *
+     * @param \stdClass $sitting The sitting (id, runid, personid).
+     * @param int $qubaid The question usage shown.
+     * @return array{0: string, 1: \stdClass|false, 2: int, 3: int} Why not ('' when it is the account's on the
+     *     activity), the activity attempt behind the usage (false when there is none), the account, the activity.
+     */
+    protected static function classify_shown(\stdClass $sitting, int $qubaid): array {
+        global $DB;
+
+        [$userid, $instance, $why] = self::owner($sitting);
+        if ($why !== '') {
+            return [$why, false, 0, 0];
+        }
+        $shown = $qubaid > 0 ? $DB->get_record(
+            'adaptivequiz_attempt',
+            ['uniqueid' => $qubaid],
+            'id, userid, instance, uniqueid, attemptstate, questionsattempted, timemodified'
+        ) : false;
+        // Not one of the account's attempts on the activity: which way it is not, said apart (#173 AK09).
+        $why = self::foreign($shown, $userid, $instance);
+        if ($why !== '') {
+            return [$why, false, $userid, $instance];
+        }
+        if (in_array((int) $shown->id, self::retired((int) $sitting->id), true)) {
+            return [self::RETIRED, $shown, $userid, $instance];
+        }
+        // The usage itself: there, the activity module's, in the activity's context (R2-P0-1).
+        $why = self::usage_belongs((int) $shown->uniqueid, (int) $sitting->runid);
+
+        return [$why, $shown, $userid, $instance];
     }
 
     /**

@@ -110,6 +110,64 @@ final class experiment_continue_test extends \advanced_testcase {
     }
 
     /**
+     * One accepted setup owns one task (#186, re-audit 05.12.2026 P03/P10): SCHEDULED and the setup task are written
+     * together, a second start neither changes the status nor queues a second task.
+     *
+     * @covers \local_catquizlab\local\run_lifecycle::start
+     * @return void
+     */
+    public function test_a_start_is_scheduled_with_exactly_one_setup_task(): void {
+        global $DB;
+        $runid = $this->experiment()[0];
+        $task = '\\local_catquizlab\\task\\orchestrate_run';
+        $before = $DB->count_records('task_adhoc', ['classname' => $task]);
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $this->assertSame(registry::STATUS_SCHEDULED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $this->assertFalse(run_lifecycle::start($runid)['started']);
+        $mine = array_filter($DB->get_records('task_adhoc', ['classname' => $task]), static fn($row): bool =>
+            (int) (json_decode((string) $row->customdata, true)['runid'] ?? 0) === $runid);
+        $this->assertCount(1, $mine);
+        $this->assertSame($before + 1, $DB->count_records('task_adhoc', ['classname' => $task]));
+    }
+
+    /**
+     * A Continue the line does not take changes nothing (#186 AK03, re-audit 05.12.2026 P06): with the line's lock held
+     * elsewhere it is refused as busy, and no run is reset, released or resumed.
+     *
+     * @covers \local_catquizlab\local\experiment_continue::continue
+     * @return void
+     */
+    public function test_a_continue_the_line_refuses_changes_nothing(): void {
+        global $DB;
+        $runids = $this->experiment();
+        foreach ($runids as $runid) {
+            $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FAILED, ['id' => $runid]);
+        }
+        $statuses = $DB->get_records_menu('local_catquizlab_run', ['experimentid' => (int) $DB->get_field(
+            'local_catquizlab_run',
+            'experimentid',
+            ['id' => $runids[0]]
+        )], 'id', 'id, status');
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runids[0]]);
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('advance', 0);
+        $this->assertNotFalse($held);
+        try {
+            $result = \local_catquizlab\local\experiment_continue::continue($experimentid);
+        } finally {
+            $held->release();
+        }
+        $this->assertFalse($result['ok']);
+        $this->assertSame('busy', $result['reason']);
+        $this->assertSame($statuses, $DB->get_records_menu(
+            'local_catquizlab_run',
+            ['experimentid' => $experimentid],
+            'id',
+            'id, status'
+        ), 'no run changed');
+        $this->assertNull(\local_catquizlab\local\execution_queue::state_of($experimentid));
+    }
+
+    /**
      * Make the engine's pool revision change under every load: the engine gives up with "poolunstable".
      *
      * @return void
@@ -645,6 +703,13 @@ final class experiment_continue_test extends \advanced_testcase {
             'status total, progress total, sittings whose setup is missing'
         );
 
+        // The database readiness plans the missing run's sittings too (#182 AK04, re-audit 05.12.2026), with its own
+        // design's budget: open work, not nothing.
+        $plan = \local_catquizlab\local\db_readiness::plan($experimentid);
+        $this->assertSame(1, $plan['missingruns']);
+        $this->assertGreaterThanOrEqual(self::PERSONS, $plan['unbuilt']);
+        $this->assertGreaterThanOrEqual(self::PERSONS, $plan['sittings']);
+
         $preview = experiment_continue::preview($experimentid);
         $missing = array_values(array_filter($preview['runs'], static fn(array $r): bool => $r['runid'] === 0));
         $this->assertCount(1, $missing);
@@ -663,6 +728,77 @@ final class experiment_continue_test extends \advanced_testcase {
         $this->assertSame(6, $DB->count_records('local_catquizlab_run', ['experimentid' => $experimentid]));
         $this->assertSame($finished, $this->fingerprint($runs[0]), 'the finished run unchanged');
         $this->assertSame(0, experiment_runner::state($experimentid)['runs']['missing']);
+    }
+
+    /**
+     * One run played of six planned, five of them never created (#186 AK05, re-audit 05.12.2026 §4): the plan is the
+     * denominator everywhere — status, progress, questions, times, the results' completeness and their funnel. Nothing
+     * reads "complete", "finished" or 100 %; the missing runs are named. RED with the code of 0.7.97: completeness
+     * "complete" over the one run, the times "final" with nothing left, the questions at 100 %.
+     *
+     * @return void
+     */
+    public function test_one_of_six_with_five_never_created_is_nowhere_complete(): void {
+        global $DB;
+        $runs = $this->experiment();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runs[0]]);
+        $this->set_up_run($runs[0]);
+        $this->play($runs[0]);
+        $cells = [];
+        foreach (array_slice($runs, 1) as $runid) {
+            $cells[] = (string) $DB->get_field('local_catquizlab_run', 'cellkey', ['id' => $runid]);
+            $DB->delete_records('local_catquizlab_run', ['id' => $runid]);
+        }
+        experiment_service::reset_caches();
+        $planned = 6 * self::PERSONS;
+
+        $state = experiment_runner::state($experimentid);
+        $this->assertSame([6, 5, $planned], [$state['runs']['total'], $state['runs']['missing'],
+            $state['attempts']['planned']]);
+        $this->assertNotSame(experiment_runner::STATE_FINISHED, $state['state']);
+
+        experiment_status::reset();
+        $status = experiment_status::snapshot($experimentid, true);
+        $this->assertSame([self::PERSONS, $planned], [$status['done'], $status['total']]);
+        $this->assertNotContains($status['phase'], ['complete', 'completefailures', 'aggregating']);
+        $this->assertLessThan(100, $status['percent']);
+
+        $progress = live_progress::snapshot($experimentid);
+        $this->assertSame(live_progress::BLOCKED, $progress['state']);
+        foreach ($cells as $cell) {
+            $this->assertStringContainsString($cell, $progress['reason'], 'each missing run named');
+        }
+        $this->assertSame([$planned, 5 * self::PERSONS, 5], [$progress['total'], $progress['now']['absent'],
+            $progress['now']['absentruns']]);
+        $this->assertFalse($progress['questions']['hasexpected'], 'no total of questions over one of six runs');
+        $this->assertSame([0, null], [$progress['questions']['percent'], $progress['questions']['expected']]);
+        $this->assertSame(5 * self::PERSONS, (int) $progress['questions']['sittings']['unbuilt']);
+        $this->assertNotSame(\local_catquizlab\local\eta::FINAL, $progress['time']['reliability'], 'not finished');
+        $this->assertSame(\local_catquizlab\local\eta::RECOVERABLE, $progress['time']['reliability']);
+        $this->assertSame(5 * self::PERSONS, (int) $progress['time']['stalled']);
+
+        $complete = \local_catquizlab\local\reproducibility::completeness($experimentid);
+        $this->assertFalse($complete['complete']);
+        $this->assertSame([$planned, self::PERSONS, 5 * self::PERSONS, 5], [$complete['attempts']['planned'],
+            $complete['attempts']['collected'], $complete['attempts']['notcreated'], $complete['runs']['notcreated']]);
+
+        $funnel = \local_catquizlab\local\analysis_population::funnel(
+            new \local_catquizlab\local\results_query(['experimentid' => $experimentid])
+        );
+        $this->assertSame([$planned, 5 * self::PERSONS, 5], [$funnel['planned'], $funnel['notcreated'],
+            $funnel['notcreatedruns']]);
+        $this->assertCount(6, $funnel['strategies'], 'every planned strategy, also those of the runs never created');
+        // A filter on one strategy counts only its own missing run.
+        $missingstrategy = self::STRATEGIES[1];
+        $one = \local_catquizlab\local\analysis_population::funnel(new \local_catquizlab\local\results_query([
+            'experimentid' => $experimentid, 'strategy' => $missingstrategy]));
+        $this->assertSame([self::PERSONS, self::PERSONS, 1], [$one['planned'], $one['notcreated'], $one['notcreatedruns']]);
+
+        // Nothing planned is nothing complete: 0/0 is no success.
+        $DB->delete_records('local_catquizlab_attempt', ['runid' => $runs[0]]);
+        $DB->delete_records('local_catquizlab_run', ['id' => $runs[0]]);
+        experiment_service::reset_caches();
+        $this->assertFalse(\local_catquizlab\local\reproducibility::completeness($experimentid)['complete']);
     }
 
     /**
@@ -750,5 +886,270 @@ final class experiment_continue_test extends \advanced_testcase {
         $this->assertSame(0, $this->questions_of($runid), 'the reset removed exactly them');
         $this->assertTrue($this->set_up_run($runid)['ok']);
         $this->assertSame($questions, $this->questions_of($runid), 'built once');
+    }
+
+    /**
+     * Run one setup task as cron would, with its output kept out of the test's.
+     *
+     * @param array $customdata The task's custom data.
+     * @return void
+     */
+    protected function run_setup_task(array $customdata): void {
+        $task = new \local_catquizlab\task\orchestrate_run();
+        $task->set_custom_data($customdata);
+        ob_start();
+        try {
+            $task->execute();
+        } finally {
+            ob_end_clean();
+        }
+    }
+
+    /**
+     * The custom data of the run's queued setup tasks.
+     *
+     * @param int $runid The run.
+     * @return array[]
+     */
+    protected function setup_tasks_of(int $runid): array {
+        global $DB;
+
+        $rows = $DB->get_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\orchestrate_run'], 'id');
+        $mine = [];
+        foreach ($rows as $row) {
+            $data = json_decode((string) $row->customdata, true) ?: [];
+            if ((int) ($data['runid'] ?? 0) === $runid) {
+                $mine[] = $data;
+            }
+        }
+
+        return $mine;
+    }
+
+    /**
+     * Every start writes a fresh setup generation, and its one task carries it (re-audit 05.12.2026 P03/P10).
+     *
+     * @covers \local_catquizlab\local\run_lifecycle::start
+     * @covers \local_catquizlab\task\orchestrate_run::queue
+     * @return void
+     */
+    public function test_a_start_persists_one_setup_generation_and_its_task(): void {
+        $runid = $this->experiment()[0];
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $generation = run_lifecycle::setup_generation($runid);
+        $this->assertSame(20, strlen($generation));
+        $tasks = $this->setup_tasks_of($runid);
+        $this->assertCount(1, $tasks);
+        $this->assertSame($generation, $tasks[0]['generation']);
+        $this->assertFalse(run_lifecycle::start($runid)['started']);
+        $this->assertSame($generation, run_lifecycle::setup_generation($runid), 'a refused start keeps the generation');
+        $this->assertCount(1, $this->setup_tasks_of($runid));
+    }
+
+    /**
+     * A setup task of an earlier start does nothing to the run's later start, nor does a legacy task without a
+     * generation; the current task sets the run up and publishes READY (re-audit 05.12.2026 P03).
+     *
+     * @covers \local_catquizlab\task\orchestrate_run::execute
+     * @covers \local_catquizlab\local\run_orchestrator::setup
+     * @return void
+     */
+    public function test_a_setup_task_of_an_earlier_start_does_nothing(): void {
+        global $DB;
+        $runid = $this->experiment()[0];
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $old = $this->setup_tasks_of($runid)[0];
+        $this->drop_setup_tasks();
+
+        // Stopped before its setup came round and started again: a new generation.
+        run_lifecycle::set_status($runid, registry::STATUS_DRAFT, 'test');
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $new = $this->setup_tasks_of($runid)[0];
+        $this->assertNotSame($old['generation'], $new['generation']);
+        $this->drop_setup_tasks();
+
+        foreach ([$old, ['runid' => $runid, 'options' => []]] as $stale) {
+            $this->run_setup_task($stale);
+            $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+            $this->assertSame(registry::STATUS_SCHEDULED, (int) $run->status);
+            $this->assertEmpty($run->testcmid, 'nothing built by a stale task');
+            $this->assertSame(0, $DB->count_records('local_catquizlab_person', ['runid' => $runid]));
+        }
+        $this->assertGreaterThanOrEqual(2, $DB->count_records_select(
+            'local_catquizlab_runlog',
+            'runid = ? AND event = ? AND ' . $DB->sql_like('detail', '?'),
+            [$runid, \local_catquizlab\local\run_log::SETUP_SKIPPED, '%' . $new['generation'] . '%']
+        ));
+
+        // The current one sets it up; its own transient retries keep its generation.
+        for ($try = 0; $try <= 10; $try++) {
+            $this->run_setup_task($new);
+            $retries = $this->setup_tasks_of($runid);
+            if ($retries === []) {
+                break;
+            }
+            foreach ($retries as $retry) {
+                $this->assertSame($new['generation'], $retry['generation']);
+            }
+            $new = $retries[0];
+            $this->drop_setup_tasks();
+        }
+        $this->assertSame(registry::STATUS_READY, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $this->assertSame(self::PERSONS, $DB->count_records('local_catquizlab_person', ['runid' => $runid]));
+    }
+
+    /**
+     * A setup task that finds the setup lock taken is not ended as done: it throws, and Moodle runs it again
+     * (re-audit 05.12.2026 P03, "Setup-Lock-Konflikt wird native Retry").
+     *
+     * @covers \local_catquizlab\task\orchestrate_run::execute
+     * @return void
+     */
+    public function test_a_setup_task_that_finds_the_lock_taken_is_retried(): void {
+        global $DB;
+        $runid = $this->experiment()[0];
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $task = $this->setup_tasks_of($runid)[0];
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_setup')->get_lock('run_' . $runid, 0);
+        $this->assertNotFalse($held);
+        try {
+            $this->run_setup_task($task);
+            $this->fail('A setup that could not take the lock must not end as done.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('setupbusy', $e->errorcode);
+        } finally {
+            $held->release();
+        }
+        $this->assertSame(registry::STATUS_SCHEDULED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+    }
+
+    /**
+     * A reset shares the setup lock and takes the generation with it (re-audit 05.12.2026 P03): while a setup holds
+     * the lock the reset is refused, unchanged; after it the generation is gone.
+     *
+     * @covers \local_catquizlab\local\run_lifecycle::reset
+     * @return void
+     */
+    public function test_a_reset_waits_for_the_setup_lock_and_retires_the_generation(): void {
+        global $DB;
+        $runid = $this->experiment()[0];
+        $this->assertTrue(run_lifecycle::start($runid)['started']);
+        $this->drop_setup_tasks();
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_setup')->get_lock('run_' . $runid, 0);
+        $this->assertNotFalse($held);
+        try {
+            $refused = run_lifecycle::reset($runid);
+        } finally {
+            $held->release();
+        }
+        $this->assertFalse($refused['ok']);
+        $this->assertSame('run-is-being-set-up', $refused['reason']);
+        $this->assertSame(registry::STATUS_SCHEDULED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $this->assertNotSame('', run_lifecycle::setup_generation($runid));
+
+        $this->assertTrue(run_lifecycle::reset($runid)['ok']);
+        $this->assertSame(registry::STATUS_DRAFT, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $this->assertSame('', run_lifecycle::setup_generation($runid));
+    }
+
+    /**
+     * READY is a compare-and-set from the state a setup starts in: a run stopped or failed in between keeps that
+     * state, and two compare-and-sets from the same state change it once (re-audit 05.12.2026 P03, set_status_if).
+     *
+     * @covers \local_catquizlab\local\run_lifecycle::provisioned
+     * @covers \local_catquizlab\local\run_lifecycle::set_status_if
+     * @return void
+     */
+    public function test_ready_never_overwrites_a_stop_and_a_status_changes_once(): void {
+        global $DB;
+        [$first, $second] = $this->experiment();
+        run_lifecycle::set_status($first, registry::STATUS_FAILED, 'test');
+        run_lifecycle::provisioned($first, true);
+        $this->assertSame(registry::STATUS_FAILED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $first]));
+
+        run_lifecycle::set_status($second, registry::STATUS_SCHEDULED, 'test');
+        $this->assertTrue(run_lifecycle::set_status_if($second, registry::STATUS_SCHEDULED, registry::STATUS_READY, 'a'));
+        $this->assertFalse(run_lifecycle::set_status_if($second, registry::STATUS_SCHEDULED, registry::STATUS_READY, 'b'));
+        $this->assertSame(registry::STATUS_READY, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $second]));
+    }
+
+    /**
+     * The whole intent of a Continue is written before anything is changed, in one commit with its place in the line
+     * (re-audit 05.12.2026 P06): a process dying after the reset leaves the Continue's task, which carries the same
+     * Continue on — the run set up again —; a Continue that finishes takes its task back; and after a stop, a Continue
+     * task of the earlier line entry does nothing.
+     *
+     * @covers \local_catquizlab\local\experiment_continue::continue
+     * @covers \local_catquizlab\local\experiment_continue::continue_work
+     * @covers \local_catquizlab\task\prepare_experiment::execute
+     * @return void
+     */
+    public function test_a_continue_that_dies_is_carried_on_by_its_task(): void {
+        global $DB;
+        $runs = $this->experiment();
+        $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runs[0]]);
+        run_lifecycle::start($runs[0]);
+        $this->drop_setup_tasks();
+        run_lifecycle::set_status($runs[0], registry::STATUS_FAILED, 'setup_failed');
+        execution_queue::cancel($experimentid);
+        $intents = static fn(): array => array_values(array_filter(
+            array_map(
+                static fn($r) => json_decode((string) $r->customdata, true),
+                $DB->get_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment'], 'id')
+            ),
+            static fn(array $d): bool => ($d['mode'] ?? '') === \local_catquizlab\task\prepare_experiment::MODE_CONTINUE
+        ));
+        experiment_continue::simulate('afterreset', static function (): void {
+            throw new \moodle_exception('process died');
+        });
+        try {
+            experiment_continue::continue($experimentid);
+            $this->fail('the fault did not fire');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('process died', $e->errorcode);
+        } finally {
+            experiment_continue::simulate('afterreset', null);
+        }
+        $left = $intents();
+        $this->assertCount(1, $left, 'the intent survived the process');
+        $this->assertSame((int) execution_queue::entry_of($experimentid)->id, (int) $left[0]['entryid']);
+        $this->assertSame(registry::STATUS_DRAFT, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runs[0]]));
+
+        // Moodle runs the task: the same Continue, carried on from where it stopped.
+        $task = new \local_catquizlab\task\prepare_experiment();
+        $task->set_custom_data($left[0]);
+        ob_start();
+        $task->execute();
+        $out = ob_get_clean();
+        $this->assertStringContainsString('continued by its task: ok', $out);
+        $this->assertSame(registry::STATUS_SCHEDULED, (int) $DB->get_field(
+            'local_catquizlab_run',
+            'status',
+            ['id' => $runs[0]]
+        ), 'its setup started again');
+        $this->drop_setup_tasks();
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
+
+        // A Continue that finishes leaves no task behind.
+        run_lifecycle::set_status($runs[1], registry::STATUS_FAILED, 'setup_failed');
+        $this->assertTrue(experiment_continue::continue($experimentid)['ok']);
+        $this->assertSame([], $intents(), 'carried out: its task taken back');
+
+        // Stopped, and a Continue task of the earlier entry turns up: nothing.
+        $stale = ['experimentid' => $experimentid, 'entryid' => (int) execution_queue::entry_of($experimentid)->id,
+            'mode' => \local_catquizlab\task\prepare_experiment::MODE_CONTINUE];
+        \local_catquizlab\local\experiment_stop::stop($experimentid);
+        $statuses = $DB->get_records_menu('local_catquizlab_run', ['experimentid' => $experimentid], 'id', 'id, status');
+        $task = new \local_catquizlab\task\prepare_experiment();
+        $task->set_custom_data($stale);
+        ob_start();
+        $task->execute();
+        $this->assertStringContainsString('no longer in the line', ob_get_clean());
+        $this->assertSame($statuses, $DB->get_records_menu(
+            'local_catquizlab_run',
+            ['experimentid' => $experimentid],
+            'id',
+            'id, status'
+        ), 'a stop is not undone');
     }
 }

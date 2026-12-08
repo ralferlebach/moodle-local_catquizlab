@@ -406,7 +406,7 @@ class experiment_service {
      * plan, cell and replication each, with the sittings each plans — whatever rows exist.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int}>}
+     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int, definition: array}>}
      *     Keyed by "cellkey|replication". Not ok: no such experiment, or a definition that does not validate.
      */
     public static function planned_runs(int $experimentid): array {
@@ -424,7 +424,7 @@ class experiment_service {
      * The plan of an experiment's stored definition: its cells and the sittings each plans.
      *
      * @param string $configjson The experiment's configjson.
-     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int}>}
+     * @return array{ok: bool, cells: array<string, array{cellkey: string, replication: int, sittings: int, definition: array}>}
      */
     protected static function plan_of(string $configjson): array {
         $validation = self::validate(json_decode($configjson, true) ?: []);
@@ -437,7 +437,7 @@ class experiment_service {
             $definition = (array) ($run['definition'] ?? $normalised);
             $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
             $cells[$key] = ['cellkey' => (string) ($run['cellkey'] ?? ''), 'replication' => (int) ($run['replication'] ?? 1),
-                'sittings' => self::planned_sittings($definition)];
+                'sittings' => self::planned_sittings($definition), 'definition' => $definition];
         }
 
         return ['ok' => true, 'cells' => $cells];

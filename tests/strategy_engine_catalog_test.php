@@ -70,12 +70,12 @@ final class strategy_engine_catalog_test extends \advanced_testcase {
         // Case 1: the fingerprint differs — an engine update. The cache is
         // purged before it is read.
         $cache->set('all', array_merge($real, [new stale_phantom_strategy()]));
-        set_config('enginestrategyfingerprint', 'from-an-older-engine', 'local_catquizlab');
+        \cache::make('local_catquizlab', 'enginefingerprint')->set('strategies', 'from-an-older-engine');
         strategy_catalog::reset_caches();
         $this->assertNotContains(2, strategy_catalog::runnable_engine_ids());
         $this->assertSame(
             strategy_catalog::engine_fingerprint(),
-            get_config('local_catquizlab', 'enginestrategyfingerprint')
+            \cache::make('local_catquizlab', 'enginefingerprint')->get('strategies')
         );
 
         // Case 2: the fingerprint matches and the cache is poisoned anyway.

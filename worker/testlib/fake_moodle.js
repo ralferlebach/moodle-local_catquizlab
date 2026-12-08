@@ -36,7 +36,9 @@
  * attempt: "ambiguous-engine-attempt").
  *
  * The worker's calls are kept with their execution (state.executions): bind, heartbeat (with a sitting) and report.
- * contract: the worker contract the claim names (3; 1 to serve a worker before 0.7.85 for a negative control).
+ * contract: the worker contract the claim names (4; 1 to serve a worker before 0.7.85 for a negative control).
+ * generation: the process generation the stand-in has registered for the worker id (#184); a process that reports its
+ * start without one is given it, a call naming another is refused as of an earlier process.
  * admission: seconds the first claim is answered with "not yet" (the server's planned start, contract 3, #184).
  * startsat: the planned start on the stand-in's own clock, in seconds after it started (R2, #184 DoD01): every claim
  *   before it is answered "not yet" with the seconds left by that clock (state.notyet), the first after it gets the
@@ -46,6 +48,10 @@
  *   decide whether it asks before the start at all (Worker CI 03.12.2026: the first claim came after a start 4 s from
  *   the stand-in's start, and "asked before the start" failed).
  * stopwaiting: the Nth heartbeat of a worker waiting for its start (no sitting) answers "stop".
+ * endsat: the host ends the attempt after this many answers, whatever the length — an adaptive stop, the most
+ *   questions of an activity whose pool is larger (#179 DoD02). budgetkind: the claim's budget kind ("pool" by default).
+ * timeoutat: the host has closed the attempt by its time limit when this answer is posted: the answer is not stored,
+ *   the attempt is complete with the time limit's stop, the browser is sent to the finish page (#179 DoD02).
  *
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -82,7 +88,13 @@ async function start(options = {}) {
         notyet: [],
         admittedat: null,
         waitingbeats: 0,
+        // The process generation each claim, heartbeat and report named (#184, contract 4).
+        generations: {claim: [], heartbeat: [], complete: []},
     };
+    // The generation the stand-in has registered for the worker id (#184): given to a process that reports its start
+    // without one; options.generation for one the "launcher" started; a call naming another is of an earlier process.
+    const serverGeneration = options.generation || 'g-server-1';
+    const staleGeneration = (params) => String(params.generation || '') !== serverGeneration;
     // The stand-in's clock (R2, #184 DoD01): the machine's, shifted by serverskew; the planned start on it.
     const serverNow = () => Date.now() / 1000 + Number(options.serverskew || 0);
     let plannedStart = options.startsat === undefined ? null : serverNow() + Number(options.startsat);
@@ -131,8 +143,12 @@ async function start(options = {}) {
         switch (fn) {
             case 'local_catquizlab_job_claim': {
                 state.contracts.push(params.contract);
-                if (options.strictcontract && Number(params.contract || 0) < 3) {
+                state.generations.claim.push(String(params.generation || ''));
+                if (options.strictcontract && Number(params.contract || 0) < 4) {
                     return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
+                }
+                if (Number(options.contract || 4) >= 4 && staleGeneration(params)) {
+                    return {hasjob: false, message: 'stale', nextdue: 0, refusal: 'stale', generation: ''};
                 }
                 if (plannedStart === null && options.startsafterfirstclaim !== undefined) {
                     plannedStart = serverNow() + Number(options.startsafterfirstclaim);
@@ -157,10 +173,20 @@ async function start(options = {}) {
                 }
                 return {hasjob: true, runid: 1, attemptid: 77, quizcmid: 5, userid: 2, username: 'catlab_u2',
                     experimentid: 1, execution, executionid, correlationid: 'c0ffee',
-                    budget: options.budget || 0, budgetkind: options.budget ? 'pool' : 'unknown',
-                    expectedlength: length, contract: options.contract || 3, message: 'claimed'};
+                    budget: options.budget || 0, budgetkind: options.budget ? (options.budgetkind || 'pool') : 'unknown',
+                    expectedlength: length, contract: options.contract || 4, generation: serverGeneration,
+                    message: 'claimed'};
             }
             case 'local_catquizlab_worker_heartbeat':
+                state.generations.heartbeat.push(String(params.generation || ''));
+                if (String(params.generation || '') === '' && params.state === 'starting') {
+                    return {acknowledged: true, stop: false, known: true, leaselost: false, leasefate: '',
+                        generation: serverGeneration};
+                }
+                if (Number(options.contract || 4) >= 4 && staleGeneration(params)) {
+                    return {acknowledged: true, stop: true, known: false, leaselost: Number(params.attemptid || 0) > 0,
+                        leasefate: 'taken', generation: ''};
+                }
                 if (Number(params.attemptid || 0) > 0) {
                     state.executions.heartbeat.push(Number(params.executionid || 0));
                 } else if (params.state === 'waiting') {
@@ -218,6 +244,11 @@ async function start(options = {}) {
             case 'local_catquizlab_job_complete':
                 state.reports.push(params);
                 state.executions.report.push(Number(params.executionid || 0));
+                state.generations.complete.push(String(params.generation || ''));
+                if (Number(options.contract || 4) >= 4 && String(params.generation || '') !== ''
+                        && staleGeneration(params)) {
+                    return {acknowledged: false, message: 'stale worker', fence: '', recovered: ''};
+                }
                 if (fences && Number(params.executionid || 0) !== executionid) {
                     return {acknowledged: false, message: 'stale', fence: 'other-execution', recovered: ''};
                 }
@@ -276,14 +307,19 @@ async function start(options = {}) {
                 }
                 const a = current();
                 if (a) {
-                    return send(200, PAGE('Activity', `<form method="post" action="/mod/adaptivequiz/attempt.php">
-                        <input type="hidden" name="resume" value="restart"><button type="submit">Start a new attempt</button>
-                        </form><form method="post" action="/mod/adaptivequiz/attempt.php">
-                        <button type="submit">Continue attempt</button></form>`));
+                    // The host's resume block (mod_adaptivequiz renderer resume_attempt()): restart, then Continue.
+                    return send(200, PAGE('Activity', `<div id="region-main"><div data-region="resume-attempt"
+                        data-state="resumable"><form method="post" action="/mod/adaptivequiz/attempt.php">
+                        <input type="hidden" name="cmid" value="5"><input type="hidden" name="resume" value="restart">
+                        <button type="submit">Start a new attempt</button></form>
+                        <form method="get" action="/mod/adaptivequiz/attempt.php"><input type="hidden" name="cmid" value="5">
+                        <button type="submit">Continue attempt</button></form></div></div>`));
                 }
-                // Never an attempt in progress here: a new attempt, which a complete sitting must not get.
-                return send(200, PAGE('Activity', `<form method="post" action="/mod/adaptivequiz/attempt.php">
-                    <input type="submit" id="id_submitbutton" value="Start attempt"></form>`));
+                // Never an attempt in progress here: a new attempt, which a complete sitting must not get. The host's
+                // start link (attempt_controls_or_notification()).
+                return send(200, PAGE('Activity', `<div id="region-main">
+                    <a href="/mod/adaptivequiz/attempt.php?cmid=5&amp;sesskey=s" class="btn btn-primary">Start attempt</a>
+                    </div>`));
             }
             if (path === '/mod/adaptivequiz/attempt.php') {
                 let a = current();
@@ -312,9 +348,16 @@ async function start(options = {}) {
                         state.late = {attempt: a, done: false, slot};
                         return send(502, PAGE('Bad gateway', '<p>Bad gateway</p>'));
                     }
-                    a.answered++;
-                    if (a.answered >= length && !options.extraslots) {
+                    if (options.timeoutat && a.answered + 1 >= options.timeoutat) {
+                        // Closed by the time limit before this answer arrived: not stored (#179).
                         a.state = 'complete';
+                        a.stop = 'timelimit';
+                        return redirect(`/mod/adaptivequiz/attemptfinished.php?attempt=${a.id}&instance=1`);
+                    }
+                    a.answered++;
+                    if ((a.answered >= length && !options.extraslots) || (options.endsat && a.answered >= options.endsat)) {
+                        a.state = 'complete';
+                        a.stop = options.endsat && a.answered >= options.endsat && a.answered < length ? 'adaptive' : 'pool';
                         return redirect(`/mod/adaptivequiz/attemptfinished.php?attempt=${a.id}&instance=1`);
                     }
                     a.slots++;

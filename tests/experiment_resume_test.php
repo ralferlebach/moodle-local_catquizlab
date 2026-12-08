@@ -358,4 +358,62 @@ final class experiment_resume_test extends \advanced_testcase {
             'status' => registry::STATUS_CANCELLED]));
         $this->assertLessThan(3000, $DB->perf_get_queries() - $queries, 'bounded per run, not per sitting');
     }
+
+    /**
+     * A Resume writes its intent — its place in the line and the task that carries it out — before the runs, in one
+     * commit (re-audit 05.12.2026 P06): carried out at once it takes its task back; a process that died before the runs'
+     * commit leaves the task, and the task resumes them; a task of an earlier line entry resumes nothing.
+     *
+     * @covers \local_catquizlab\local\experiment_resume::resume
+     * @covers \local_catquizlab\local\experiment_resume::resume_work
+     * @covers \local_catquizlab\task\prepare_experiment::execute
+     * @return void
+     */
+    public function test_a_resume_that_dies_is_carried_on_by_its_task(): void {
+        global $DB;
+        $intents = static fn(): array => array_values(array_filter(
+            array_map(
+                static fn($r) => json_decode((string) $r->customdata, true),
+                $DB->get_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment'], 'id')
+            ),
+            static fn(array $d): bool => ($d['mode'] ?? '') === \local_catquizlab\task\prepare_experiment::MODE_RESUME
+        ));
+        $e = (int) $this->generator->create_experiment()->id;
+        $runid = $this->provisioned($e, registry::STATUS_RUNNING, [attempt_scheduler::STATUS_QUEUED => 5]);
+        experiment_stop::stop($e);
+
+        $this->assertTrue(experiment_resume::resume($e)['ok']);
+        $this->assertSame([], $intents(), 'carried out: its task taken back');
+        $this->assertSame(registry::STATUS_READY, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+
+        // Stopped again; this time the process dies after the intent and before the runs: only the intent is there.
+        experiment_stop::stop($e);
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
+        execution_queue::enqueue($e, true, static function (int $entryid) use ($e): void {
+            \local_catquizlab\task\prepare_experiment::queue(
+                $e,
+                0,
+                $entryid,
+                \local_catquizlab\task\prepare_experiment::MODE_RESUME
+            );
+        });
+        $this->assertSame(registry::STATUS_CANCELLED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $left = $intents();
+        $this->assertCount(1, $left);
+        $task = new \local_catquizlab\task\prepare_experiment();
+        $task->set_custom_data($left[0]);
+        ob_start();
+        $task->execute();
+        $this->assertStringContainsString('resumed by its task: ok', ob_get_clean());
+        $this->assertSame(registry::STATUS_READY, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+        $this->assertSame(5, $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
+            'status' => attempt_scheduler::STATUS_QUEUED]));
+
+        // The same task again, after the stop that followed: a stop is not undone by an earlier intent.
+        experiment_stop::stop($e);
+        ob_start();
+        $task->execute();
+        $this->assertStringContainsString('no longer in the line', ob_get_clean());
+        $this->assertSame(registry::STATUS_CANCELLED, (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]));
+    }
 }

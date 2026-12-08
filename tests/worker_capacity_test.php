@@ -71,7 +71,9 @@ final class worker_capacity_test extends \advanced_testcase {
             'event',
             "runid = 0 AND event NOT IN ('worker_registered', 'worker_reaped')",
             [],
-            'id ASC'
+            // In the order they were written: by their time in milliseconds, then by id (0.7.97 release CI, PHPUnit
+            // 4.5/pgsql on 05.12.2026, read "released" before "throttled" by id alone).
+            'timecreatedms ASC, id ASC'
         ));
     }
 
@@ -98,9 +100,27 @@ final class worker_capacity_test extends \advanced_testcase {
         // The ten above: no new claim, a stop at their next heartbeat — after their sitting.
         $this->assertFalse(worker_capacity::may_claim('w-55'));
         $this->assertTrue(worker_capacity::may_claim('w-10'));
-        $this->assertTrue(worker_heartbeat::execute('w-55', 0, 'working')['stop']);
-        $this->assertFalse(worker_heartbeat::execute('w-10', 0, 'working')['stop']);
-        $claim = job_claim::execute('w-55');
+        $this->assertTrue(worker_heartbeat::execute(
+            'w-55',
+            0,
+            'working',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w-55')
+        )['stop']);
+        $this->assertFalse(worker_heartbeat::execute(
+            'w-10',
+            0,
+            'working',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w-10')
+        )['stop']);
+        $claim = job_claim::execute(
+            'w-55',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-55')
+        );
         $this->assertFalse($claim['hasjob']);
         $this->assertSame(get_string('job:draining', 'local_catquizlab'), $claim['message']);
 
@@ -321,11 +341,23 @@ final class worker_capacity_test extends \advanced_testcase {
         $this->assertSame(0, attempt_scheduler::reclaim_stale(null, 600));
         $this->assertSame('w-3', (string) $DB->get_field('local_catquizlab_attempt', 'leaseowner', ['id' => $held[3]]));
         // It takes nothing new; the queued sitting goes to a worker below the limit, and only once.
-        $this->assertFalse(job_claim::execute('w-3')['hasjob']);
-        $claim = job_claim::execute('w-1');
+        $this->assertFalse(job_claim::execute(
+            'w-3',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-3')
+        )['hasjob']);
+        $claim = job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($waiting, (int) $claim['attemptid']);
-        $this->assertFalse(job_claim::execute('w-2')['hasjob'], 'nothing is handed out twice');
+        $this->assertFalse(job_claim::execute(
+            'w-2',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-2')
+        )['hasjob'], 'nothing is handed out twice');
         // Every sitting has exactly one owner.
         $owners = $DB->get_records_menu('local_catquizlab_attempt', ['runid' => $run->id], 'id', 'id, leaseowner');
         $this->assertSame(
@@ -385,7 +417,11 @@ final class worker_capacity_test extends \advanced_testcase {
             'tries' => 0, 'timecreated' => time(), 'timemodified' => time()]);
         worker_registry::plan_start('w-1', time() + 9490);
 
-        $early = job_claim::execute('w-1');
+        $early = job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        );
         $this->assertFalse($early['hasjob']);
         $this->assertGreaterThan(9400, $early['admission']);
         $this->assertLessThanOrEqual(65, $early['nextdue']);
@@ -399,7 +435,11 @@ final class worker_capacity_test extends \advanced_testcase {
 
         // Its start reached: it gets the sitting.
         worker_registry::plan_start('w-1', time() - 1);
-        $claim = job_claim::execute('w-1');
+        $claim = job_claim::execute(
+            'w-1',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-1')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($waiting, (int) $claim['attemptid']);
         $this->assertSame(0, (int) ($claim['admission'] ?? 0));

@@ -53,11 +53,17 @@ class job_claim extends external_api {
      *     claim before it ("admission"); every answer without a sitting says why in a code ("refusal"). A worker of
      *     contract 2 does not know the admission: it is given nothing new and drains — what it plays it finishes, its
      *     calls fenced by their execution as before — and the launcher starts workers of the plugin's own contract.
+     *     Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names the process's
+     *     generation, and the server applies it only for the process registered under the worker id now; the claim
+     *     answers with it. A worker of contract 3 names none: it is given nothing and drains.
      */
-    public const WORKER_CONTRACT = 3;
+    public const WORKER_CONTRACT = 4;
 
     /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
     public const REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'notyet', 'guard', 'busy', 'empty'];
+
+    /** @var \Closure|null Test seam: called after the admission was read and before the claim lock is taken. */
+    public static ?\Closure $beforelock = null;
 
     /** @var int Seconds a worker is asked to wait while the holder's last sittings are in play (#163). */
     public const IN_PLAY_WAIT = 20;
@@ -76,6 +82,13 @@ class job_claim extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling process\'s generation (#184): from the launcher or a first answer; \'\' for a process that '
+                    . 'has none yet, which is registered as a new process of its worker id.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -84,14 +97,14 @@ class job_claim extends external_api {
      *
      * @param string $workerid Stable identifier of the calling worker.
      * @param int $contract The worker contract the caller speaks; this server's own when called from PHP.
+     * @param string $generation The calling process's generation (#184); '' for one that has none yet.
      * @return array The claim result.
      */
-    public static function execute(string $workerid, int $contract = self::WORKER_CONTRACT): array {
-        global $DB;
-
+    public static function execute(string $workerid, int $contract = self::WORKER_CONTRACT, string $generation = ''): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'workerid' => $workerid,
             'contract' => $contract,
+            'generation' => $generation,
         ]);
 
         $context = \context_system::instance();
@@ -125,30 +138,24 @@ class job_claim extends external_api {
         // to stop or above the configured limit drains; one whose planned start is ahead, or whose slot the load guard
         // lowered the limit below, waits — told how long, in steps of at most a minute with a little scatter, so that
         // waiting workers do not ask in step. Waiting is not an empty queue, and no try is spent.
-        $admission = \local_catquizlab\local\worker_capacity::admission((string) $params['workerid'], time());
-        if ($admission['state'] === 'unknown' && \local_catquizlab\local\worker_registry::adopt((string) $params['workerid'])) {
-            // Registered here as on its first heartbeat: a slot within the effective limit, admitted from now. Without a
-            // free slot it stays unknown and gets nothing — until 0.7.95 an unknown worker was let through past every
-            // slot and limit.
-            $admission = \local_catquizlab\local\worker_capacity::admission((string) $params['workerid'], time());
+        $workerid = (string) $params['workerid'];
+        $generation = (string) $params['generation'];
+        if ($generation === '' && !\local_catquizlab\local\worker_registry::exists($workerid)) {
+            // A process without a generation the registry has never seen, started by hand or by a CI job: registered
+            // here as on its first heartbeat — a slot within the effective limit, admitted from now, and a generation
+            // of its own, which the answer gives it (#184). Without a free slot it stays unknown and gets nothing —
+            // until 0.7.95 an unknown worker was let through past every slot and limit. A process without a generation
+            // whose worker id is registered is not taken for the process registered under it: it is refused as stale.
+            if (\local_catquizlab\local\worker_registry::adopt($workerid)) {
+                $generation = \local_catquizlab\local\worker_registry::generation_of($workerid);
+            }
         }
-        if (in_array($admission['state'], ['unknown', 'stale'], true)) {
-            self::record_refusal((string) $params['workerid'], $admission);
+        $refused = self::refusal($workerid, $generation, $none);
+        if ($refused !== null) {
+            return $refused;
         }
-        switch ($admission['state']) {
-            case 'unknown':
-                return ['message' => get_string('job:unknownworker', 'local_catquizlab'), 'refusal' => 'unknown'] + $none;
-            case 'stale':
-                return ['message' => get_string('job:staleworker', 'local_catquizlab'), 'refusal' => 'stale'] + $none;
-            case 'draining':
-                return ['message' => get_string('job:draining', 'local_catquizlab'), 'refusal' => 'draining'] + $none;
-            case 'notyet':
-            case 'guard':
-                $wait = (int) $admission['wait'];
-
-                return ['message' => get_string('job:notyet', 'local_catquizlab', $wait), 'admission' => $wait,
-                    'refusal' => $admission['state'] === 'guard' ? 'guard' : 'notyet',
-                    'nextdue' => min($wait, 60 + random_int(0, 5))] + $none;
+        if (self::$beforelock !== null) {
+            (self::$beforelock)($workerid);
         }
 
         // One claim at a time, site-wide (#135 re-audit, 17.10.2026). The claim
@@ -168,10 +175,72 @@ class job_claim extends external_api {
             return ['message' => get_string('job:busy', 'local_catquizlab'), 'retry' => true, 'refusal' => 'busy'] + $none;
         }
         try {
-            return self::claim_next($params, $none, $admission);
+            // Asked again under the claim lock (#184, re-audit 05.12.2026): the process may have been replaced under its
+            // worker id, asked to stop or its slot lowered below the limit since the answer above; that answer is not
+            // taken as leave to claim.
+            $refused = self::refusal($workerid, $generation, $none, $admission);
+            if ($refused !== null) {
+                return $refused;
+            }
+
+            return ['generation' => $generation] + self::claim_next($params, $none, $admission);
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * Why this process may not claim now, as the answer saying so; null when it may.
+     *
+     * The server's admission (#184 AK01/AK02, re-audit 03.12.2026 §3.6), as worker_capacity::admission() says it, for
+     * the process registered under the worker id now (#184, re-audit 05.12.2026): a process of the id before it is
+     * stale. An unknown worker gets nothing, a stale one gets nothing (a positive answer only to a live, registered
+     * generation); one asked to stop or above the configured limit drains; one whose planned start is ahead, or whose
+     * slot the load guard lowered the limit below, waits — told how long, in steps of at most a minute with a little
+     * scatter, so that waiting workers do not ask in step. Waiting is not an empty queue, and no try is spent.
+     *
+     * @param string $workerid The worker.
+     * @param string $generation The calling process's generation.
+     * @param array $none The answer without a sitting.
+     * @param array|null $admission Filled with the admission it read.
+     * @return array|null
+     */
+    protected static function refusal(string $workerid, string $generation, array $none, ?array &$admission = null): ?array {
+        $admission = \local_catquizlab\local\worker_capacity::admission($workerid, time());
+        if ($generation === '') {
+            // No generation: nothing is handed to a process the registry cannot tell apart from another of the same id
+            // — unknown where the id is not registered, stale where another process holds it.
+            $admission['state'] = $admission['state'] === 'unknown' ? 'unknown' : 'stale';
+        } else if (
+            $admission['state'] !== 'unknown'
+            && \local_catquizlab\local\worker_registry::generation_of($workerid) !== $generation
+        ) {
+            $admission['state'] = 'stale';
+        }
+        if (in_array($admission['state'], ['unknown', 'stale'], true)) {
+            self::record_refusal($workerid, $admission);
+        }
+        $generation = ['generation' => in_array($admission['state'], ['stale', 'unknown'], true) ? '' : $generation];
+        switch ($admission['state']) {
+            case 'unknown':
+                return ['message' => get_string('job:unknownworker', 'local_catquizlab'), 'refusal' => 'unknown']
+                    + $generation + $none;
+            case 'stale':
+                return ['message' => get_string('job:staleworker', 'local_catquizlab'), 'refusal' => 'stale']
+                    + $generation + $none;
+            case 'draining':
+                return ['message' => get_string('job:draining', 'local_catquizlab'), 'refusal' => 'draining']
+                    + $generation + $none;
+            case 'notyet':
+            case 'guard':
+                $wait = (int) $admission['wait'];
+
+                return ['message' => get_string('job:notyet', 'local_catquizlab', $wait), 'admission' => $wait,
+                    'refusal' => $admission['state'] === 'guard' ? 'guard' : 'notyet',
+                    'nextdue' => min($wait, 60 + random_int(0, 5))] + $generation + $none;
+        }
+
+        return null;
     }
 
     /**
@@ -207,6 +276,17 @@ class job_claim extends external_api {
                 'local_catquizlab_attempt',
                 ['id' => $attempt->id, 'status' => attempt_scheduler::STATUS_QUEUED]
             ) ?: null;
+        }
+        // Nothing of an experiment being deleted (#161, re-audit 05.12.2026 P08): its deletion was accepted, and from
+        // that moment no sitting of it is handed out — not only from when its purge task runs.
+        if (
+            $attempt !== null && $DB->record_exists_sql(
+                'SELECT 1 FROM {local_catquizlab_run} r JOIN {local_catquizlab_experiment} e ON e.id = r.experimentid
+              WHERE r.id = :runid AND e.timedeleting > 0',
+                ['runid' => (int) $attempt->runid]
+            )
+        ) {
+            $attempt = null;
         }
         if (!$attempt) {
             $transaction->allow_commit();
@@ -581,6 +661,13 @@ class job_claim extends external_api {
                 0
             ),
             'contract' => new external_value(PARAM_INT, 'The worker contract of this server (#173).', VALUE_OPTIONAL, 0),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The process generation this claim was answered for (#184): a process that had none takes this one; '
+                    . '\'\' for a process not known or of an earlier generation.',
+                VALUE_OPTIONAL,
+                ''
+            ),
             'refusal' => new external_value(
                 PARAM_ALPHA,
                 'Without a job, why (contract 3): contract, unknown, stale, draining, notyet, guard, busy or empty; '

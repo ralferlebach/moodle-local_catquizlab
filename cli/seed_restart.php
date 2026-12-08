@@ -42,14 +42,15 @@ use local_catquizlab\local\attempt_scheduler;
 \core\session\manager::set_user(get_admin());
 
 /**
- * An ended engine attempt of an account in a run's activity, with a real question usage.
+ * An engine attempt of an account in a run's activity, with a real question usage.
  *
  * @param int $runid The run.
  * @param int $userid The account.
  * @param int $answered Its count.
+ * @param bool $complete Ended (true) or still in progress (false).
  * @return int The attempt.
  */
-function seed_restart_host(int $runid, int $userid, int $answered): int {
+function seed_restart_host(int $runid, int $userid, int $answered, bool $complete = true): int {
     global $DB;
 
     $cm = get_coursemodule_from_id(
@@ -64,9 +65,9 @@ function seed_restart_host(int $runid, int $userid, int $answered): int {
     question_engine::save_questions_usage_by_activity($quba);
     $columns = $DB->get_columns('adaptivequiz_attempt');
     $row = ['instance' => (int) $cm->instance, 'userid' => $userid, 'uniqueid' => (int) $quba->get_id(),
-        'attemptstate' => 'complete', 'attemptstopcriteria' => 'Time exceeded', 'questionsattempted' => $answered,
-        'timecreated' => time() - 3600, 'timemodified' => time() - 60];
-    if (isset($columns['stopcode'])) {
+        'attemptstate' => $complete ? 'complete' : 'inprogress', 'attemptstopcriteria' => $complete ? 'Time exceeded' : '',
+        'questionsattempted' => $answered, 'timecreated' => time() - 3600, 'timemodified' => time() - 60];
+    if ($complete && isset($columns['stopcode'])) {
         $row['stopcode'] = 'timelimit';
     }
 
@@ -92,7 +93,11 @@ if (!$sitting) {
     cli_error('No queued sitting with an account in run ' . $runid . '.');
 }
 $userid = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $sitting->personid]);
-$engine = seed_restart_host($runid, $userid, 3);
+// The held sitting's own engine attempt is in progress (CI 0.7.96, Interface legacy, 05.12.2026): a complete one is
+// collected by the host reconciliation sweep (host_reconciliation::sweep(): a sitting whose bound attempt the host has
+// completed is collected, not played again) — when cron runs between the seed and the test's last step, the sitting
+// was no longer on hold and the test saw "not started again (status:25)" instead of the refusal it checks.
+$engine = seed_restart_host($runid, $userid, 3, false);
 $execution = attempt_history::record((int) $sitting->id, attempt_history::STARTED, ['workerid' => 'seed-worker', 'tryno' => 1,
     'executionid' => 0]);
 $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);

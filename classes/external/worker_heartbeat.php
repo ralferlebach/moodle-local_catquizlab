@@ -71,6 +71,14 @@ class worker_heartbeat extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The process\'s generation (#184), as the launcher started it or a first answer gave it. \'\' for a '
+                    . 'process that has none yet: it is registered as a new process of the worker id, and every process '
+                    . 'before it under that id is refused from then on.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -82,6 +90,7 @@ class worker_heartbeat extends external_api {
      * @param string $state What the worker is doing.
      * @param string $reason Why it is stopping, when it is: queue-empty, max-jobs, stop-requested or fatal-error.
      * @param int $execution The execution's identity it was handed the sitting with.
+     * @param string $generation The process's generation (#184); '' for a process that has none yet.
      * @return array
      */
     public static function execute(
@@ -89,7 +98,8 @@ class worker_heartbeat extends external_api {
         int $attemptid = 0,
         string $state = 'working',
         string $reason = '',
-        int $execution = 0
+        int $execution = 0,
+        string $generation = ''
     ): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'workerid'  => $workerid,
@@ -97,34 +107,48 @@ class worker_heartbeat extends external_api {
             'state'     => $state,
             'reason'    => $reason,
             'executionid' => $execution,
+            'generation' => $generation,
         ]);
 
         $context = \context_system::instance();
         self::validate_context($context);
         require_capability('local/catquizlab:worker', $context);
 
-        $known = worker_registry::report(
-            $params['workerid'],
-            (int) $params['attemptid'],
-            (string) $params['state']
-        );
-
-        // A worker the registry has never seen, presenting a valid token: it
-        // was started by hand, or by a CI job, rather than by the launcher.
-        // Telling it to stop made every such worker play exactly nothing. It
-        // takes a free slot instead; only when none is free does it stop, since
-        // the slot count is the one limit that has to hold.
-        if (!$known && (string) $params['state'] !== 'stopping') {
+        $generation = (string) $params['generation'];
+        $stopping = in_array((string) $params['state'], ['stopping', 'stopped'], true);
+        if ($generation === '' && (string) $params['state'] === 'starting') {
+            // A process without a generation reporting its start: started by hand, or by a CI job, rather than by the
+            // launcher. Telling it to stop made every such worker play exactly nothing. It is registered as a new
+            // process of its worker id instead — a free slot within the limit, and a generation of its own, given
+            // back below; only when no slot is free does it stop, since the slot count is the one limit that has to
+            // hold. A process before it under the same id is refused from now on (#184).
             $known = worker_registry::adopt((string) $params['workerid']);
+        } else if ($generation === '' && !$stopping && !worker_registry::exists((string) $params['workerid'])) {
+            // Not registered at all (its row reaped and removed, or never written): as above.
+            $known = worker_registry::adopt((string) $params['workerid']);
+        } else {
+            // Its report, applied only for the process the registry holds now (#184): a process of the same id
+            // before it changes nothing and is told to stop.
+            $known = worker_registry::report(
+                $params['workerid'],
+                (int) $params['attemptid'],
+                (string) $params['state'],
+                $generation
+            );
         }
+        $current = $known ? worker_registry::generation_of((string) $params['workerid']) : '';
 
         // The lease of the sitting it is playing, renewed while it holds it
         // (#133). A worker told it has lost it stops playing: the sitting has
         // gone back to the queue, and two browsers in one attempt is #134.
-        // Only this execution's lease, and only while it has not run out (#173).
+        // Only this execution's lease, and only while it has not run out (#173) — and only for the current process
+        // of the worker id (#184): an earlier one renews nothing.
         $leaselost = false;
         $leasefate = '';
-        if ((int) $params['attemptid'] > 0) {
+        if ((int) $params['attemptid'] > 0 && !$known) {
+            $leaselost = true;
+            $leasefate = self::lease_fate((int) $params['attemptid']);
+        } else if ((int) $params['attemptid'] > 0) {
             $leaselost = !attempt_scheduler::renew_lease(
                 (string) $params['workerid'],
                 (int) $params['attemptid'],
@@ -135,7 +159,6 @@ class worker_heartbeat extends external_api {
             }
         }
 
-        $stopping = in_array((string) $params['state'], ['stopping', 'stopped'], true);
         $why = (string) $params['reason'];
 
         // Above the limit in force — lowered, capped or throttled — and not
@@ -147,8 +170,8 @@ class worker_heartbeat extends external_api {
             \local_catquizlab\local\worker_capacity::drain();
         }
 
-        if ($stopping) {
-            worker_registry::record_stop((string) $params['workerid'], $why);
+        if ($stopping && $known) {
+            worker_registry::record_stop((string) $params['workerid'], $why, $generation);
 
             // Replaced only when it left because of its rotation limit: that is
             // a resource setting ending a process, and the work goes on. A
@@ -168,6 +191,8 @@ class worker_heartbeat extends external_api {
             'known' => $known,
             'leaselost' => $leaselost,
             'leasefate' => $leasefate,
+            // The generation it is known as (#184): the one a process without one is given, '' for one not known.
+            'generation' => $current,
         ];
     }
 
@@ -212,6 +237,12 @@ class worker_heartbeat extends external_api {
             'leasefate' => new external_value(PARAM_ALPHA, 'What became of that sitting: requeued, taken, expired, closed or gone; '
                 . 'empty while the lease holds (0.7.50).', VALUE_DEFAULT, ''),
             'known' => new external_value(PARAM_BOOL, 'Whether the registry still knows this worker.'),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The process generation it is known as (#184); every later call names it. \'\' when not known.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 }

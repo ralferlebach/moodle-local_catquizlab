@@ -76,7 +76,7 @@ function runWorker(moodle, timeoutms, env = {}) {
  */
 async function sit(options, env = {}) {
     // A negative control against a worker before 0.7.85 serves its contract (CATQUIZLAB_FAKE_CONTRACT=1).
-    const moodle = await fake.start({contract: Number(process.env.CATQUIZLAB_FAKE_CONTRACT || 3), ...options});
+    const moodle = await fake.start({contract: Number(process.env.CATQUIZLAB_FAKE_CONTRACT || 4), ...options});
     try {
         const {out} = await runWorker(moodle, 180000, env);
         assert.strictEqual(moodle.state.reports.length, 1, `one report:\n${out.slice(-3000)}`);
@@ -167,7 +167,7 @@ test('every call that changes the sitting names the claim\'s execution identity 
         assert.ok(ids.length > 0, `${call} was called`);
         assert.ok(ids.every((id) => id === 5003), `${call}: ${JSON.stringify(ids)}`);
     }
-    assert.ok(moodle.state.contracts.every((c) => Number(c) === 3));
+    assert.ok(moodle.state.contracts.every((c) => Number(c) === 4));
 });
 
 test('a bind the server fences: nothing answered, the lease said lost', async() => {

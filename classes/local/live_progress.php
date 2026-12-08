@@ -212,6 +212,8 @@ class live_progress {
         $totals['total'] += $absent;
         $totals['unbuilt'] += $absent;
         $totals['setupmissing'] += $absent;
+        // Their runs, named in the reason by their cells: only read where there are any.
+        $absentcells = $absent > 0 ? array_column(experiment_service::missing_runs($experimentid, $runs), 'cellkey') : [];
 
         // Questions, not only sittings: a sitting of 625 questions moves the bar while it is played (#141). From the
         // forecast's own reading, so the counter and the times rest on the same figures (#160 AK09).
@@ -231,8 +233,10 @@ class live_progress {
             // The sittings, and beside them what is neither done nor ahead: on hold, failed for good, executions that
             // ended without a whole sitting — sittings and executions said apart, as the header says them (#180 AK05).
             $apart = [];
+            // The logged execution ends the forecast does not use as a sample are no failures, retries or people (#180
+            // AK05, #181, re-audit 05.12.2026): they are said only in the technical line, not beside the sittings.
             $said = ['nonregular' => 'progress:runnonregular', 'heldsittings' => 'progress:runheld',
-                'failed' => 'progress:runfailed', 'partialexecutions' => 'progress:runpartial'];
+                'failed' => 'progress:runfailed'];
             foreach ($said as $key => $string) {
                 if ($row[$key] > 0) {
                     $apart[] = get_string($string, $component, $row[$key]);
@@ -249,11 +253,28 @@ class live_progress {
                 (object) ['done' => $row['done'], 'total' => $row['total']]
             ) . ($apart === [] ? '' : ' · ' . $rows[$i]['sittingsapart']);
         }
-        $questiontotal = self::question_text(question_progress::total($questions));
+        $qtotal = question_progress::total($questions);
+        if ($absent > 0) {
+            // The questions of planned runs whose rows are missing are not known before their setup (#186 AK05): the
+            // experiment's total is unknown, never a percentage over the runs that happen to exist; their sittings are
+            // said as not built yet.
+            $qtotal['sittings']['unbuilt'] = (int) ($qtotal['sittings']['unbuilt'] ?? 0) + $absent;
+            $qtotal['expected'] = null;
+            $qtotal['remaining'] = null;
+            $qtotal['percent'] = null;
+            $qtotal['kind'] = question_progress::UNKNOWN;
+        }
+        $questiontotal = self::question_text($qtotal);
         $onhold = $totals['held'];
 
         $workers = $figures['workers'];
-        $state = self::derive($runs, $totals + ['setupruns' => $setupruns], $workers, $experimentid, $rows);
+        $state = self::derive(
+            $runs,
+            $totals + ['setupruns' => $setupruns, 'absentcells' => $absentcells],
+            $workers,
+            $experimentid,
+            $rows
+        );
 
         $snapshot = [
             'experimentid' => $experimentid,
@@ -298,6 +319,8 @@ class live_progress {
                 // Failed for good; those on hold (by their persisted disposition, resumable after a decision; 0.7.90)
                 // apart (#181 AK06).
                 'failed'    => $totals['failed'],
+                // Logged execution ends the forecast does not use as samples (technical diagnosis only, #180 AK05).
+                'notsampled' => array_sum(array_map(static fn(array $r): int => (int) ($r['partialexecutions'] ?? 0), $rows)),
                 'heldsittings' => $onhold,
                 'cancelled' => $totals['cancelled'],
                 // Planned and not created, by why (#186 AK05).
@@ -305,6 +328,9 @@ class live_progress {
                 'setuppending' => $totals['setuppending'],
                 'setupfailed' => $totals['setupfailed'] + $totals['setupmissing'],
                 'setupruns' => count($setupruns['failed']) + count($setupruns['missing']),
+                // Of them, the sittings of planned runs whose rows are missing (#186 AK05), for the times.
+                'absent' => $absent,
+                'absentruns' => count($absentcells),
             ],
         ];
         // The times rest on the same counts the bar shows (#125).
@@ -361,6 +387,13 @@ class live_progress {
         // "Complete" over the sittings that happen to exist.
         $setupruns = (array) ($totals['setupruns'] ?? []);
         $notsetup = array_merge((array) ($setupruns['failed'] ?? []), (array) ($setupruns['missing'] ?? []));
+        $absentcells = (array) ($totals['absentcells'] ?? []);
+        if ($notsetup === [] && $absentcells !== []) {
+            // Only planned runs whose rows are missing (#186 AK01/AK05): blocked until a Continue creates them.
+            return ['state' => self::BLOCKED, 'reason' => get_string('progress:reasonnotcreated', $component, (object) [
+                'count' => count($absentcells), 'cells' => implode(', ', $absentcells),
+                'sittings' => (int) ($totals['setupmissing'] ?? 0)])];
+        }
         if ($notsetup !== []) {
             sort($notsetup);
 
@@ -517,8 +550,11 @@ class live_progress {
             $apart[] = $q['diagnosticstext'];
         }
         $q['aparttext'] = implode(' · ', $apart);
-        $q['hasexpected'] = $q['expected'] !== null;
-        $q['percent'] = $q['percent'] ?? 0;
+        // An upper bound is no total to measure against (#180 AK05, re-audit 05.12.2026): no percentage and no bar from
+        // it — the sittings carry the bar, the bound is said in words ("of at most").
+        $bound = ($q['kind'] ?? '') === question_progress::BOUND;
+        $q['hasexpected'] = $q['expected'] !== null && !$bound;
+        $q['percent'] = $bound ? 0 : ($q['percent'] ?? 0);
 
         return $q;
     }
@@ -569,6 +605,7 @@ class live_progress {
                 'failed'    => 0,
                 'heldsittings' => 0,
                 'cancelled' => 0,
+                'notsampled' => 0,
             ],
             'time'         => eta::estimate(0, []),
         ];

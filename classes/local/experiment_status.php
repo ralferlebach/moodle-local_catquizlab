@@ -125,7 +125,8 @@ class experiment_status {
             'technical'    => get_string('status:technical', $component, (object) [
                 'workers' => $progress['now']['workers'], 'inflight' => $progress['now']['inflight'],
                 'queued' => $progress['now']['queued'],
-            ]),
+            ]) . ((int) ($progress['now']['notsampled'] ?? 0) > 0
+                ? ' · ' . get_string('status:technicalnotsampled', $component, (int) $progress['now']['notsampled']) : ''),
             'tone'         => self::tone($phase),
             'computed'     => time(),
             'computedtext' => get_string('eta:asof', $component, userdate(time(), get_string('strftimetime', 'langconfig'))),

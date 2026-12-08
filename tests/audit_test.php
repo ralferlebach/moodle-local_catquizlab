@@ -850,7 +850,11 @@ final class audit_test extends \advanced_testcase {
         // quiz attempt, and Moodle rejects the second one's answers with
         // "adaptivequiz/uniquenotpartofattempt". With a thousand people, two
         // sittings each and a hundred workers, that is the normal case.
-        $claim = \local_catquizlab\external\job_claim::execute('worker-b');
+        $claim = \local_catquizlab\external\job_claim::execute(
+            'worker-b',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+        );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame($bobs, (int) $claim['attemptid']);
         $this->assertNotSame($second, (int) $claim['attemptid']);
@@ -861,7 +865,11 @@ final class audit_test extends \advanced_testcase {
             'status' => \local_catquizlab\local\attempt_scheduler::STATUS_COLLECTED,
             'leaseowner' => null, 'leaseexpires' => 0,
         ]);
-        $next = \local_catquizlab\external\job_claim::execute('worker-c');
+        $next = \local_catquizlab\external\job_claim::execute(
+            'worker-c',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('worker-c')
+        );
         $this->assertSame($second, (int) $next['attemptid']);
     }
 

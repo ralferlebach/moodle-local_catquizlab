@@ -196,6 +196,9 @@ class reason_catalog {
         'no_progress',
         'identity_mismatch',
         'state_unavailable',
+        // A permission the user lacks, a course module that is not there (#187 AK01/AK04).
+        'permission_denied',
+        'invalid_course_module',
         'unknown_failure',
     ];
 
@@ -208,9 +211,24 @@ class reason_catalog {
         '[guard:noprogress]' => 'no_progress',
         '[identity:' => 'identity_mismatch',
         '[state:unavailable]' => 'state_unavailable',
-        // The activity page answered with an HTTP error, was another page, or did not offer the sitting's attempt
-        // although the server has it in progress (#187): navigation, retried with backoff — never an identity verdict.
+        // The activity page before anything is clicked (#187), never an identity verdict. What repeats the same way
+        // whatever the load — a 4xx (permission, a page that is not there), Moodle's error page (an invalid course
+        // module), a redirect elsewhere (session, login) — is deterministic, so that the breaker pauses on it; what a
+        // load explains — a 5xx, an unreachable page, a page without the sitting's Continue while the server has its
+        // attempt in progress — is navigation, retried with backoff.
+        // A permission that is missing and a course module that is not there, from the status or Moodle's error code
+        // (#187 AK01/AK04): permanent until somebody changes the site, told apart from any other 4xx or error page.
+        '[nav:http-401' => 'permission_denied',
+        '[nav:http-403' => 'permission_denied',
+        '[nav:http-404' => 'invalid_course_module',
+        '[nav:no-permission]' => 'permission_denied',
+        '[nav:invalid-cm]' => 'invalid_course_module',
+        // Sent to the login page: the session, not a page elsewhere.
+        '[nav:login]' => 'login_failed',
+        '[nav:http-4' => 'submit_http_4xx',
         '[nav:http-' => 'http_error',
+        '[nav:error-page]' => 'submit_moodle_error_page',
+        '[nav:elsewhere]' => 'submit_unexpected_redirect',
         '[nav:' => 'navigation_error',
     ];
 
@@ -261,7 +279,9 @@ class reason_catalog {
         // message goes on to quote the page or the server, whose words the patterns below would match.
         foreach (self::WORKER_TAGS as $tag => $code) {
             if (strpos($message, $tag) !== false) {
-                return $code;
+                // What the worker saw on the page may follow from a request the server failed before it (#187 AK02):
+                // the primary error, kept with the report, decides where it says more than the page.
+                return strpos($tag, '[nav:') === 0 ? self::primary_cause($code, (array) ($diagnosis['primary'] ?? [])) : $code;
             }
         }
 
@@ -316,6 +336,45 @@ class reason_catalog {
         }
 
         return 'unknown_failure';
+    }
+
+    /** @var string[] Moodle's error codes of a permission the user lacks (#187). */
+    public const PERMISSION_ERRORCODES = ['nopermissions', 'requireloginerror', 'accessdenied', 'notenrolled',
+        'activityiscurrentlyhidden', 'sitepolicynotagreed'];
+
+    /** @var string[] Moodle's error codes of a course module, course or record that is not there (#187). */
+    public const MISSING_ERRORCODES = ['invalidcoursemodule', 'invalidrecord', 'invalidrecordunknown', 'invalidcourseid',
+        'coursemodulenotfound'];
+
+    /**
+     * A navigation failure's code in the light of the execution's first failed request (#187 AK02/AK04).
+     *
+     * The worker reports what it saw — no Continue, Moodle's error page, a page elsewhere —; the server's line of the
+     * request before says why: a 5xx or a fatal error is the server failing (transient, retried with backoff), a
+     * permission or a missing course module is permanent until the site changes. Without a primary error the worker's
+     * code stands.
+     *
+     * @param string $code The code from the worker's tag.
+     * @param array $primary request_trace::primary(), or [].
+     * @return string
+     */
+    public static function primary_cause(string $code, array $primary): string {
+        if ($primary === []) {
+            return $code;
+        }
+        $errorcode = (string) ($primary['exception']['errorcode'] ?? '');
+        $status = (int) ($primary['status'] ?? 0);
+        if (in_array($errorcode, self::PERMISSION_ERRORCODES, true) || in_array($status, [401, 403], true)) {
+            return 'permission_denied';
+        }
+        if (in_array($errorcode, self::MISSING_ERRORCODES, true)) {
+            return 'invalid_course_module';
+        }
+        if ($status >= 500 || !empty($primary['fatal'])) {
+            return 'http_error';
+        }
+
+        return $code;
     }
 
     /**

@@ -456,9 +456,11 @@ class execution_queue {
      *
      * @param int $experimentid The experiment.
      * @param bool $continuing Put there by a Continue, before it acts (#186 AK03): no check of the state.
-     * @return array{ok: bool, position: int, place?: int, reason: string, warning?: string}
+     * @param \Closure|null $handoff Called with the entry's id in the same commit as the entry, under the line's lock:
+     *     the durable work that goes with it (re-audit 05.12.2026 P06) — written with the entry or not at all.
+     * @return array{ok: bool, position: int, place?: int, reason: string, warning?: string, entryid?: int}
      */
-    public static function enqueue(int $experimentid, bool $continuing = false): array {
+    public static function enqueue(int $experimentid, bool $continuing = false, ?\Closure $handoff = null): array {
         global $DB;
 
         // An experiment being deleted (0.7.50) does not go back into the line.
@@ -483,14 +485,17 @@ class execution_queue {
         $warning = empty($setup['ready']) ? 'setup-incomplete: ' . implode(', ', $setup['blockers']) : '';
 
         // Two clicks, two browsers, at once (#151 AK7): the check and the insert under one lock, so that the second
-        // finds the first one's entry. Without the lock both read "not in the line" and both insert.
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('enqueue', 10);
+        // finds the first one's entry. Without the lock both read "not in the line" and both insert. The line's own lock
+        // (advance, adopt, take_turn), not a second one beside it (#186, re-audit 05.12.2026 P01): an entry is never
+        // inserted while the line moves. A lock not had is no permission to write: the start is refused as busy.
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('advance', 10);
+        if (!$lock) {
+            return ['ok' => false, 'position' => 0, 'reason' => 'busy', 'warning' => $warning];
+        }
         try {
-            return self::enqueue_once($experimentid, $warning);
+            return self::enqueue_once($experimentid, $warning, $handoff);
         } finally {
-            if ($lock) {
-                $lock->release();
-            }
+            $lock->release();
         }
     }
 
@@ -499,41 +504,61 @@ class execution_queue {
      *
      * @param int $experimentid The experiment.
      * @param string $warning What is missing on the installation, if anything.
-     * @return array{ok: bool, position: int, place: int, reason: string, warning: string}
+     * @param \Closure|null $handoff Called with the entry's id before the commit.
+     * @return array{ok: bool, position: int, place: int, reason: string, warning: string, entryid: int}
      */
-    protected static function enqueue_once(int $experimentid, string $warning): array {
+    protected static function enqueue_once(int $experimentid, string $warning, ?\Closure $handoff = null): array {
         global $DB, $USER;
 
-        // Already in the line: asking twice should not mean running twice.
-        $existing = $DB->get_record_select(
-            'local_catquizlab_execqueue',
-            'experimentid = :experimentid AND state IN (:waiting, :running)',
-            [
+        // The entry and its handoff are one commit, made before the line's lock is released: no other process sees the
+        // one without the other, nor computes a position beside an entry not yet committed.
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            // Already in the line: asking twice should not mean running twice.
+            $existing = $DB->get_record_select(
+                'local_catquizlab_execqueue',
+                'experimentid = :experimentid AND state IN (:waiting, :running)',
+                [
+                    'experimentid' => $experimentid,
+                    'waiting'      => self::WAITING,
+                    'running'      => self::RUNNING,
+                ]
+            );
+
+            if ($existing) {
+                if ($handoff !== null) {
+                    $handoff((int) $existing->id);
+                }
+                $transaction->allow_commit();
+
+                $position = (int) $existing->position;
+
+                return ['ok' => true, 'position' => $position, 'place' => self::place($position),
+                    'reason' => 'already-queued', 'warning' => $warning, 'entryid' => (int) $existing->id];
+            }
+
+            $position = 1 + (int) $DB->get_field_sql(
+                'SELECT COALESCE(MAX(position), 0) FROM {local_catquizlab_execqueue}'
+            );
+
+            $entryid = (int) $DB->insert_record('local_catquizlab_execqueue', (object) [
                 'experimentid' => $experimentid,
-                'waiting'      => self::WAITING,
-                'running'      => self::RUNNING,
-            ]
-        );
+                'state'        => self::WAITING,
+                'position'     => $position,
+                'userid'       => (int) ($USER->id ?? 0),
+                'timecreated'  => time(),
+            ]);
+            if ($handoff !== null) {
+                $handoff($entryid);
+            }
+            $transaction->allow_commit();
 
-        if ($existing) {
-            return ['ok' => true, 'position' => (int) $existing->position, 'place' => self::place((int) $existing->position),
-                'reason' => 'already-queued', 'warning' => $warning];
+            return ['ok' => true, 'position' => $position, 'place' => self::place($position), 'reason' => '',
+                'warning' => $warning, 'entryid' => $entryid];
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+            throw $e;
         }
-
-        $position = 1 + (int) $DB->get_field_sql(
-            'SELECT COALESCE(MAX(position), 0) FROM {local_catquizlab_execqueue}'
-        );
-
-        $DB->insert_record('local_catquizlab_execqueue', (object) [
-            'experimentid' => $experimentid,
-            'state'        => self::WAITING,
-            'position'     => $position,
-            'userid'       => (int) ($USER->id ?? 0),
-            'timecreated'  => time(),
-        ]);
-
-        return ['ok' => true, 'position' => $position, 'place' => self::place($position), 'reason' => '',
-            'warning' => $warning];
     }
 
     /**
@@ -605,6 +630,28 @@ class execution_queue {
     }
 
     /**
+     * Move the line now, after a transition that gives it work or frees it (a start accepted, an experiment finished,
+     * #186 re-audit 05.12.2026 P01/P05): the line itself, not a maintenance tick queued to find out that it should.
+     *
+     * Where the line is being moved by someone else at this moment (its lock taken), that one sees what this transition
+     * wrote; a tick is asked for all the same, so that a move that had already read the line before the write does not
+     * leave the work lying until the scheduled tick (no lost wake-up).
+     *
+     * @param string $why The transition, for the diagnosis.
+     * @return array See advance().
+     */
+    public static function advance_now(string $why): array {
+        $result = self::advance();
+        if (($result['reason'] ?? '') === 'advancing') {
+            \local_catquizlab\task\kick_pipeline::queue($why);
+        }
+        debug_trace::record(debug_trace::LIFECYCLE, 'queue_advanced_now', ['why' => $why,
+            'started' => (int) ($result['started'] ?? 0), 'reason' => (string) ($result['reason'] ?? '')]);
+
+        return $result;
+    }
+
+    /**
      * advance(), under its lock.
      *
      * @param bool $forclaim Called for a claim (take_turn()): only a front entry whose runs are ready moves up, and
@@ -635,7 +682,7 @@ class execution_queue {
             if (self::preparing($entry) && $DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
                 $state = experiment_runner::state($experimentid);
                 if (in_array($state['state'], [experiment_runner::STATE_DRAFT, experiment_runner::STATE_CREATED], true)) {
-                    \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid);
+                    \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid, (int) $entry->id);
 
                     return ['started' => 0, 'reason' => 'busy', 'holder' => $experimentid,
                         'since' => (int) $entry->timestarted, 'closed' => $closed, 'preparing' => true, 'adopted' => $adopted];
@@ -659,7 +706,7 @@ class execution_queue {
             // Setup still to come (#186 AK03): runs a Continue reset to drafts are prepared by the line, as at a first
             // turn; a run being set up whose setup task is gone gets its task again. The entry holds the line meanwhile.
             if (experiment_continue::marked_drafts($experimentid) > 0) {
-                \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid);
+                \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid, (int) $entry->id);
 
                 return ['started' => 0, 'reason' => 'busy', 'holder' => $experimentid,
                     'since' => (int) $entry->timestarted, 'closed' => $closed, 'preparing' => true, 'adopted' => $adopted];
@@ -786,7 +833,7 @@ class execution_queue {
                 'timestarted' => time(),
             ]);
             if ($state['state'] !== experiment_runner::STATE_PREPARING || experiment_continue::marked_drafts($experimentid) > 0) {
-                \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid);
+                \local_catquizlab\task\prepare_experiment::queue($experimentid, (int) $entry->userid, (int) $entry->id);
             }
 
             return ['started' => $experimentid, 'reason' => 'preparing', 'closed' => $closed, 'adopted' => $adopted];
@@ -1054,6 +1101,32 @@ class execution_queue {
         }
 
         return $out;
+    }
+
+    /**
+     * An experiment's entry in the line (waiting or running): its id is the generation of the work queued for it
+     * (re-audit 05.12.2026 P06/P07), its state and who queued it.
+     *
+     * @param int $experimentid The experiment.
+     * @return \stdClass|null id, state, userid.
+     */
+    public static function entry_of(int $experimentid): ?\stdClass {
+        global $DB;
+
+        if (!$DB->get_manager()->table_exists('local_catquizlab_execqueue')) {
+            return null;
+        }
+        $rows = $DB->get_records_select(
+            'local_catquizlab_execqueue',
+            'experimentid = :experimentid AND state IN (:waiting, :running)',
+            ['experimentid' => $experimentid, 'waiting' => self::WAITING, 'running' => self::RUNNING],
+            'id DESC',
+            'id, state, userid',
+            0,
+            1
+        );
+
+        return $rows ? reset($rows) : null;
     }
 
     /**

@@ -776,6 +776,20 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026120103, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026120502) {
+        // The worker process's generation (#184, re-audit 05.12.2026): written with every registration of a process, and
+        // every claim, heartbeat, report, stop and release must name it. Rows of processes registered before stay
+        // without one; such a process is refused work by its contract (job_claim::WORKER_CONTRACT) and can only stop.
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('generation', XMLDB_TYPE_CHAR, '32', null, null, null, null, 'timestarted');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        // The engine strategies' fingerprint moved to an application cache (#182 DoD02): the config value is gone.
+        unset_config('enginestrategyfingerprint', 'local_catquizlab');
+        upgrade_plugin_savepoint(true, 2026120502, 'local', 'catquizlab');
+    }
+
     return true;
 }
 

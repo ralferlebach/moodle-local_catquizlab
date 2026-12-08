@@ -135,13 +135,29 @@ foreach ($runids as $runid) {
         // form POSTed to attempt.php (single_button), on the legacy host a link; there the 1100th POST is the 1099th
         // answer, the engine held 1098 and both retries rightly started at 1098 (CI 03.12.2026, moodle53; reproduced
         // locally at POST 60: 58).
+        // The engine's own count where the server read it at the execution's end (the 'server' snapshot of its report,
+        // #176) is the one that says what the engine took: an execution stopped with a submission in flight — the
+        // segment ends of the 0.7.97 twenty-sitting campaign, every sitting "started at N+1, the one before ended at
+        // N" — had its answer stored after the worker's last confirmed count. One answer more on the engine's side is
+        // that submission, counted apart (inflightatend); any other difference is still a problem.
         if ((int) $s->tries > 1) {
             $report['retried']++;
             $endedat = [];
+            $enginedat = [];
             foreach ($history as $row) {
                 $progress = (array) ($row['diagnosis']['progress'] ?? []);
                 if ($progress !== [] && $row['outcome'] !== attempt_history::STARTED && isset($progress['answered'])) {
                     $endedat[(int) $row['tryno']] = (int) $progress['answered'];
+                }
+                $server = (array) ($row['diagnosis']['server'] ?? []);
+                if (
+                    !empty($server['found']) && isset($server['questionsattempted'])
+                    && $row['outcome'] !== attempt_history::STARTED
+                ) {
+                    $enginedat[(int) $row['tryno']] = max(
+                        (int) ($enginedat[(int) $row['tryno']] ?? 0),
+                        (int) $server['questionsattempted']
+                    );
                 }
             }
             foreach ($history as $row) {
@@ -151,10 +167,18 @@ foreach ($runids as $runid) {
                 }
                 $report['baselines'][] = (int) ($progress['baseline'] ?? -1);
                 $before = $endedat[(int) $row['tryno'] - 1] ?? null;
+                $engineend = $enginedat[(int) $row['tryno'] - 1] ?? null;
+                $baseline = (int) ($progress['baseline'] ?? -1);
+                if (
+                    $before !== null && $engineend !== null && $engineend === $before + 1 && $baseline === $engineend
+                ) {
+                    $report['inflightatend'] = ($report['inflightatend'] ?? 0) + 1;
+                    $before = $engineend;
+                }
                 if ($before === null) {
                     $say('execution ' . ((int) $row['tryno'] - 1) . ' reported no count to compare execution '
                         . $row['tryno'] . ' with');
-                } else if ((int) ($progress['baseline'] ?? -1) !== $before) {
+                } else if ($baseline !== $before) {
                     $say('execution ' . $row['tryno'] . ' started at ' . ($progress['baseline'] ?? '?') . ' answers, the one'
                         . ' before it ended at ' . $before);
                 }

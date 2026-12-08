@@ -48,9 +48,10 @@ use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\experiment_continue;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\experiment_status;
+use local_catquizlab\local\registry;
 
 [$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'finishedrunid' => 0, 'runners' => 5, 'minutes' => 60,
-    'every' => 20, 'json' => ''], ['h' => 'help']);
+    'every' => 20, 'json' => '', 'play-only' => false, 'played' => false], ['h' => 'help']);
 $experimentid = (int) $options['experimentid'];
 $finishedrunid = (int) $options['finishedrunid'];
 if ($options['help'] || $experimentid <= 0 || $finishedrunid <= 0) {
@@ -152,6 +153,50 @@ if (
     \local_catquizlab\local\worker_runtime::ensure();
 }
 
+// Option --play-only: the run that worked, played for real first (#186 DoD02, re-audit 05.12.2026 §4: no protection claimed
+// for a run finished by a status alone): the experiment in the line, cron and the workers, until it is finished with its
+// traces and results. Then what the operator did on CLARA to the five failed setups: the breaker's reset.
+if (!empty($options['play-only'])) {
+    $queued = execution_queue::enqueue($experimentid);
+    execution_queue::advance_now('continue-check-play');
+    $say('played run ' . $finishedrunid . ': in the line ' . json_encode(array_intersect_key($queued, array_flip(['ok',
+        'reason', 'place']))));
+    $playdeadline = time() + 60 * max(1, (int) $options['minutes']);
+    while (
+        time() < $playdeadline
+            && (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $finishedrunid]) !== registry::STATUS_FINISHED
+    ) {
+        $cron();
+        sleep(max(5, (int) $options['every']));
+    }
+    $playedtraces = $DB->count_records_select(
+        'local_catquizlab_attempt',
+        'runid = ? AND COALESCE(tracebytes, 0) > 0',
+        [$finishedrunid]
+    );
+    $playedsittings = $DB->count_records('local_catquizlab_attempt', ['runid' => $finishedrunid]);
+    $playedresults = $DB->count_records('local_catquizlab_result', ['runid' => $finishedrunid]);
+    $say("played run {$finishedrunid}: status " . $DB->get_field('local_catquizlab_run', 'status', ['id' => $finishedrunid])
+        . ", {$playedtraces}/{$playedsittings} sittings with a trace, {$playedresults} result rows");
+    if (
+        (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $finishedrunid]) !== registry::STATUS_FINISHED
+            || $playedsittings === 0 || $playedtraces !== $playedsittings || $playedresults === 0
+    ) {
+        cli_writeln('FAIL: the run to protect was not played to its end with traces and results');
+        exit(1);
+    }
+    foreach (
+        $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ? AND id <> ?', [$experimentid,
+            $finishedrunid]) as $runid
+    ) {
+        $reset = \local_catquizlab\local\circuit_breaker::reset_and_continue((int) $runid);
+        $say("run {$runid}: breaker reset " . (!empty($reset['ok']) ? 'done' : 'refused: ' . ($reset['reason'] ?? '')));
+    }
+    $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\orchestrate_run']);
+    cli_writeln('PLAYED');
+    exit(0);
+}
+
 // Before: what a person sees.
 $before = $fingerprint($finishedrunid);
 $status = experiment_status::snapshot($experimentid, true);
@@ -249,7 +294,8 @@ foreach (array_keys($runs) as $runid) {
     if ($questions !== $items) {
         $problems[] = "run {$runid}: {$questions} questions for {$items} items";
     }
-    if ($runid !== $finishedrunid && $results === 0) {
+    // The protected run too, when it was played (--played, after --play-only): its results are there, unchanged.
+    if (($runid !== $finishedrunid || !empty($options['played'])) && $results === 0) {
         $problems[] = "run {$runid}: no result rows";
     }
     $say(sprintf(

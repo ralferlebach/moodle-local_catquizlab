@@ -192,7 +192,11 @@ final class prior_isolation_test extends \advanced_testcase {
         }
         $DB->insert_records('local_catquizlab_attempt', $rows);
         $this->assertTrue(population_guard::state($runid)['blocked']);
-        $this->assertFalse(\local_catquizlab\external\job_claim::execute('w-pop')['hasjob']);
+        $this->assertFalse(\local_catquizlab\external\job_claim::execute(
+            'w-pop',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('w-pop')
+        )['hasjob']);
     }
 
     /**

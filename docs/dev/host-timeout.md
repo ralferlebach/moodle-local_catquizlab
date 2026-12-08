@@ -151,3 +151,21 @@ bekommt nur, was er selbst geschlossen hat.
 - `keep_open()` setzt `none`, und die Site-Einstellung bleibt unberührt;
 - ist der Standard der Site nicht gesetzt, gilt 24 h;
 - bei der Provisionierung wird der Test offen gehalten, und es gibt keine Warnung.
+
+## Echte Zeitgrenze, Wiederaufnahme und Recovery (0.7.98, #179 DoD03)
+
+`cli/timeout_recovery_check.php`, im Worker-E2E (Schritt „Issue 179“) auf jedem Stack:
+1. Zwei Läufe mit je einer Bearbeitung; die erste Ausführung endet nach fünf Antworten (`endexecution@6`).
+2. Während die Bearbeitung des ersten Laufs auf ihre Wiederholung wartet, schließt die Engine-Aufgabe
+   `cancel_expired_attempts` ihren Engine-Versuch: Policy der Aktivität eine Sekunde, danach wieder `none`. Engines
+   ohne Policy: Start des Versuchs vor die Site-Grenze verlegt.
+3. Die Wiederholung findet den Versuch abgeschlossen und sammelt ihn als technisches Ende ein (`host_timeout`). Sie
+   startet keine neue Generation. Das technische Ende ist kein gültiges Ergebnis.
+4. Explizite Recovery (`sitting_recovery`, neue Generation) und Wiedereinreihen wie auf der Seite des Laufs: ein neuer
+   Engine-Versuch, regulär beendet. Der alte bleibt unverändert und zurückgezogen.
+5. Der zweite Lauf endet regulär (Positivkontrolle). Keine Frage zweimal; der geschlossene Versuch hat höchstens die
+   eine Frage, die beim Schließen auf der Seite stand, ohne Antwort.
+
+Seit 0.7.98 fordert das Wiedereinreihen (`run_lifecycle::reopen_for_work()`) den Start der Worker sofort an
+(`kick_pipeline::queue_workers()`). Vorher wartete eine wiedereingereihte Bearbeitung bis zum nächsten Fünf-Minuten-Tick;
+gefunden hat das dieser E2E am 07.12.2026.

@@ -179,15 +179,43 @@ final class run_recovery_test extends \advanced_testcase {
         $this->assertFalse(attempt_scheduler::renew_lease('w1', $attemptid, 2), 'not another execution\'s (#173)');
         $this->assertFalse(attempt_scheduler::renew_lease('w1', $attemptid, 0), 'not without the execution (#173)');
 
-        $reply = worker_heartbeat::execute('w1', $attemptid, 'working', '', 1);
+        $reply = worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            1,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertFalse($reply['leaselost']);
         // The sitting went back to the queue: the worker learns it with its next heartbeat.
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_QUEUED, ['id' => $attemptid]);
-        $lost = worker_heartbeat::execute('w1', $attemptid, 'working', '', 1);
+        $lost = worker_heartbeat::execute(
+            'w1',
+            $attemptid,
+            'working',
+            '',
+            1,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        );
         $this->assertTrue($lost['leaselost']);
         $this->assertSame('requeued', $lost['leasefate']);
-        $this->assertFalse(worker_heartbeat::execute('w1', 0, 'waiting')['leaselost']);
-        $this->assertSame('', worker_heartbeat::execute('w1', 0, 'waiting')['leasefate']);
+        $this->assertFalse(worker_heartbeat::execute(
+            'w1',
+            0,
+            'waiting',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        )['leaselost']);
+        $this->assertSame('', worker_heartbeat::execute(
+            'w1',
+            0,
+            'waiting',
+            '',
+            0,
+            \local_catquizlab\local\worker_registry::generation_of('w1')
+        )['leasefate']);
     }
 
     /**

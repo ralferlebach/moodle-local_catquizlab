@@ -71,7 +71,8 @@ class db_readiness {
         'innodb_buffer_pool_read_requests', 'aborted_connects'];
 
     /** @var string[] PostgreSQL settings read. */
-    public const POSTGRES_SETTINGS = ['shared_buffers', 'max_connections', 'effective_cache_size', 'server_version'];
+    public const POSTGRES_SETTINGS = ['shared_buffers', 'max_connections', 'effective_cache_size', 'server_version',
+        'max_wal_size'];
 
     /**
      * @var array<string, string> MariaDB versions from which innodb_buffer_pool_size_max and _auto_min exist, by
@@ -160,12 +161,43 @@ class db_readiness {
         if (is_array($kept)) {
             $previous = (int) ($kept['time'] ?? 0) <= $facts['time'] - self::DELTA_MIN ? $kept : ($kept['previous'] ?? null);
             if (is_array($previous) && (int) ($previous['time'] ?? 0) >= $facts['time'] - self::DELTA_MAX) {
-                $facts['previous'] = ['time' => (int) $previous['time'], 'status' => (array) ($previous['status'] ?? [])];
+                $facts['previous'] = ['time' => (int) $previous['time'], 'status' => (array) ($previous['status'] ?? []),
+                    'bootepoch' => $previous['bootepoch'] ?? null, 'version' => (string) ($previous['version'] ?? ''),
+                    'family' => (string) ($previous['family'] ?? '')];
             }
         }
         set_config(self::KEPT, json_encode($facts), 'local_catquizlab');
 
         return $facts;
+    }
+
+    /** @var int Seconds two readings of a server's start may differ and still be the same start. */
+    public const EPOCH_TOLERANCE = 120;
+
+    /**
+     * Whether the snapshot before is of the same run of the same server as these facts (#182 AK05, re-audit 05.12.2026).
+     *
+     * @param array $facts facts() with 'previous'.
+     * @return bool
+     */
+    public static function comparable(array $facts): bool {
+        $previous = $facts['previous'] ?? null;
+        if (!is_array($previous)) {
+            return false;
+        }
+        $now = $facts['bootepoch'] ?? null;
+        $before = $previous['bootepoch'] ?? null;
+        if ($now === null || $before === null || !is_numeric($now) || !is_numeric($before)) {
+            return false;
+        }
+        if (
+            ($previous['family'] ?? $facts['family'] ?? '') !== ($facts['family'] ?? '')
+                || ($previous['version'] ?? $facts['version'] ?? '') !== ($facts['version'] ?? '')
+        ) {
+            return false;
+        }
+
+        return abs((int) $now - (int) $before) <= self::EPOCH_TOLERANCE;
     }
 
     /**
@@ -208,6 +240,10 @@ class db_readiness {
                 $facts['version'] = (string) $facts['variables']['version'];
             }
             $facts['status'] = static::show('SHOW GLOBAL STATUS', self::MARIADB_STATUS, $facts['errors'], 'status');
+            // When this server run began (#182 AK05, re-audit 05.12.2026): its counters count from there.
+            if (isset($facts['status']['uptime']) && is_numeric($facts['status']['uptime'])) {
+                $facts['bootepoch'] = $facts['time'] - (int) $facts['status']['uptime'];
+            }
             if (!isset($facts['errors']['variables'])) {
                 $facts['absent'] = array_values(array_diff(self::MARIADB_VARIABLES, array_keys($facts['variables'])));
             }
@@ -237,8 +273,38 @@ class db_readiness {
                     'SELECT COUNT(1) FROM pg_stat_activity WHERE datname = current_database()'
                 );
                 $facts['status']['databasebytes'] = (int) $DB->get_field_sql('SELECT pg_database_size(current_database())');
+                // When this server run began, and with it its counters (#182 AK05, re-audit 05.12.2026).
+                $start = (int) $DB->get_field_sql('SELECT FLOOR(EXTRACT(EPOCH FROM pg_postmaster_start_time()))');
+                if ($start > 0) {
+                    $facts['bootepoch'] = $start;
+                    $facts['status']['uptime'] = max(0, $facts['time'] - $start);
+                }
             } catch (\dml_exception $e) {
                 $facts['errors']['status'] = static::why($e);
+            }
+            // Checkpoint pressure (#182 AK05, re-audit 05.12.2026): checkpoints the server had to request because the WAL
+            // filled up, beside those of its timer — PostgreSQL 17 keeps them in pg_stat_checkpointer, before in
+            // pg_stat_bgwriter. A counter, judged only as a delta between two snapshots (evaluate()); not readable:
+            // unknown, never fine. Readable for every role (no pg_monitor needed).
+            foreach (
+                [
+                    "SELECT num_requested AS requested, num_timed AS timed FROM pg_stat_checkpointer",
+                    "SELECT checkpoints_req AS requested, checkpoints_timed AS timed FROM pg_stat_bgwriter",
+                ] as $sql
+            ) {
+                try {
+                    $row = $DB->get_record_sql($sql);
+                    if ($row) {
+                        $facts['status']['checkpoints_req'] = (int) $row->requested;
+                        $facts['status']['checkpoints_timed'] = (int) $row->timed;
+                        break;
+                    }
+                } catch (\dml_exception $e) {
+                    $facts['errors']['checkpoints'] = static::why($e);
+                }
+            }
+            if (isset($facts['status']['checkpoints_req'])) {
+                unset($facts['errors']['checkpoints']);
             }
             $facts['sizes'] = static::sizes(
                 "SELECT c.relname AS name, pg_table_size(c.oid) AS databytes, pg_indexes_size(c.oid) AS indexbytes,
@@ -459,7 +525,11 @@ class db_readiness {
         return ['answers' => $answers, 'answersmin' => $answersmin, 'sittings' => $sittings, 'perquba' => $perquba,
             'pertrace' => $pertrace, 'quba' => $quba, 'qubamin' => $qubamin, 'traces' => $traces, 'reserve' => $reserve,
             'bytes' => $bytes, 'missingbasis' => $missingbasis,
-            'basis' => $perquba === null ? 'none' : ($pertrace === null || $missingbasis !== [] ? 'partial' : 'estimate')];
+            // Planned sittings whose answer budget is not known (a run not set up whose design has no maximum): the
+            // estimate is partial, never complete (#182 AK04).
+            'basis' => $perquba === null ? 'none'
+                : ($pertrace === null || $missingbasis !== [] || (int) ($plan['budgetunknown'] ?? 0) > 0 ? 'partial'
+                : 'estimate')];
     }
 
     /**
@@ -485,8 +555,12 @@ class db_readiness {
         $open = $params + ['collected' => attempt_scheduler::STATUS_COLLECTED,
             'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED];
         $hashost = $DB->get_manager()->table_exists('adaptivequiz_attempt');
+        // Credited once (#182 AK04, re-audit 05.12.2026): an engine attempt bound to two sittings — the defect of #178 —
+        // credits neither; its answers are not taken as the open work of both.
         $credit = $hashost ? "SUM(CASE WHEN a.status NOT IN (:collected2, :validated2, :cancelled2) AND aa.id IS NOT NULL
                                         AND aa.userid = p.moodleuserid AND aa.instance = cm.instance
+                                        AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_attempt} twin
+                                                         WHERE twin.engineattemptid = a.engineattemptid AND twin.id <> a.id)
                                    THEN COALESCE(aa.questionsattempted, 0) ELSE 0 END)" : '0';
         $rows = $runs === [] ? [] : $DB->get_records_sql(
             "SELECT r.id, COUNT(a.id) AS total,
@@ -543,8 +617,76 @@ class db_readiness {
             $out['runs'][$id] = ['sittings' => $n, 'unbuilt' => $unbuilt, 'max' => $max, 'min' => $min, 'pool' => $pool,
                 'stored' => $stored];
         }
+        // The planned runs that have no row yet (#182 AK04, #186 AK01): their sittings are open work too, with the
+        // budget of their own design — the pool of a run not set up is not known, so a design without a maximum adds
+        // its sittings and says the budget is unknown (budgetunknown), never 0 answers.
+        if ($experimentid > 0) {
+            foreach (experiment_service::missing_runs($experimentid, $runs) as $cell) {
+                $definition = (array) ($cell['definition'] ?? []);
+                $options = $definition === [] ? [] : test_provisioner::options_from_definition($definition);
+                $max = (int) ($options['maxquestions'] ?? 0);
+                $max = max(0, $max);
+                $min = (int) ($options['minquestions'] ?? 0);
+                $min = $max > 0 ? min(max(0, $min), $max) : 0;
+                $n = (int) $cell['sittings'];
+                $out['sittings'] += $n;
+                $out['unbuilt'] += $n;
+                $out['missingruns'] = ($out['missingruns'] ?? 0) + 1;
+                if ($max === 0) {
+                    $out['budgetunknown'] = ($out['budgetunknown'] ?? 0) + $n;
+                }
+                $out['budget'] += $n * $max;
+                $out['answers'] += $n * $max;
+                $out['answersmin'] += $n * $min;
+            }
+        }
 
         return $out;
+    }
+
+    /**
+     * The plan of the whole site: the experiments in the execution line, waiting or running, with the workers
+     * configured (#182 AK06, a change of parallelism). Without an experiment in the line: the workers and nothing
+     * planned — the connections are judged, the growth is not.
+     *
+     * @return array As plan().
+     */
+    public static function plan_site(): array {
+        global $DB;
+
+        $out = null;
+        $ids = $DB->get_manager()->table_exists('local_catquizlab_execqueue') ? $DB->get_fieldset_select(
+            'local_catquizlab_execqueue',
+            'DISTINCT experimentid',
+            'state IN (:waiting, :running)',
+            ['waiting' => execution_queue::WAITING, 'running' => execution_queue::RUNNING]
+        ) : [];
+        foreach ($ids as $id) {
+            $plan = self::plan((int) $id);
+            if ($out === null) {
+                $out = $plan;
+                continue;
+            }
+            foreach (['sittings', 'budget', 'stored', 'answers', 'answersmin', 'unbuilt', 'missingruns', 'budgetunknown'] as $key) {
+                $out[$key] = (int) ($out[$key] ?? 0) + (int) ($plan[$key] ?? 0);
+            }
+            $out['runs'] += $plan['runs'];
+        }
+
+        return $out ?? self::plan(0, 0);
+    }
+
+    /**
+     * The findings for the whole site's plan (plan_site()), with the growth only when something is planned.
+     *
+     * @param bool $refresh Read the facts again now.
+     * @return array As evaluate().
+     */
+    public static function site_findings(bool $refresh = false): array {
+        $facts = static::facts($refresh);
+        $plan = self::plan_site();
+
+        return static::evaluate($facts, $plan, (int) $plan['sittings'] > 0 ? static::need($plan, 0, $facts) : []);
     }
 
     /**
@@ -614,12 +756,17 @@ class db_readiness {
         $vendor = (string) ($facts['vendor'] ?? '');
         $family = (string) ($facts['family'] ?? '');
         // A counter compared with the snapshot before, when there is one; else since the server started.
-        $delta = static function (string $name) use ($facts, $s): ?array {
+        // Comparable only within one run of the same server (#182 AK05, re-audit 05.12.2026): the same family and version,
+        // and the same start — known on both sides and within two minutes of each other (the epoch is read through the
+        // uptime in whole seconds). A restart in between, a server that cannot say when it started, another server:
+        // no rate from the snapshot before, whatever the counters do (a restart with a higher counter included).
+        $comparable = static::comparable($facts);
+        $delta = static function (string $name) use ($facts, $s, $comparable): ?array {
             if (!isset($s[$name]) || !is_numeric($s[$name])) {
                 return null;
             }
             $before = $facts['previous']['status'][$name] ?? null;
-            if ($before !== null && is_numeric($before) && (int) $s[$name] >= (int) $before) {
+            if ($comparable && $before !== null && is_numeric($before) && (int) $s[$name] >= (int) $before) {
                 return ['n' => (int) $s[$name] - (int) $before,
                     'seconds' => (int) $facts['time'] - (int) $facts['previous']['time'],
                     'since' => 'snapshot'];
@@ -767,8 +914,23 @@ class db_readiness {
                     )]
                 );
             }
-            foreach (['poolrelation', 'durability', 'redo', 'noninnodb', 'threads'] as $key) {
+            foreach (['poolrelation', 'durability', 'noninnodb', 'threads'] as $key) {
                 $add($key, 'na', null, null, '');
+            }
+            // The WAL's size against the writing (#182 AK05, re-audit 05.12.2026): checkpoints requested because the WAL
+            // was full, compared with the timed ones — between two snapshots only; since the server started there is no
+            // time reference for this experiment, and that is said, not judged.
+            $requested = $delta('checkpoints_req');
+            $timed = $delta('checkpoints_timed');
+            if ($requested === null || $timed === null) {
+                $add('redo', 'unknown', $v['max_wal_size'] ?? null, null, 'bytes', ['logwaits' => '?']);
+            } else if ($requested['since'] !== 'snapshot') {
+                $add('redo', 'unknown', $v['max_wal_size'] ?? null, null, 'bytes', ['rule' => 'pgstart',
+                    'requested' => $requested['n'], 'timed' => $timed['n']]);
+            } else {
+                $add('redo', $requested['n'] > $timed['n'] ? 'warn' : 'ok', $v['max_wal_size'] ?? null, null, 'bytes', [
+                    'rule' => 'pgsnapshot', 'requested' => $requested['n'], 'timed' => $timed['n'],
+                    'seconds' => $requested['seconds'] ?? '?']);
             }
             // The same model as above; PostgreSQL keeps no most-so-far counter, the backends open now are counted.
             $maxconn = isset($v['max_connections']) ? (int) $v['max_connections'] : null;

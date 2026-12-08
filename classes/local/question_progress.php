@@ -320,7 +320,8 @@ class question_progress {
             'notahead' => $notahead,
             'secondsperquestion' => ($collected['answers'] > 0 && $collected['runtimems'] > 0)
                 ? round(($collected['runtimems'] / 1000) / $collected['answers'], 3) : null,
-            'percent' => $expected ? self::percent($done, $expected) : null,
+            // No percentage of an upper bound (#180 AK05): it is no total the sittings move towards.
+            'percent' => $expected && $kind !== self::BOUND ? self::percent($done, $expected) : null,
             'discarded' => $b['discarded']['answers'],
             'held' => $b['held']['answers'],
             'unknown' => $b['unknown']['answers'],

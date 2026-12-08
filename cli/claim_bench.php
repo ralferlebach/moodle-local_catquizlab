@@ -66,7 +66,11 @@ if (!empty($options['child'])) {
     }
     for ($i = 0; $i < (int) $options['max']; $i++) {
         $t = microtime(true);
-        $claim = \local_catquizlab\external\job_claim::execute((string) $options['workerid']);
+        $claim = \local_catquizlab\external\job_claim::execute(
+            (string) $options['workerid'],
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of((string) $options['workerid'])
+        );
         $ms = (int) round(1000 * (microtime(true) - $t));
         if (!empty($claim['hasjob'])) {
             echo 'job ', (int) $claim['attemptid'], ' ', $ms, "\n";
@@ -207,7 +211,11 @@ $handed = [];
 $n = min((int) $options['claims'], count($holdersittings));
 for ($i = 0; $i < $n; $i++) {
     $t = microtime(true);
-    $claim = \local_catquizlab\external\job_claim::execute('claim-bench-seq');
+    $claim = \local_catquizlab\external\job_claim::execute(
+        'claim-bench-seq',
+        \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+        \local_catquizlab\local\worker_registry::generation_of('claim-bench-seq')
+    );
     $times[] = 1000 * (microtime(true) - $t);
     if (empty($claim['hasjob']) || (int) $claim['experimentid'] !== $holder) {
         $fail[] = 'claim ' . ($i + 1) . ' did not hand out a sitting of the holder';
@@ -323,7 +331,11 @@ $DB->execute(
     [attempt_scheduler::STATUS_COLLECTED, 'claim-bench-old']
 );
 $t = microtime(true);
-$next = \local_catquizlab\external\job_claim::execute('claim-bench-seq');
+$next = \local_catquizlab\external\job_claim::execute(
+    'claim-bench-seq',
+    \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+    \local_catquizlab\local\worker_registry::generation_of('claim-bench-seq')
+);
 $tn = 1000 * (microtime(true) - $t);
 $expected = array_slice($created['experiments'], 0, $old);
 // The line as far as this measurement's experiments go: entries of others, if any, are not its business.

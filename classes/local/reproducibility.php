@@ -76,9 +76,14 @@ class reproducibility {
         }
 
         $attempts = ['planned' => 0, 'collected' => 0, 'failed' => 0, 'cancelled' => 0];
+        $counted = [];
         if ($runs !== []) {
             [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'r');
-            $attempts['planned'] = $DB->count_records_select('local_catquizlab_attempt', 'runid ' . $insql, $params);
+            $counted = $DB->get_records_sql_menu(
+                "SELECT runid, COUNT(1) FROM {local_catquizlab_attempt} WHERE runid {$insql} GROUP BY runid",
+                $params
+            );
+            $attempts['planned'] = (int) array_sum($counted);
             $attempts['collected'] = $DB->count_records_select(
                 'local_catquizlab_attempt',
                 'runid ' . $insql . ' AND status IN (:collected, :validated)',
@@ -97,12 +102,30 @@ class reproducibility {
             );
         }
 
-        $complete = $unfinished === [] && $attempts['failed'] === 0
+        // The plan as the denominator (#186 AK05): a run's planned sittings its setup has not created, and the planned
+        // runs whose rows are missing, count as planned — 1000 collected of a plan of 6000 is not "complete" because
+        // the other five runs were never set up or never created.
+        $unbuilt = 0;
+        foreach ($runs as $run) {
+            $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
+            $unbuilt += max(0, setup_evidence::planned_sittings($manifest) - (int) ($counted[(int) $run->id] ?? 0));
+        }
+        $notcreated = experiment_service::missing_runs($experimentid, $runs);
+        $attempts['unbuilt'] = $unbuilt;
+        $attempts['notcreated'] = (int) array_sum(array_column($notcreated, 'sittings'));
+        $attempts['planned'] += $attempts['unbuilt'] + $attempts['notcreated'];
+        foreach ($notcreated as $cell) {
+            $unfinished[] = ['id' => 0, 'cellkey' => (string) $cell['cellkey']];
+            $bystatus['other']++;
+        }
+
+        // Nothing planned is nothing complete (#186 AK05: 0/0 is not a success).
+        $complete = $unfinished === [] && $attempts['failed'] === 0 && $attempts['planned'] > 0
             && $attempts['planned'] === $attempts['collected'];
 
         return [
             'complete'   => $complete,
-            'runs'       => $bystatus + ['total' => count($runs)],
+            'runs'       => $bystatus + ['total' => count($runs) + count($notcreated), 'notcreated' => count($notcreated)],
             'attempts'   => $attempts,
             'unfinished' => $unfinished,
             'hasunfinished' => $unfinished !== [],
@@ -115,7 +138,8 @@ class reproducibility {
                     'collected' => $attempts['collected'],
                     'planned'   => $attempts['planned'],
                     'unfinished' => count($unfinished),
-                ]),
+                ]) . ($notcreated === [] ? '' : ' ' . get_string('repro:notcreated', $component, (object) [
+                    'runs' => count($notcreated), 'sittings' => $attempts['notcreated']])),
             'progressurl' => (new \moodle_url('/local/catquizlab/runs.php', [
                 'experimentid' => $experimentid,
             ]))->out(false),

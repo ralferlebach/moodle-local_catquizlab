@@ -52,6 +52,8 @@ class delete_experiment extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        global $DB;
+
         \local_catquizlab\local\debug_trace::enter_task(
             '\\local_catquizlab\\task\\delete_experiment',
             (string) ($this->get_custom_data()->correlationid ?? ''),
@@ -66,11 +68,47 @@ class delete_experiment extends \core\task\adhoc_task {
             return;
         }
 
+        // One deletion of an experiment at a time (P08): a second task — queued before 0.7.98, or by hand — waits for
+        // Moodle's retry instead of running against the first.
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_delete')->get_lock('e' . $experimentid, 0);
+        if (!$lock) {
+            mtrace("local_catquizlab: experiment {$experimentid} is being deleted by another task; retried later.");
+            throw new \moodle_exception('deletebusy', 'local_catquizlab', '', $experimentid);
+        }
+        try {
+            $this->delete_locked($experimentid, !empty($data->deep));
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Delete the experiment, with its deletion lock held.
+     *
+     * @param int $experimentid The experiment.
+     * @param bool $deep Whether the engine objects go with it.
+     * @return void
+     */
+    protected function delete_locked(int $experimentid, bool $deep): void {
+        global $DB;
+
         $started = microtime(true);
-        \local_catquizlab\local\deletion_log::event($experimentid, 'started', ['deep' => !empty($data->deep),
+        \local_catquizlab\local\deletion_log::event($experimentid, 'started', ['deep' => $deep,
             'taskid' => (int) $this->get_id()]);
         try {
-            $result = purger::delete_experiment($experimentid, !empty($data->deep), true);
+            $result = purger::delete_experiment($experimentid, $deep, true);
+        } catch (\local_catquizlab\local\purge_blocked $e) {
+            // Not this run's alone, or not deletable by the adapter's contract (#161): said where the experiment is
+            // listed, and not retried — a retry finds the same rows. The experiment stays "being deleted" with the
+            // reason, not in a loop.
+            self::record_error($experimentid, 'blocked: ' . $e->getMessage());
+            \local_catquizlab\local\deletion_log::event($experimentid, 'blocked', ['error' => \core_text::substr(
+                $e->getMessage(),
+                0,
+                1000
+            ), 'retried' => false, 'runid' => $e->runid, 'why' => $e->why, 'instances' => $e->instances]);
+            mtrace("local_catquizlab: experiment {$experimentid} not deleted, blocked: {$e->why}.");
+            return;
         } catch (\Throwable $e) {
             // Said where the experiment is listed (0.7.50): a delete that failed had left the experiment looking
             // untouched, the reason only in the task log. Moodle retries the task; the list says so meanwhile.
@@ -83,26 +121,70 @@ class delete_experiment extends \core\task\adhoc_task {
             throw $e;
         }
         if (!$result['ok']) {
-            // Gone already (a second task, or a delete from the console): nothing left to do.
-            mtrace("local_catquizlab: experiment {$experimentid} not deleted: {$result['reason']}.");
-            return;
+            // Gone already (a second task, or a delete from the console): nothing left to do. Anything else is not done
+            // (#161, re-audit 05.12.2026 P08): said where the experiment is listed and retried by Moodle, not
+            // acknowledged as a finished task while the experiment stays "being deleted".
+            if (
+                $result['reason'] === 'experiment-not-found'
+                    && !$DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])
+            ) {
+                mtrace("local_catquizlab: experiment {$experimentid} not deleted: {$result['reason']}.");
+                return;
+            }
+            self::record_error($experimentid, (string) $result['reason']);
+            \local_catquizlab\local\deletion_log::event($experimentid, 'failed', [
+                'error' => \core_text::substr((string) $result['reason'], 0, 1000), 'retried' => true,
+            ]);
+            throw new \moodle_exception('deletefailed', 'local_catquizlab', '', (string) $result['reason']);
         }
         mtrace("local_catquizlab: experiment {$experimentid} deleted in " . round(microtime(true) - $started, 1) . ' s: '
             . purger::counts_line($result['removed']) . '.');
     }
 
     /**
-     * Queue the deletion of an experiment, once.
+     * Accept the deletion of an experiment: the mark and the task that acts on it, in one commit.
+     *
+     * A deletion already accepted with the same depth is that deletion: nothing is queued again, and the answer says
+     * so. One of the other depth is refused — two deletions of one experiment would run against each other, and which
+     * depth won would be chance (#161, re-audit 05.12.2026 P08). From the commit on, no sitting of the experiment is
+     * handed out (job_claim), not only from when the task runs.
      *
      * @param int $experimentid The experiment.
-     * @param bool $deep Also the accounts, questions and activities its runs created.
-     * @return void
+     * @param bool $deep Whether the engine objects go with it.
+     * @return array{ok: bool, reason: string} reason: '' (accepted), 'already-queued', 'conflicting-depth' or
+     *     'experiment-not-found'.
      */
-    public static function queue(int $experimentid, bool $deep): void {
+    public static function queue(int $experimentid, bool $deep): array {
         global $DB, $USER;
+
+        $transaction = $DB->start_delegated_transaction();
+        // The experiment's row locked first: two clicks at once are taken one after the other.
+        $DB->execute(
+            'UPDATE {local_catquizlab_experiment} SET timedeleting = timedeleting WHERE id = :id',
+            ['id' => $experimentid]
+        );
+        if (!$DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
+            $transaction->allow_commit();
+
+            return ['ok' => false, 'reason' => 'experiment-not-found'];
+        }
+        $existing = self::queued_depth($experimentid);
+        if ($existing !== null) {
+            $transaction->allow_commit();
+            if ($existing !== $deep) {
+                \local_catquizlab\local\deletion_log::event($experimentid, 'refused', ['deep' => $deep,
+                    'queued' => $existing, 'userid' => (int) ($USER->id ?? 0)]);
+
+                return ['ok' => false, 'reason' => 'conflicting-depth'];
+            }
+
+            return ['ok' => true, 'reason' => 'already-queued'];
+        }
 
         // The experiment itself says it is being deleted (0.7.50), from the click on: the list read this off the
         // task queue before, and an experiment whose task had failed or gone looked as if nothing had happened.
+        // The mark and the task that acts on it are one transition (#161, re-audit 05.12.2026 P08): no experiment marked
+        // "being deleted" without its task, none deleted without its mark.
         $DB->update_record('local_catquizlab_experiment', (object) [
             'id' => $experimentid, 'timedeleting' => time(), 'deleteerror' => null,
         ]);
@@ -120,6 +202,28 @@ class delete_experiment extends \core\task\adhoc_task {
             $task->set_userid((int) $USER->id);
         }
         \core\task\manager::queue_adhoc_task($task, true);
+        $transaction->allow_commit();
+
+        return ['ok' => true, 'reason' => ''];
+    }
+
+    /**
+     * The depth of the deletion task queued for an experiment, or null when none is.
+     *
+     * @param int $experimentid The experiment.
+     * @return bool|null
+     */
+    public static function queued_depth(int $experimentid): ?bool {
+        global $DB;
+
+        foreach ($DB->get_records('task_adhoc', ['classname' => '\\' . self::class], 'id', 'id, customdata') as $row) {
+            $data = json_decode((string) $row->customdata, true) ?: [];
+            if ((int) ($data['experimentid'] ?? 0) === $experimentid) {
+                return !empty($data['deep']);
+            }
+        }
+
+        return null;
     }
 
     /**

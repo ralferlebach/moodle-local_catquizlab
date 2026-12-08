@@ -188,7 +188,7 @@ test('the same question back after every answer: no progress, stopped, the answe
 
 test('the worker sends its contract with every claim (#173)', async() => {
     const {moodle} = await sit({length: 3, budget: 3, strictcontract: true});
-    assert.ok(moodle.state.contracts.every((c) => Number(c) === 3), JSON.stringify(moodle.state.contracts));
+    assert.ok(moodle.state.contracts.every((c) => Number(c) === 4), JSON.stringify(moodle.state.contracts));
 });
 
 test('before its planned start the worker waits, reporting in, and claims after it (#184, contract 3)', async() => {
@@ -203,7 +203,71 @@ test('the fault "notstored" (#175 acceptance): the answers never reach the serve
         const {report, moodle} = await sit({length: 20, budget: 20}, 120000, {CATQUIZLAB_FAULTS: 'notstored@4'});
         assert.strictEqual(report.status, 'failed');
         assert.strictEqual(report.reason, 'no_progress');
-        // The start of the stand-in's attempt is a POST too, so the fourth POST is its third answer.
-        assert.strictEqual(moodle.state.attempts[0].answered, 2, 'the answers before the fault stored, none after');
+        // The stand-in starts its attempt as the host does, by the start link (a GET, #187), so the fourth POST is the
+        // fourth answer: three stored before the fault.
+        assert.strictEqual(moodle.state.attempts[0].answered, 3, 'the answers before the fault stored, none after');
         assert.strictEqual(JSON.parse(report.diagnostics).progress.stalls, 3);
     });
+
+test('a worker started by hand takes the generation the server registers it with, and names it in every call (#184)',
+    async() => {
+        const {report, moodle} = await sit({length: 3, budget: 3, strictcontract: true});
+        assert.strictEqual(report.status, 'finished', report.message);
+        assert.strictEqual(moodle.state.generations.heartbeat[0], '', 'its start reported without one');
+        assert.ok(moodle.state.generations.claim.length >= 1);
+        for (const kind of ['claim', 'complete']) {
+            assert.ok(moodle.state.generations[kind].every((g) => g === 'g-server-1'), `${kind}: `
+                + JSON.stringify(moodle.state.generations[kind]));
+        }
+        assert.ok(moodle.state.generations.heartbeat.slice(1).every((g) => g === 'g-server-1'),
+            JSON.stringify(moodle.state.generations.heartbeat));
+    });
+
+test('a process of an earlier generation is given nothing and plays nothing (#184)', async() => {
+    const moodle = await fake.start({length: 3, budget: 3, strictcontract: true, generation: 'g-new'});
+    try {
+        const {out} = await runWorker(moodle, 60000, {CATQUIZLAB_WORKER_GENERATION: 'g-old'});
+        assert.strictEqual(moodle.state.reports.length, 0, out.slice(-2000));
+        assert.strictEqual(moodle.state.oracle, 0, 'not one answer');
+        assert.strictEqual(moodle.state.binds, 0, 'no engine attempt bound');
+        assert.ok(moodle.state.generations.claim.every((g) => g === 'g-old'), 'it never took another generation');
+    } finally {
+        await moodle.close();
+    }
+});
+
+test('a worker the launcher started names its own generation from its first call (#184)', async() => {
+    const moodle = await fake.start({length: 3, budget: 3, strictcontract: true, generation: 'g-launched'});
+    try {
+        const {out} = await runWorker(moodle, 120000, {CATQUIZLAB_WORKER_GENERATION: 'g-launched'});
+        assert.strictEqual(moodle.state.reports.length, 1, out.slice(-2000));
+        assert.strictEqual(moodle.state.reports[0].status, 'finished', moodle.state.reports[0].message);
+        for (const kind of ['claim', 'heartbeat', 'complete']) {
+            assert.ok(moodle.state.generations[kind].every((g) => g === 'g-launched'), `${kind}: `
+                + JSON.stringify(moodle.state.generations[kind]));
+        }
+    } finally {
+        await moodle.close();
+    }
+});
+
+test('slow submissions the server stored, many in a row, do not end the sitting (#172/#175, 0.7.97 twenty-sitting CI)',
+    async() => {
+        // Five answers in a row whose response is lost after the server took them, as the 2502-item sittings met
+        // under twenty at once: each one reconciled "stored". Until 0.7.97 the fourth ended the execution
+        // ("after 3 reconciliation(s)") and three such executions failed the sitting for good.
+        const faults = [5, 6, 7, 8, 9].map((at) => `lostresponse@${at}`).join(',');
+        const {report, moodle} = await sit({length: 20, budget: 20}, 180000, {CATQUIZLAB_FAULTS: faults});
+        assert.strictEqual(report.status, 'finished', report.message);
+        assert.strictEqual(moodle.state.attempts[0].answered, 20, 'every answer once');
+        assert.strictEqual(moodle.state.attempts.length, 1);
+        assert.ok(progress(report).reconciliations >= 5, JSON.stringify(progress(report)));
+    });
+
+test('answers the server did not take, three in a row, still end the execution (#134)', async() => {
+    const faults = [5, 6, 7, 8].map((at) => `lostrequest@${at}`).join(',');
+    const {report, moodle} = await sit({length: 20, budget: 20}, 180000, {CATQUIZLAB_FAULTS: faults});
+    assert.strictEqual(report.status, 'failed');
+    assert.match(report.message, /after 3 reconciliation\(s\)/);
+    assert.strictEqual(moodle.state.attempts[0].answered, 4, 'nothing beyond what the server took');
+});

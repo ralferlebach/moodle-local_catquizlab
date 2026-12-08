@@ -254,7 +254,14 @@ final class experiment_stop_test extends \advanced_testcase {
 
         // What the heartbeat service answers: the lease is lost (the answer loop stops before its next answer)
         // and it is asked to stop (it exits after reporting).
-        $reply = \local_catquizlab\external\worker_heartbeat::execute('w2', $sitting, 'working', '', 1);
+        $reply = \local_catquizlab\external\worker_heartbeat::execute(
+            'w2',
+            $sitting,
+            'working',
+            '',
+            1,
+            \local_catquizlab\local\worker_registry::generation_of('w2')
+        );
         $this->assertTrue($reply['leaselost']);
         $this->assertSame('closed', $reply['leasefate'], 'its log says the sitting was closed, not requeued');
         $this->assertTrue($reply['stop']);
@@ -574,5 +581,52 @@ final class experiment_stop_test extends \advanced_testcase {
             '/',
             'run-' . ($runid + 1000) . '-answermatrix.csv'
         ), 'another run\'s stays');
+    }
+
+    /**
+     * A deletion accepted twice is one deletion; one of the other depth is refused while the first is queued, and two
+     * deletion tasks of one experiment never run at once (#161, re-audit 05.12.2026 P08).
+     *
+     * @covers \local_catquizlab\task\delete_experiment::queue
+     * @covers \local_catquizlab\task\delete_experiment::execute
+     * @return void
+     */
+    public function test_one_deletion_at_a_time_and_of_one_depth(): void {
+        global $CFG, $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $e = $this->experiment();
+        $this->run_with($e, registry::STATUS_READY, [attempt_scheduler::STATUS_QUEUED]);
+
+        $this->assertSame(['ok' => true, 'reason' => ''], \local_catquizlab\task\delete_experiment::queue($e, true));
+        $since = (int) $DB->get_field('local_catquizlab_experiment', 'timedeleting', ['id' => $e]);
+        $this->assertSame(
+            ['ok' => true, 'reason' => 'already-queued'],
+            \local_catquizlab\task\delete_experiment::queue($e, true)
+        );
+        $this->assertSame(
+            ['ok' => false, 'reason' => 'conflicting-depth'],
+            \local_catquizlab\task\delete_experiment::queue($e, false)
+        );
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\delete_experiment']));
+        $this->assertTrue(\local_catquizlab\task\delete_experiment::queued_depth($e));
+        $this->assertSame($since, (int) $DB->get_field('local_catquizlab_experiment', 'timedeleting', ['id' => $e]));
+
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_delete')->get_lock('e' . $e, 0);
+        $this->assertNotFalse($held);
+        $task = new \local_catquizlab\task\delete_experiment();
+        $task->set_custom_data(['experimentid' => $e, 'deep' => true]);
+        try {
+            ob_start();
+            $task->execute();
+            $this->fail('A second deletion must not run beside the first.');
+        } catch (\moodle_exception $ex) {
+            $this->assertSame('deletebusy', $ex->errorcode);
+        } finally {
+            ob_end_clean();
+            $held->release();
+        }
+        $this->assertTrue($DB->record_exists('local_catquizlab_experiment', ['id' => $e]), 'nothing deleted beside it');
     }
 }

@@ -127,14 +127,50 @@ register_shutdown_function(static function () use ($experimentid): void {
     \local_catquizlab\local\execution_queue::release_front($experimentid, 'cli/admission_check.php ended');
 });
 
+// What the worker processes cost while they wait and play (#184 AK06, DoD03): resident memory and CPU time of each
+// Node process from /proc, and whether it has started its browser — before its admission it must not have (#184 AK04/05,
+// re-audit 05.12.2026: browser and idle resources only for admitted work).
+$ticks = (int) trim((string) shell_exec('getconf CLK_TCK 2>/dev/null')) ?: 100;
+$samples = [];
+$sample = static function (array $admittedids) use (&$samples, $ticks, $t0): void {
+    foreach (explode("\n", trim((string) shell_exec("pgrep -f 'worker/run_attempt.js' 2>/dev/null"))) as $pid) {
+        $pid = (int) $pid;
+        $cmd = $pid > 0 ? str_replace("\0", ' ', (string) @file_get_contents("/proc/{$pid}/cmdline")) : '';
+        if ($cmd === '' || !preg_match('/--worker-id=(\S+)/', $cmd, $m)) {
+            continue;
+        }
+        $status = (string) @file_get_contents("/proc/{$pid}/status");
+        $stat = explode(' ', (string) @file_get_contents("/proc/{$pid}/stat"));
+        $browser = trim((string) shell_exec('pgrep -P ' . $pid . ' 2>/dev/null')) !== '';
+        $samples[] = ['at' => time() - $t0, 'workerid' => $m[1], 'admitted' => in_array($m[1], $admittedids, true),
+            'rssmb' => preg_match('/^VmRSS:\s+(\d+) kB/m', $status, $r) ? round((int) $r[1] / 1024, 1) : null,
+            'cpuseconds' => isset($stat[14]) ? round(((int) $stat[13] + (int) $stat[14]) / $ticks, 2) : null,
+            'browser' => $browser];
+    }
+};
+
 // 1. Launch.
 $launch = worker_launcher::launch_pool(worker_launcher::config_from_settings());
 $say('launch: ' . json_encode(array_intersect_key((array) $launch, array_flip(['launched', 'skipped', 'reason']))));
 $deadline = time() + $workers * $stagger + 180;
 do {
-    sleep(5);
+    sleep(2);
     $admitted = $events(run_log::WORKER_ADMITTED, $t0);
+    $sample(array_column($admitted, 'workerid'));
 } while (count($admitted) < $workers && time() < $deadline);
+$waiting = array_values(array_filter($samples, static fn(array $x): bool => !$x['admitted']));
+$browsing = array_values(array_filter($waiting, static fn(array $x): bool => $x['browser']));
+$say(sprintf(
+    'waiting processes: %d sample(s), resident max %s MB, CPU max %s s, with a browser before admission: %d',
+    count($waiting),
+    json_encode($waiting === [] ? null : max(array_column($waiting, 'rssmb'))),
+    json_encode($waiting === [] ? null : max(array_column($waiting, 'cpuseconds'))),
+    count($browsing)
+));
+if ($browsing !== []) {
+    $problems[] = 'a worker started its browser before its admission: ' . json_encode($browsing[0]);
+}
+$report['processes'] = ['clockticks' => $ticks, 'samples' => $samples];
 $planned = array_merge(...array_map(static fn(array $p): array => $p['planned'] ?? [], $events(
     run_log::WORKER_PLANNED,
     $t0
@@ -170,8 +206,20 @@ if ($early !== []) {
 }
 $report['launch'] = ['planned' => $planned, 'gaps' => $gaps, 'admitted' => $admitted];
 
-// Let them play two minutes (the job's request report gives their heartbeat and claim rates for this window).
-sleep(120);
+// Let them play two minutes (the job's request report gives their heartbeat and claim rates for this window), their
+// processes sampled as they play.
+for ($i = 0; $i < 12; $i++) {
+    sleep(10);
+    $sample(array_column($admitted, 'workerid'));
+}
+$playingsamples = array_values(array_filter($samples, static fn(array $x): bool => $x['admitted']));
+$say(sprintf(
+    'admitted processes: %d sample(s), resident max %s MB, CPU max %s s',
+    count($playingsamples),
+    json_encode($playingsamples === [] ? null : max(array_column($playingsamples, 'rssmb'))),
+    json_encode($playingsamples === [] ? null : max(array_column($playingsamples, 'cpuseconds')))
+));
+$report['processes']['samples'] = $samples;
 $live = worker_registry::summary();
 $say('playing: ' . json_encode(array_intersect_key($live, array_flip(['live', 'playing', 'ready', 'stale']))));
 $report['playing'] = $live;
@@ -181,7 +229,11 @@ $intruder = 'admission-check-intruder';
 $given = 0;
 for ($i = 0; $i < 3; $i++) {
     try {
-        $result = \local_catquizlab\external\job_claim::execute($intruder);
+        $result = \local_catquizlab\external\job_claim::execute(
+            $intruder,
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of($intruder)
+        );
         $given += !empty($result['attemptid']) ? 1 : 0;
     } catch (\Throwable $e) {
         $say('intruder: ' . get_class($e) . ': ' . $e->getMessage());

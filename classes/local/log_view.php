@@ -766,7 +766,10 @@ class log_view {
             'workerid'      => (string) ($row->workerid ?? ''),
             'execution'     => (int) $row->tryno,
             'executionid'   => (int) ($row->executionid ?? 0),
-        ]) + self::progress_fields((string) ($row->diagnosis ?? ''));
+        ]) + (!empty($row->reasoncode) && $failed ? [
+            // A failure's class (#187 AK04/AK05): identity, permission, capacity, deterministic or unknown.
+            'category' => circuit_breaker::category((string) $row->reasoncode),
+        ] : []) + self::progress_fields((string) ($row->diagnosis ?? ''));
     }
 
     /**
@@ -850,7 +853,7 @@ class log_view {
         // Only rows that carry one are decoded: a browser record can be long.
         if (
             $diagnosis === '' || (strpos($diagnosis, '"progress"') === false && strpos($diagnosis, '"server"') === false
-                && strpos($diagnosis, '"hostend"') === false)
+                && strpos($diagnosis, '"hostend"') === false && strpos($diagnosis, '"primary"') === false)
         ) {
             return [];
         }
@@ -865,6 +868,11 @@ class log_view {
         // The host's own technical end (#176 AK06): its time and the lab's, apart.
         if (!empty($decoded['hostend']) && is_array($decoded['hostend'])) {
             $out['hostend'] = $decoded['hostend'];
+        }
+        // The execution's first failed request on the server (#187 AK05): the primary error beside the reason code, the
+        // follow-up error. Redacted when written; said again through the export's redaction.
+        if (!empty($decoded['primary']) && is_array($decoded['primary'])) {
+            $out['primary'] = $decoded['primary'];
         }
 
         return $out;

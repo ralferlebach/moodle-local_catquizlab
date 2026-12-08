@@ -567,4 +567,100 @@ final class engine_footprint_test extends \advanced_testcase {
         $this->assertSame($counts, array_map(static fn($t) => $DB->count_records($t), $tables), 'read only');
         $this->assertNotNull($second['progress without its CAT attempt']['newest']);
     }
+
+    /**
+     * The host is gone, the CAT rows of the run's activity are not (#161, CLARA 05.12.2026: five experiments "being
+     * deleted" for days — "Noch vorhanden in der CAT-Engine: local_catquiz_attempts …; local_catquiz_progress …"). The
+     * host's callback never ran for them; the deep deletion takes them through the adapter's contract
+     * (attempt_cleanup::delete_for_instance()), only because every CAT attempt of that activity is the run's own
+     * account's. B is untouched.
+     *
+     * @covers \local_catquizlab\local\purger::delete_experiment
+     * @return void
+     */
+    public function test_cat_rows_left_after_the_host_is_gone_go_through_the_adapter(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $x = $this->two_with_crossing_ids();
+        if (!class_exists('\\adaptivequizcatmodel_catquiz\\local\\attempt_cleanup')) {
+            $this->markTestSkipped('Needs adaptivequizcatmodel_catquiz with attempt_cleanup.');
+        }
+        $before = engine_footprint::of_run($x['runid']);
+        $this->host_gone_without_its_callback($x['a']);
+        $this->assertTrue($DB->record_exists('local_catquiz_attempts', ['id' => $x['a']['cat']]));
+
+        $result = purger::delete_experiment($x['experimentid'], true, true);
+        $this->assertTrue($result['ok']);
+        foreach (
+            ['local_catquiz_attempts' => $x['a']['cat'], 'local_catquiz_progress' => $x['a']['progress'],
+                'local_catquiz_personparams' => $x['a']['ability']] as $table => $id
+        ) {
+            $this->assertFalse($DB->record_exists($table, ['id' => $id]), $table);
+        }
+        $this->assertSame([], engine_footprint::check($before)['lost']);
+        $this->assertEquals($x['bow'], $this->rows_of_b($x['b']));
+        $this->assertFalse($DB->record_exists('local_catquizlab_experiment', ['id' => $x['experimentid']]));
+    }
+
+    /**
+     * The gone activity is named by a CAT attempt of another account too: not the run's alone. Nothing of it is
+     * deleted, the deletion stops with the reason and is not retried (#161: a retry finds the same rows).
+     *
+     * @covers \local_catquizlab\local\purger::delete_experiment
+     * @covers \local_catquizlab\task\delete_experiment::execute
+     * @return void
+     */
+    public function test_a_cat_row_of_another_account_on_the_gone_activity_blocks_the_deletion(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $x = $this->two_with_crossing_ids();
+        if (!class_exists('\\adaptivequizcatmodel_catquiz\\local\\attempt_cleanup')) {
+            $this->markTestSkipped('Needs adaptivequizcatmodel_catquiz with attempt_cleanup.');
+        }
+        $stranger = $this->getDataGenerator()->create_user(['username' => 'somebodyelse']);
+        $foreign = (int) $DB->insert_record('local_catquiz_attempts', (object) ['userid' => $stranger->id, 'scaleid' => 0,
+            'contextid' => 0, 'courseid' => 0, 'attemptid' => 0, 'component' => 'mod_adaptivequiz',
+            'instanceid' => $x['a']['instance'], 'teststrategy' => 1, 'status' => 0, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $this->host_gone_without_its_callback($x['a']);
+
+        try {
+            purger::delete_experiment($x['experimentid'], true, true);
+            $this->fail('The deletion did not stop.');
+        } catch (\local_catquizlab\local\purge_blocked $e) {
+            $this->assertSame('instance-not-exclusive', $e->why);
+            $this->assertSame([$x['a']['instance']], $e->instances);
+        }
+        $this->assertTrue($DB->record_exists('local_catquiz_attempts', ['id' => $x['a']['cat']]), 'nothing of it deleted');
+        $this->assertTrue($DB->record_exists('local_catquiz_attempts', ['id' => $foreign]));
+        $this->assertEquals($x['bow'], $this->rows_of_b($x['b']));
+
+        // As a task: said where the experiment is listed, not retried.
+        \local_catquizlab\task\delete_experiment::queue($x['experimentid'], true);
+        $this->expectOutputRegex('/blocked: instance-not-exclusive/');
+        $this->runAdhocTasks('\\local_catquizlab\\task\\delete_experiment');
+        $this->assertSame(0, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\delete_experiment']));
+        $this->assertStringStartsWith('blocked: ', (string) $DB->get_field(
+            'local_catquizlab_experiment',
+            'deleteerror',
+            ['id' => $x['experimentid']]
+        ));
+        $this->assertTrue($DB->record_exists('local_catquiz_attempts', ['id' => $x['a']['cat']]));
+    }
+
+    /**
+     * The activity and its host attempts gone the way CLARA's were, without the host's delete callback: the course
+     * module, the instance and its attempts removed, the CAT rows left.
+     *
+     * @param array $a From activity_with_attempt().
+     * @return void
+     */
+    protected function host_gone_without_its_callback(array $a): void {
+        global $DB;
+        $DB->delete_records('adaptivequiz_attempt', ['instance' => $a['instance']]);
+        $DB->delete_records('adaptivequiz', ['id' => $a['instance']]);
+        $DB->delete_records('course_modules', ['id' => $a['cm']->id]);
+    }
 }

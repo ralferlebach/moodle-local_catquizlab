@@ -59,6 +59,14 @@ const ACTIVITY = (main) => `<html><head><title>Adaptive quiz</title></head><body
     <form class="search"><input type="submit" value="Search"></form><div id="region-main">${main}</div></body></html>`;
 const ERRORPAGE = `<html><head><title>Fehler</title></head><body id="page-mod-adaptivequiz-view" class="path-error">
     <div class="errorbox" data-rel="fatalerror"><p class="errormessage">Ungültige Kursmodul-ID</p></div></body></html>`;
+// Moodle's error page as print_error renders it, with its "More information about this error" link (#187).
+const ERRORCODEPAGE = (code, text) => `<html><head><title>Error</title></head><body id="page-mod-adaptivequiz-view"
+    class="path-error"><div class="errorbox" data-rel="fatalerror"><p class="errormessage">${text}</p>
+    <p class="errorcode"><a href="https://docs.moodle.org/405/en/error/moodle/${code}">More information about this error</a>
+    </p></div></body></html>`;
+const LOGIN = `<html><head><title>Log in</title></head><body id="page-login-index">
+    <form id="login" method="post" action="/login/index.php"><input name="username"><button id="loginbtn">Log in</button>
+    </form></body></html>`;
 const DASHBOARD = `<html><head><title>Dashboard</title></head><body id="page-my-index">
     <a href="/course/view.php?id=2" class="btn btn-primary">Course</a></body></html>`;
 
@@ -82,6 +90,18 @@ function hostServer(viewpage) {
                 seen.push(`${request.method} resume=${form.get('resume') || ''}`);
                 response.writeHead(200, {'Content-Type': 'text/html'});
                 response.end('<html><body><div class="que"><div class="qtext">Question</div></div></body></html>');
+                return;
+            }
+            // Any other form's submission is recorded: it must never happen.
+            if (url.pathname === '/course/view.php') {
+                seen.push('unexpected course form');
+                response.writeHead(200, {'Content-Type': 'text/html'});
+                response.end('<html><body>Unrelated action</body></html>');
+                return;
+            }
+            if (url.pathname === '/login/index.php') {
+                response.writeHead(200, {'Content-Type': 'text/html'});
+                response.end(LOGIN);
                 return;
             }
             if (url.pathname === '/my/') {
@@ -277,12 +297,82 @@ test('a redirect elsewhere (session, permission) is a navigation failure, not a 
     assert.deepStrictEqual(result.seen, [], 'the dashboard\'s primary button is not a start');
 });
 
+// A course module that is not there, a permission that is missing, the login page (#187 AK01/AK04): each its own tag,
+// the server's code from it permanent, never a page without controls and never an identity verdict.
+test('Moodle\'s error page for an invalid course module is tagged as such', async(t) => {
+    const result = await play({html: ERRORCODEPAGE('invalidcoursemodule', 'Invalid course module ID')}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:invalid-cm\].*\(invalidcoursemodule\)/);
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('Moodle\'s error page for a missing permission is tagged as such', async(t) => {
+    const result = await play({html: ERRORCODEPAGE('nopermissions', 'Sorry, but you do not currently have permissions')},
+        true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:no-permission\].*\(nopermissions\)/);
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('an activity page answered with HTTP 403 is a permission, not a page without controls', async(t) => {
+    const result = await play({status: 403, html: ERRORCODEPAGE('nopermissions', 'No')}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:http-403\]/);
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('a redirect to the login page is the session, not a page elsewhere', async(t) => {
+    const result = await play({redirect: '/login/index.php'}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:login\]/);
+    assert.deepStrictEqual(result.seen, [], 'the login button is not a start');
+});
+
+test('the error-page tag by Moodle\'s error code', () => {
+    if (!worker.errorPageTag) {
+        assert.fail('no errorPageTag(): the worker does not tell error pages apart');
+    }
+    assert.strictEqual(worker.errorPageTag('invalidcoursemodule'), '[nav:invalid-cm]');
+    assert.strictEqual(worker.errorPageTag('nopermissions'), '[nav:no-permission]');
+    assert.strictEqual(worker.errorPageTag('requireloginerror'), '[nav:no-permission]');
+    assert.strictEqual(worker.errorPageTag('generalexceptionmessage'), '[nav:error-page]');
+    assert.strictEqual(worker.errorPageTag(''), '[nav:error-page]');
+});
+
 test('the activity page of another course module is not this sitting\'s', async(t) => {
     const result = await play({redirect: '/mod/adaptivequiz/view.php?id=6'}, true);
     if (!ran(t, result)) {
         return;
     }
     assert.match(String(result.error && result.error.message), /\[nav:elsewhere\]/);
+});
+
+// Wrong targets and generic submit controls are never clicked (#187).
+test('same activity page, Continue form targets another course module: no submission', async(t) => {
+    const result = await play({html: ACTIVITY(resume(CONTINUE.replace('value="5"', 'value="6"')))}, false);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.ok(result.error);
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('no start form, generic submit id is not a CAT start', async(t) => {
+    const result = await play({html: ACTIVITY('<form action="/course/view.php"><button id="id_submitbutton" '
+        + 'type="submit">Unrelated action</button></form>')}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.ok(result.error);
+    assert.deepStrictEqual(result.seen, []);
 });
 
 test('re-entry: server in progress, same attempt, page without Continue — no identity verdict', async() => {

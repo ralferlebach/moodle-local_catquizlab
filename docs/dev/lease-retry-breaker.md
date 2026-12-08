@@ -66,3 +66,49 @@ Gemeint sind drei Fälle:
 `state_unavailable` (der Server war nicht zu befragen) gilt als vorübergehend und wird wie bisher mit Backoff
 wiederholt.
 
+
+## Fehlerklassen, Primärfehler und nächster Schritt (0.7.98, #187 AK01–AK05, #175 AK01/AK03)
+
+**Primärfehler.** Jede Anfrage eines Workers trägt `X-CatQuizLab-Correlation` und `X-CatQuizLab-Attempt`
+(`Sitting.Versuch.Ausführung`). Scheitert eine solche Anfrage auf dem Server (HTTP ≥ 500, eine Ausnahme hinter der
+Seite, ein PHP-Fatal, ein 4xx einer Seite, nicht einer Datei), hält `request_trace::note_primary()` die erste davon je
+Ausführung fest: `moodledata/catquizlab/requests/primary/<sitting>.<versuch>.<ausführung>.json`, redigiert wie die
+Tagesdatei (Klasse, Fehlercode, Meldung, kein Stack, keine Debug-Info, kein Token). `job_complete` liest sie beim
+Fehlschlag (eine Datei, kein Scan der Tagesdatei) und legt sie als `primary` in die Diagnose der Ausführung. Gelöscht
+wird sie mit den Tagesdateien (`purge_older_than()`).
+
+**Code aus Primär- und Folgefehler.** Der Worker meldet, was er auf der Seite sah (`[nav:…]`, der Folgefehler). Für
+Navigationsfehler entscheidet der Primärfehler (`reason_catalog::primary_cause()`):
+
+| Primärfehler | Code | Klasse (`circuit_breaker::category()`) | Folge |
+|---|---|---|---|
+| HTTP 5xx oder PHP-Fatal | `http_error` | `capacity` | Wiederholung mit Backoff |
+| 401/403, `nopermissions`, `requireloginerror` … | `permission_denied` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| `invalidcoursemodule`, HTTP 404 der Aktivität | `invalid_course_module` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| keiner | Code des Worker-Tags | wie bisher | wie bisher |
+
+Der Worker unterscheidet Moodles Fehlerseite nach ihrem Fehlercode (`[nav:invalid-cm]`, `[nav:no-permission]`,
+sonst `[nav:error-page]`) und die Umleitung zur Anmeldeseite (`[nav:login]` → `login_failed`) von einer anderen
+Umleitung. Eine vom Server bestätigte fremde Identität (`[identity:…]`) bleibt `identity_mismatch`, Klasse `identity`;
+ein Primärfehler davor ändert daran nichts.
+
+**Anzeige.** Auf der Seite des Laufs nennt jede fehlgeschlagene Ausführung Primärfehler, Folgefehler, Engine-Versuch
+und Fragennutzung mit den gespeicherten Antworten, die Ausführung und den nächsten Schritt nach ihrer Klasse
+(`attempt_history::failure_parts()`, Strings `failure:next*`). Der Lifecycle-Export trägt `category` und `primary`.
+
+**Nächster Schritt je Klasse:**
+- `capacity`: nichts tun; die Bearbeitung wird mit Backoff wiederholt; bei Häufung die Last senken.
+- `permission`: Berechtigung bzw. Aktivität reparieren, dann den Lauf freigeben („Fehler zurücksetzen und fortsetzen“).
+- `identity`: Engine-Versuch und Fragennutzung prüfen; erst danach freigeben (`sitting_recovery`).
+- `deterministic`: Primärfehler und Artefakte ansehen, Ursache beheben, dann freigeben.
+- `unknown`: Anfrageprotokoll und Artefakte der Ausführung öffnen, bevor fortgesetzt wird.
+
+**Testfehler.** Nur auf einer Testsite (`$CFG->local_catquizlab_testfaults`) und nur mit dem Header
+`X-CatQuizLab-Fault: servererror` beantwortet der Request-Hook die Anfrage mit HTTP 500 und der Ausnahme `testfault`
+(`request_trace::test_fault()`). Der Worker setzt den Header mit `CATQUIZLAB_FAULTS=servererror@N` (Antwort-POST N der
+ersten Ausführung) bzw. `resumeerror@1` (erster Aufruf der Aktivität in der zweiten Ausführung). `request_report.php`
+zählt solche Antworten getrennt (`injected`), nicht als 5xx des Servers.
+
+**Tests:** `primary_error_test` (PHP), `start_resume_contract.test.js` (Fehlerseiten, 403, Anmeldeseite),
+Worker-E2E-Schritt „Issue 187“ (vier Bearbeitungen, Server-500 vor dem Speichern einer Antwort und vor der Seite der
+fortgesetzten Bearbeitung).

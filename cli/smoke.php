@@ -67,6 +67,7 @@ use local_catquizlab\local\worker_registry;
     'expect-injected-ends' => 0,
     'expect-recovered' => 0,
     'expect-recovered-reasons' => '',
+    'expect-server-errors' => 0,
     'budget' => '',
     'pool' => 0,
     'require-all' => false,
@@ -113,6 +114,10 @@ Options:
                        exactly once (#134).
   --expect-recovered-reasons=CODE:N,…  And exactly N reconciliations with each of these reason codes, e.g.
                        submit_cdp_timeout:2 — one per injected slow response, not a loop of timeouts (#110).
+  --expect-server-errors=N With CATQUIZLAB_FAULTS=…resumeerror@1 on a test site ($CFG->local_catquizlab_testfaults):
+                       exactly N executions failed on the server error a test asked for, each with its primary
+                       error kept and classed as transient (http_error), none held, no run paused, every sitting in
+                       one engine attempt and question usage, every question answered exactly once (#187 DoD02).
   --keep               Leave the experiment behind for inspection.
   --summary=FILE       What the test came to, as JSON in FILE, however it ends: the experiment, sittings queued,
                        collected and failed at the time limit and after it, every sitting not finished at the limit with
@@ -890,6 +895,85 @@ if ($expectrecovered > 0) {
             . implode('/', array_unique($check['steps'])));
         if (!$check['ok']) {
             cli_error('Sitting ' . $sitting->id . ': a question presented or answered twice, or an answer lost ('
+                . implode(', ', $check['problems']) . ').');
+        }
+    }
+}
+
+// Issue #187 DoD02: a server error before a page — here asked for by the test, in the second execution of a sitting
+// whose first was ended — is the server's, transient: kept as the primary error, retried, never an identity verdict,
+// never a pause; the sitting goes on in its engine attempt and question usage, nothing answered twice.
+$expectservererrors = (int) $options['expect-server-errors'];
+if ($expectservererrors > 0) {
+    $runids = array_keys($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], '', 'id, manifestjson'));
+    [$insql, $inparams] = $DB->get_in_or_equal($runids ?: [0], SQL_PARAMS_NAMED, 'serun');
+    $failedrows = $DB->get_records_select(
+        'local_catquizlab_attemptlog',
+        'runid ' . $insql . ' AND outcome = :failed',
+        $inparams + ['failed' => \local_catquizlab\local\attempt_history::FAILED],
+        'id ASC',
+        'id, attemptid, tryno, executionid, reasoncode, detail, diagnosis'
+    );
+    $withprimary = 0;
+    foreach ($failedrows as $row) {
+        $primary = (array) ((json_decode((string) $row->diagnosis, true) ?: [])['primary'] ?? []);
+        // The executions the activity page's server error ended; an execution ended otherwise keeps the reconciled
+        // answer's error as its first failed request, and its own code.
+        $fromtest = (string) ($primary['exception']['errorcode'] ?? '') === 'testfault';
+        if (!$fromtest || strpos((string) $row->detail, '[nav:') === false) {
+            continue;
+        }
+        $withprimary++;
+        step('sitting ' . $row->attemptid . ' try ' . $row->tryno . ' (execution #' . $row->executionid . '): '
+            . $row->reasoncode . ', primary HTTP ' . (int) ($primary['status'] ?? 0) . ' ' . ($primary['path'] ?? ''));
+        if ((string) $row->reasoncode !== 'http_error' || (int) ($primary['status'] ?? 0) !== 500) {
+            cli_error('Sitting ' . $row->attemptid . ': the server error was classed ' . $row->reasoncode
+                . ', not as the transient http_error with its primary HTTP 500.');
+        }
+    }
+    if ($withprimary !== $expectservererrors) {
+        cli_error($withprimary . ' execution(s) failed on the server error with its primary error kept, exactly '
+            . $expectservererrors . ' expected.');
+    }
+    $held = $DB->count_records_select(
+        'local_catquizlab_attemptlog',
+        'runid ' . $insql . ' AND outcome = :held',
+        $inparams + ['held' => \local_catquizlab\local\attempt_history::HELD]
+    );
+    $paused = array_filter($runids, static fn(int $id): bool => \local_catquizlab\local\run_lifecycle::is_paused($id));
+    step('held: ' . $held . ', runs paused: ' . count($paused));
+    if ($held > 0 || $paused !== []) {
+        cli_error('A server error held a sitting or paused a run.');
+    }
+    // One engine attempt and one question usage per sitting, whatever its executions did; nothing answered twice.
+    $engines = $DB->get_records_sql(
+        "SELECT attemptid, COUNT(DISTINCT engineattemptid) AS n
+           FROM {local_catquizlab_attemptlog}
+          WHERE runid {$insql} AND engineattemptid > 0
+       GROUP BY attemptid",
+        $inparams
+    );
+    foreach ($engines as $engine) {
+        if ((int) $engine->n > 1) {
+            cli_error('Sitting ' . $engine->attemptid . ': ' . $engine->n . ' engine attempts over its executions.');
+        }
+    }
+    foreach (
+        $DB->get_records_select(
+            'local_catquizlab_attempt',
+            'runid ' . $insql . ' AND engineattemptid > 0',
+            $inparams,
+            '',
+            'id, engineattemptid'
+        ) as $sitting
+    ) {
+        $check = \local_catquizlab\local\sitting_integrity::check((int) $sitting->engineattemptid);
+        $usage = (int) $DB->get_field('adaptivequiz_attempt', 'uniqueid', ['id' => (int) $sitting->engineattemptid]);
+        $bound = \local_catquizlab\local\engine_identity::snapshot((int) $sitting->id, 'smoke');
+        step('sitting ' . $sitting->id . ': engine attempt ' . $sitting->engineattemptid . ', usage ' . $usage . ' (bound '
+            . (int) $bound['qubaid'] . '), ' . $check['answered'] . ' answered, ' . $check['distinct'] . ' distinct');
+        if (!$check['ok'] || !$bound['bound'] || (int) $bound['qubaid'] !== $usage) {
+            cli_error('Sitting ' . $sitting->id . ': another usage than its own, or a question answered twice or lost ('
                 . implode(', ', $check['problems']) . ').');
         }
     }

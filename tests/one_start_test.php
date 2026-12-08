@@ -123,8 +123,10 @@ final class one_start_test extends \advanced_testcase {
         $id = $this->saved();
         experiment_runner::start($id);
 
+        // The start moved the line itself (#186, re-audit 05.12.2026 P01): its turn came with the request, the
+        // preparation is queued — a tick after it finds the line held by it.
         $advanced = execution_queue::advance();
-        $this->assertSame([$id, 'preparing'], [$advanced['started'], $advanced['reason']]);
+        $this->assertSame(['busy', $id, true], [$advanced['reason'], $advanced['holder'], $advanced['preparing'] ?? false]);
         $entry = $DB->get_record('local_catquizlab_execqueue', ['experimentid' => $id]);
         $this->assertSame(execution_queue::RUNNING, $entry->state);
         $this->assertTrue(execution_queue::preparing($entry));
@@ -225,14 +227,16 @@ final class one_start_test extends \advanced_testcase {
         $this->assertSame([$id], $this->preparations());
 
         \local_catquizlab\local\experiment_stop::stop($id);
-        $this->expectOutputRegex('/no longer in the line; not prepared/');
+        $this->expectOutputRegex('/no longer in the line as it was; nothing done/');
         $this->runAdhocTasks(self::TASK);
         $this->assertSame(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]));
         $this->assertNull(execution_queue::state_of($id));
     }
 
     /**
-     * The start asks for a tick now, and a run that becomes ready too: neither waits for the five-minute mark.
+     * The start moves the line itself, a run that becomes ready asks for its workers, a finished experiment moves the
+     * line itself: none waits for the five-minute mark, and none goes through the maintenance tick (#186, re-audit
+     * 05.12.2026 P01/P04/P05).
      *
      * @return void
      */
@@ -244,20 +248,29 @@ final class one_start_test extends \advanced_testcase {
         $id = $this->saved();
         experiment_runner::start($id);
         experiment_runner::start($id);
-        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => $kick]), 'asked for once');
+        // The installation is not set up here: the line moved and holds the entry, waiting for it, said as such; no
+        // tick is queued to find that out again.
+        $this->assertSame(0, $DB->count_records('task_adhoc', ['classname' => $kick]), 'the line moved itself');
+        $this->assertSame(execution_queue::WAITING, execution_queue::state_of($id));
 
         /** @var \local_catquizlab_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
         $run = $generator->create_run();
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_SCHEDULED, ['id' => $run->id]);
         \local_catquizlab\local\run_lifecycle::provisioned((int) $run->id, true);
-        $this->assertSame(2, $DB->count_records('task_adhoc', ['classname' => $kick]), 'and once for ready runs');
+        $kicks = $DB->get_records('task_adhoc', ['classname' => $kick]);
+        $this->assertCount(1, $kicks, 'once for ready runs');
+        $this->assertSame(
+            \local_catquizlab\task\kick_pipeline::MODE_WORKERS,
+            (string) (json_decode((string) reset($kicks)->customdata)->mode ?? ''),
+            'its workers, not the maintenance tick'
+        );
 
         // And when the experiment's last run is aggregated: the next one in the line begins at once (#151 AK12).
         $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_AGGREGATING, ['id' => $run->id]);
         \local_catquizlab\local\run_lifecycle::aggregated((int) $run->id, true);
         $this->assertSame(experiment_runner::STATE_FINISHED, experiment_runner::state((int) $run->experimentid)['state']);
-        $this->assertSame(3, $DB->count_records('task_adhoc', ['classname' => $kick]), 'and once for a finished experiment');
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => $kick]), 'the line moved itself');
     }
 
     /**
@@ -305,9 +318,10 @@ final class one_start_test extends \advanced_testcase {
         $a = $this->saved(['name' => 'A']);
         $b = $this->saved(['name' => 'B']);
         experiment_runner::start($a);
+        // A's turn came with its start (P01); B joins behind it.
+        $this->assertSame(execution_queue::RUNNING, execution_queue::state_of($a));
         $this->assertSame(2, experiment_runner::start($b)['position']);
 
-        $this->assertSame($a, execution_queue::advance()['started']);
         $busy = execution_queue::advance();
         $this->assertSame(['busy', $a], [$busy['reason'], $busy['holder']]);
         $this->assertSame([$a], $this->preparations(), 'B is not prepared while A holds the line');
@@ -414,10 +428,92 @@ final class one_start_test extends \advanced_testcase {
         $id = (int) $run->experimentid;
 
         $this->assertTrue(experiment_runner::start($id)['ok']);
-        $this->assertSame([$id, ''], array_values(array_intersect_key(execution_queue::advance(), ['started' => 1,
-            'reason' => 1])));
+        // Its turn came with the start (P01): the line holds it, nothing to prepare.
+        $this->assertSame(execution_queue::RUNNING, execution_queue::state_of($id));
+        $this->assertSame(['busy', $id], [execution_queue::advance()['reason'], execution_queue::advance()['holder']]);
         $this->assertSame([], $this->preparations(), 'prepared already: nothing to prepare');
         $this->assertSame('starting', experiment_status::snapshot($id, true)['phase']);
         $this->assertSame('starting', experiment_status::library([$id])[$id]['phase']);
+    }
+
+    /**
+     * A preparation that finds another one at work is not done: it is retried by Moodle, not acknowledged for a tick to
+     * find the work later (#186, re-audit 05.12.2026 P07).
+     *
+     * @covers \local_catquizlab\task\prepare_experiment::execute
+     * @return void
+     */
+    public function test_a_preparation_that_finds_the_lock_taken_is_retried(): void {
+        global $CFG;
+        $this->resetAfterTest();
+        // File locks: a second open of the same lock in this process waits like another process would (PostgreSQL's
+        // advisory locks are re-entrant within one session).
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $this->setAdminUser();
+        setup_wizard::assume_ready_for_testing(true);
+        $id = $this->saved();
+        experiment_runner::start($id);
+        $this->assertSame(execution_queue::RUNNING, execution_queue::state_of($id));
+        $held = \core\lock\lock_config::get_lock_factory('local_catquizlab_prepare')->get_lock('experiment' . $id, 0);
+        $this->assertNotFalse($held);
+        $task = new \local_catquizlab\task\prepare_experiment();
+        $task->set_custom_data(['experimentid' => $id, 'entryid' => (int) execution_queue::entry_of($id)->id]);
+        try {
+            $this->expectOutputRegex('/being prepared already; retried later/');
+            $this->expectException(\moodle_exception::class);
+            $this->expectExceptionMessage(get_string('preparebusy', 'local_catquizlab', $id));
+            $task->execute();
+        } finally {
+            $held->release();
+        }
+    }
+
+    /**
+     * A preparation task works only for the line entry it was queued for (#186, re-audit 05.12.2026 P07): after a stop
+     * and a new start, a task of the earlier entry prepares nothing; a task queued before 0.7.98, which names no entry,
+     * is replaced by the current entry's task instead of being taken for it.
+     *
+     * @covers \local_catquizlab\task\prepare_experiment::execute
+     * @covers \local_catquizlab\task\prepare_experiment::queue
+     * @return void
+     */
+    public function test_a_preparation_of_an_earlier_line_entry_prepares_nothing(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        setup_wizard::assume_ready_for_testing(true);
+        $id = $this->saved();
+        experiment_runner::start($id);
+        $first = (int) execution_queue::entry_of($id)->id;
+        $tasks = $DB->get_records('task_adhoc', ['classname' => self::TASK]);
+        $this->assertCount(1, $tasks);
+        $this->assertSame($first, (int) json_decode(reset($tasks)->customdata)->entryid, 'the task names its entry');
+
+        // Stopped and started again: another entry.
+        \local_catquizlab\local\experiment_stop::stop($id);
+        $DB->delete_records('task_adhoc', ['classname' => self::TASK]);
+        experiment_runner::start($id);
+        $second = (int) execution_queue::entry_of($id)->id;
+        $this->assertNotSame($first, $second);
+        $DB->delete_records('task_adhoc', ['classname' => self::TASK]);
+
+        $stale = new \local_catquizlab\task\prepare_experiment();
+        $stale->set_custom_data(['experimentid' => $id, 'entryid' => $first]);
+        ob_start();
+        $stale->execute();
+        $legacy = new \local_catquizlab\task\prepare_experiment();
+        $legacy->set_custom_data(['experimentid' => $id]);
+        $legacy->execute();
+        $out = ob_get_clean();
+        $this->assertStringContainsString('no longer in the line as it was', $out);
+        $this->assertSame(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]), 'nothing prepared');
+        $replaced = $DB->get_records('task_adhoc', ['classname' => self::TASK]);
+        $this->assertCount(1, $replaced, 'the legacy task replaced by the current entry\'s');
+        $this->assertSame($second, (int) json_decode(reset($replaced)->customdata)->entryid);
+
+        // The current entry's task prepares it.
+        $this->expectOutputRegex('/prepared in the background/');
+        $this->runAdhocTasks(self::TASK);
+        $this->assertGreaterThan(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]));
     }
 }

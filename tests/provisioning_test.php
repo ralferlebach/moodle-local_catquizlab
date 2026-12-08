@@ -463,7 +463,11 @@ final class provisioning_test extends \advanced_testcase {
 
         $DB->set_field('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_READY, []);
 
-        $job = \local_catquizlab\external\job_claim::execute('unit-worker');
+        $job = \local_catquizlab\external\job_claim::execute(
+            'unit-worker',
+            \local_catquizlab\external\job_claim::WORKER_CONTRACT,
+            \local_catquizlab\local\worker_registry::generation_of('unit-worker')
+        );
 
         // The provisioner makes usernames unique per run, so any convention the
         // worker invented — it used catlab_user_<id> — could never match.

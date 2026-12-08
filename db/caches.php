@@ -33,4 +33,13 @@ $definitions = [
         'staticacceleration' => false,
         'ttl' => DAYSECS,
     ],
+    // The fingerprint of the engine's strategies the engine's own strategy cache was last checked against (#182
+    // DoD02, re-audit 05.12.2026): kept here, not in the plugin's config, so that reading a definition — a readiness
+    // plan, a preview — writes nothing to the database.
+    'enginefingerprint' => [
+        'mode' => cache_store::MODE_APPLICATION,
+        'simplekeys' => true,
+        'simpledata' => true,
+        'staticacceleration' => true,
+    ],
 ];

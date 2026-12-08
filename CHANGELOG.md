@@ -6,6 +6,113 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.7.98] — 2026-12-07 — Version 2026120503. Re-audit of 0.7.97 with the architecture proposal (P01–P10): every transition hands over its next work under its own generation; #187 primary errors and failure classes; #184 process generation; the remaining criteria of #161, #172–#182, #186, #188
+
+One database change: `local_catquizlab_worker.generation` (char 32; upgrade step 2026120502, which also removes the
+config value `enginestrategyfingerprint` — the fingerprint is kept in the application cache `enginefingerprint`). New
+strings EN/DE. The engine, the host and the adapter are not changed; the adapter's own cleanup and the engine's own
+expiry task are called. The proposal's diffs were reviewed hunk by hunk and ported by hand, none applied
+(`P01-P10-review.md` of the delivery).
+
+### #186 — the transition hands over the next work
+- Start (P01): the line is entered under its `advance` lock — without it, `busy` and nothing written —, the entry and
+  its handover in one transaction, then the line moves at once (`advance_now()`), no maintenance tick in between.
+- Sweep (P02): planned cells whose rows are missing are created from the stored plan, once, under the runs' lock.
+- Setup (P03): SCHEDULED, a new setup generation in the manifest and its task in one transaction, only from DRAFT; a
+  task of an earlier generation changes nothing (`stale-setup`); publication under the setup lock, which reset and
+  aggregation share; a busy lock is a native retry. `set_status_if()` is a real compare-and-set.
+- Workers (P04): READY and the work that starts the workers in one commit (`kick_pipeline` mode `workers`); also for a
+  sitting put back by a person (`reopen_for_work()`), which waited for the five-minute tick until now.
+- Aggregation (P05): AGGREGATING, its generation and task in one transaction; only the current generation aggregates,
+  under the run's lock; nothing half written on a failure before the commit; a retry after stored results only hands
+  on.
+- Continue and Resume (P06): the whole intent — the line entry and the task carrying it out — committed before
+  anything is changed, then done at once; a process dying in between leaves the task, which carries the same intent
+  on. A Continue the line refuses changes nothing.
+- Preparation (P07): a busy lock is a native retry; the task names its line entry and does nothing for an earlier one.
+- AK05: the plan is the denominator everywhere, also where a planned run's row is missing — progress says "blocked"
+  and names the cells, the questions' total is unknown (no percentage), the times are provisional or recoverable, the
+  results' completeness counts them (0/0 is never complete), the population funnel counts them per strategy.
+- DoD02 (acceptance): the run to protect is played by the workers before the five failed setups get the breaker's
+  reset and the Continue (`seed_setup_failure.php --play`, `continue_check.php --play-only`/`--played`).
+
+### #187 — controls, HTTP and the primary error
+- The first failed request of each execution on the server (5xx, an exception behind the page, a fatal, a 4xx of a
+  page) is kept apart (`request_trace::note_primary()`), read when the failure is reported and stored with it as
+  `primary`. A navigation failure takes its code from it: 5xx/fatal → `http_error` (retried with backoff), a missing
+  permission → `permission_denied`, a course module that is not there → `invalid_course_module` (both held at once,
+  the run paused after three in a row). The worker tells Moodle's error page apart by its error code
+  (`[nav:invalid-cm]`, `[nav:no-permission]`) and the login page (`[nav:login]`).
+- Five classes for the run's pause and the next step: identity, permission, capacity, deterministic, unknown
+  (`circuit_breaker::category()`). The run page shows for each failed execution the primary and the follow-up error,
+  the engine attempt and usage with the answers stored, the execution and the next step; the lifecycle export carries
+  `category` and `primary`.
+- A test site can be asked for a server error by a header (`X-CatQuizLab-Fault: servererror`, only with
+  `$CFG->local_catquizlab_testfaults`); the worker's faults `servererror@N` and `resumeerror@1`; `request_report.php`
+  counts them as injected, not as the server's 5xx. Worker E2E step "Issue 187".
+- The historical cause of CLARA's 5xx of 05.12.2026 is not in the export and stays open (AK03).
+
+### #184 — the worker process's generation
+- Every process registers with its generation; claim, heartbeat, report, stop and release name it; a process of an
+  earlier generation changes nothing and gets nothing (worker contract 4). The browser starts at the first admitted
+  sitting. `admission_check.php` samples memory and CPU of waiting and playing processes and fails a browser before
+  the admission.
+
+### #161 — deletion
+- The mark and the task in one transaction under a row lock; a deletion of another depth is refused, one of the same
+  depth is the one already accepted; from the commit on no sitting of the experiment is handed out. CAT rows of a gone
+  activity go through the adapter's contract where the run owns every CAT attempt of it, otherwise `purge_blocked`.
+
+### #173, #176, #178, #179, #180, #181, #182
+- #173 DoD05: the upgrade job writes the shapes of CLARA's runs 103 and 120 and a foreign account's data with 0.7.60
+  (`seed_legacy_recovery.php`) and checks them after the upgrade (`legacy_recovery_check.php`): ambiguous and held,
+  engine attempt missing (not a foreign usage), nothing of the engine or the foreign account changed. The usage a
+  worker would show is read with the new `engine_identity::shown()`: the checks `bind()` makes, without a lease and
+  without writing (`bind()` uses the same code).
+- #176 DoD04: one lifecycle export over a server error, the host's time limit, a reset and a new generation, the
+  hygiene's decision and a deletion, paged by cursor.
+- #178: `identity_race.php` cases `barrier` (host insert, CAT callback, usage, bind, four hygiene ticks after each) and
+  `rollback` (a start rolled back while the ticks run).
+- #179: the worker's part of the ends the host decides (`attempt_ends.test.js`); worker E2E step "Issue 179" with the
+  engine's real time limit, the retry collecting it as technical, an explicit recovery to a new generation and a
+  regular adaptive end beside it (`timeout_recovery_check.php`).
+- #180 DoD03: the worker E2E step of #141/#142/#160 interrupts every sitting after 29 answers and resumes it in the
+  same engine attempt while the page and the snapshots are read.
+- #181: a missing usage is not "the same"; capacity only from admitted workers; the sample read in one grouped pass
+  instead of correlated subqueries per history row (208–278 ms → 13 ms on 18 000 history rows, same result).
+- #182: rates only between two readings of the same run of the same server (start, version, family) — no rate across
+  a restart, whatever the counters do; PostgreSQL checkpoints; the plan with missing cells, one credit per engine
+  attempt, an unknown basis; reading again only with the session key; Behat `db_readiness.feature`.
+
+### #188 — CI
+- Acceptance measurements and the screen readers only on request (manual, selected); the mandatory gate, the
+  manifest and the test matrices unchanged; release policy with its own tests. The worker E2E reads its legs from
+  the engine-sets job.
+
+### #172 — from the CI logs of 0.7.97
+- The bound on consecutive recoveries is reset by a stored answer (a slow submission the server stored is no stall);
+  the stop check's off-by-one; the order of the load guard test's events.
+- Interface CI of 0.7.96 (`restart_changed.spec.js`): the fixture's held sitting has an engine attempt in progress, not
+  a complete one the host reconciliation would collect between the seed and the test.
+
+### Found by the internal gate before delivery
+- #182 AK06, the settings page: `dbrefresh=1` without the session key no longer throws (`confirm_sesskey()` without
+  a key fails with "missing parameter"); it is ignored and the kept findings are shown. Found by
+  `db_readiness.feature` in the gate. RED/GREEN: `red-green/red-182-ak06-dbrefresh-ohne-sesskey-behat.txt`, `green-…`.
+- `cli/identity_race.php` (Worker CI, R2/#178): a heartbeat of its case worker "race-g" registered it as a live
+  process, and the script left it registered. With the CI's single slot no worker was started for the next step's
+  sitting until that heartbeat ran out five minutes later (moodle5: the first strategy's sitting unplayed at the time
+  limit). The script now removes its cases' worker identities like its claimers' and fails if any is left. RED/GREEN:
+  `red-green/red-178-identity-race-worker-slot.txt`, `green-…`.
+- Worker CI, the steps of #180 DoD03, #187 and #179 on Moodle 5 (moodle5, moodle53): they set the lab's settings with
+  `php admin/cli/cfg.php` from `dirroot`, where Moodle 5 has no `admin/cli` (it is in the core root, outside
+  `public`). They now call core's `cfg.php` in `matrix.coreroot`. The legacy stack, where both roots are one, hid it.
+- Interface E2E, the forecast specs (`progress_time`, `trace_progress`): their seeds left sittings under a lease with
+  no worker registered. Since #181 AK07 a lease nobody may renew is no capacity, so the page said "No reliable
+  estimate" where a running experiment was meant. `seed_progress.php` (running, parallel) and
+  `seed_question_progress.php` now register the lease owner as a live worker playing it; the other states remove it.
+  RED/GREEN: `red-green/red-181-ak07-ui-seeds-ohne-worker.txt`, `green-…`.
+
 ## [0.7.97] — 2026-12-05 — Version 2026120500. #187: a sitting the server has in progress is continued, not held as another attempt
 
 No database change, no new setting, no new string. The engine and the host are not touched.

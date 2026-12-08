@@ -73,6 +73,8 @@ final class db_readiness_test extends \advanced_testcase {
             'innodb_log_waits' => '0', 'innodb_row_lock_waits' => '4', 'uptime' => '86400'], static fn($x): bool => $x !== null);
 
         return ['time' => 1000000, 'family' => 'mysql', 'vendor' => $vendor, 'version' => $version, 'errors' => [],
+            // The server's start, as read() derives it from its uptime (#182 AK05, re-audit 05.12.2026).
+            'bootepoch' => isset($counters['uptime']) ? 1000000 - (int) $counters['uptime'] : null,
             'variables' => $variables,
             'absent' => array_values(array_diff(db_readiness::MARIADB_VARIABLES, array_keys($variables))),
             'status' => $counters, 'traces' => ['bytes' => null, 'sittings' => 0],
@@ -260,11 +262,14 @@ final class db_readiness_test extends \advanced_testcase {
         $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($start, ['workers' => 10]), 'redo'));
         $this->assertStringContainsString('37', $this->finding(db_readiness::evaluate($start, ['workers' => 10]), 'redo')['text']);
         $quiet = $start;
-        $quiet['previous'] = ['time' => $start['time'] - 600, 'status' => ['innodb_log_waits' => '37']];
+        // The reading before, of the same run of the same server (its start, its version).
+        $before = ['time' => $start['time'] - 600, 'status' => ['innodb_log_waits' => '37'],
+            'bootepoch' => $start['bootepoch'], 'version' => $start['version'], 'family' => $start['family']];
+        $quiet['previous'] = $before;
         $this->assertSame(['ok', 'snapshot'], $this->verdict(db_readiness::evaluate($quiet, ['workers' => 10]), 'redo'));
         $busy = $start;
         $busy['status']['innodb_log_waits'] = '40';
-        $busy['previous'] = ['time' => $start['time'] - 600, 'status' => ['innodb_log_waits' => '37']];
+        $busy['previous'] = $before;
         $redo = $this->finding(db_readiness::evaluate($busy, ['workers' => 10]), 'redo');
         $this->assertSame(['warn', 'snapshot', 3, 600], [$redo['status'], $redo['a']['rule'], $redo['a']['logwaits'],
             $redo['a']['seconds']]);
@@ -272,6 +277,52 @@ final class db_readiness_test extends \advanced_testcase {
         $restart = $busy;
         $restart['previous']['status']['innodb_log_waits'] = '90';
         $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($restart, ['workers' => 10]), 'redo'));
+    }
+
+    /**
+     * #182 AK05 (re-audit 05.12.2026, db_readiness.php:153–168, 618–628 of 0.7.97): a rate only between two readings of
+     * the same run of the same server. A restart in between whose counters have already grown past the reading before
+     * (the CLARA case of 29.11.2026: uptime 7 s, the counters since), another version, a reading without its start: no
+     * rate, whatever the counters do — said since the start, not judged. RED with 0.7.97: the restart with the higher
+     * counter gave a "rate" over the 600 s.
+     *
+     * @covers \local_catquizlab\local\db_readiness::comparable
+     * @covers \local_catquizlab\local\db_readiness::evaluate
+     * @return void
+     */
+    public function test_no_rate_across_a_restart_of_the_server(): void {
+        $this->resetAfterTest();
+        $now = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB, [], ['innodb_log_waits' => '50', 'uptime' => '300']);
+        $before = ['time' => $now['time'] - 600, 'status' => ['innodb_log_waits' => '37'],
+            'bootepoch' => $now['time'] - 86400, 'version' => $now['version'], 'family' => $now['family']];
+        $now['previous'] = $before;
+        // Restarted 300 s ago, the counter already past the reading before: not a delta.
+        $this->assertFalse(db_readiness::comparable($now));
+        $redo = $this->finding(db_readiness::evaluate($now, ['workers' => 10]), 'redo');
+        $this->assertSame(['unknown', ''], [$redo['status'], (string) ($redo['a']['rule'] ?? '')]);
+        // The same run (its start read a few seconds apart): a delta.
+        $same = $now;
+        $same['status']['uptime'] = '86400';
+        $same['bootepoch'] = $now['time'] - 86400 + 3;
+        $this->assertTrue(db_readiness::comparable($same));
+        $this->assertSame(['warn', 'snapshot'], $this->verdict(db_readiness::evaluate($same, ['workers' => 10]), 'redo'));
+        // Another version of the server, the same start (an in-place update needs a restart; read as not comparable).
+        $other = $same;
+        $other['previous']['version'] = '10.11.6-MariaDB';
+        $this->assertFalse(db_readiness::comparable($other));
+        // A reading without its start (no uptime), on either side: not comparable.
+        $unknown = $same;
+        unset($unknown['bootepoch']);
+        $this->assertFalse(db_readiness::comparable($unknown));
+        $old = $same;
+        unset($old['previous']['bootepoch']);
+        $this->assertFalse(db_readiness::comparable($old));
+        // A reset counter (lower than before): since the start, as before.
+        $reset = $same;
+        $reset['status']['innodb_log_waits'] = '2';
+        $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($reset, ['workers' => 10]), 'redo'));
+        // The real reading of this site keeps its start (both families).
+        $this->assertNotNull(db_readiness::read()['bootepoch'] ?? null, 'the start of this database server');
     }
 
     /**
@@ -306,9 +357,11 @@ final class db_readiness_test extends \advanced_testcase {
         $findings = db_readiness::evaluate($pg, ['workers' => 100]);
         $this->assertSame(['warn', 'postgres'], $this->verdict($findings, 'coverage'));
         $this->assertSame('warn', $this->finding($findings, 'connections')['status']);
-        foreach (['poolrelation', 'durability', 'redo', 'noninnodb', 'threads'] as $key) {
+        foreach (['poolrelation', 'durability', 'noninnodb', 'threads'] as $key) {
             $this->assertSame('na', $this->finding($findings, $key)['status'], 'no InnoDB finding on PostgreSQL: ' . $key);
         }
+        // The WAL is judged by its own counters (re-audit 05.12.2026): none read, unknown — never fine, never "na".
+        $this->assertSame('unknown', $this->finding($findings, 'redo')['status']);
         $pg['variables']['shared_buffers'] = (string) (2 * self::GIB);
         $findings = db_readiness::evaluate($pg, ['workers' => 20]);
         $this->assertSame(['na', 'postgres'], $this->verdict($findings, 'coverage'), 'never an all-clear');
@@ -371,9 +424,11 @@ final class db_readiness_test extends \advanced_testcase {
         $this->assertContains($result->get_status(), [\core\check\result::OK, \core\check\result::WARNING,
             \core\check\result::UNKNOWN]);
         $this->assertStringContainsString('data-region="catquizlab-dbreadiness"', $result->get_details());
+        global $CFG;
+        require_once($CFG->dirroot . '/local/catquizlab/lib.php');
         $this->assertContains(\local_catquizlab\check\db_readiness::class, array_map(
             'get_class',
-            local_catquizlab_performance_checks()
+            \local_catquizlab_performance_checks()
         ));
     }
 
@@ -581,5 +636,82 @@ final class db_readiness_test extends \advanced_testcase {
         $need = db_readiness::need(['answers' => 1000, 'answersmin' => 500, 'sittings' => 10], 10, $facts);
         $this->assertSame('partial', $need['basis']);
         $this->assertSame(['question_attempt_steps', 'question_attempt_step_data'], $need['missingbasis']);
+    }
+
+    /**
+     * #182 AK05 (re-audit 05.12.2026): PostgreSQL's checkpoint pressure — checkpoints requested because the WAL was
+     * full against the timed ones — judged only between two readings; since the server started it is said, not judged.
+     *
+     * @covers \local_catquizlab\local\db_readiness::evaluate
+     * @return void
+     */
+    public function test_postgresql_checkpoint_pressure_only_between_two_readings(): void {
+        $this->resetAfterTest();
+        $pg = ['time' => 1000, 'family' => 'postgres', 'vendor' => 'postgres', 'version' => '17.2', 'errors' => [],
+            'variables' => ['shared_buffers' => (string) (128 * self::MIB), 'max_connections' => '100',
+                'max_wal_size' => (string) self::GIB], 'absent' => [],
+            'status' => ['connections' => 7, 'checkpoints_req' => 40, 'checkpoints_timed' => 10, 'uptime' => 9999],
+            'bootepoch' => 1000 - 9999,
+            'traces' => ['bytes' => null, 'sittings' => 0],
+            'sizes' => ['total' => 4 * self::GIB, 'data' => 3 * self::GIB, 'index' => self::GIB, 'schema' => 4 * self::GIB,
+                'schemainnodb' => 4 * self::GIB, 'groups' => [], 'rows' => [], 'noninnodb' => 0, 'tables' => 600]];
+        $since = $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo');
+        $this->assertSame(['unknown', 'pgstart'], [$since['status'], $since['a']['rule']], 'no time reference');
+        $pg['previous'] = ['time' => 400, 'status' => ['checkpoints_req' => 30, 'checkpoints_timed' => 8],
+            'bootepoch' => 1000 - 9999, 'version' => '17.2', 'family' => 'postgres'];
+        $pressure = $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo');
+        $this->assertSame(['warn', 'pgsnapshot', 10, 2, 600], [$pressure['status'], $pressure['a']['rule'],
+            $pressure['a']['requested'], $pressure['a']['timed'], $pressure['a']['seconds']]);
+        $this->assertStringContainsString('max_wal_size', $pressure['text']);
+        $pg['previous']['status']['checkpoints_req'] = 39;
+        $this->assertSame('ok', $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo')['status']);
+        // On this site's PostgreSQL the counters are readable without extra rights.
+        global $DB;
+        if ($DB->get_dbfamily() === 'postgres') {
+            $facts = db_readiness::read();
+            $this->assertArrayHasKey('checkpoints_req', $facts['status'], json_encode($facts['errors']));
+            $this->assertArrayHasKey('max_wal_size', $facts['variables']);
+        }
+    }
+
+    /**
+     * #182 AK04 (re-audit 05.12.2026): an engine attempt bound to two sittings credits neither — its answers are not
+     * taken off the open work twice.
+     *
+     * @covers \local_catquizlab\local\db_readiness::plan
+     * @return void
+     */
+    public function test_an_engine_attempt_bound_twice_is_credited_to_neither(): void {
+        global $DB;
+        $this->resetAfterTest();
+        if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
+            $this->markTestSkipped('Needs mod_adaptivequiz.');
+        }
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $runid = $this->planned_run(
+            ['strategy' => 'classic', 'minitems' => 100, 'maxitems' => 100],
+            100,
+            [attempt_scheduler::STATUS_FAILED => 3]
+        );
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => 1, 'module' => (int) $DB->get_field(
+            'modules',
+            'id',
+            ['name' => 'adaptivequiz']
+        ), 'instance' => 1, 'section' => 0, 'added' => time()]);
+        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+        $sittings = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $runid], 'id', 'id'));
+        $user = 777;
+        $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => 1, 'userid' => $user,
+            'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '', 'questionsattempted' => 40,
+            'timecreated' => time(), 'timemodified' => time()]);
+        foreach ([$sittings[0], $sittings[1]] as $id) {
+            $person = $generator->create_person(['runid' => $runid, 'moodleuserid' => $user]);
+            $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'engineattemptid' => $engine,
+                'personid' => $person->id]);
+        }
+        $this->assertSame(0, db_readiness::plan(0, $runid)['stored'], 'bound twice: no credit for either');
+        $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $sittings[1]]);
+        $this->assertSame(40, db_readiness::plan(0, $runid)['stored'], 'bound once: its own answers');
     }
 }

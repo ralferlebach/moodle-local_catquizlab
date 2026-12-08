@@ -182,9 +182,15 @@ class worker_registry {
                 // A new process: its uptime starts here, not at the identity's
                 // first appearance (#124).
                 'timestarted'   => $now,
+                // And its own generation (#184): every call of the process before it is refused from now on.
+                'generation'    => random_string(32),
                 'timemodified'  => $now,
             ]);
             $registered((int) $existing->id, true);
+            // What the process before held under this identity is not this process's (#184): a sitting it was playing
+            // goes back to the queue now, its execution void, rather than being renewed by the new process's
+            // heartbeat under the same worker id.
+            attempt_scheduler::release_lease($workerid, $now);
 
             return (int) $existing->id;
         }
@@ -202,6 +208,7 @@ class worker_registry {
                 'workerstate'   => 'starting',
                 'heartbeat'     => $now,
                 'timestarted'   => $now,
+                'generation'    => random_string(32),
                 'timecreated'   => $now,
                 'timemodified'  => $now,
             ]);
@@ -248,26 +255,86 @@ class worker_registry {
      *
      * @param string $workerid The instance.
      * @param int $jobsdone Jobs completed since the last report.
-     * @return bool Whether the worker is registered.
+     * @param string|null $generation The process's generation (#184); null when the caller has checked it already.
+     * @return bool Whether the worker is registered (and, with a generation, the call is its current process's).
      */
-    public static function heartbeat(string $workerid, int $jobsdone = 0): bool {
+    public static function heartbeat(string $workerid, int $jobsdone = 0, ?string $generation = null): bool {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return false;
+        return self::fenced($workerid, $generation, static function (\stdClass $worker) use ($DB, $jobsdone): bool {
+            $now = time();
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => self::STATUS_RUNNING,
+                'jobsdone'     => (int) $worker->jobsdone + max(0, $jobsdone),
+                'heartbeat'    => $now,
+                'timemodified' => $now,
+            ]);
+
+            return true;
+        });
+    }
+
+    /**
+     * Whether the registry has a row for a worker id.
+     *
+     * @param string $workerid The worker.
+     * @return bool
+     */
+    public static function exists(string $workerid): bool {
+        global $DB;
+
+        return $DB->record_exists('local_catquizlab_worker', ['workerid' => $workerid]);
+    }
+
+    /**
+     * The generation of the process that holds a worker identity now (#184): '' for none, or for a process registered
+     * before 0.7.98.
+     *
+     * @param string $workerid The worker.
+     * @return string
+     */
+    public static function generation_of(string $workerid): string {
+        global $DB;
+
+        return (string) ($DB->get_field('local_catquizlab_worker', 'generation', ['workerid' => $workerid]) ?: '');
+    }
+
+    /**
+     * Change a worker's row only for its current process (#184, re-audit 05.12.2026): the row is locked first — an
+     * update that changes nothing takes the row lock, held to the end of the outermost transaction —, then its
+     * generation is compared, then the change is made. A call of an earlier process of the same worker id, or one
+     * that names no generation where the row has one, changes nothing.
+     *
+     * @param string $workerid The worker.
+     * @param string|null $generation The caller's generation; null for a caller that is not a worker process (the
+     *     server's own reaper, launcher and stop), which acts on whichever process holds the row.
+     * @param \Closure $change Given the locked row; returns what the caller returns.
+     * @return bool false when the row is missing or the generation is not the current one.
+     */
+    public static function fenced(string $workerid, ?string $generation, \Closure $change): bool {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $DB->execute(
+                'UPDATE {local_catquizlab_worker} SET status = status WHERE workerid = :workerid',
+                ['workerid' => $workerid]
+            );
+            $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+            if (!$worker || ($generation !== null && (string) ($worker->generation ?? '') !== $generation)) {
+                $transaction->allow_commit();
+
+                return false;
+            }
+            $result = (bool) $change($worker);
+            $transaction->allow_commit();
+
+            return $result;
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+            throw $e;
         }
-
-        $now = time();
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => self::STATUS_RUNNING,
-            'jobsdone'     => (int) $worker->jobsdone + max(0, $jobsdone),
-            'heartbeat'    => $now,
-            'timemodified' => $now,
-        ]);
-
-        return true;
     }
 
     /**
@@ -367,26 +434,29 @@ class worker_registry {
      *
      * @param string $workerid The worker.
      * @param string $reason queue-empty, max-jobs, stop-requested or fatal-error.
+     * @param string|null $generation The stopping process's generation (#184); null for the server's own record.
      * @return void
      */
-    public static function record_stop(string $workerid, string $reason): void {
+    public static function record_stop(string $workerid, string $reason, ?string $generation = null): void {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
+        $fatal = $reason === 'fatal-error';
+        // An earlier process saying it stops does not stop the current one (#184).
+        $stop = static function (\stdClass $worker) use ($DB, $fatal, $reason): bool {
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => $fatal ? self::STATUS_CRASHED : self::STATUS_STOPPED,
+                'workerstate'  => 'stopped' . ($reason !== '' ? ':' . $reason : ''),
+                'lasterror'    => $fatal ? 'fatal-error' : $worker->lasterror,
+                'currentattempt' => 0,
+                'timemodified' => time(),
+            ]);
+
+            return true;
+        };
+        if (!self::fenced($workerid, $generation, $stop)) {
             return;
         }
-
-        $fatal = $reason === 'fatal-error';
-
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => $fatal ? self::STATUS_CRASHED : self::STATUS_STOPPED,
-            'workerstate'  => 'stopped' . ($reason !== '' ? ':' . $reason : ''),
-            'lasterror'    => $fatal ? 'fatal-error' : $worker->lasterror,
-            'currentattempt' => 0,
-            'timemodified' => time(),
-        ]);
 
         debug_trace::record(
             debug_trace::WORKER,
@@ -423,15 +493,30 @@ class worker_registry {
      * @param string $workerid The instance.
      * @param int $attemptid The attempt being played, or 0.
      * @param string $state working, idle or stopping.
-     * @return bool Whether the registry knows this worker.
+     * @param string|null $generation The reporting process's generation (#184); null for the server's own report.
+     * @return bool Whether the registry knows this worker (and, with a generation, this is its current process).
      */
-    public static function report(string $workerid, int $attemptid = 0, string $state = 'working'): bool {
-        global $DB;
+    public static function report(
+        string $workerid,
+        int $attemptid = 0,
+        string $state = 'working',
+        ?string $generation = null
+    ): bool {
+        return self::fenced($workerid, $generation, static function (\stdClass $worker) use ($attemptid, $state): bool {
+            return self::report_locked($worker, $attemptid, $state);
+        });
+    }
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return false;
-        }
+    /**
+     * A worker's report, written to its locked row.
+     *
+     * @param \stdClass $worker The row.
+     * @param int $attemptid The attempt being played, or 0.
+     * @param string $state working, idle or stopping.
+     * @return bool true.
+     */
+    protected static function report_locked(\stdClass $worker, int $attemptid, string $state): bool {
+        global $DB;
 
         $now = time();
         $DB->update_record('local_catquizlab_worker', (object) [
@@ -500,25 +585,26 @@ class worker_registry {
      *
      * @param string $workerid The instance.
      * @param string $error The reason, when it stopped because of one.
+     * @param string|null $generation Only this process's slot (#184): a launcher releasing the slot of a process that never
+     *     reported does not release a process that registered under the same id meanwhile. null for any.
      * @return void
      */
-    public static function release(string $workerid, string $error = ''): void {
+    public static function release(string $workerid, string $error = '', ?string $generation = null): void {
         global $DB;
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        if (!$worker) {
-            return;
-        }
+        self::fenced($workerid, $generation, static function (\stdClass $worker) use ($DB, $error): bool {
+            $now = time();
+            $DB->update_record('local_catquizlab_worker', (object) [
+                'id'           => $worker->id,
+                'status'       => $error !== '' ? self::STATUS_CRASHED : self::STATUS_STOPPED,
+                'lasterror'    => $error !== '' ? $error : null,
+                'currentattempt' => 0,
+                'heartbeat'    => $now,
+                'timemodified' => $now,
+            ]);
 
-        $now = time();
-        $DB->update_record('local_catquizlab_worker', (object) [
-            'id'           => $worker->id,
-            'status'       => $error !== '' ? self::STATUS_CRASHED : self::STATUS_STOPPED,
-            'lasterror'    => $error !== '' ? $error : null,
-            'currentattempt' => 0,
-            'heartbeat'    => $now,
-            'timemodified' => $now,
-        ]);
+            return true;
+        });
     }
 
     /**
