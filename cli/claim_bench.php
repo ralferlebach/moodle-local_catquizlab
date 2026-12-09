@@ -444,7 +444,7 @@ function claim_bench_q(array $values, float $q): float {
  * Delete everything this measurement made: sittings and their history, runs and their log, experiments, the line's
  * entries, the workers its claimers registered.
  *
- * @param array<mixed> $created What was created.
+ * @param mixed[] $created What was created.
  * @return void
  */
 function claim_bench_cleanup(array $created): void {
@@ -468,7 +468,7 @@ function claim_bench_cleanup(array $created): void {
 /**
  * Put back the limit and the load guard as they were before the measurement (with --keep too).
  *
- * @param array<mixed> $created What was created, with the settings as they were.
+ * @param mixed[] $created What was created, with the settings as they were.
  * @return void
  */
 function claim_bench_restore_config(array $created): void {

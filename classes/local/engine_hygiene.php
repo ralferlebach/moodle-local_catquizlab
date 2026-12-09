@@ -154,7 +154,7 @@ class engine_hygiene {
      * Two ticks at once (the scheduled and an ad hoc one, R2-P0-2 T4) record each decision once: the check and the write
      * happen under one lock; a tick that cannot have it within a few seconds leaves the recording to the one that has.
      *
-     * @param array<mixed> $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @return int History rows written.
      */
     public static function record_decisions(array $inventory): int {
@@ -177,7 +177,7 @@ class engine_hygiene {
     /**
      * record_decisions() with its lock held.
      *
-     * @param array<mixed> $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @return int History rows written.
      */
     protected static function record_decisions_locked(array $inventory): int {
@@ -303,7 +303,7 @@ class engine_hygiene {
      * Whether a sitting may be doing something with the engine attempt now: played, claimed, still leased, or bound to
      * this very attempt and not finished.
      *
-     * @param array<mixed> $sitting From sittings_state().
+     * @param mixed[] $sitting From sittings_state().
      * @param int $engineattemptid The attempt.
      * @param int $now The clock.
      * @return bool
@@ -331,7 +331,7 @@ class engine_hygiene {
      * Every decision is kept (AK06): for an owned attempt in the history of each of the owner's sittings, once per
      * attempt, verdict and generation; for any other in the task's debug trace. The returned rows say the same.
      *
-     * @param array<mixed> $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @param int|null $now The clock.
      * @return array{aborted: int, verdicts: array<int, string>, decisions: array<array<mixed>>} Attempt id
      *     => verdict; the decisions.
@@ -372,15 +372,18 @@ class engine_hygiene {
     /**
      * The hand-over of one owned attempt, under the owner's sitting locks and the claim lock.
      *
-     * @param class-string $lifecycle The host's lifecycle class.
-     * @param array<mixed> $row The inventory's row.
-     * @param array<mixed> $owner Its owner, as the inventory saw it.
+     * @param string $lifecycle The host's lifecycle class (a class name).
+     * @param mixed[] $row The inventory's row.
+     * @param mixed[] $owner Its owner, as the inventory saw it.
      * @param int $now The clock.
      * @return string The host's verdict, or why the lab did not hand it over.
      */
     protected static function hand_over(string $lifecycle, array $row, array $owner, int $now): string {
         global $DB;
 
+        if (!class_exists($lifecycle)) {
+            return self::SKIP_NO_CONTRACT;
+        }
         $locks = [];
         try {
             foreach (array_map('intval', array_keys((array) $owner['sittings'])) as $sittingid) {
@@ -426,8 +429,8 @@ class engine_hygiene {
     /**
      * One hand-over decision (#178 AK06): ids, generation expected and observed, verdict. No token, no answer.
      *
-     * @param array<mixed> $row The inventory's row.
-     * @param array<mixed> $owner Its owner.
+     * @param mixed[] $row The inventory's row.
+     * @param mixed[] $owner Its owner.
      * @param string $verdict What happened.
      * @param \stdClass|null $observed The host's row right before the decision.
      * @param int $now The clock.
@@ -461,7 +464,7 @@ class engine_hygiene {
      * engine attempt and verdict; one without an owner in the debug trace. All of a tick's under one hold of the lock
      * record_decisions() uses, so that ticks at once write each decision once and do not wait on each other per row.
      *
-     * @param array<mixed> $decisions From decision().
+     * @param mixed[] $decisions From decision().
      * @return void
      */
     protected static function record_handovers(array $decisions): void {
@@ -492,7 +495,7 @@ class engine_hygiene {
     /**
      * One decision, with the lock of record_handovers() held.
      *
-     * @param array<mixed> $decision The decision.
+     * @param mixed[] $decision The decision.
      * @return void
      */
     protected static function record_handover_locked(array $decision): void {

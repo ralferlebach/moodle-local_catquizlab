@@ -74,7 +74,7 @@ class results_query {
     /**
      * Construct for a filter.
      *
-     * @param array<mixed> $filter Field => value, restricted to {@see self::FILTERS}.
+     * @param mixed[] $filter Field => value, restricted to {@see self::FILTERS}.
      */
     public function __construct(array $filter = []) {
         $this->filter = array_intersect_key($filter, array_flip(self::FILTERS));
@@ -425,7 +425,7 @@ class results_query {
     /**
      * The tier of a run row as the observation carries it.
      *
-     * @param array<mixed> $run A run row from runs().
+     * @param mixed[] $run A run row from runs().
      * @return string
      */
     protected function tier_of_run(array $run): string {
@@ -901,7 +901,7 @@ class results_query {
      * looked at one by one outside a pass, a query each was a query per sitting (#147). Replaces what was fetched
      * ahead before; an empty list forgets it.
      *
-     * @param array<array<mixed>> $observations Rows of {@see each_observation()}.
+     * @param mixed[][] $observations Rows of {@see each_observation()}.
      * @return void
      */
     public static function prefetch(array $observations): void {
@@ -950,8 +950,8 @@ class results_query {
      * One observation from one sitting.
      *
      * @param \stdClass $attempt The sitting row.
-     * @param array<mixed> $runs The runs of the selection.
-     * @param array<mixed> $persons The person cache of the current run.
+     * @param mixed[] $runs The runs of the selection.
+     * @param mixed[] $persons The person cache of the current run.
      * @param string $personfields The person fields to read.
      * @return \Generator<array<mixed>>
      */
@@ -1177,7 +1177,7 @@ class results_query {
     /**
      * Summarise one numeric field over a set of observations.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @param string $field The numeric field.
      * @return array{n: int, mean: float|null, sd: float|null, se: float|null,
      *               ci95lo: float|null, ci95hi: float|null, median: float|null,
@@ -1209,8 +1209,8 @@ class results_query {
      * standard error of the mean is taken from the person means, and n is the
      * number of people. The mean, median and quartiles stay those of the values.
      *
-     * @param array<mixed> $values Numeric values.
-     * @param array<mixed>|null $clusters For each value (same order), the key of its person; null: every value its own.
+     * @param mixed[] $values Numeric values.
+     * @param mixed[]|null $clusters For each value (same order), the key of its person; null: every value its own.
      * @return array{n: int, mean: float|null, sd: float|null, se: float|null,
      *               ci95lo: float|null, ci95hi: float|null, median: float|null,
      *               q1: float|null, q3: float|null, min: float|null, max: float|null, units: int, unit: string} The
@@ -1301,7 +1301,7 @@ class results_query {
      * experiments or strata does not merge different people into one cluster. Design factors a person is tested
      * under (strategy, model, tier, variant) are not: the same person under two of them is one unit, counted once.
      *
-     * @param array<mixed> $row An observation.
+     * @param mixed[] $row An observation.
      * @return string
      */
     public static function unit_key(array $row): string {
@@ -1322,7 +1322,7 @@ class results_query {
     /**
      * The experimental cell of an observation: tier, strategy, model, variant, stratum, severity (#127).
      *
-     * @param array<mixed> $row An observation.
+     * @param mixed[] $row An observation.
      * @return string
      */
     public static function cell_key(array $row): string {
@@ -1335,7 +1335,7 @@ class results_query {
     /**
      * Group observations by a coordinate and summarise a field in each group.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @param string $groupby A coordinate field, e.g. strategy.
      * @param string $field The numeric field to summarise.
      * @return array<array<mixed>> One row per group: group, label, plus the statistics.
@@ -1397,7 +1397,7 @@ class results_query {
      * only the digest. While a pass is reading the sitting, it comes from the row in hand, not from another query —
      * a query per sitting was a full trace per sitting, read one at a time, on every subscale and test flow tab.
      *
-     * @param array<mixed> $observation One row of {@see observations()}.
+     * @param mixed[] $observation One row of {@see observations()}.
      * @param bool $whole The whole trace, with the engine's record of every step.
      * @return array{profile: array<mixed>, trace: array<mixed>}
      */
@@ -1673,8 +1673,8 @@ class results_query {
     /**
      * Add a scale result to the running sums of a set.
      *
-     * @param array<mixed>|null $sums The sums so far, by reference.
-     * @param array<mixed> $row A subscale row.
+     * @param mixed[]|null $sums The sums so far, by reference.
+     * @param mixed[] $row A subscale row.
      * @return void
      */
     protected static function accumulate(?array &$sums, array $row): void {
@@ -1698,7 +1698,7 @@ class results_query {
      * and their ratio; the correlation and the error beside them. A ratio below
      * one says the estimates vary less than the truth — it does not say why.
      *
-     * @param array<mixed>|null $sums From accumulate().
+     * @param mixed[]|null $sums From accumulate().
      * @return array{n: int, sdtrue: ?float, sdest: ?float, ratio: ?float, correlation: ?float, rmse: ?float, bias: ?float}
      */
     protected static function spread_of(?array $sums): array {
@@ -2007,7 +2007,7 @@ class results_query {
     /**
      * Whether a run row satisfies the coordinate filters.
      *
-     * @param array<mixed> $row A described run.
+     * @param mixed[] $row A described run.
      * @return bool
      */
     protected function matches(array $row): bool {
@@ -2023,7 +2023,7 @@ class results_query {
     /**
      * A quantile of a sorted list.
      *
-     * @param array<mixed> $sorted Ascending values.
+     * @param mixed[] $sorted Ascending values.
      * @param float $q The quantile in [0, 1].
      * @return float
      */

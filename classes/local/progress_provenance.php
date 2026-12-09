@@ -79,7 +79,7 @@ final class progress_provenance {
     /**
      * The verdict for one stored trace.
      *
-     * @param array<mixed>|null $trace The decoded trace; null when there is none.
+     * @param mixed[]|null $trace The decoded trace; null when there is none.
      * @param bool $digested The trace was reduced to its digest (the progress gone with it).
      * @return array{verdict: string, progress: int, items: int, overlap: int}
      */
@@ -113,7 +113,7 @@ final class progress_provenance {
     /**
      * The question ids of a trace's engine progress, in the order played.
      *
-     * @param array<mixed> $trace The decoded trace.
+     * @param mixed[] $trace The decoded trace.
      * @return int[]
      */
     public static function played(array $trace): array {
@@ -457,8 +457,8 @@ final class progress_provenance {
     /**
      * A trace with another progress, and what the collector derives from the progress derived again.
      *
-     * @param array<mixed> $trace The stored trace.
-     * @param array<mixed> $progress The progress to put in.
+     * @param mixed[] $trace The stored trace.
+     * @param mixed[] $progress The progress to put in.
      * @return array<mixed>
      */
     public static function with_progress(array $trace, array $progress): array {
@@ -478,7 +478,7 @@ final class progress_provenance {
      * Add a decision row.
      *
      * @param int $attemptid The sitting.
-     * @param array<mixed> $verdict assess() of it.
+     * @param mixed[] $verdict assess() of it.
      * @param string $decision The decision.
      * @param string|null $previous The trace as it was, where it is replaced.
      * @param string $note Why.

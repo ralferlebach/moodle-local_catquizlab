@@ -116,8 +116,8 @@ function local_catquizlab_measure_rss(): array {
 /**
  * Run every step once and measure it.
  *
- * @param array<mixed> $filter The filter, without validity.
- * @param array<mixed> $options The options.
+ * @param mixed[] $filter The filter, without validity.
+ * @param mixed[] $options The options.
  * @param string[] $tabs The tabs.
  * @param string[] $exports The export levels.
  * @return array<array<mixed>> Step => figures and a fingerprint of what it produced.
@@ -230,7 +230,7 @@ function local_catquizlab_measure_all(array $filter, array $options, array $tabs
  * One step in a child process with the same PHP settings; its figures, or how it died.
  *
  * @param string $label The step.
- * @param array<mixed> $options The options.
+ * @param mixed[] $options The options.
  * @return array<mixed>
  */
 function local_catquizlab_measure_child(string $label, array $options): array {

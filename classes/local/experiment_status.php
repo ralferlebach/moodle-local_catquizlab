@@ -143,7 +143,7 @@ class experiment_status {
     /**
      * Why an experiment waits in the execution line, in words (#163).
      *
-     * @param array<mixed> $turn execution_queue::turn().
+     * @param mixed[] $turn execution_queue::turn().
      * @return string
      */
     public static function turn_reason(array $turn): string {
@@ -365,8 +365,8 @@ class experiment_status {
     /**
      * The phase, from the sittings and the runs.
      *
-     * @param array<mixed> $progress live_progress::snapshot().
-     * @param array<mixed> $runner experiment_runner::state().
+     * @param mixed[] $progress live_progress::snapshot().
+     * @param mixed[] $runner experiment_runner::state().
      * @param string|null $queued The execution queue state, or null.
      * @param int $held Runs held.
      * @return string One of PHASES.
@@ -436,7 +436,7 @@ class experiment_status {
      *
      * @param string $phase The phase.
      * @param int $experimentid The experiment.
-     * @param array<mixed> $runner experiment_runner::state().
+     * @param mixed[] $runner experiment_runner::state().
      * @param string|null $queued The execution queue state, or null when it is not in the line.
      * @return array{kind: string, label: string, url: string, post: bool, action: string, step: string,
      *     experimentid: int, sesskey: string}

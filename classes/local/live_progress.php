@@ -116,8 +116,8 @@ class live_progress {
      *
      * @param int $experimentid The experiment.
      * @param \stdClass[] $runs Its run records, by id.
-     * @param array<mixed> $figures run_figures::read() covering them.
-     * @param array<mixed> $forecast eta::forecast() from that reading.
+     * @param mixed[] $figures run_figures::read() covering them.
+     * @param mixed[] $forecast eta::forecast() from that reading.
      * @param int $now The clock of the reading.
      * @return array<mixed>
      */
@@ -354,11 +354,11 @@ class live_progress {
     /**
      * Which of the operational states this experiment is in, and why.
      *
-     * @param array<mixed> $runs The runs.
-     * @param array<mixed> $totals Attempt totals across them.
-     * @param array<mixed> $workers The worker summary.
+     * @param mixed[] $runs The runs.
+     * @param mixed[] $totals Attempt totals across them.
+     * @param mixed[] $workers The worker summary.
      * @param int $experimentid The experiment.
-     * @param array<mixed> $rows The progress rows, with held and paused from the run records.
+     * @param mixed[] $rows The progress rows, with held and paused from the run records.
      * @return array{state: string, reason: string}
      */
     protected static function derive(array $runs, array $totals, array $workers, int $experimentid, array $rows): array {
@@ -507,7 +507,7 @@ class live_progress {
     /**
      * Question figures with the words a page shows for them.
      *
-     * @param array<mixed> $q From question_progress.
+     * @param mixed[] $q From question_progress.
      * @return array<mixed> The figures, plus text (done of expected, and what the denominator is) and hasexpected.
      */
     protected static function question_text(array $q): array {
@@ -646,7 +646,7 @@ class live_progress {
      * set it, the last planned start, the oldest heartbeat's age and the last claim the server handed out — the same
      * states the claim decides by (worker_capacity::admission()), read once, no query per worker.
      *
-     * @param array<mixed> $workers worker_registry::summary().
+     * @param mixed[] $workers worker_registry::summary().
      * @return string
      */
     public static function admission_text(array $workers): string {

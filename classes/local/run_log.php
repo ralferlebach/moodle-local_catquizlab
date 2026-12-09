@@ -186,9 +186,9 @@ class run_log {
      *
      * @param int $runid The run.
      * @param string $event One of the constants above.
-     * @param array<mixed> $detail Reason, error or measurement.
+     * @param mixed[] $detail Reason, error or measurement.
      * @param string $stage The provisioning stage, where one applies.
-     * @param array<mixed> $measure dbqueries and duration, where they were taken.
+     * @param mixed[] $measure dbqueries and duration, where they were taken.
      * @return int The log row id, or 0 when logging is impossible.
      */
     public static function record(
@@ -258,9 +258,9 @@ class run_log {
     /**
      * Close a measured step.
      *
-     * @param array<mixed> $token From start_step().
+     * @param mixed[] $token From start_step().
      * @param bool $ok Whether it succeeded.
-     * @param array<mixed> $detail Reason or result.
+     * @param mixed[] $detail Reason or result.
      * @return void
      */
     public static function finish_step(array $token, bool $ok, array $detail = []): void {
@@ -462,7 +462,7 @@ class run_log {
     /**
      * A one-line rendering of a detail payload.
      *
-     * @param array<mixed> $detail The stored detail.
+     * @param mixed[] $detail The stored detail.
      * @return string
      */
     protected static function summarise(array $detail): string {

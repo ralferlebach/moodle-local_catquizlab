@@ -614,7 +614,7 @@ class setup_wizard {
     /**
      * The engine catalogue in words: version, strategies, differences.
      *
-     * @param array<mixed> $catalogue What strategy_catalog::catalogue_check() returned.
+     * @param mixed[] $catalogue What strategy_catalog::catalogue_check() returned.
      * @return string
      */
     protected static function catalogue_detail(array $catalogue): string {
@@ -687,7 +687,7 @@ class setup_wizard {
      *
      * @param string $id Stable identifier.
      * @param string $label The stage name.
-     * @param array<array<mixed>> $steps Its steps.
+     * @param mixed[][] $steps Its steps.
      * @param string $hint What to do when it is not green.
      * @return array<mixed>
      */

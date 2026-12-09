@@ -66,7 +66,7 @@ class transfer_package {
      * Ingest a package payload as a new local run (hub side).
      *
      * @param string $payload The JSON payload.
-     * @param array<mixed> $options 'experimentid' to attach to (defaults to the ingest experiment).
+     * @param mixed[] $options 'experimentid' to attach to (defaults to the ingest experiment).
      * @return int|null The new local run id, or null on a malformed payload.
      */
     public static function ingest(string $payload, array $options = []): ?int {
@@ -215,7 +215,7 @@ class transfer_package {
      * Insert the ingested persons and return index => new id.
      *
      * @param int $runid The new run id.
-     * @param array<mixed> $persons The package persons.
+     * @param mixed[] $persons The package persons.
      * @param int $now Timestamp.
      * @return array<int, int>
      */
@@ -240,8 +240,8 @@ class transfer_package {
      * Insert the ingested attempts, mapping person references by index.
      *
      * @param int $runid The new run id.
-     * @param array<mixed> $attempts The package attempts.
-     * @param array<mixed> $personids The index => new person id map.
+     * @param mixed[] $attempts The package attempts.
+     * @param mixed[] $personids The index => new person id map.
      * @param int $now Timestamp.
      * @return void
      */
@@ -274,7 +274,7 @@ class transfer_package {
      * Insert the ingested result rows.
      *
      * @param int $runid The new run id.
-     * @param array<mixed> $results The package results.
+     * @param mixed[] $results The package results.
      * @param int $now Timestamp.
      * @return void
      */
@@ -331,7 +331,7 @@ class transfer_package {
      * @param string $huburl The hub wwwroot.
      * @param string $token The web-service token.
      * @param string $function The web-service function name.
-     * @param array<mixed> $params The function parameters.
+     * @param mixed[] $params The function parameters.
      * @return array<mixed>|null The decoded response, or null on failure.
      */
     protected static function post(string $huburl, string $token, string $function, array $params): ?array {

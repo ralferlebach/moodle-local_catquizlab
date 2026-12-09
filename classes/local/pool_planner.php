@@ -44,7 +44,7 @@ class pool_planner {
     /**
      * Plan the ideal pool blueprint for a definition.
      *
-     * @param array<mixed> $definition The experiment definition.
+     * @param mixed[] $definition The experiment definition.
      * @param int $seed Master seed; identical seeds yield identical blueprints.
      * @return array<mixed> The blueprint: a category tree plus totals.
      */
@@ -76,7 +76,7 @@ class pool_planner {
     /**
      * Read the planning parameters from the definition, applying design defaults.
      *
-     * @param array<mixed> $definition The experiment definition.
+     * @param mixed[] $definition The experiment definition.
      * @return array<mixed> Normalised planning parameters.
      */
     protected static function read_params(array $definition): array {
@@ -122,7 +122,7 @@ class pool_planner {
      *
      * @param int $category The category index.
      * @param float $categorymean The category's difficulty mean.
-     * @param array<mixed> $params Normalised planning parameters.
+     * @param mixed[] $params Normalised planning parameters.
      * @return array<mixed> The subscales, each with its mean and its items.
      */
     protected static function build_subscales(int $category, float $categorymean, array $params): array {
@@ -144,7 +144,7 @@ class pool_planner {
      * @param int $category The category index.
      * @param int $subscale The subscale index.
      * @param float $subscalemean The subscale's difficulty mean.
-     * @param array<mixed> $params Normalised planning parameters.
+     * @param mixed[] $params Normalised planning parameters.
      * @return array<mixed> The items, each with a name and a difficulty.
      */
     protected static function build_items(int $category, int $subscale, float $subscalemean, array $params): array {
@@ -196,7 +196,7 @@ class pool_planner {
      * a valid GPCM/GRM item, and sorting is cheaper than rejecting the draw.
      *
      * @param float $difficulty The item difficulty.
-     * @param array<mixed> $params Normalised planning parameters.
+     * @param mixed[] $params Normalised planning parameters.
      * @return float[] Ascending thresholds, k-1 of them.
      */
     protected static function draw_steps(float $difficulty, array $params): array {

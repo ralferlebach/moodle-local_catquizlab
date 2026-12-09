@@ -272,7 +272,7 @@ class run_verifier {
     /**
      * The first link of the chain that does not carry every item.
      *
-     * @param array<mixed> $counts The counted links, in chain order.
+     * @param mixed[] $counts The counted links, in chain order.
      * @return string|null A readable description, or null when the chain holds.
      */
     protected static function first_failure(array $counts): ?string {
@@ -295,7 +295,7 @@ class run_verifier {
     /**
      * Record a per-item note, keeping the list short.
      *
-     * @param array<mixed> $details The notes so far.
+     * @param mixed[] $details The notes so far.
      * @param string $itemname The item.
      * @param string $stringkey The language string describing the problem.
      * @return array<mixed>

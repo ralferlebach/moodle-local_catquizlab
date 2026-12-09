@@ -320,7 +320,7 @@ class population_guard {
      * newest admissible row per person, personparam_repository::admissible_sql()), for many pairs in one query. An
      * engine without that rule: one call of get_person_abilities() per pair.
      *
-     * @param array<mixed> $pairs Pairs of context and scale ([contextid, catscaleid]).
+     * @param mixed[] $pairs Pairs of context and scale ([contextid, catscaleid]).
      * @return array<string, int> By "contextid:catscaleid".
      */
     protected static function admissible_counts(array $pairs): array {

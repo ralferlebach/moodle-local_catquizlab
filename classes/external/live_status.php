@@ -206,7 +206,7 @@ class live_status extends external_api {
     /**
      * The overview as the poll serves it: the figures the page shows, nothing it does not.
      *
-     * @param array<mixed> $overview progress_overview::build().
+     * @param mixed[] $overview progress_overview::build().
      * @return array<mixed>
      */
     protected static function overview_payload(array $overview): array {
@@ -282,7 +282,7 @@ class live_status extends external_api {
     /**
      * The status bar's fields, as the poll serves them.
      *
-     * @param array<mixed> $status experiment_status::snapshot().
+     * @param mixed[] $status experiment_status::snapshot().
      * @return array<mixed>
      */
     protected static function status_view(array $status): array {

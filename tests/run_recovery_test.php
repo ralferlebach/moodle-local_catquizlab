@@ -135,7 +135,8 @@ final class run_recovery_test extends \advanced_testcase {
         $this->assertSame($logs, $DB->count_records('local_catquizlab_runlog', ['runid' => $runid]));
 
         // Every transition in the run's log, in order.
-        $events = $DB->get_fieldset_select('local_catquizlab_runlog', 'event', 'runid = ?', [$runid], 'id ASC');
+        // Sorted in SQL: get_fieldset_select() takes no sort (0.8.1).
+        $events = $DB->get_fieldset_sql('SELECT event FROM {local_catquizlab_runlog} WHERE runid = ? ORDER BY id', [$runid]);
         $this->assertContains(run_log::RUN_AUTOPAUSED, $events);
         $this->assertContains(run_log::RUN_RESUMED, $events);
     }

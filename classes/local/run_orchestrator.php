@@ -133,7 +133,7 @@ class run_orchestrator {
      * Set up a run end to end.
      *
      * @param int $runid The run to set up.
-     * @param array<mixed> $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
+     * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
      * @param string|null $generation The setup generation of the task that asks (P03); null when not asked by a task.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
      *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int}
@@ -207,7 +207,7 @@ class run_orchestrator {
      * it again. Sittings the last stage planned before it noticed are closed.
      *
      * @param int $runid The run.
-     * @param array<mixed> $stages The stages done so far.
+     * @param mixed[] $stages The stages done so far.
      * @return array{ok: bool, reason: string, stages: array<mixed>, concurrent: bool}
      */
     protected static function stopped_during_setup(int $runid, array $stages): array {
@@ -224,7 +224,7 @@ class run_orchestrator {
      * Set up a run end to end, holding its setup lock.
      *
      * @param int $runid The run to set up.
-     * @param array<mixed> $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
+     * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
      *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int}
      */
@@ -348,7 +348,7 @@ class run_orchestrator {
     /**
      * Whether the engine's unanswered scales of a materialisation all failed transiently (#186 AK03).
      *
-     * @param array<array<mixed>> $diagnostics The stage's diagnostics (materialiser).
+     * @param mixed[][] $diagnostics The stage's diagnostics (materialiser).
      * @return bool False when any scale was refused for good, or nothing says why.
      */
     public static function only_transient(array $diagnostics): bool {
@@ -391,7 +391,7 @@ class run_orchestrator {
     /**
      * Resolve the shared course and the experiment's section.
      *
-     * @param array<mixed> $context The run context.
+     * @param mixed[] $context The run context.
      * @return array<mixed> The container outcome.
      */
     protected static function stage_container(array $context): array {
@@ -418,7 +418,7 @@ class run_orchestrator {
      * The derived seeds of a run, one per random source.
      *
      * @param \stdClass $run The run record.
-     * @param array<mixed> $definition The normalised definition.
+     * @param mixed[] $definition The normalised definition.
      * @return array{master: int, person: int, deviation: int, pool: int, mutation: int, manifest: array<mixed>}
      */
     protected static function seeds_for(\stdClass $run, array $definition): array {
@@ -517,7 +517,7 @@ class run_orchestrator {
      * bailed out early — no question category, no scale map — left the run
      * scheduled with no pool behind it.
      *
-     * @param array<mixed> $stages The stage results.
+     * @param mixed[] $stages The stage results.
      * @return string|null A reason of the form "stage:name (detail)", or null when all stages hold.
      */
     protected static function first_failure(array $stages): ?string {
@@ -560,7 +560,7 @@ class run_orchestrator {
      * The arithmetic is knowable before anything is played, so it is checked
      * here rather than discovered afterwards.
      *
-     * @param array<mixed> $definition The run's normalised definition.
+     * @param mixed[] $definition The run's normalised definition.
      * @param int $available How many items the engine can retrieve for the run.
      * @return string|null A reason when the budget cannot be met, null otherwise.
      */
@@ -585,7 +585,7 @@ class run_orchestrator {
      * is registered with the engine, carries active parameters and can be
      * retrieved through the engine's own path.
      *
-     * @param array<mixed> $result The materialisation stage result.
+     * @param mixed[] $result The materialisation stage result.
      * @return bool
      */
     public static function materialisation_complete(array $result): bool {
@@ -661,7 +661,7 @@ class run_orchestrator {
      * mismatch is a hard failure rather than a warning.
      *
      * @param \stdClass $run The run record.
-     * @param array<mixed> $definition The definition the setup actually used.
+     * @param mixed[] $definition The definition the setup actually used.
      * @return string[] The fields that disagree; empty when they match.
      */
     public static function manifest_drift(\stdClass $run, array $definition): array {
@@ -693,7 +693,7 @@ class run_orchestrator {
      * Dispatch a single setup stage.
      *
      * @param string $stage The stage name.
-     * @param array<mixed> $context The shared setup context.
+     * @param mixed[] $context The shared setup context.
      * @return mixed The stage result.
      */
     protected static function run_stage(string $stage, array $context) {
@@ -732,7 +732,7 @@ class run_orchestrator {
      * Run one stage, without the measurement around it.
      *
      * @param string $stage The stage name.
-     * @param array<mixed> $context The shared setup context.
+     * @param mixed[] $context The shared setup context.
      * @return mixed The stage result.
      */
     protected static function dispatch_stage(string $stage, array $context) {
@@ -835,7 +835,7 @@ class run_orchestrator {
     /**
      * Scale-tree stage: build the engine context and scale tree.
      *
-     * @param array<mixed> $context The setup context.
+     * @param mixed[] $context The setup context.
      * @return array<mixed>|null
      */
     protected static function stage_scales(array $context): ?array {
@@ -857,7 +857,7 @@ class run_orchestrator {
     /**
      * Materialisation stage: create questions and register items.
      *
-     * @param array<mixed> $context The setup context.
+     * @param mixed[] $context The setup context.
      * @return array<mixed>|null
      */
     protected static function stage_materialise(array $context): ?array {
@@ -886,7 +886,7 @@ class run_orchestrator {
     /**
      * Test stage: create and bind the adaptivequiz CAT test.
      *
-     * @param array<mixed> $context The setup context.
+     * @param mixed[] $context The setup context.
      * @return array<string, mixed> failed, the test course-module id (testcmid), its section; reason when it failed.
      */
     protected static function stage_test(array $context): array {
@@ -959,7 +959,7 @@ class run_orchestrator {
     /**
      * People stage: generate persons and provision users, course and enrolment.
      *
-     * @param array<mixed> $context The setup context.
+     * @param mixed[] $context The setup context.
      * @return array<mixed>
      */
     protected static function stage_people(array $context): array {
@@ -1023,7 +1023,7 @@ class run_orchestrator {
     /**
      * Attempts stage: queue the simulated attempts.
      *
-     * @param array<mixed> $context The setup context.
+     * @param mixed[] $context The setup context.
      * @return array<mixed>
      */
     protected static function stage_attempts(array $context): array {

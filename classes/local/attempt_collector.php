@@ -180,7 +180,7 @@ class attempt_collector {
      * Whether a trace holds what a sitting administered (#138): at least one answered question, and items and
      * responses that describe the same questions.
      *
-     * @param array<mixed> $trace A built trace.
+     * @param mixed[] $trace A built trace.
      * @return bool
      */
     public static function usable(array $trace): bool {
@@ -205,8 +205,8 @@ class attempt_collector {
      * A sitting with defects is not collected: it waits for its trace and, if the defects stay, is given up as a
      * technical non-result; it never reaches a result, a figure or an export.
      *
-     * @param array<mixed> $trace A built trace.
-     * @param array<mixed>|null $engine What was read from the engine, when it was read.
+     * @param mixed[] $trace A built trace.
+     * @param mixed[]|null $engine What was read from the engine, when it was read.
      * @return string[] The codes, empty when the trace may be stored.
      */
     public static function defects(array $trace, ?array $engine = null): array {
@@ -259,7 +259,7 @@ class attempt_collector {
      * closed it — its timefinished, null when it keeps none, never made up — and when the lab found it.
      *
      * @param int $attemptid The sitting.
-     * @param array<mixed> $verdict The completion verdict.
+     * @param mixed[] $verdict The completion verdict.
      * @return void
      */
     protected static function record_host_end(int $attemptid, array $verdict): void {
@@ -562,7 +562,7 @@ class attempt_collector {
      *
      * @param int $attemptid The lab attempt id (local_catquizlab_attempt).
      * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
-     * @param array<mixed> $set Further fields of the sitting to write with the trace.
+     * @param mixed[] $set Further fields of the sitting to write with the trace.
      * @return array<mixed>|null The stored trace, or null when the engine data is unavailable or does not satisfy the
      *     contract (see last_defects()).
      */
@@ -640,7 +640,7 @@ class attempt_collector {
      * history row (or kept for it until it is written).
      *
      * @param int $attemptid The sitting.
-     * @param array<mixed> $trace Its trace.
+     * @param mixed[] $trace Its trace.
      * @return string The code.
      */
     protected static function outcome_code(int $attemptid, array $trace): string {
@@ -882,7 +882,7 @@ class attempt_collector {
      *
      * @param int $attemptid The sitting.
      * @param string $decision done, deferred:…, blocked:… or nothing:….
-     * @param array<mixed> $facts What it expected and found.
+     * @param mixed[] $facts What it expected and found.
      * @return void
      */
     protected static function cleanup_decision(int $attemptid, string $decision, array $facts): void {
@@ -1002,7 +1002,7 @@ class attempt_collector {
      *
      * @param float $finaltheta The engine's final ability estimate.
      * @param float|null $finalse The final standard error, if known.
-     * @param array<mixed> $responses Map of question id to response fraction (0..1), in item order.
+     * @param mixed[] $responses Map of question id to response fraction (0..1), in item order.
      * @param string $stopreason The engine's stop criterion, if any.
      * @return array<mixed> The trace (finaltheta, finalse, items, responses, nitems, stopreason).
      */
@@ -1101,7 +1101,7 @@ class attempt_collector {
     /**
      * The ability path from an engine progress' ability trace, as the collector derives it (progress_provenance).
      *
-     * @param array<mixed> $abilitytrace Scale id => list of {step, ability}.
+     * @param mixed[] $abilitytrace Scale id => list of {step, ability}.
      * @return array<array<mixed>>
      */
     public static function path_of(array $abilitytrace): array {
@@ -1196,8 +1196,8 @@ class attempt_collector {
      * response; falls back to the step count debug_info reports, which is all
      * that survives once the progress row is deleted.
      *
-     * @param array<mixed> $trace The trace being assembled.
-     * @param array<mixed> $debug The parsed debug_info.
+     * @param mixed[] $trace The trace being assembled.
+     * @param mixed[] $debug The parsed debug_info.
      * @return int The number of steps.
      */
     protected static function step_series(array $trace, array $debug): int {
@@ -1234,7 +1234,7 @@ class attempt_collector {
      * of {step, ability}. Turned round into one entry per step with every
      * scale's ability at that step — the shape the debug_info path had.
      *
-     * @param array<mixed> $abilitytrace Scale id => list of {step, ability}.
+     * @param mixed[] $abilitytrace Scale id => list of {step, ability}.
      * @return array<array<mixed>>
      */
     protected static function path_from_progress_trace(array $abilitytrace): array {
@@ -1375,7 +1375,7 @@ class attempt_collector {
      * Parse an ability line of the form "Scale name: 0.42, Other scale: -1.3".
      *
      * @param string $line The rendered line, possibly wrapped in quotes.
-     * @param array<mixed> $scalenames Scale name => engine scale id.
+     * @param mixed[] $scalenames Scale name => engine scale id.
      * @return array<int, float> Ability keyed by scale id; names that cannot be
      *         resolved are left out rather than guessed at.
      */
@@ -1488,7 +1488,7 @@ class attempt_collector {
      * Accepts a map keyed by scale id or a list of rows with a scale id and value.
      *
      * @param mixed $abilities The raw personabilities value.
-     * @param array<mixed> $scalenames Scale name => engine scale id, for rendered lines.
+     * @param mixed[] $scalenames Scale name => engine scale id, for rendered lines.
      * @return array<int, float>
      */
     protected static function normalise_abilities($abilities, array $scalenames = []): array {

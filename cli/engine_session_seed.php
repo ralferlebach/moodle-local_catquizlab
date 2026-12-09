@@ -59,7 +59,7 @@ if ($options['help']) {
  * The engine's runtime pool of activity A as the next question would see it (local_catquiz catscale::get_testitems(),
  * from its application cache while that holds it), keyed by question id.
  *
- * @param array<mixed> $session The seed's session file.
+ * @param mixed[] $session The seed's session file.
  * @return array<int, \stdClass>
  */
 function local_catquizlab_engine_session_pool(array $session): array {
@@ -273,7 +273,7 @@ cli_writeln('cmid_b=' . $activities['B']['cmid']);
 /**
  * What the activity and the engine stored for one learner, per activity.
  *
- * @param array<mixed> $session The seeded session file.
+ * @param mixed[] $session The seeded session file.
  * @param int $userid The learner.
  * @return array<mixed>
  */

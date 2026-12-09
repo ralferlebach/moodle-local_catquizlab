@@ -252,7 +252,7 @@ class scale_health {
     /**
      * Whether the parent references form a cycle.
      *
-     * @param array<mixed> $rows The map rows.
+     * @param mixed[] $rows The map rows.
      * @return bool
      */
     protected static function has_cycle(array $rows): bool {

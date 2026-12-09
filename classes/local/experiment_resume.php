@@ -300,7 +300,7 @@ class experiment_resume {
      * The runs of a Resume, as its preview says, in one transaction; under the Resume lock.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed> $preview Its preview.
+     * @param mixed[] $preview Its preview.
      * @return array{runs: int, prepared: int, requeued: int, collecting: int, blocked: int, held: int,
      *     ambiguous: int, queue: array<mixed>} The counts.
      */

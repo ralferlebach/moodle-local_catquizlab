@@ -31,7 +31,7 @@ class resume_view {
     /**
      * Run by run: what a resume keeps, plays, collects, and what cannot go on and why.
      *
-     * @param array<mixed> $preview experiment_resume::preview().
+     * @param mixed[] $preview experiment_resume::preview().
      * @return string HTML.
      */
     public static function preview_table(array $preview): string {
@@ -79,7 +79,7 @@ class resume_view {
     /**
      * Run by run: what a Continue does with each run of the experiment, and why not where it cannot (#186 AK01/AK05).
      *
-     * @param array<mixed> $preview experiment_continue::preview().
+     * @param mixed[] $preview experiment_continue::preview().
      * @return string HTML.
      */
     public static function continue_table(array $preview): string {
@@ -136,7 +136,7 @@ class resume_view {
     /**
      * Run by run: what resetting and running again deletes for good.
      *
-     * @param array<mixed> $inventory experiment_resume::restart_inventory().
+     * @param mixed[] $inventory experiment_resume::restart_inventory().
      * @return string HTML.
      */
     public static function restart_table(array $inventory): string {

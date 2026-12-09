@@ -247,9 +247,9 @@ class debug_trace {
      *
      * @param string $channel One of the class constants.
      * @param string $action What was done.
-     * @param array<mixed> $params What it was given.
+     * @param mixed[] $params What it was given.
      * @param string $outcome ok, refused or error.
-     * @param array<mixed> $detail Result, reason or exception.
+     * @param mixed[] $detail Result, reason or exception.
      * @param int $runid The run it concerned, where one did.
      * @return void
      */
@@ -302,7 +302,7 @@ class debug_trace {
     /**
      * Submitted form data as it may be logged: no session key, no password, no token.
      *
-     * @param array<mixed> $data The submitted data.
+     * @param mixed[] $data The submitted data.
      * @return array<mixed>
      */
     public static function submitted(array $data): array {
@@ -361,7 +361,7 @@ class debug_trace {
     /**
      * The recorded events, newest first.
      *
-     * @param array<mixed> $filter channel, action, runid or since.
+     * @param mixed[] $filter channel, action, runid or since.
      * @param int $limit How many to return.
      * @return array<array<mixed>>
      */
@@ -412,7 +412,7 @@ class debug_trace {
      * parameters were already stored with the secrets removed, so there is
      * nothing to strip on the way out.
      *
-     * @param array<mixed> $filter channel, runid or correlationid.
+     * @param mixed[] $filter channel, runid or correlationid.
      * @param int $limit How many entries.
      * @return array<mixed>
      */
@@ -504,7 +504,7 @@ class debug_trace {
     /**
      * Parameters with the secrets taken out.
      *
-     * @param array<mixed> $params What was submitted.
+     * @param mixed[] $params What was submitted.
      * @return string|null
      */
     protected static function redact(array $params): ?string {

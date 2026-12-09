@@ -73,7 +73,7 @@ class build_research_package extends \core\task\adhoc_task {
     /**
      * Queue a package.
      *
-     * @param array<mixed> $filter The results filter; names the experiment.
+     * @param mixed[] $filter The results filter; names the experiment.
      * @param int $userid Who asked.
      * @return void
      */

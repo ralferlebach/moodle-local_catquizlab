@@ -418,7 +418,7 @@ exit($broken === [] ? 0 : 1);
  * The page a request is counted under: its path without the query, and for a web service call its function
  * (server.php#local_catquizlab_oracle_answer) — every function measured apart (#183 AK04, #177; since 0.7.89).
  *
- * @param array<mixed> $line A request trace line.
+ * @param mixed[] $line A request trace line.
  * @return string
  */
 function request_report_page(array $line): string {

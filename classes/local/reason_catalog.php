@@ -270,7 +270,7 @@ class reason_catalog {
      * The code of a technical failure, from what was reported about it.
      *
      * @param string $message The reported failure.
-     * @param array<mixed> $diagnosis The stored diagnosis (transport, browser events …).
+     * @param mixed[] $diagnosis The stored diagnosis (transport, browser events …).
      * @return string One of FAILURES.
      */
     public static function failure(string $message, array $diagnosis = []): string {
@@ -357,7 +357,7 @@ class reason_catalog {
      * code stands.
      *
      * @param string $code The code from the worker's tag.
-     * @param array<mixed> $primary request_trace::primary(), or [].
+     * @param mixed[] $primary request_trace::primary(), or [].
      * @return string
      */
     public static function primary_cause(string $code, array $primary): string {
@@ -384,7 +384,7 @@ class reason_catalog {
      *
      * @param string $reason The code the worker sent, '' from workers before 0.7.84.
      * @param string $message The reported failure.
-     * @param array<mixed> $diagnosis The worker's diagnosis.
+     * @param mixed[] $diagnosis The worker's diagnosis.
      * @return string One of FAILURES.
      */
     public static function reported(string $reason, string $message, array $diagnosis = []): string {
@@ -409,7 +409,7 @@ class reason_catalog {
      * record, so that end is not claimed.
      *
      * @param string $stopreason The engine's stop reason.
-     * @param array<mixed> $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
+     * @param mixed[] $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
      * @return string One of OUTCOMES.
      */
     public static function outcome(string $stopreason, array $facts = []): string {

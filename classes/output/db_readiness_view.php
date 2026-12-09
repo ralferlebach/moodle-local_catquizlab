@@ -33,8 +33,8 @@ class db_readiness_view {
     /**
      * The findings as HTML.
      *
-     * @param array<mixed> $facts As db_readiness::facts().
-     * @param array<mixed> $findings As db_readiness::evaluate().
+     * @param mixed[] $facts As db_readiness::facts().
+     * @param mixed[] $findings As db_readiness::evaluate().
      * @return string
      */
     public static function render(array $facts, array $findings): string {

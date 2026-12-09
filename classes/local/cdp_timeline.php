@@ -86,7 +86,7 @@ final class cdp_timeline {
      * @param string $class The submission class (reason code without "submit_").
      * @param int|null $waitedms How long the browser waited, ms; null when not recorded.
      * @param float|null $postedms When the POST began, epoch ms; null when not recorded.
-     * @param array<mixed>|null $line The server's request line of that POST (unixms, durationms, status, connection); null for
+     * @param mixed[]|null $line The server's request line of that POST (unixms, durationms, status, connection); null for
      *     none.
      * @return string One of the causes.
      */
@@ -157,7 +157,7 @@ final class cdp_timeline {
      * One event: the worker's record, the server's line, the engine's trace, the cause.
      *
      * @param \stdClass $row The attempt history row.
-     * @param array<array<mixed>> $lines The sitting's request lines.
+     * @param mixed[][] $lines The sitting's request lines.
      * @return array<mixed>
      */
     public static function event(\stdClass $row, array $lines): array {

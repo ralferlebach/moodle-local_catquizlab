@@ -73,7 +73,7 @@ class preset_library {
      * with the experiment because the sample size is a design decision, not
      * part of the person model.
      *
-     * @param array<mixed> $definition A normalised experiment definition.
+     * @param mixed[] $definition A normalised experiment definition.
      * @param string $kind One of the KIND_* constants.
      * @return array<mixed> The payload.
      */
@@ -102,7 +102,7 @@ class preset_library {
      * The experiment's own values win: a preset supplies a starting point, it
      * does not overrule a choice the author made afterwards.
      *
-     * @param array<mixed> $definition The definition being built.
+     * @param mixed[] $definition The definition being built.
      * @param int $presetid The preset to apply.
      * @return array<mixed> The definition with the preset merged in.
      */
@@ -144,7 +144,7 @@ class preset_library {
      *
      * @param string $kind One of the KIND_* constants.
      * @param string $name The display name.
-     * @param array<mixed> $payload The definition fragment.
+     * @param mixed[] $payload The definition fragment.
      * @param string $description What it is for.
      * @param int|null $id An existing preset to update, or null to create.
      * @return int The preset id.
@@ -315,7 +315,7 @@ class preset_library {
      * order they were written produce the same fingerprint — they are the same
      * blueprint, and the data should say so.
      *
-     * @param array<mixed> $payload The payload.
+     * @param mixed[] $payload The payload.
      * @return string A hex digest.
      */
     public static function fingerprint(array $payload): string {
@@ -337,7 +337,7 @@ class preset_library {
      * A one-line summary of a payload, for pickers and listings.
      *
      * @param string $kind One of the KIND_* constants.
-     * @param array<mixed> $payload The payload.
+     * @param mixed[] $payload The payload.
      * @return string
      */
     public static function summarise(string $kind, array $payload): string {

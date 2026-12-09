@@ -51,7 +51,8 @@
  *   registry    a live process with its lease and, at once, starts and completions of its worker id without a generation:
  *               none adopted, none applied, generation and lease kept; five rounds each of the drain's compare-and-set
  *               and the dead-process reaper against a new registration of the same id: neither touches a process it did
- *               not read (#184 AK01/AK02/DoD02, re-audit 08.12.2026).
+ *               not read (#184 AK01/AK02/DoD02, re-audit 08.12.2026); five rounds of adoptions at once of a free id: at
+ *               most one adopted, with the generation the registry holds (0.8.1, #184 AK04).
  * Around all cases a fingerprint of everything outside the cases' own sittings (other sittings, activity attempts,
  * usages, histories): unchanged.
  *
@@ -323,7 +324,7 @@ function identity_race_lease(int $sitting, string $worker, int $started = 0): in
 /**
  * Run calls in separate processes from the same instant.
  *
- * @param array<mixed> $calls Each: [action, sitting, qubaid, workerid, execution, delay in seconds after the common start].
+ * @param mixed[] $calls Each: [action, sitting, qubaid, workerid, execution, delay in seconds after the common start].
  * @return array<mixed> The answers, in the order of the calls.
  */
 function identity_race_at_once(array $calls): array {
@@ -1049,6 +1050,29 @@ for ($round = 0; $round < 5; $round++) {
         $fail('registry', 'the reaper marked a process it had not read (round ' . $round . ')');
     }
 }
+// Adoptions at once (0.8.1, #184 AK01/AK02/AK04, re-audit 0.8.0): processes without a generation start under a free
+// worker id at the same instant. At most one is adopted, and the generation it is given is the one the registry holds;
+// until 0.8.0 the check for a live holder came before the claim lock, so every one of them could be "adopted" in turn,
+// each fencing out the one before.
+$registry['adopt'] = [];
+for ($round = 0; $round < 5; $round++) {
+    $DB->delete_records('local_catquizlab_worker', ['workerid' => 'race-n']);
+    $answers = identity_race_at_once(array_fill(0, $processes, ['adopt', 0, 0, 'race-n', 0]));
+    $known = array_values(array_filter($answers, static fn($a) => !empty($a['answer']['known'])));
+    $held = (string) ($DB->get_field('local_catquizlab_worker', 'generation', ['workerid' => 'race-n']) ?: '');
+    $given = count($known) === 1 ? (string) ($known[0]['answer']['generation'] ?? '') : '';
+    $registry['adopt'][] = ['round' => $round, 'adopted' => count($known),
+        'generationmatches' => count($known) === 1 && $given !== '' && $given === $held,
+        'answers' => array_map(
+            static fn($a) => ['known' => !empty($a['answer']['known']),
+            'generation' => \local_catquizlab\local\worker_registry::fingerprint((string) ($a['answer']['generation'] ?? ''))],
+            $answers
+        )];
+    if (count($known) > 1 || (count($known) === 1 && ($given === '' || $given !== $held))) {
+        $fail('registry', count($known) . ' adoption(s) at once, or a generation given that the registry does not hold '
+            . '(round ' . $round . ')');
+    }
+}
 $report['cases']['registry'] = $registry;
 cli_writeln(sprintf(
     'registry: live process race-l against %d calls without a generation: %d adopted, %d applied, generation %s; '
@@ -1061,13 +1085,17 @@ cli_writeln(sprintf(
     count(array_filter($registry['drain'], static fn($r) => $r['stoprequested'] && $r['askedfinal'] === 0)),
     count(array_filter($registry['dead'], static fn($r) => $r['crashed'] && $r['replaced']))
 ));
+cli_writeln(sprintf(
+    'registry: adoptions at once of a free worker id, 5 rounds: adopted %s (at most 1 each).',
+    implode('/', array_map(static fn($r) => (string) $r['adopted'], $registry['adopt']))
+));
 
 // What the cases took is not for a real worker to play.
 attempt_scheduler::abort($runid);
 // Nor are the cases' worker identities a real worker's (Worker CI moodle5, 07.12.2026): a heartbeat of "race-g"
 // registered it as a live process, which held the site's only slot until its heartbeat ran out, five minutes in which
 // no worker was started for the next step's sitting. Removed like the claimers' above, and checked.
-$caseworkers = ['race-a', 'race-g', 'race-r0', 'race-r1', 'race-r2', 'race-l', 'race-d', 'race-p'];
+$caseworkers = ['race-a', 'race-g', 'race-r0', 'race-r1', 'race-r2', 'race-l', 'race-d', 'race-p', 'race-n'];
 $DB->delete_records_list('local_catquizlab_worker', 'workerid', $caseworkers);
 [$insql, $inparams] = $DB->get_in_or_equal(array_merge($caseworkers, array_keys($claimers)));
 $leftworkers = $DB->get_fieldset_select('local_catquizlab_worker', 'workerid', 'workerid ' . $insql, $inparams);

@@ -115,9 +115,9 @@ class status_report {
      * the card then asks the database nothing per run for them (#160 AK12, #158 AK6).
      *
      * @param int|\stdClass $run The run or its id.
-     * @param array<mixed>|null $figures Its entry of run_figures::read(), or null to count here.
-     * @param array<mixed>|null $fleet worker_registry::summary(), or null to read it here.
-     * @param array<mixed>|null $breakdown attempt_scheduler::queue_breakdown() of the site, or null to read it here.
+     * @param mixed[]|null $figures Its entry of run_figures::read(), or null to count here.
+     * @param mixed[]|null $fleet worker_registry::summary(), or null to read it here.
+     * @param mixed[]|null $breakdown attempt_scheduler::queue_breakdown() of the site, or null to read it here.
      * @return array<mixed>
      */
     public static function run($run, ?array $figures = null, ?array $fleet = null, ?array $breakdown = null): array {
@@ -409,7 +409,7 @@ class status_report {
     /**
      * The state of the attempt queue.
      *
-     * @param array<mixed>|null $breakdown The queue counts, when the caller has
+     * @param mixed[]|null $breakdown The queue counts, when the caller has
      *      already taken them. A page that draws this card beside the same
      *      numbers used to count twice, a fraction of a second apart, and on a
      *      moving queue the two disagreed: "7074 claimable" in the headline
@@ -512,7 +512,7 @@ class status_report {
     /**
      * Why the queue looks the way it does.
      *
-     * @param array<mixed> $breakdown The queue breakdown.
+     * @param mixed[] $breakdown The queue breakdown.
      * @param string $component For the strings.
      * @return string
      */
@@ -565,7 +565,7 @@ class status_report {
      * @param string $level GOOD, WATCH or BAD.
      * @param string $state What it is.
      * @param string $reason The evidence.
-     * @param array<mixed>|null $action The one thing to do, or null.
+     * @param mixed[]|null $action The one thing to do, or null.
      * @return array<mixed>
      */
     protected static function card(string $level, string $state, string $reason, ?array $action): array {
@@ -586,7 +586,7 @@ class status_report {
      * work still in hand. The hundred-odd sittings that gave up after their
      * third try are the whole difference, and they were invisible.
      *
-     * @param array<mixed> $counts The attempt counts of the run.
+     * @param mixed[] $counts The attempt counts of the run.
      * @param string $component For the strings.
      * @return string
      */

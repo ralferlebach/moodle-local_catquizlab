@@ -113,7 +113,7 @@ final class acceptance_client {
      * Moodle sets arg_separator.output to "&amp;" for its pages; a request built with it loses every parameter after the
      * first — the login, for one, then fails on its token.
      *
-     * @param array<mixed> $params The parameters.
+     * @param mixed[] $params The parameters.
      * @return string
      */
     public static function query(array $params): string {
@@ -124,7 +124,7 @@ final class acceptance_client {
      * Fetch a URL, GET or POST.
      *
      * @param string $url The URL.
-     * @param array<mixed>|null $post Fields to post.
+     * @param mixed[]|null $post Fields to post.
      * @param string[] $headers Extra request headers, "Name: value".
      * @return array{status: int, type: string, disposition: string, body: string, seconds: float}
      */

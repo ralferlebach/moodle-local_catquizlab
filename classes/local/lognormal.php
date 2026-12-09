@@ -93,7 +93,7 @@ class lognormal {
     /**
      * All three from the two given, or why not.
      *
-     * @param array<mixed> $given Two of mu, sigma, mean => value.
+     * @param mixed[] $given Two of mu, sigma, mean => value.
      * @return array{ok: bool, mu: float|null, sigma: float|null, mean: float|null, error: string} error: a string key.
      */
     public static function solve(array $given): array {

@@ -80,9 +80,9 @@ class person_generator {
     /**
      * Generate the ground-truth profiles for a run's persons.
      *
-     * @param array<mixed> $definition The (per-cell) experiment definition.
+     * @param mixed[] $definition The (per-cell) experiment definition.
      * @param int $seed Seed of the base twins; identical seeds yield identical global abilities.
-     * @param array<mixed> $options 'deviationseed' for the local deviations, 'replication' for the twin key.
+     * @param mixed[] $options 'deviationseed' for the local deviations, 'replication' for the twin key.
      * @return array<mixed> List of person descriptors (stratum, abilityglobal, twinid, label, profile).
      */
     public static function generate(array $definition, int $seed, array $options = []): array {
@@ -158,7 +158,7 @@ class person_generator {
      * Set explicitly in persons.variation, or the stratum's base scaled by the
      * severity factor — the same rule the generator draws with.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return array{category: float, subscale: float, explicit: bool}
      */
     public static function deviation_sds(array $definition): array {
@@ -176,7 +176,7 @@ class person_generator {
      * The multiplier a severity level applies to the stratum's base deviation.
      *
      * @param string $severity One of none, mild, medium, strong.
-     * @param array<mixed> $scale Optional overrides from persons.severityscale.
+     * @param mixed[] $scale Optional overrides from persons.severityscale.
      * @return float
      */
     public static function severity_factor(string $severity, array $scale = []): float {
@@ -193,9 +193,9 @@ class person_generator {
      * Generate profiles and persist them to the lab store in one call.
      *
      * @param int $runid The run the persons belong to.
-     * @param array<mixed> $definition The (per-cell) experiment definition.
+     * @param mixed[] $definition The (per-cell) experiment definition.
      * @param int $seed Seed of the base twins.
-     * @param array<mixed> $options Options passed through to {@see self::generate()}.
+     * @param mixed[] $options Options passed through to {@see self::generate()}.
      * @return int The number of persons written.
      */
     public static function generate_and_persist(int $runid, array $definition, int $seed, array $options = []): int {
@@ -226,7 +226,7 @@ class person_generator {
      * Persist generated person profiles as ground-truth rows.
      *
      * @param int $runid The run the persons belong to.
-     * @param array<mixed> $persons Person descriptors from {@see self::generate()}.
+     * @param mixed[] $persons Person descriptors from {@see self::generate()}.
      * @return int The number of persons written.
      */
     public static function persist(int $runid, array $persons): int {
@@ -315,7 +315,7 @@ class person_generator {
     /**
      * How many people a run of this definition is to have (#116).
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return int
      */
     public static function planned_count(array $definition): int {
@@ -325,7 +325,7 @@ class person_generator {
     /**
      * Read the generation parameters from the definition, applying defaults.
      *
-     * @param array<mixed> $definition The experiment definition.
+     * @param mixed[] $definition The experiment definition.
      * @return array<mixed> Normalised generation parameters.
      */
     protected static function read_params(array $definition): array {
@@ -379,7 +379,7 @@ class person_generator {
      * Build the category/subscale θ tree for one person.
      *
      * @param float $global The person's global ability.
-     * @param array<mixed> $params Normalised generation parameters.
+     * @param mixed[] $params Normalised generation parameters.
      * @return array<mixed> The categories, each with its θ and subscale θ values.
      */
     protected static function build_categories(float $global, array $params): array {

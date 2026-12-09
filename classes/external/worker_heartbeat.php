@@ -116,16 +116,19 @@ class worker_heartbeat extends external_api {
 
         $generation = (string) $params['generation'];
         $stopping = in_array((string) $params['state'], ['stopping', 'stopped'], true);
+        $adopted = null;
         if ($generation === '' && (string) $params['state'] === 'starting') {
             // A process without a generation reporting its start: started by hand, or by a CI job, rather than by the
             // launcher. Telling it to stop made every such worker play exactly nothing. It is registered as a new
             // process of its worker id instead — a free slot within the limit, and a generation of its own, given
             // back below; only when no slot is free does it stop, since the slot count is the one limit that has to
             // hold. A process before it under the same id is refused from now on (#184).
-            $known = worker_registry::adopt((string) $params['workerid']);
+            $adopted = worker_registry::adopt_generation((string) $params['workerid']);
+            $known = $adopted !== null;
         } else if ($generation === '' && !$stopping && !worker_registry::exists((string) $params['workerid'])) {
             // Not registered at all (its row reaped and removed, or never written): as above.
-            $known = worker_registry::adopt((string) $params['workerid']);
+            $adopted = worker_registry::adopt_generation((string) $params['workerid']);
+            $known = $adopted !== null;
         } else {
             // Its report, applied only for the process the registry holds now (#184): a process of the same id
             // before it changes nothing and is told to stop.
@@ -136,7 +139,8 @@ class worker_heartbeat extends external_api {
                 $generation
             );
         }
-        $current = $known ? worker_registry::generation_of((string) $params['workerid']) : '';
+        // An adopted process gets the generation written with its admission (0.8.1, #184), not one read again later.
+        $current = $adopted ?? ($known ? worker_registry::generation_of((string) $params['workerid']) : '');
 
         // The lease of the sitting it is playing, renewed while it holds it
         // (#133). A worker told it has lost it stops playing: the sitting has

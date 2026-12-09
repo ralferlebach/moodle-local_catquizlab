@@ -171,8 +171,8 @@ foreach ($runs as $runindex => $run) {
 /**
  * Write the people and their sittings held so far.
  *
- * @param array<mixed> $people The people, emptied.
- * @param array<mixed> $attempts Their sittings, in the same order, emptied.
+ * @param mixed[] $people The people, emptied.
+ * @param mixed[] $attempts Their sittings, in the same order, emptied.
  * @return void
  */
 function local_catquizlab_seed_scale_flush(array &$people, array &$attempts): void {

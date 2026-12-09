@@ -1324,7 +1324,7 @@ exit(0);
 /**
  * Add to what --summary=FILE will say; the file is written when the test ends, however it ends.
  *
- * @param array<mixed> $fields Fields to set.
+ * @param mixed[] $fields Fields to set.
  * @return void
  */
 function smoke_summary(array $fields): void {
@@ -1527,7 +1527,7 @@ function smoke_in_play(int $experimentid): int {
  * Hold back an experiment's queued sittings, so no worker claims one while the smoke test checks the run.
  *
  * @param int $experimentid The smoke experiment.
- * @param array<mixed> $held Sittings already held, id => their own nextruntime.
+ * @param mixed[] $held Sittings already held, id => their own nextruntime.
  * @return array<mixed> Every sitting held, id => its own nextruntime.
  */
 function smoke_hold_own(int $experimentid, array $held): array {
@@ -1554,7 +1554,7 @@ function smoke_hold_own(int $experimentid, array $held): array {
 /**
  * Give held sittings their own time back, where they are still queued: with --keep they are played as any other.
  *
- * @param array<mixed> $held Sittings held, id => their own nextruntime.
+ * @param mixed[] $held Sittings held, id => their own nextruntime.
  */
 function smoke_release_own(array $held): void {
     global $DB;
@@ -1690,7 +1690,7 @@ function smoke_watch_start(int $experimentid, string $file): array {
 /**
  * Stop the page reader and remove its user.
  *
- * @param array<mixed> $watcher From smoke_watch_start().
+ * @param mixed[] $watcher From smoke_watch_start().
  * @return void
  */
 function smoke_watch_stop(array $watcher): void {
@@ -1717,7 +1717,7 @@ function smoke_watch_stop(array $watcher): void {
  * before it, never behind one taken ten seconds earlier, and never ahead of one taken five seconds later.
  *
  * @param string $file The readings.
- * @param array<array<mixed>> $snapshots The probe's snapshots.
+ * @param mixed[][] $snapshots The probe's snapshots.
  * @return array{readings: int, violations: string[], lines: string[]}
  */
 function smoke_watch_check(string $file, array $snapshots): array {
@@ -1906,7 +1906,7 @@ class smoke_eta_probe {
     /**
      * The contradictions a snapshot must not have (#160 AK08, AK09).
      *
-     * @param array<mixed> $s A compact snapshot.
+     * @param mixed[] $s A compact snapshot.
      * @return void
      */
     protected function check(array $s): void {

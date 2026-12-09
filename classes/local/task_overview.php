@@ -197,7 +197,7 @@ class task_overview {
     /**
      * Turn a task's stored data into the object it is about.
      *
-     * @param array<mixed> $data The task's custom data.
+     * @param mixed[] $data The task's custom data.
      * @return string
      */
     protected static function describe(array $data): string {

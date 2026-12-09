@@ -296,7 +296,8 @@ final class lifecycle_export_test extends \advanced_testcase {
         [$a, $usagea] = $this->world_engine($sitting, 3, 'inprogress', 4);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $first['executionid'])['found']);
         request_trace::note_primary(request_trace::record(
-            ['correlationid' => 'c1', 'attemptid' => $sitting,
+            // The correlation id the claim gave this execution (bound to it since 0.8.1, #187).
+            ['correlationid' => (string) $first['correlationid'], 'attemptid' => $sitting,
             'execution' => (int) $first['execution'], 'executionid' => (int) $first['executionid'], 'method' => 'GET',
             'path' => '/mod/adaptivequiz/view.php?id=1&sesskey=abc', 'started' => microtime(true) - 1],
             500,

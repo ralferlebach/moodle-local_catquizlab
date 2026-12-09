@@ -144,8 +144,8 @@ class settings_form extends \moodleform {
     /**
      * Check the values before they are stored.
      *
-     * @param array<mixed> $data Submitted data.
-     * @param array<mixed> $files Submitted files.
+     * @param mixed[] $data Submitted data.
+     * @param mixed[] $files Submitted files.
      * @return array<mixed> Errors keyed by element name.
      */
     public function validation($data, $files): array {

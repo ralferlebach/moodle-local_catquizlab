@@ -61,7 +61,7 @@ class situation {
      * Assess the installation as a whole.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for the installation.
-     * @param array<mixed>|null $breakdown The queue counts, when the caller has them.
+     * @param mixed[]|null $breakdown The queue counts, when the caller has them.
      * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
      *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
@@ -134,7 +134,7 @@ class situation {
      * The order is the point of this class, and an order that can only be tested
      * by building a whole installation into each state is an order nobody tests.
      *
-     * @param array<mixed> $facts workers, queued, running, failedruns, wizard.
+     * @param mixed[] $facts workers, queued, running, failedruns, wizard.
      * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
      *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */

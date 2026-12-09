@@ -55,7 +55,7 @@ final class trace_digest {
     /**
      * The digest of a decoded trace.
      *
-     * @param array<mixed> $trace The trace.
+     * @param mixed[] $trace The trace.
      * @return array<mixed>
      */
     public static function of(array $trace): array {

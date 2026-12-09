@@ -81,7 +81,7 @@ class question_progress {
      * One statement for all runs, so that all buckets are of the same moment (one snapshot of the database), plus the
      * runs' limits (preload): a fixed number of queries whatever the number of runs, sittings or questions.
      *
-     * @param array<mixed> $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
+     * @param mixed[] $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
      * @return array<int, array<mixed>> Run id => answered (collected), inflight (running), done, persitting, kind (EXACT,
      *      ESTIMATE, BOUND, UNKNOWN), expected (null where UNKNOWN), remaining (null where UNKNOWN), notahead (null
      *      where not a fixed form), secondsperquestion, percent, discarded (retired by a decision), buckets (bucket =>
@@ -216,7 +216,7 @@ class question_progress {
      * One run's projection from its buckets.
      *
      * @param int $runid The run.
-     * @param array<mixed> $b Its buckets.
+     * @param mixed[] $b Its buckets.
      * @return array<mixed> As for_runs().
      */
     protected static function project(int $runid, array $b): array {
@@ -339,7 +339,7 @@ class question_progress {
     /**
      * Sum per-run figures to an experiment's: the kind is the least certain of its runs.
      *
-     * @param array<mixed> $perrun From for_runs().
+     * @param mixed[] $perrun From for_runs().
      * @return array<mixed> done, expected (null where any run is UNKNOWN), remaining, notahead (null unless every run is a
      *      fixed form), kind, percent, discarded, held, unknown, queuedanswered, unbound, ambiguous, diagnostics.
      */
@@ -488,7 +488,7 @@ class question_progress {
     /**
      * The most questions a sitting can have: the global maximum, the pool where that is smaller or unlimited.
      *
-     * @param array<mixed> $limits From limits().
+     * @param mixed[] $limits From limits().
      * @return int 0 where neither is known.
      */
     public static function bound(array $limits): int {

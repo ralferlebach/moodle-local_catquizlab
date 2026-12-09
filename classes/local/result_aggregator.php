@@ -130,7 +130,7 @@ class result_aggregator {
      * Replace a run's result rows with run-scope and per-stratum-scope metrics.
      *
      * @param int $runid The run.
-     * @param array<mixed> $attempts The run's attempts (each carrying a 'stratum').
+     * @param mixed[] $attempts The run's attempts (each carrying a 'stratum').
      * @param int|null $poolsize Total pool items, for exposure.
      * @return int The number of rows written.
      */
@@ -168,7 +168,7 @@ class result_aggregator {
      *
      * @param int $runid The run.
      * @param string $scope The aggregation scope.
-     * @param array<mixed> $attempts The attempts of that scope.
+     * @param mixed[] $attempts The attempts of that scope.
      * @param int $now Timestamp.
      * @return int The number of rows written.
      */
@@ -237,7 +237,7 @@ class result_aggregator {
      *
      * @param int $runid The run.
      * @param string $scope The aggregation scope (run, stratum:name).
-     * @param array<mixed> $summary The {@see metrics::summarise()} output.
+     * @param mixed[] $summary The {@see metrics::summarise()} output.
      * @param int $now Timestamp.
      * @return int The number of rows written.
      */

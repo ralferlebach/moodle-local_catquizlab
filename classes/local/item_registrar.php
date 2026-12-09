@@ -63,7 +63,7 @@ class item_registrar {
      *
      * @param int $questionid The Moodle question id.
      * @param int $contextid The engine CAT context id.
-     * @param array<mixed> $params model, difficulty, discrimination, guessing.
+     * @param mixed[] $params model, difficulty, discrimination, guessing.
      * @return array<mixed> The local_catquiz_itemparams field set (without ids/timestamps).
      */
     public static function build_itemparam(int $questionid, int $contextid, array $params): array {
@@ -102,8 +102,8 @@ class item_registrar {
      * @param int $questionid The Moodle question id.
      * @param int $catscaleid The engine catscale id.
      * @param int $contextid The engine CAT context id.
-     * @param array<mixed> $params The item parameters (see build_itemparam).
-     * @param array<mixed> $options Passed through to the provisioner, e.g. 'verify'.
+     * @param mixed[] $params The item parameters (see build_itemparam).
+     * @param mixed[] $options Passed through to the provisioner, e.g. 'verify'.
      * @return array{ok: bool, itemid: ?int, paramid: ?int, reason: ?string,
      *               questionid: int, catscaleid: int, engineerror: ?string}
      */

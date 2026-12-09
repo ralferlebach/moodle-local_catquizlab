@@ -191,7 +191,7 @@ class worker_capacity {
      * Count the window and decide.
      *
      * @param int $now The clock.
-     * @param array<mixed> $kept The previous verdict.
+     * @param mixed[] $kept The previous verdict.
      * @return array<mixed> The new verdict.
      */
     protected static function evaluate(int $now, array $kept): array {
@@ -257,7 +257,7 @@ class worker_capacity {
     /**
      * Whether a person may release the throttle now, and if not, why (#162).
      *
-     * @param array<mixed> $guard load_guard().
+     * @param mixed[] $guard load_guard().
      * @param int $now The clock.
      * @return string '' when a release is possible; else not-throttled, retripped.
      */
@@ -604,7 +604,7 @@ class worker_capacity {
     /**
      * The load guard as a person deciding about it needs to see it (#162 AK1, AK2, AK9, AK10).
      *
-     * @param array<mixed> $effective effective().
+     * @param mixed[] $effective effective().
      * @param int $now The clock.
      * @return array<mixed>
      */
@@ -664,8 +664,8 @@ class worker_capacity {
      * database and the guard's timeouts and failures, each apart, each with its unit, scope and age. Diagnostic: the
      * guard and the claim read none of it.
      *
-     * @param array<mixed> $guard load_guard().
-     * @param array<mixed> $thresholds guard_thresholds().
+     * @param mixed[] $guard load_guard().
+     * @param mixed[] $thresholds guard_thresholds().
      * @param int $now The clock.
      * @return array{load: string, cost: string, db: string, age: string, events: string, executions: string,
      *     open: string, small: string, answers: string, counted: string}
@@ -673,24 +673,57 @@ class worker_capacity {
     public static function native_view(array $guard, array $thresholds, int $now): array {
         $component = 'local_catquizlab';
         $start = native_telemetry::start();
-        // Taken centrally, at most every guard_metrics::TTL seconds (0.8.0, #189 AK04): not per view.
+        // Taken centrally, at most every guard_metrics::TTL seconds (0.8.0, #189 AK04): not per view. Kept under the
+        // release's own time, not the guard's window start, which moves with every evaluation (0.8.1).
+        $released = (array) ($guard['released'] ?? []);
         $counted = guard_metrics::cached(
             (int) $thresholds['window'],
             (int) $thresholds['minfailures'],
-            (int) ($guard['since'] ?? 0),
+            (int) ($released['at'] ?? 0),
             $now
         );
-        $metrics = $counted['metrics'] ?? ['events' => ['capacity' => 0, 'failedcapacity' => 0, 'recoveredcapacity' => 0,
-            'ended' => 0, 'share' => 0.0], 'executions' => ['ended' => 0, 'withcapacity' => 0, 'failedcapacity' => 0,
-            'recoveredonly' => 0, 'share' => null], 'open' => 0, 'small' => false];
+        $metrics = $counted['metrics'];
         $snapshot = native_telemetry::snapshot($now);
         $cost = native_telemetry::since($start);
         $state = static fn(string $status): string => get_string('native:status' . $status, $component);
         $number = static fn(?float $value): string => $value === null ? '–' : format_float($value, 2);
         $load = (array) $snapshot['load'];
         $db = (array) $snapshot['db'];
-        $e = $metrics['events'];
-        $x = $metrics['executions'];
+        $time = static fn(int $at): string => $at > 0 ? gmdate('H:i:s', $at) . ' UTC' : '–';
+        if ($metrics === null) {
+            // Nothing counted for this window: unknown, not zero (0.8.1, #189 AK04).
+            $events = get_string('loadguard:eventsunknown', $component);
+            $executions = get_string('loadguard:executionsunknown', $component);
+        } else {
+            $e = $metrics['events'];
+            $x = $metrics['executions'];
+            $events = get_string('loadguard:events', $component, (object) ['capacity' => $e['capacity'],
+                'failed' => $e['failedcapacity'], 'recovered' => $e['recoveredcapacity'], 'ended' => $e['ended'],
+                'share' => (int) round(100 * $e['share'])]);
+            $executions = get_string('loadguard:executions', $component, (object) ['withcapacity' => $x['withcapacity'],
+                'ended' => $x['ended'], 'failed' => $x['failedcapacity'], 'recoveredonly' => $x['recoveredonly'],
+                'share' => $x['share'] === null ? '–' : (int) round(100 * $x['share']) . ' %']);
+        }
+        if ($counted['status'] === guard_metrics::CHANGED) {
+            $line = get_string('loadguard:countchanged', $component);
+        } else if ($metrics === null) {
+            $line = $counted['error'] !== ''
+                ? get_string('loadguard:notcountedfailed', $component, (object) [
+                    'attempted' => $time($counted['attempted']), 'error' => $counted['error']])
+                : get_string('loadguard:notcounted', $component, '–');
+        } else {
+            $line = get_string('loadguard:countcentral', $component, (object) [
+                'measured' => $time($counted['measured']), 'age' => $counted['age'],
+                'minutes' => (int) round($counted['window'] / 60), 'ms' => $number($counted['ms']),
+                'queries' => $counted['queries'] ?? '?',
+                'error' => $counted['status'] === guard_metrics::FAILED ? ' ' . get_string(
+                    'loadguard:countfailed',
+                    $component,
+                    (object) ['attempted' => $time($counted['attempted']), 'error' => $counted['error'],
+                        'measured' => $time($counted['measured'])]
+                ) : '',
+            ]);
+        }
 
         return [
             'load' => ($load['status'] ?? '') === native_telemetry::OK ? get_string('native:load', $component, (object) [
@@ -712,35 +745,21 @@ class worker_capacity {
                 'measured' => gmdate('H:i:s', $snapshot['measured']) . ' UTC', 'age' => $snapshot['age'],
                 'source' => $snapshot['source'],
             ]) : get_string('native:agenone', $component),
-            'events' => get_string('loadguard:events', $component, (object) ['capacity' => $e['capacity'],
-                'failed' => $e['failedcapacity'], 'recovered' => $e['recoveredcapacity'], 'ended' => $e['ended'],
-                'share' => (int) round(100 * $e['share'])]),
-            'executions' => get_string('loadguard:executions', $component, (object) ['withcapacity' => $x['withcapacity'],
-                'ended' => $x['ended'], 'failed' => $x['failedcapacity'], 'recoveredonly' => $x['recoveredonly'],
-                'share' => $x['share'] === null ? '–' : (int) round(100 * $x['share']) . ' %']),
-            'open' => $metrics['open'] > 0 ? get_string('loadguard:open', $component, $metrics['open']) : '',
-            'small' => $metrics['small'] ? get_string('loadguard:small', $component) : '',
+            'events' => $events,
+            'executions' => $executions,
+            'open' => $metrics !== null && $metrics['open'] > 0 ? get_string('loadguard:open', $component, $metrics['open'])
+                : '',
+            'small' => $metrics !== null && $metrics['small'] ? get_string('loadguard:small', $component) : '',
             'answers' => get_string('loadguard:answers', $component),
-            'counted' => $counted['metrics'] === null
-                ? get_string('loadguard:notcounted', $component, $counted['error'] !== '' ? $counted['error'] : '–')
-                : get_string('loadguard:countcentral', $component, (object) [
-                    'measured' => gmdate('H:i:s', $counted['measured']) . ' UTC', 'age' => $counted['age'],
-                    'minutes' => (int) round($counted['window'] / 60), 'ms' => $number($counted['ms']),
-                    'queries' => $counted['queries'] ?? '?',
-                    'error' => $counted['error'] !== '' ? ' ' . get_string(
-                        'loadguard:countfailed',
-                        $component,
-                        $counted['error']
-                    ) : '',
-                ]),
+            'counted' => $line,
         ];
     }
 
     /**
      * The snapshot in words: one line, and the reason for a limit below the configured one.
      *
-     * @param array<mixed> $effective The effective limit.
-     * @param array<mixed> $counts The worker counts.
+     * @param mixed[] $effective The effective limit.
+     * @param mixed[] $counts The worker counts.
      * @param int $free Free slots.
      * @return array{line: string, why: string, slots: string}
      */

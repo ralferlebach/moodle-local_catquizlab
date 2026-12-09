@@ -372,7 +372,7 @@ final class host_reconciliation {
      * Collect, with the lock held and the state just assessed; record what was done.
      *
      * @param int $sittingid The sitting.
-     * @param array<mixed> $state assess() of it, action COLLECT.
+     * @param mixed[] $state assess() of it, action COLLECT.
      * @param string $source The path (reconcile-cli, reconcile-sweep, reconcile-before-…), kept with the verdict.
      * @param string $note The operator's note, or what was about to happen.
      * @param int $userid Who applied it (0: the server on its own).

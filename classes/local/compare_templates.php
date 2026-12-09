@@ -56,7 +56,7 @@ class compare_templates {
      * Save a template.
      *
      * @param string $name Its name.
-     * @param array<mixed> $settings What to keep.
+     * @param mixed[] $settings What to keep.
      * @return void
      */
     public static function save(string $name, array $settings): void {

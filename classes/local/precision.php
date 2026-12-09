@@ -80,7 +80,7 @@ class precision {
     /**
      * The test information of a set of items at an ability.
      *
-     * @param array<mixed> $items Items with difficulty, discrimination and guessing.
+     * @param mixed[] $items Items with difficulty, discrimination and guessing.
      * @param float $theta The ability the information is evaluated at.
      * @return float The summed information.
      */
@@ -114,7 +114,7 @@ class precision {
      * @param int $runid The run the attempt belongs to.
      * @param int[] $questionids The questions administered, in order.
      * @param float $theta The estimated global ability.
-     * @param array<mixed> $scaleabilities Estimated ability per engine scale id.
+     * @param mixed[] $scaleabilities Estimated ability per engine scale id.
      * @return array{global: float|null, information: float, scales: array<mixed>, nitems: int}
      */
     public static function for_attempt(

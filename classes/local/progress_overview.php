@@ -108,8 +108,8 @@ class progress_overview {
     /**
      * The whole population added up: experiments and runs by state, sittings and questions with exact denominators.
      *
-     * @param array<array<mixed>> $snapshots Every experiment's snapshot.
-     * @param array<mixed> $forecast The forecast they were built from.
+     * @param mixed[][] $snapshots Every experiment's snapshot.
+     * @param mixed[] $forecast The forecast they were built from.
      * @return array<mixed>
      */
     protected static function totals(array $snapshots, array $forecast): array {
@@ -168,8 +168,8 @@ class progress_overview {
      * When everything open will be done: the open experiments' forecasts, then those waiting in the execution queue
      * one after the other (#158 AK3). Without a basis for any of them, no time, and what is known as a lower bound.
      *
-     * @param array<array<mixed>> $snapshots Every experiment's snapshot.
-     * @param array<mixed> $forecast The forecast.
+     * @param mixed[][] $snapshots Every experiment's snapshot.
+     * @param mixed[] $forecast The forecast.
      * @param int[] $queue Experiments waiting in the execution queue, by position.
      * @param int $now The clock.
      * @return array<mixed> reliability, remaining, finish, lowerbound, reason, text.

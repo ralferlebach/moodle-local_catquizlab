@@ -37,7 +37,7 @@ class worker_launcher {
     /**
      * Build the worker command argument vector from a config.
      *
-     * @param array<mixed> $config node, script, baseurl, token, workerid, maxjobs.
+     * @param mixed[] $config node, script, baseurl, token, workerid, maxjobs.
      * @return string[] The argument vector.
      */
     public static function build_command(array $config): array {
@@ -144,7 +144,7 @@ class worker_launcher {
      * find Chrome as the web server user. Running it from here — same process
      * owner, same environment, same binary — is what makes the two comparable.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string, command: string}
      */
     public static function self_test(array $config): array {
@@ -176,7 +176,7 @@ class worker_launcher {
      * doing it from the interface keeps an operator out of a shell for what is
      * a one-line command with one easily-missed precondition.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string, command: string}
      */
     public static function install_browser(array $config): array {
@@ -219,7 +219,7 @@ class worker_launcher {
     /**
      * One shell command, with the browser's environment in front of it.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @param string[] $argv The argument vector.
      * @return string
      */
@@ -234,7 +234,7 @@ class worker_launcher {
      * write into the same cache the worker reads, or they install something
      * nobody will find.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return string
      */
     public static function environment_prefix(array $config = []): string {
@@ -370,7 +370,7 @@ class worker_launcher {
     /**
      * Put the worker token into this process's environment, for the child.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return void
      */
     protected static function export_token(array $config): void {
@@ -396,7 +396,7 @@ class worker_launcher {
      * they cause otherwise (EACCES on mkdir) reads as a permissions problem
      * with the plugin.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return string[] name=value pairs for the command prefix.
      */
     public static function runtime_environment(array $config): array {
@@ -512,7 +512,7 @@ class worker_launcher {
     /**
      * Run one worker in the foreground and return what it reported.
      *
-     * @param array<mixed> $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string}|null Null when not configured.
      */
     public static function launch(array $config): ?array {
@@ -554,7 +554,7 @@ class worker_launcher {
      * foreground so its exit code is captured. Disabled or not configured, it starts
      * none and says why (reason): a safe no-op in CI, never a silent null.
      *
-     * @param array<mixed> $config The worker configuration (includes 'concurrency').
+     * @param mixed[] $config The worker configuration (includes 'concurrency').
      * @return array{launched: int, reason: string, exitcode: int, output: string, skipped: int, failures?: array<mixed>,
      *     plan?: array<mixed>}
      */
@@ -941,8 +941,8 @@ class worker_launcher {
      * tick knows is said: runs never started (and of which experiments), runs being set up, sittings not
      * due, held or paused, sittings in play, and who holds the execution queue.
      *
-     * @param array<mixed> $breakdown attempt_scheduler::queue_breakdown().
-     * @param array<mixed> $queue execution_queue::advance()'s result.
+     * @param mixed[] $breakdown attempt_scheduler::queue_breakdown().
+     * @param mixed[] $queue execution_queue::advance()'s result.
      * @return array<array<mixed>> Each with code, n and, where it helps, experiments (ids) or since (time).
      */
     public static function idle_reasons(array $breakdown, array $queue = []): array {
@@ -985,7 +985,7 @@ class worker_launcher {
     /**
      * idle_reasons() in words.
      *
-     * @param array<array<mixed>> $why From idle_reasons().
+     * @param mixed[][] $why From idle_reasons().
      * @return string One sentence, parts separated by semicolons.
      */
     public static function idle_text(array $why): string {
@@ -1018,7 +1018,7 @@ class worker_launcher {
      * will be; what is missing from the setup; why a start did not report back.
      * And when the scheduler, which starts workers by itself, runs next.
      *
-     * @param array<mixed>|null $result launch_pool()'s result.
+     * @param mixed[]|null $result launch_pool()'s result.
      * @param int|null $nexttick When the scheduler runs next; null to look it up.
      * @return array{message: string, type: string} The message and its notification type.
      */
@@ -1126,7 +1126,7 @@ class worker_launcher {
     /**
      * When the workers just started begin, as a sentence (#120).
      *
-     * @param array<mixed> $plan launch_pool()'s plan: workerid and startsat of each worker started.
+     * @param mixed[] $plan launch_pool()'s plan: workerid and startsat of each worker started.
      * @return string Empty where nothing waits: one worker beginning now, or no stagger.
      */
     public static function stagger_message(array $plan): string {
@@ -1257,7 +1257,7 @@ class worker_launcher {
     /**
      * Whether the config has everything needed to launch.
      *
-     * @param array<mixed> $config The worker config.
+     * @param mixed[] $config The worker config.
      * @return bool
      */
     protected static function is_configured(array $config): bool {
@@ -1267,7 +1267,7 @@ class worker_launcher {
     /**
      * What a launch would need and does not have, by name.
      *
-     * @param array<mixed> $config The launch configuration.
+     * @param mixed[] $config The launch configuration.
      * @return string[]
      */
     public static function missing(array $config): array {

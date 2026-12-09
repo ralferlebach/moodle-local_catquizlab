@@ -176,7 +176,7 @@ class host_time_limit {
      * When the host will close an open engine attempt, and how long is left.
      *
      * @param int $engineattemptid The adaptivequiz_attempt.
-     * @param array<mixed> $policy policy().
+     * @param mixed[] $policy policy().
      * @param int|null $now The clock.
      * @return array<mixed> deadline (null: none or unknown), remaining (seconds, may be negative), known (bool), state.
      */

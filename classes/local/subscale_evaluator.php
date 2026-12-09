@@ -42,7 +42,7 @@ class subscale_evaluator {
     /**
      * Flatten a person's profile into a subscale map plus the global ability.
      *
-     * @param array<mixed> $profile The decoded profilejson.
+     * @param mixed[] $profile The decoded profilejson.
      * @return array{global: float, subscales: array<string, float>} keyed "category:subscale".
      */
     public static function profile_subscales(array $profile): array {
@@ -60,8 +60,8 @@ class subscale_evaluator {
     /**
      * Map engine ability estimates to profile subscale keys via the scale map.
      *
-     * @param array<mixed> $scaleabilities Map of engine catscale id to estimated ability.
-     * @param array<mixed> $scalemapindex Map of engine catscale id to "category:subscale".
+     * @param mixed[] $scaleabilities Map of engine catscale id to estimated ability.
+     * @param mixed[] $scalemapindex Map of engine catscale id to "category:subscale".
      * @return array<string, float> Estimated ability keyed "category:subscale".
      */
     public static function estimate_subscales(array $scaleabilities, array $scalemapindex): array {
@@ -78,10 +78,10 @@ class subscale_evaluator {
     /**
      * Evaluate one person's subscale recovery.
      *
-     * @param array<mixed> $profile The person's decoded profile.
-     * @param array<mixed> $scaleabilities The trace's per-scale ability estimates.
-     * @param array<mixed> $scalemapindex The engine-scale to subscale-key map.
-     * @param array<mixed> $options 'threshold' (deficit reference; defaults to global) and 'topk'.
+     * @param mixed[] $profile The person's decoded profile.
+     * @param mixed[] $scaleabilities The trace's per-scale ability estimates.
+     * @param mixed[] $scalemapindex The engine-scale to subscale-key map.
+     * @param mixed[] $options 'threshold' (deficit reference; defaults to global) and 'topk'.
      * @return array<mixed>|null The person's diagnostics, or null with fewer than two aligned subscales.
      */
     public static function evaluate_person(
@@ -165,7 +165,7 @@ class subscale_evaluator {
      * The mean of the estimated subscale abilities is an estimate-only
      * reference — the point is that no ground-truth value enters here.
      *
-     * @param array<mixed> $estimates The estimated subscale abilities.
+     * @param mixed[] $estimates The estimated subscale abilities.
      * @return float
      */
     protected static function estimated_global(array $estimates): float {
@@ -178,7 +178,7 @@ class subscale_evaluator {
      * Evaluate a run's subscale recovery and store dpf_* result rows.
      *
      * @param int $runid The run.
-     * @param array<mixed> $options See evaluate_person.
+     * @param mixed[] $options See evaluate_person.
      * @return array<mixed> The aggregated DPF summary.
      */
     public static function evaluate_run(int $runid, array $options = []): array {
@@ -261,7 +261,7 @@ class subscale_evaluator {
     /**
      * Aggregate per-person diagnostics into a run summary.
      *
-     * @param array<mixed> $people The per-person diagnostics.
+     * @param mixed[] $people The per-person diagnostics.
      * @return array<mixed>
      */
     protected static function aggregate(array $people): array {
@@ -325,7 +325,7 @@ class subscale_evaluator {
     /**
      * Pool the per-person confusion counts.
      *
-     * @param array<mixed> $people The per-person diagnostics.
+     * @param mixed[] $people The per-person diagnostics.
      * @return array{tp: int, fp: int, fn: int, tn: int}
      */
     protected static function pool_confusion(array $people): array {
@@ -368,7 +368,7 @@ class subscale_evaluator {
     /**
      * Mean of the non-null numeric values.
      *
-     * @param array<mixed> $values The values.
+     * @param mixed[] $values The values.
      * @return float|null
      */
     protected static function mean(array $values): ?float {
@@ -383,7 +383,7 @@ class subscale_evaluator {
      * Persist the DPF summary as dpf_* result rows at run scope.
      *
      * @param int $runid The run.
-     * @param array<mixed> $summary The aggregated summary.
+     * @param mixed[] $summary The aggregated summary.
      * @return void
      */
     protected static function persist(int $runid, array $summary): void {

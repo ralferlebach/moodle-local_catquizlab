@@ -37,7 +37,7 @@ final class progress_export {
      * The run's progress as a table (run_exporter's columns and rows).
      *
      * @param int $runid The run.
-     * @param array<mixed>|null $snapshot Its experiment's live_progress::snapshot(), when it is at hand.
+     * @param mixed[]|null $snapshot Its experiment's live_progress::snapshot(), when it is at hand.
      * @return array{columns: string[], rows: array<array<mixed>>, xml: string[]}
      */
     public static function table(int $runid, ?array $snapshot = null): array {

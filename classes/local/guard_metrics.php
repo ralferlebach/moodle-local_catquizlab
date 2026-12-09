@@ -46,8 +46,9 @@ namespace local_catquizlab\local;
  *
  * Read only on demand (the operations view, a CLI), over the guard's own window (at most an hour, the history's
  * timecreated index) — never per claim or heartbeat. The view takes it through cached() (0.8.0, #189 AK04): centrally at
- * most every TTL seconds, one reader at a time (single flight), with when, how long and with how many queries it was
- * taken, and its error; everybody else gets the last count with its age.
+ * most every TTL seconds, one reader at a time (single flight, the kept count read again under the lock), with when,
+ * how long and with how many queries it was taken, and its error; everybody else gets the last count with its age —
+ * only for the window it was taken over, and none rather than zeros where there is none (0.8.1).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -57,65 +58,169 @@ class guard_metrics {
     /** @var int Seconds a count is kept for the view before one reader takes it again (as native_telemetry::TTL). */
     public const TTL = 60;
 
+    /** @var string Status: counted for this window and these thresholds. */
+    public const COUNTED = 'counted';
+
+    /** @var string Status: not counted yet (none kept, or another reader is taking the first count). */
+    public const NONE = 'none';
+
+    /** @var string Status: the last attempt failed; the count before it for the same window, if any, with its time. */
+    public const FAILED = 'failed';
+
+    /** @var string Status: the window changed (a release, the thresholds) and it is not counted for the new one yet. */
+    public const CHANGED = 'changed';
+
+    /**
+     * @var \Closure|null For tests only: called with 'locked' once the lock is held, before the kept count is read
+     *     again, and with 'measure' before the count is taken (a throw there is a failed measurement).
+     */
+    public static ?\Closure $fault = null;
+
     /**
      * The window's count for the operations view, taken centrally (0.8.0, #189 AK04): at most every TTL seconds, by one
-     * reader (a lock not waited for), kept in the plugin's config with its time, cost and error. A reader that finds it
-     * fresh, or another one taking it, gets the kept count and its age; none kept yet, it gets none (measured 0). A
-     * failure is said and keeps the count before it. The guard and the claim never read it.
+     * reader (a lock not waited for), kept in the plugin's config with its time, cost and error. The guard and the claim
+     * never read it.
+     *
+     * Kept under a key — window, minimum of failures and the release counted from (its own time, not the guard's rolling
+     * window start, 0.8.1) — so a count is shown only for the window it was taken over. The reader that gets the lock
+     * reads the kept count again under it (another may have taken it meanwhile) and counts only if it is still due.
+     * When it was last tried (attempted) and when it was last counted (measured) are kept apart: a failure keeps the
+     * count before it, its time and its age, and says so (FAILED); a failure, a busy lock or a changed window with
+     * nothing counted for it gives no count at all (metrics null: NONE, CHANGED) — never zeros.
      *
      * @param int $window The guard's window in seconds (worker_capacity::guard_thresholds()['window']).
      * @param int $minfailures The guard's minimum of failures.
-     * @param int $released A person's release of the throttle inside the window, counted from as the guard does (#162);
-     *     0 for none.
+     * @param int $released When a person released the throttle (load_guard()['released']['at'], #162); 0 for none.
+     *     Counted from when inside the window, as the guard does.
      * @param int|null $now The clock.
-     * @return array{measured: int, age: int, ms: ?float, queries: ?int, error: string, window: int,
-     *     metrics: ?array<mixed>}
+     * @return array{status: string, measured: int, attempted: int, age: int, ms: ?float, queries: ?int, error: string,
+     *     window: int, since: int, metrics: ?array<mixed>}
      */
     public static function cached(int $window, int $minfailures, int $released = 0, ?int $now = null): array {
-        global $DB;
-
         $now = $now ?? time();
-        $kept = json_decode((string) get_config('local_catquizlab', 'guardmetrics'), true);
-        $kept = is_array($kept) ? $kept : [];
-        $measured = (int) ($kept['measured'] ?? 0);
-        $released = $released > $now - $window ? $released : 0;
-        $same = (int) ($kept['window'] ?? 0) === $window && (int) ($kept['minfailures'] ?? -1) === $minfailures
-            && (int) ($kept['released'] ?? 0) === $released;
-        if (!$same || $measured <= $now - self::TTL || $measured > $now) {
+        $released = $released > $now - $window && $released <= $now ? $released : 0;
+        $key = ['window' => $window, 'minfailures' => $minfailures, 'released' => $released];
+        $kept = self::kept();
+        if (self::due($kept, $key, $now)) {
             $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_telemetry')->get_lock('guardmetrics', 0);
             if ($lock) {
                 try {
-                    $started = microtime(true);
-                    $queries = $DB->perf_get_queries();
-                    try {
-                        $metrics = self::window(max($now - $window, $released), $now, $minfailures);
-                        $error = '';
-                    } catch (\Throwable $e) {
-                        $metrics = $same ? ($kept['metrics'] ?? null) : null;
-                        $error = get_class($e);
+                    if (self::$fault) {
+                        (self::$fault)('locked');
                     }
-                    $kept = ['measured' => $now, 'window' => $window, 'minfailures' => $minfailures, 'released' => $released,
-                        'metrics' => $metrics,
-                        'error' => $error, 'ms' => round(1000 * (microtime(true) - $started), 1),
-                        'queries' => $DB->perf_get_queries() - $queries];
-                    set_config('guardmetrics', json_encode($kept), 'local_catquizlab');
+                    // Under the lock, from the source: another reader may have counted since the first read.
+                    $kept = self::kept();
+                    if (self::due($kept, $key, $now)) {
+                        $kept = self::measure($kept, $key, $now);
+                        set_config('guardmetrics', json_encode($kept), 'local_catquizlab');
+                    }
                 } finally {
                     $lock->release();
                 }
             }
         }
-        $measured = (int) ($kept['measured'] ?? 0);
-        $metrics = is_array($kept['metrics'] ?? null) ? $kept['metrics'] : null;
+
+        $same = self::same($kept, $key);
+        $measured = $same ? (int) ($kept['measured'] ?? 0) : 0;
+        $metrics = $same && $measured > 0 && is_array($kept['metrics'] ?? null) ? $kept['metrics'] : null;
+        $error = $same ? (string) ($kept['error'] ?? '') : '';
+        if ($kept !== [] && !$same) {
+            $status = self::CHANGED;
+        } else if ($error !== '') {
+            $status = self::FAILED;
+        } else {
+            $status = $metrics !== null ? self::COUNTED : self::NONE;
+        }
 
         return [
-            'measured' => $measured,
-            'age' => $measured > 0 ? max(0, $now - $measured) : -1,
-            'ms' => isset($kept['ms']) && is_numeric($kept['ms']) ? (float) $kept['ms'] : null,
-            'queries' => isset($kept['queries']) && is_numeric($kept['queries']) ? (int) $kept['queries'] : null,
-            'error' => (string) ($kept['error'] ?? ''),
-            'window' => (int) ($kept['window'] ?? $window),
+            'status' => $status,
+            'measured' => $metrics !== null ? $measured : 0,
+            'attempted' => $same ? (int) ($kept['attempted'] ?? 0) : 0,
+            'age' => $metrics !== null ? max(0, $now - $measured) : -1,
+            'ms' => $same && isset($kept['ms']) && is_numeric($kept['ms']) ? (float) $kept['ms'] : null,
+            'queries' => $same && isset($kept['queries']) && is_numeric($kept['queries']) ? (int) $kept['queries'] : null,
+            'error' => $error,
+            'window' => $window,
+            'since' => max($now - $window, $released),
             'metrics' => $metrics,
         ];
+    }
+
+    /**
+     * The count kept in the plugin's config, read from the database (not the config cache: another process may have
+     * written it).
+     *
+     * @return mixed[] The kept count; [] for none.
+     */
+    protected static function kept(): array {
+        global $DB;
+
+        $value = $DB->get_field('config_plugins', 'value', ['plugin' => 'local_catquizlab', 'name' => 'guardmetrics']);
+        $kept = json_decode((string) $value, true);
+
+        return is_array($kept) ? $kept : [];
+    }
+
+    /**
+     * Whether the kept count was taken under this key.
+     *
+     * @param mixed[] $kept The kept count.
+     * @param int[] $key Window, minimum of failures and release.
+     * @return bool
+     */
+    protected static function same(array $kept, array $key): bool {
+        return $kept !== [] && (int) ($kept['window'] ?? 0) === $key['window']
+            && (int) ($kept['minfailures'] ?? -1) === $key['minfailures']
+            && (int) ($kept['released'] ?? 0) === $key['released'];
+    }
+
+    /**
+     * Whether a count is due: none for this key, or the last attempt older than the TTL (or in the future).
+     *
+     * @param mixed[] $kept The kept count.
+     * @param int[] $key Window, minimum of failures and release.
+     * @param int $now The clock.
+     * @return bool
+     */
+    protected static function due(array $kept, array $key, int $now): bool {
+        if (!self::same($kept, $key)) {
+            return true;
+        }
+        $attempted = (int) ($kept['attempted'] ?? ($kept['measured'] ?? 0));
+
+        return $attempted <= $now - self::TTL || $attempted > $now;
+    }
+
+    /**
+     * Take the count once, under the lock: a success is the new count with its time; a failure keeps the count before
+     * it for the same key, with its own time, and says when and why it failed.
+     *
+     * @param mixed[] $kept The kept count.
+     * @param int[] $key Window, minimum of failures and release.
+     * @param int $now The clock.
+     * @return mixed[] What to keep.
+     */
+    protected static function measure(array $kept, array $key, int $now): array {
+        global $DB;
+
+        $same = self::same($kept, $key);
+        $started = microtime(true);
+        $queries = $DB->perf_get_queries();
+        try {
+            if (self::$fault) {
+                (self::$fault)('measure');
+            }
+            $metrics = self::window(max($now - $key['window'], $key['released']), $now, $key['minfailures']);
+            $measured = $now;
+            $error = '';
+        } catch (\Throwable $e) {
+            $metrics = $same && is_array($kept['metrics'] ?? null) ? $kept['metrics'] : null;
+            $measured = $metrics !== null ? (int) ($kept['measured'] ?? 0) : 0;
+            $error = get_class($e);
+        }
+
+        return $key + ['measured' => $measured, 'attempted' => $now, 'metrics' => $metrics, 'error' => $error,
+            'ms' => round(1000 * (microtime(true) - $started), 1), 'queries' => $DB->perf_get_queries() - $queries];
     }
 
     /**

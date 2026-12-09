@@ -112,12 +112,12 @@ class result_validity {
      * the default — and the engine's own, word for word. Which of them decides
      * is the caller's rule.
      *
-     * @param array<mixed> $trace The sitting's trace.
-     * @param array<mixed> $facts The run's design and the sitting's end: strategy, minitems, maxitems, semin,
+     * @param mixed[] $trace The sitting's trace.
+     * @param mixed[] $facts The run's design and the sitting's end: strategy, minitems, maxitems, semin,
      *      poolsize, played, finalse, dropped, enginestatus, hoststopcode, engineunknown (why the engine
      *      had nothing, as recorded).
-     * @param array<mixed>|null $measure The engine's measures of the sitting (engine_validity::measure()).
-     * @param array<mixed> $thresholds The engine's thresholds of the run's test (engine_validity::thresholds()).
+     * @param mixed[]|null $measure The engine's measures of the sitting (engine_validity::measure()).
+     * @param mixed[] $thresholds The engine's thresholds of the run's test (engine_validity::thresholds()).
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @return array<mixed> valid, state (VALID, INVALID or UNKNOWN), engineunknownreason, reasoncode (the first
      *      reason), reasons, endcode, played_items, answered_items, required_min_items, trace_complete,
@@ -242,9 +242,9 @@ class result_validity {
      * what makes it a row at all; a mapping to one subscale of the design; and
      * the engine's definitions of a valid scale result.
      *
-     * @param array<mixed>|null $measured The engine's measures of the scale: n, fraction, se.
+     * @param mixed[]|null $measured The engine's measures of the scale: n, fraction, se.
      * @param int|null $items Items administered on the scale; null where not known.
-     * @param array<mixed> $thresholds The engine's thresholds of the run's test.
+     * @param mixed[] $thresholds The engine's thresholds of the run's test.
      * @param bool $ambiguous Whether more than one engine scale maps to this subscale.
      * @return string[] Reasons it is not valid; empty when it is.
      */

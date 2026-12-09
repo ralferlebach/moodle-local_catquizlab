@@ -133,7 +133,7 @@ if ($dir === false) {
 /**
  * Put the sittings and engine attempts back as the snapshot has them.
  *
- * @param array<mixed> $snapshot The snapshot.
+ * @param mixed[] $snapshot The snapshot.
  * @return void
  */
 function local_catquizlab_race_restore(array $snapshot): void {

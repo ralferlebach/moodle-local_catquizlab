@@ -83,8 +83,8 @@ class request_trace {
     /**
      * Begin tracing a request described by these server variables.
      *
-     * @param array<mixed> $server The request's server variables.
-     * @param array<mixed> $post The request's form fields: only a web service call's function name is read from them.
+     * @param mixed[] $server The request's server variables.
+     * @param mixed[] $post The request's form fields: only a web service call's function name is read from them.
      * @return bool Whether it is traced.
      */
     public static function begin(array $server, array $post = []): bool {
@@ -141,7 +141,7 @@ class request_trace {
      * header — an HTTP 500 with an exception, which the line of the request keeps as its primary error. Nothing else of
      * the site is touched: the request ends before Moodle reads the session or the page runs.
      *
-     * @param array<mixed> $server The request's server variables.
+     * @param mixed[] $server The request's server variables.
      * @return void
      * @throws \moodle_exception When asked for.
      */
@@ -209,14 +209,14 @@ class request_trace {
     /**
      * The line for a request — kept apart from finish() so that it can be tested.
      *
-     * @param array<mixed> $request The request as it began.
+     * @param mixed[] $request The request as it began.
      * @param int $status The HTTP status sent.
      * @param float $now The time it ended.
      * @param int $connection connection_status(): 0 normal, 1 aborted by the client, 2 timed out.
      * @param int $peakbytes Peak memory.
-     * @param array<mixed>|null $exception The exception behind an error page.
-     * @param array<mixed>|null $lasterror error_get_last().
-     * @param array<mixed> $process What else was measured of the request (#132, #110, #164): queries, rssmb, hwmmb, dbms, dbreads,
+     * @param mixed[]|null $exception The exception behind an error page.
+     * @param mixed[]|null $lasterror error_get_last().
+     * @param mixed[] $process What else was measured of the request (#132, #110, #164): queries, rssmb, hwmmb, dbms, dbreads,
      *     dbwrites, lockwaitms, lockheldms — each optional.
      * @return array<mixed>
      */
@@ -365,7 +365,7 @@ class request_trace {
     /**
      * Append a line to the day's file.
      *
-     * @param array<mixed> $line The line.
+     * @param mixed[] $line The line.
      * @return void
      */
     public static function write(array $line): void {
@@ -408,12 +408,15 @@ class request_trace {
      * opens the next. What failed after the open one follows from it. No token, no answer, no person: the line is
      * redacted as the day's file is; the account that made the request is kept as its number only.
      *
-     * Bound when written, not only when read (0.8.0, re-audit 0.7.99): the correlation headers are the client's to set,
-     * so only a request of the sitting's person, or a web service call of an account with the worker capability, opens a
-     * failure, writes the first one or recovers the open one. A request of any other account, or of none, is kept apart
-     * (UNBOUND) and decides nothing: it cannot take the first writer's place, and a page served to it closes nothing.
+     * Bound when written, not only when read (0.8.0, re-audit 0.7.99; the execution from 0.8.1): the correlation headers
+     * are the client's to set, so only a request of the sitting's active execution — its identity, its try number and
+     * the correlation id its claim gave, as the server recorded them — made by the sitting's person, or a web service
+     * call of an account with the worker capability, opens a failure, writes the first one or recovers the open one
+     * (bound()). Anything else is kept apart (UNBOUND) and decides nothing: it cannot take the first writer's place, and
+     * a page served to it closes nothing. A recovery is confirmed, not assumed (0.8.1): only a page begun after the open
+     * failure had ended closes it.
      *
-     * @param array<mixed> $line A line as record() made it, with the requesting account's userid.
+     * @param mixed[] $line A line as record() made it, with the requesting account's userid.
      * @return bool Whether a failure was kept (the first, or an open one).
      */
     public static function note_primary(array $line): bool {
@@ -430,18 +433,24 @@ class request_trace {
         }
         $dir = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY;
         $name = self::primary_name($attemptid, (int) ($line['execution'] ?? 0), (int) ($line['executionid'] ?? 0));
-        $userid = (int) ($line['userid'] ?? 0);
         if (!$failed) {
             // A page served — not a file it loads, not a web service or AJAX call, which are no navigation — recovers
             // the open failure: the worker went on after it. Only a page of a bound account (the database is read only
             // when there is an open failure to close).
             $navigation = $page && $status > 0 && $status < 400 && (string) ($line['wsfunction'] ?? '') === ''
                 && !preg_match('#^/(webservice/|lib/ajax/)#', $path);
-            if (
-                $navigation && file_exists($dir . '/' . self::OPEN . $name)
-                && self::bound($attemptid, $userid, (string) ($line['wsfunction'] ?? ''))
-            ) {
-                @unlink($dir . '/' . self::OPEN . $name);
+            $openfile = $dir . '/' . self::OPEN . $name;
+            if ($navigation && file_exists($openfile) && self::bound($line)) {
+                // Confirmed, not assumed (0.8.1, #187 AK02/AK04, re-audit 0.8.0): only a page of the same execution that
+                // began after the open failure had ended follows from it. A page already under way when the failure
+                // was answered — the worker's next request in parallel, a page the browser loads on its own — says
+                // nothing about whether the worker went on, and leaves the failure open.
+                $open = self::read_primary(self::OPEN . $name);
+                $ended = $open === null ? null : self::ended_ms($open);
+                $began = self::time_ms((string) ($line['time'] ?? ''));
+                if ($ended !== null && $began >= $ended) {
+                    @unlink($openfile);
+                }
             }
 
             return false;
@@ -457,7 +466,7 @@ class request_trace {
             'message', 'file', 'line', 'previous']));
         $kept['fatal'] = $line['fatal'] ?? null;
         $json = (string) json_encode($kept, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        if (!self::bound($attemptid, $userid, (string) ($line['wsfunction'] ?? ''))) {
+        if (!self::bound($line)) {
             return self::write_once($dir . '/' . self::UNBOUND . $name, $json);
         }
         $open = self::write_once($dir . '/' . self::OPEN . $name, $json);
@@ -467,29 +476,52 @@ class request_trace {
     }
 
     /**
-     * Whether a request was made by an account the sitting's failure may be bound to (0.8.0, #187 AK02/AK04): the
-     * sitting's person, or — for a web service call — an account holding the worker capability. Unknown is not bound:
-     * no account, a sitting or person that cannot be read, a database that is gone at shutdown.
+     * Whether a request belongs to the sitting's active execution and was made by an account the failure may be bound
+     * to (0.8.0, #187 AK02/AK04; the execution from 0.8.1, re-audit 0.8.0). The request's headers are the client's to
+     * set, so each part is checked against the server's own record, the execution's start (attempt_history STARTED, its
+     * row id the execution's identity):
      *
-     * @param int $attemptid The sitting.
-     * @param int $userid The requesting account.
-     * @param string $wsfunction The web service function called, if any.
+     * - the execution named is the sitting's active one (local_catquizlab_attempt.executionid), and its start is of
+     *   this sitting with this try number;
+     * - the correlation id is the one the claim gave this execution (and only its worker): a request of another
+     *   execution — an earlier one of the same account, another worker with the worker capability — does not carry it;
+     * - the account is the sitting's person, or, for a web service call, one with the worker capability.
+     *
+     * Unknown is not bound: no account, no execution identity (a worker before 0.7.85), a sitting, start or person
+     * that cannot be read, a database that is gone at shutdown. What is not bound is kept apart, for diagnosis only.
+     *
+     * @param mixed[] $line A line as record() made it, with the requesting account's userid.
      * @return bool
      */
-    protected static function bound(int $attemptid, int $userid, string $wsfunction): bool {
+    protected static function bound(array $line): bool {
         global $DB;
 
-        if ($userid <= 0 || !($DB instanceof \moodle_database)) {
+        $attemptid = (int) ($line['attemptid'] ?? 0);
+        $executionid = (int) ($line['executionid'] ?? 0);
+        $userid = (int) ($line['userid'] ?? 0);
+        $wsfunction = (string) ($line['wsfunction'] ?? '');
+        if ($attemptid <= 0 || $executionid <= 0 || $userid <= 0 || !($DB instanceof \moodle_database)) {
             return false;
         }
         try {
-            $person = (int) $DB->get_field_sql(
-                'SELECT p.moodleuserid FROM {local_catquizlab_attempt} a
-                   JOIN {local_catquizlab_person} p ON p.id = a.personid
+            $row = $DB->get_record_sql(
+                'SELECT a.executionid, p.moodleuserid, l.attemptid AS startattempt, l.tryno, l.outcome, l.correlationid
+                   FROM {local_catquizlab_attempt} a
+              LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid
+              LEFT JOIN {local_catquizlab_attemptlog} l ON l.id = a.executionid
                   WHERE a.id = :id',
                 ['id' => $attemptid]
             );
-            if ($person > 0 && $person === $userid) {
+            if (
+                !$row || (int) $row->executionid !== $executionid || (int) $row->startattempt !== $attemptid
+                || (string) $row->outcome !== attempt_history::STARTED
+                || (int) $row->tryno !== (int) ($line['execution'] ?? -1)
+                || (string) $row->correlationid === ''
+                || !hash_equals((string) $row->correlationid, (string) ($line['correlationid'] ?? ''))
+            ) {
+                return false;
+            }
+            if ((int) $row->moodleuserid > 0 && (int) $row->moodleuserid === $userid) {
                 return true;
             }
 
@@ -497,6 +529,21 @@ class request_trace {
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * When a kept request ended, in milliseconds: its start and its duration; null when its start cannot be read.
+     *
+     * @param mixed[] $line A kept line.
+     * @return int|null
+     */
+    protected static function ended_ms(array $line): ?int {
+        $time = (string) ($line['time'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/', $time)) {
+            return null;
+        }
+
+        return self::time_ms($time) + max(0, (int) ($line['durationms'] ?? 0));
     }
 
     /**
@@ -679,7 +726,7 @@ class request_trace {
      *
      * @param int $from Unix time.
      * @param int $until Unix time.
-     * @param array<mixed>|null $plan A scan_plan() for the same window; the whole window when not given.
+     * @param mixed[]|null $plan A scan_plan() for the same window; the whole window when not given.
      * @return \Generator<array<mixed>> Each line, with 'unixms' added.
      */
     public static function each(int $from, int $until, ?array $plan = null): \Generator {
@@ -783,7 +830,7 @@ class request_trace {
     /**
      * A header's value from the server variables.
      *
-     * @param array<mixed> $server The server variables.
+     * @param mixed[] $server The server variables.
      * @param string $name The header.
      * @return string
      */
@@ -796,7 +843,7 @@ class request_trace {
     /**
      * The web service function a request calls, '' for none (a name of lower-case letters, digits and underscores).
      *
-     * @param array<mixed> $post The request's form fields.
+     * @param mixed[] $post The request's form fields.
      * @return string
      */
     public static function wsfunction(array $post): string {

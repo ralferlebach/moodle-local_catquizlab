@@ -73,7 +73,7 @@ class answer_matrix {
      * One row of the matrix from one sitting.
      *
      * @param \stdClass $record The sitting with its person's profile and stratum.
-     * @param array<mixed> $questionids The questions seen so far, extended.
+     * @param mixed[] $questionids The questions seen so far, extended.
      * @return array<mixed>
      */
     protected static function row(\stdClass $record, array &$questionids): array {
@@ -107,7 +107,7 @@ class answer_matrix {
     /**
      * Flatten a matrix into export rows (person, stratum, then one column per item).
      *
-     * @param array<mixed> $matrix The matrix from {@see self::build()}.
+     * @param mixed[] $matrix The matrix from {@see self::build()}.
      * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function to_rows(array $matrix): array {

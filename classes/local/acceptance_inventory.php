@@ -116,7 +116,7 @@ final class acceptance_inventory {
      * Counts of a grouped query as value => count.
      *
      * @param string $sql SELECT k, COUNT(1) AS n … GROUP BY k.
-     * @param array<mixed> $params Its parameters.
+     * @param mixed[] $params Its parameters.
      * @return array<string, int>
      */
     protected function counts(string $sql, array $params = []): array {

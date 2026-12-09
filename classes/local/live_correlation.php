@@ -56,7 +56,7 @@ class live_correlation {
     /**
      * The lab sitting of each engine trace or adaptivequiz attempt, from its Moodle user.
      *
-     * @param array<mixed> $rows Objects or arrays with userid and adaptiveattemptid (engine traces) — or userid and id
+     * @param mixed[] $rows Objects or arrays with userid and adaptiveattemptid (engine traces) — or userid and id
      *      (adaptivequiz attempts, pass $attemptkey 'id').
      * @param string $attemptkey The field holding the adaptive attempt id.
      * @return array<int|string, array{how: string, labattemptid: int, runid: int, experimentid: int, personid: int,

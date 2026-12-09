@@ -157,7 +157,7 @@ class mode_detection {
      * Everything but the strategy — and the budget, which a strategy may have
      * of its own. Empty where the sitting has no twin: it cannot be paired.
      *
-     * @param array<mixed> $observation An observation.
+     * @param mixed[] $observation An observation.
      * @return string
      */
     public static function pair_key(array $observation): string {
@@ -175,8 +175,8 @@ class mode_detection {
     /**
      * What one sitting contributes: compact, because fifty thousand of them are held at once.
      *
-     * @param array<mixed> $observation An observation of every validity, with its detail (profile, trace).
-     * @param array<mixed> $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $observation An observation of every validity, with its detail (profile, trace).
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @param float $threshold The threshold in logits.
      * @return array<mixed>|null role, strategy, pairkey, valid, attemptid, twinid, withitems, truth (per target: number of true
@@ -238,7 +238,7 @@ class mode_detection {
     /**
      * Scale results as one string: twenty bytes each instead of an array each.
      *
-     * @param array<mixed> $scales Subscale key "category:subscale" => [true deviation, estimated deviation].
+     * @param mixed[] $scales Subscale key "category:subscale" => [true deviation, estimated deviation].
      * @return string
      */
     public static function pack_scales(array $scales): string {
@@ -254,7 +254,7 @@ class mode_detection {
     /**
      * The scale results of a sitting again.
      *
-     * @param string|array<mixed> $packed From pack_scales(); an array is returned as it is.
+     * @param string|mixed[] $packed From pack_scales(); an array is returned as it is.
      * @return array<mixed> Subscale key => [true deviation, estimated deviation].
      */
     public static function unpack_scales($packed): array {
@@ -276,7 +276,7 @@ class mode_detection {
     /**
      * Evaluate every targeted mode, and compare it with every baseline.
      *
-     * @param iterable<mixed> $sittings Results of sitting(); nulls are skipped.
+     * @param iterable $sittings Results of sitting(); nulls are skipped. (Shape: iterable<mixed>.)
      * @param float $threshold The threshold in logits.
      * @return array<mixed> roles (role => sittings, valid, withitems, included), targets (target => own, baselines),
      *      threshold, unassigned.
@@ -337,10 +337,10 @@ class mode_detection {
     /**
      * A set of sittings against the ground truth, for one mode's targets.
      *
-     * @param array<mixed> $sittings Valid sittings.
+     * @param mixed[] $sittings Valid sittings.
      * @param string $target One of TARGETS: whose targets are looked for.
      * @param float $threshold The threshold in logits.
-     * @param array<mixed>|null $onlyscales Sitting index => the scale keys to use; all valid ones by default.
+     * @param mixed[]|null $onlyscales Sitting index => the scale keys to use; all valid ones by default.
      * @return array<mixed> sittings, scales, truetargets, targetscovered, tp, fp, fn, precision, recall, f1, bias, rmse,
      *      mae, correlation, targetrmse, targetn, spearman, ranked, topk (k => agreement, ndcg).
      */
@@ -445,8 +445,8 @@ class mode_detection {
     /**
      * A targeted mode beside a baseline: paired over the same simulated people where there are any.
      *
-     * @param array<mixed> $own The mode's valid sittings.
-     * @param array<mixed> $baseline The baseline's valid sittings.
+     * @param mixed[] $own The mode's valid sittings.
+     * @param mixed[] $baseline The baseline's valid sittings.
      * @param string $target One of TARGETS.
      * @param float $threshold The threshold in logits.
      * @return array<mixed> paired (bool), pairs, pairable (the mode's sittings that could have a twin), ambiguous,
@@ -688,7 +688,7 @@ class mode_detection {
     /**
      * The points of every paired comparison as rows: exactly what the plots draw, one per twin and common subscale.
      *
-     * @param array<mixed> $analysis From analyse().
+     * @param mixed[] $analysis From analyse().
      * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function point_rows(array $analysis): array {
@@ -716,7 +716,7 @@ class mode_detection {
     /**
      * The summary as rows: every mode against the truth, and each side of every comparison — for the export.
      *
-     * @param array<mixed> $analysis From analyse().
+     * @param mixed[] $analysis From analyse().
      * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function summary_rows(array $analysis): array {

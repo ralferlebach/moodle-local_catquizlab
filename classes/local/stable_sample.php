@@ -63,7 +63,7 @@ final class stable_sample {
      * Offer a row.
      *
      * @param string $id What identifies the row: its sitting, and its scale where a sitting has several rows.
-     * @param array<mixed> $row The row.
+     * @param mixed[] $row The row.
      * @return void
      */
     public function offer(string $id, array $row): void {

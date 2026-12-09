@@ -81,8 +81,8 @@ class metadata_form extends \moodleform {
     /**
      * Server-side checks of the two fields.
      *
-     * @param array<mixed> $data The submitted data.
-     * @param array<mixed> $files Files.
+     * @param mixed[] $data The submitted data.
+     * @param mixed[] $files Files.
      * @return array<mixed> Field => error.
      */
     public function validation($data, $files): array {

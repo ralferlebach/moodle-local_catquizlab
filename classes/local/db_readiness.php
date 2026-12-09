@@ -185,7 +185,7 @@ class db_readiness {
     /**
      * Whether the snapshot before is of the same run of the same server as these facts (#182 AK05, re-audit 05.12.2026).
      *
-     * @param array<mixed> $facts facts() with 'previous'.
+     * @param mixed[] $facts facts() with 'previous'.
      * @return bool
      */
     public static function comparable(array $facts): bool {
@@ -221,7 +221,7 @@ class db_readiness {
      * When the counters of a snapshot started, as far as the server says: PostgreSQL's last stats_reset, MariaDB's
      * time of the last FLUSH STATUS (from Uptime_since_flush_status), else the server's start.
      *
-     * @param array<mixed> $facts A snapshot (facts() or its 'previous').
+     * @param mixed[] $facts A snapshot (facts() or its 'previous').
      * @return int|null An epoch (whole seconds, within EPOCH_TOLERANCE of another reading of the same base); null when not
      *     known.
      */
@@ -322,15 +322,20 @@ class db_readiness {
             // Checkpoint pressure (#182 AK05, re-audit 05.12.2026): checkpoints the server had to request because the WAL
             // filled up, beside those of its timer — PostgreSQL 17 keeps them in pg_stat_checkpointer, before in
             // pg_stat_bgwriter. A counter, judged only as a delta between two snapshots (evaluate()); not readable:
-            // unknown, never fine. Readable for every role (no pg_monitor needed).
-            foreach (
-                [
-                    "SELECT num_requested AS requested, num_timed AS timed,
-                            FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_checkpointer",
-                    "SELECT checkpoints_req AS requested, checkpoints_timed AS timed,
-                            FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_bgwriter",
-                ] as $sql
-            ) {
+            // unknown, never fine. Readable for every role (no pg_monitor needed). The view by the server's version, as the
+            // connection reports it (no query): a failed first try cost PostgreSQL 16 a query beyond the budget (0.8.1,
+            // #182 DoD03, readiness adapters on Moodle 5.3: 9 queries for 8). The other view stays the fallback.
+            $major = (int) ($DB->get_server_info()['version'] ?? 0);
+            $views = [
+                "SELECT num_requested AS requested, num_timed AS timed,
+                        FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_checkpointer",
+                "SELECT checkpoints_req AS requested, checkpoints_timed AS timed,
+                        FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_bgwriter",
+            ];
+            if ($major > 0 && $major < 17) {
+                $views = array_reverse($views);
+            }
+            foreach ($views as $sql) {
                 try {
                     $row = $DB->get_record_sql($sql);
                     if ($row) {
@@ -393,7 +398,7 @@ class db_readiness {
      *
      * @param string $show SHOW GLOBAL VARIABLES or SHOW GLOBAL STATUS.
      * @param string[] $names The names.
-     * @param array<string, string> $errors Where a failure is said.
+     * @param string[] $errors Where a failure is said.
      * @param string $what Which read.
      * @return array<string, string>
      */
@@ -423,7 +428,7 @@ class db_readiness {
      *
      * @param string $sql The query, up to "name " (the IN list follows).
      * @param string[] $names The names.
-     * @param array<string, string> $errors Where a failure is said.
+     * @param string[] $errors Where a failure is said.
      * @param string $what Which read, for $errors.
      * @return array<string, string>
      */
@@ -462,7 +467,7 @@ class db_readiness {
      *
      * @param string $sql The query (name, databytes, indexbytes, nrows, engine).
      * @param string $prefix The site's table prefix.
-     * @param array<string, string> $errors Where a failure is said.
+     * @param string[] $errors Where a failure is said.
      * @return array<mixed>
      */
     protected static function sizes(string $sql, string $prefix, array &$errors): array {
@@ -532,9 +537,9 @@ class db_readiness {
      * growth said apart. Without stored answers there is nothing to measure from: unknown; without traces or a table of
      * the question engine: partial.
      *
-     * @param int|array<mixed> $plan As plan(), or (older callers) the answers at most.
+     * @param int|mixed[] $plan As plan(), or (older callers) the answers at most.
      * @param int $sittings With an int $plan: the sittings.
-     * @param array<mixed> $facts As facts().
+     * @param mixed[] $facts As facts().
      * @return array{answers: int, answersmin: int, sittings: int, perquba: ?float, perindex: ?float, pertrace: ?float,
      *     quba: ?int, qubaindex: ?int, qubamin: ?int, traces: ?int, reserve: ?int, bytes: ?int, basis: string,
      *     missingbasis: string[]}
@@ -788,9 +793,9 @@ class db_readiness {
     /**
      * The findings for the facts and the plan.
      *
-     * @param array<mixed> $facts As facts().
-     * @param array<mixed> $plan The planned worker slots (workers), answers and sittings (plan()).
-     * @param array<mixed> $need As need(), or [] when not asked.
+     * @param mixed[] $facts As facts().
+     * @param mixed[] $plan The planned worker slots (workers), answers and sittings (plan()).
+     * @param mixed[] $need As need(), or [] when not asked.
      * @return array<int, array{key: string, status: string, value: ?string, wanted: ?string, unit: string, a: array<mixed>,
      *     text: string}>
      */
@@ -1109,7 +1114,7 @@ class db_readiness {
     /**
      * The worst status of the findings: warn before unknown before ok; na alone is na.
      *
-     * @param array<mixed> $findings As evaluate().
+     * @param mixed[] $findings As evaluate().
      * @return string
      */
     public static function overall(array $findings): string {

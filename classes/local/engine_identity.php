@@ -609,7 +609,7 @@ class engine_identity {
      * An attempt of the sitting that the engine completed and whose question usage is gone (#173 AK09, #138): not
      * found — nothing to continue or answer — but ended; collected, and the collector says the trace is missing.
      *
-     * @param array<mixed> $state As resolve().
+     * @param mixed[] $state As resolve().
      * @return bool
      */
     public static function ended_without_usage(array $state): bool {

@@ -133,7 +133,7 @@ class axis_profiles {
      *
      * @param int $experimentid The experiment.
      * @param string $name The name.
-     * @param array<mixed> $settings The settings.
+     * @param mixed[] $settings The settings.
      * @return void
      */
     public static function save_for_experiment(int $experimentid, string $name, array $settings): void {
@@ -150,7 +150,7 @@ class axis_profiles {
      * Save a profile, or the shared scale.
      *
      * @param string $name The name; SHARED_NAME for the shared scale.
-     * @param array<mixed> $settings The settings.
+     * @param mixed[] $settings The settings.
      * @return void
      */
     public static function save(string $name, array $settings): void {
@@ -170,7 +170,7 @@ class axis_profiles {
     /**
      * The settings that apply to a plot: from a profile, the shared scale, or the request.
      *
-     * @param array<mixed> $request What the plot's form sent.
+     * @param mixed[] $request What the plot's form sent.
      * @param int $experimentid The experiment in view, for its profiles.
      * @return array{settings: array<mixed>, profile: string}
      */
@@ -195,7 +195,7 @@ class axis_profiles {
     /**
      * Only the known fields, as numbers where they are numbers.
      *
-     * @param array<mixed> $settings Raw settings.
+     * @param mixed[] $settings Raw settings.
      * @return array<mixed>
      */
     public static function clean(array $settings): array {

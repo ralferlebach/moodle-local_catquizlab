@@ -62,7 +62,7 @@ class setup_evidence {
     /**
      * How many sittings a run's cell definition plans: one per planned person (#117, #186 AK05).
      *
-     * @param array<mixed> $manifest The run's decoded manifest.
+     * @param mixed[] $manifest The run's decoded manifest.
      * @return int 0 when the run has no cell definition of its own (before manifested cells): unknown.
      */
     public static function planned_sittings(array $manifest): int {

@@ -61,7 +61,7 @@ class run_lifecycle {
      * thing to keep in step.
      *
      * @param int $runid The run to start.
-     * @param array<mixed> $options Passed through to the orchestrator.
+     * @param mixed[] $options Passed through to the orchestrator.
      * @param \context|null $context Context for the capability check.
      * @return array{started: bool, reason: string}
      */
@@ -119,7 +119,7 @@ class run_lifecycle {
      * Start every draft run of an experiment.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed> $options Passed through to the orchestrator.
+     * @param mixed[] $options Passed through to the orchestrator.
      * @param \context|null $context Context for the capability check.
      * @return array{started: int, blocked: int, reason: string}
      */
@@ -225,7 +225,7 @@ class run_lifecycle {
      * @param int $runid The run.
      * @param bool $paused Whether it should be paused.
      * @param string $reason Why, when the pause is automatic.
-     * @param array<mixed> $detail More for the log: cause, counts, who.
+     * @param mixed[] $detail More for the log: cause, counts, who.
      * @return bool Whether anything changed.
      */
     public static function set_paused(int $runid, bool $paused, string $reason = '', array $detail = []): bool {
@@ -1437,7 +1437,7 @@ class run_lifecycle {
      * @param int $runid The run.
      * @param int $to The new status.
      * @param string $why Why, in a word or two.
-     * @param array<mixed> $fields Other fields written with it.
+     * @param mixed[] $fields Other fields written with it.
      * @return void
      */
     public static function set_status(int $runid, int $to, string $why, array $fields = []): void {
@@ -1457,7 +1457,7 @@ class run_lifecycle {
      * @param int $from The status it must have.
      * @param int $to The new status.
      * @param string $why Why, in a word or two.
-     * @param array<mixed> $fields Other fields written with it (name => value).
+     * @param mixed[] $fields Other fields written with it (name => value).
      * @return bool Whether this call made the change.
      */
     public static function set_status_if(int $runid, int $from, int $to, string $why, array $fields = []): bool {

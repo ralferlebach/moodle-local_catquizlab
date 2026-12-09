@@ -199,4 +199,171 @@ final class guard_metrics_test extends \advanced_testcase {
         $released = guard_metrics::cached(300, 5, $now + 1, $now + 62);
         $this->assertSame([$now + 62, 1], [$released['measured'], $released['metrics']['events']['capacity']]);
     }
+    /**
+     * Reset the test hook.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        guard_metrics::$fault = null;
+        parent::tearDown();
+    }
+
+    /**
+     * The view's count is kept under the release's own time, not under the guard's window start (0.8.1, #189 AK04,
+     * re-audit 0.8.0): that start moves with every evaluation of the guard (now - window), so every view counted
+     * again. RED with the 0.8.0 behaviour put back (native_view() passing load_guard()['since'], mutation M1).
+     *
+     * @covers \local_catquizlab\local\worker_capacity::native_view
+     * @covers \local_catquizlab\local\guard_metrics::cached
+     * @return void
+     */
+    public function test_a_rolling_window_start_does_not_count_again_within_the_ttl(): void {
+        $this->resetAfterTest();
+        $now = time();
+        $this->log(1, 1, attempt_history::FAILED, 'submit_http_5xx', $now - 10);
+        $thresholds = ['window' => 300, 'minfailures' => 5];
+        $measures = 0;
+        guard_metrics::$fault = static function (string $stage) use (&$measures): void {
+            $measures += $stage === 'measure' ? 1 : 0;
+        };
+
+        // Three views, each with the guard evaluated anew a second after the view took its clock: its window start
+        // moves on and lies inside the view's window; there is no release.
+        foreach ([0, 7, 20] as $later) {
+            $guard = ['since' => $now + $later + 1 - 300, 'released' => []];
+            $view = worker_capacity::native_view($guard, $thresholds, $now + $later);
+            $this->assertStringContainsString('1', $view['events']);
+        }
+        $this->assertSame(1, $measures, 'counted once within the TTL, not once per view');
+        $kept = guard_metrics::cached(300, 5, 0, $now + 20);
+        $this->assertSame([guard_metrics::COUNTED, $now, 20], [$kept['status'], $kept['measured'], $kept['age']]);
+
+        // A release in force: counted from it, under its time, which stays the same from view to view.
+        $guard = ['since' => $now + 30, 'released' => ['at' => $now + 30, 'reason' => 'test', 'probation' => $now + 99]];
+        worker_capacity::native_view($guard, $thresholds, $now + 31);
+        $guard['since'] = $now + 30;
+        worker_capacity::native_view($guard, $thresholds, $now + 45);
+        $this->assertSame(2, $measures, 'the release is a new window: counted once more, then kept');
+        $released = guard_metrics::cached(300, 5, $now + 30, $now + 45);
+        $this->assertSame(
+            [guard_metrics::COUNTED, $now + 31, $now + 30, 0],
+            [$released['status'], $released['measured'], $released['since'], $released['metrics']['events']['capacity']]
+        );
+    }
+
+    /**
+     * The reader that gets the lock reads the kept count again under it and counts only if it is still due (0.8.1,
+     * #189 AK04): another reader may have counted between the first read and the lock. RED with the 0.8.0 behaviour put
+     * back (counting again with what was read before the lock, mutation M2).
+     *
+     * @covers \local_catquizlab\local\guard_metrics::cached
+     * @return void
+     */
+    public function test_the_kept_count_is_read_again_under_the_lock(): void {
+        $this->resetAfterTest();
+        $now = time();
+        $this->log(1, 1, attempt_history::FAILED, 'submit_http_5xx', $now - 10);
+        $other = guard_metrics::window($now - 300, $now, 5);
+        $measures = 0;
+        guard_metrics::$fault = static function (string $stage) use (&$measures, $now, $other): void {
+            if ($stage === 'locked') {
+                // Another reader counted and let go of the lock just before this one got it.
+                set_config('guardmetrics', json_encode(['window' => 300, 'minfailures' => 5, 'released' => 0,
+                    'measured' => $now, 'attempted' => $now, 'metrics' => $other, 'error' => '', 'ms' => 1.0,
+                    'queries' => 2]), 'local_catquizlab');
+            } else {
+                $measures++;
+            }
+        };
+        $result = guard_metrics::cached(300, 5, 0, $now);
+        $this->assertSame(0, $measures, 'not counted a second time');
+        $this->assertSame([guard_metrics::COUNTED, $now, 2], [$result['status'], $result['measured'], $result['queries']]);
+        $this->assertEquals($other, $result['metrics'], 'the other reader\'s count (JSON: 1.0 is kept as 1)');
+    }
+
+    /**
+     * A failed count keeps when it was last counted apart from when it was tried (0.8.1, #189 AK04): the count before
+     * it is shown with its own time and age, and the failure with its time; nothing counted at all is unknown, not
+     * zero. RED with the 0.8.0 behaviour put back ("measured" renewed on a failure, old data shown as new, mutation M3);
+     * native_view() of 0.8.0 showed no count as zero events.
+     *
+     * @covers \local_catquizlab\local\guard_metrics::cached
+     * @covers \local_catquizlab\local\worker_capacity::native_view
+     * @return void
+     */
+    public function test_a_failed_count_keeps_its_time_and_no_count_is_unknown(): void {
+        $this->resetAfterTest();
+        $now = time();
+        $this->log(1, 1, attempt_history::FAILED, 'submit_http_5xx', $now - 10);
+        $thresholds = ['window' => 300, 'minfailures' => 5];
+        $guard = ['since' => $now - 300, 'released' => []];
+        guard_metrics::$fault = static function (string $stage): void {
+            if ($stage === 'measure') {
+                throw new \dml_read_exception('test');
+            }
+        };
+
+        // Nothing counted before: no count, and the view says unknown — not "0 capacity events".
+        $none = guard_metrics::cached(300, 5, 0, $now);
+        $this->assertSame(
+            [guard_metrics::FAILED, 0, $now, -1, null, 'dml_read_exception'],
+            [$none['status'], $none['measured'], $none['attempted'], $none['age'], $none['metrics'], $none['error']]
+        );
+        $view = worker_capacity::native_view($guard, $thresholds, $now + 1);
+        $this->assertSame(get_string('loadguard:eventsunknown', 'local_catquizlab'), $view['events']);
+        $this->assertSame(get_string('loadguard:executionsunknown', 'local_catquizlab'), $view['executions']);
+        $this->assertSame(['', ''], [$view['open'], $view['small']]);
+        $this->assertStringContainsString('dml_read_exception', $view['counted']);
+
+        // Counted after the TTL; a later failure keeps that count with its own time and age.
+        guard_metrics::$fault = null;
+        $first = guard_metrics::cached(300, 5, 0, $now + 61);
+        $this->assertSame([guard_metrics::COUNTED, $now + 61], [$first['status'], $first['measured']]);
+        guard_metrics::$fault = static function (string $stage): void {
+            if ($stage === 'measure') {
+                throw new \dml_read_exception('test');
+            }
+        };
+        $failed = guard_metrics::cached(300, 5, 0, $now + 130);
+        $this->assertSame(
+            [guard_metrics::FAILED, $now + 61, $now + 130, 69, 1],
+            [$failed['status'], $failed['measured'], $failed['attempted'], $failed['age'],
+            $failed['metrics']['events']['capacity']]
+        );
+        $view = worker_capacity::native_view($guard, $thresholds, $now + 131);
+        $this->assertStringContainsString(gmdate('H:i:s', $now + 61), $view['counted'], 'the count\'s own time');
+        $this->assertStringContainsString(gmdate('H:i:s', $now + 130), $view['counted'], 'the failure\'s time');
+    }
+
+    /**
+     * A count is shown only for the window it was taken over (0.8.1, #189 AK04): with the window changed and another
+     * reader counting, the view gets no count and says that the window changed. RED with the 0.8.0 behaviour put back
+     * (the count of the old window handed out, mutation M4).
+     *
+     * @covers \local_catquizlab\local\guard_metrics::cached
+     * @return void
+     */
+    public function test_a_changed_window_shows_no_count_of_the_old_one(): void {
+        global $CFG;
+        $this->resetAfterTest();
+        $now = time();
+        $this->log(1, 1, attempt_history::FAILED, 'submit_http_5xx', $now - 10);
+        $this->assertSame(guard_metrics::COUNTED, guard_metrics::cached(300, 5, 0, $now)['status']);
+
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_telemetry')->get_lock('guardmetrics', 0);
+        $this->assertNotFalse($lock);
+        try {
+            $changed = guard_metrics::cached(600, 5, 0, $now + 5);
+            $released = guard_metrics::cached(300, 5, $now + 2, $now + 5);
+        } finally {
+            $lock->release();
+        }
+        $this->assertSame(
+            [guard_metrics::CHANGED, null, 0, -1],
+            [$changed['status'], $changed['metrics'], $changed['measured'], $changed['age']]
+        );
+        $this->assertSame([guard_metrics::CHANGED, null], [$released['status'], $released['metrics']]);
+    }
 }

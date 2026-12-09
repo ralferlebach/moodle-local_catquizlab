@@ -197,7 +197,7 @@ class experiment_io {
      * preview and decide. An experiment that already has runs is never
      * overwritten, because its definition is the record of what those runs did.
      *
-     * @param array<mixed> $definition The definition, already inspected.
+     * @param mixed[] $definition The definition, already inspected.
      * @param string $conflict One of the CONFLICT_* constants.
      * @param int|null $targetid The existing experiment when replacing.
      * @return array{id: int, created: bool}
@@ -240,7 +240,7 @@ class experiment_io {
      * Migrations are deterministic and are reported to the author, so an import
      * never changes meaning behind their back.
      *
-     * @param array<mixed> $definition The definition as written.
+     * @param mixed[] $definition The definition as written.
      * @param int $from The schema version it was written against.
      * @param string[] $migrations Accumulator for the applied migrations (by reference).
      * @return array<mixed> The migrated definition.
@@ -272,7 +272,7 @@ class experiment_io {
     /**
      * Find an existing experiment with the same name.
      *
-     * @param array<mixed> $definition The definition being imported.
+     * @param mixed[] $definition The definition being imported.
      * @return array<mixed>|null ['id' => int, 'name' => string, 'runs' => int], or null when free.
      */
     protected static function find_conflict(array $definition): ?array {
@@ -337,7 +337,7 @@ class experiment_io {
     /**
      * Derive a name for a new version of an experiment.
      *
-     * @param array<mixed> $definition The definition being imported.
+     * @param mixed[] $definition The definition being imported.
      * @return string
      */
     protected static function next_version_name(array $definition): string {

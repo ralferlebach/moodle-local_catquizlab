@@ -118,7 +118,7 @@ class distribution {
     /**
      * Draw one value from a specification using the seeded generator.
      *
-     * @param array<mixed> $spec A specification already checked by {@see self::validate()}.
+     * @param mixed[] $spec A specification already checked by {@see self::validate()}.
      * @return float The drawn value, clamped when the spec asks for it.
      */
     public static function draw(array $spec): float {

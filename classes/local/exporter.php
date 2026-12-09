@@ -38,8 +38,8 @@ class exporter {
     /**
      * Serialise rows to CSV (comma-separated, LF line endings, RFC 4180 quoting).
      *
-     * @param array<mixed> $rows List of associative row arrays.
-     * @param array<mixed>|null $columns Column order/selection; defaults to the first row's keys.
+     * @param mixed[] $rows List of associative row arrays.
+     * @param mixed[]|null $columns Column order/selection; defaults to the first row's keys.
      * @return string The CSV text (with a trailing newline), or '' for no rows and no columns.
      */
     public static function to_csv(array $rows, ?array $columns = null): string {
@@ -89,7 +89,7 @@ class exporter {
     /**
      * Serialise rows to a well-formed XML document.
      *
-     * @param array<mixed> $rows List of associative row arrays.
+     * @param mixed[] $rows List of associative row arrays.
      * @param string $root The root element name.
      * @param string $rowelement The per-row element name.
      * @return string The XML text.
@@ -117,7 +117,7 @@ class exporter {
     /**
      * Format one CSV line from a list of cells.
      *
-     * @param array<mixed> $cells The cell values.
+     * @param mixed[] $cells The cell values.
      * @return string
      */
     protected static function csv_line(array $cells): string {
@@ -180,7 +180,7 @@ class exporter {
      * bare CI harness). The row preparation feeding it is covered by tests.
      *
      * @param string[] $columns The ordered column keys.
-     * @param array<mixed> $rows Associative rows keyed by column.
+     * @param mixed[] $rows Associative rows keyed by column.
      * @param string $format A dataformat name ('excel' for xlsx, 'ods').
      * @param string $filepath The destination file path.
      * @return bool Whether the file was written.

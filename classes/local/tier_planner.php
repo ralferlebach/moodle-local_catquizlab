@@ -55,7 +55,7 @@ class tier_planner {
     /**
      * Sort experiment records by tier, then by id.
      *
-     * @param array<mixed> $experiments Experiment records (each with ->tier and ->id).
+     * @param mixed[] $experiments Experiment records (each with ->tier and ->id).
      * @return array<mixed> The experiments in tier order.
      */
     public static function sort_experiments(array $experiments): array {

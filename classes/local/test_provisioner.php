@@ -56,8 +56,8 @@ class test_provisioner {
      * rather than from defaults in this class. Anything the definition does not
      * fix (the naming of the activity, the timing penalty) may still default.
      *
-     * @param array<mixed> $definition The normalised experiment definition.
-     * @param array<mixed> $extra Options that are not part of the definition, e.g. 'name'.
+     * @param mixed[] $definition The normalised experiment definition.
+     * @param mixed[] $extra Options that are not part of the definition, e.g. 'name'.
      * @return array<mixed> Options for {@see self::build_quizsettings()} and {@see self::create()}.
      */
     public static function options_from_definition(array $definition, array $extra = []): array {
@@ -106,7 +106,7 @@ class test_provisioner {
      * applies it; the lab only has to hand over the right SE bounds and record
      * what it handed over, which is what this returns.
      *
-     * @param array<mixed> $definition The normalised experiment definition.
+     * @param mixed[] $definition The normalised experiment definition.
      * @return array<mixed> The effective parameters, ready to be serialised.
      */
     public static function effective_parameters(array $definition): array {
@@ -180,7 +180,7 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array<mixed> $options min/max questions, se bounds, per-subscale bounds, strategy.
+     * @param mixed[] $options min/max questions, se bounds, per-subscale bounds, strategy.
      * @return array<mixed> The catquiz_* settings (nested groups included).
      */
     public static function build_quizsettings(string $name, int $catscaleid, array $subscaleids, array $options = []): array {
@@ -250,7 +250,7 @@ class test_provisioner {
      * not made.
      *
      * @param int[] $scaleids Every scale of the test, root first.
-     * @param array<mixed> $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
+     * @param mixed[] $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
      * @return array<mixed> The feedback settings.
      */
     protected static function feedback_settings(array $scaleids, array $options = []): array {
@@ -321,7 +321,7 @@ class test_provisioner {
      * @param int $runid The run to create the test for.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array<mixed> $options Optional settings (see build_quizsettings) plus 'name'.
+     * @param mixed[] $options Optional settings (see build_quizsettings) plus 'name'.
      * @return int|null The new course-module id, or null when unavailable.
      */
     public static function create(int $runid, int $catscaleid, array $subscaleids, array $options = []): ?int {
@@ -367,8 +367,8 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $moduleid The adaptivequiz module id.
      * @param \stdClass $course The target course.
-     * @param array<mixed> $quizsettings The catquiz settings from build_quizsettings().
-     * @param array<mixed> $options Optional overrides (minquestions, maxquestions, ...).
+     * @param mixed[] $quizsettings The catquiz settings from build_quizsettings().
+     * @param mixed[] $options Optional overrides (minquestions, maxquestions, ...).
      * @return \stdClass
      */
     protected static function build_moduleinfo(

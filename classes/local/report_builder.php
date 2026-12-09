@@ -130,8 +130,8 @@ class report_builder {
      * The experiment report as the rows of its table: one per metric and cell, with that cell's dispersion — the only
      * unit whose spread is replication noise (see experiment_report()).
      *
-     * @param array<string, array{series: float[], cells: array<mixed>, aggregationlevel: string}> $report
-     *     experiment_report().
+     * @param mixed[] $report
+     *     experiment_report(). (Shape: array<string, array{series: float[], cells: array<mixed>, aggregationlevel: string}>.)
      * @return list<array{metric: string, cell: string, stability: array<mixed>}>
      */
     public static function experiment_table_rows(array $report): array {

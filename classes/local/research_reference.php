@@ -41,7 +41,7 @@ class research_reference {
     /**
      * The dashboard's figures for a filter.
      *
-     * @param array<mixed> $filter The results filter.
+     * @param mixed[] $filter The results filter.
      * @return array<array<mixed>> Rows by COLUMNS.
      */
     public static function figures(array $filter): array {
@@ -259,7 +259,7 @@ class research_reference {
      * @param string $section The section.
      * @param string $groupby The grouping.
      * @param string $group The group.
-     * @param array<mixed> $summary From local_analysis::summarise() or group().
+     * @param mixed[] $summary From local_analysis::summarise() or group().
      * @return void
      */
     protected static function local(string $tab, string $section, string $groupby, string $group, array $summary): void {

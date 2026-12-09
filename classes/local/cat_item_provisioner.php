@@ -70,8 +70,8 @@ class cat_item_provisioner {
      * @param int $questionid The Moodle question id.
      * @param int $catscaleid The engine scale the item belongs to.
      * @param int $contextid The engine CAT context.
-     * @param array<mixed> $params The item parameters (see {@see item_registrar::build_itemparam()}).
-     * @param array<mixed> $options 'verify' (default true) runs the retrieval check.
+     * @param mixed[] $params The item parameters (see {@see item_registrar::build_itemparam()}).
+     * @param mixed[] $options 'verify' (default true) runs the retrieval check.
      * @return array{ok: bool, itemid: ?int, paramid: ?int, reason: ?string,
      *               questionid: int, catscaleid: int, engineerror: ?string}
      */
@@ -364,7 +364,7 @@ class cat_item_provisioner {
      * @param int $itemid The engine item row.
      * @param int $questionid The question.
      * @param int $contextid The CAT context.
-     * @param array<mixed> $params The item parameters.
+     * @param mixed[] $params The item parameters.
      * @return int|null The parameter row id.
      */
     protected static function write_parameters(int $itemid, int $questionid, int $contextid, array $params): ?int {

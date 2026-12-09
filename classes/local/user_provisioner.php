@@ -44,7 +44,7 @@ class user_provisioner {
      * Provision Moodle users for the persons of a run.
      *
      * @param int $runid The run whose persons to provision.
-     * @param array<mixed> $options Optional: 'usernameprefix' (default 'catlab'),
+     * @param mixed[] $options Optional: 'usernameprefix' (default 'catlab'),
      *                       'emaildomain' (default 'catlab.invalid'),
      *                       'cohortname' (when set, users are added to that system cohort).
      * @return array{created: int, cohortid: int} How many users were created and the cohort id (0 if none).

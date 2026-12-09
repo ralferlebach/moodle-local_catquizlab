@@ -441,8 +441,8 @@ class experiment_runner {
     /**
      * The experiment's state from its runs.
      *
-     * @param array<mixed> $counts Run counts by outcome.
-     * @param array<mixed> $runs The runs themselves.
+     * @param mixed[] $counts Run counts by outcome.
+     * @param mixed[] $runs The runs themselves.
      * @return string
      */
     protected static function derive_state(array $counts, array $runs): string {
@@ -490,7 +490,7 @@ class experiment_runner {
      * @param string $state The resulting state.
      * @param int $prepared How many runs are ready.
      * @param int $total How many there are.
-     * @param array<array<mixed>> $blockers What stopped it, per run.
+     * @param mixed[][] $blockers What stopped it, per run.
      * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array<array<mixed>>}
      */
     protected static function verdict(bool $ok, string $state, int $prepared, int $total, array $blockers): array {

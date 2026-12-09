@@ -40,7 +40,7 @@ class run_cleanup {
      * Clean up a run.
      *
      * @param int $runid The run to clean up.
-     * @param array<mixed> $options Optional: 'users' (default true) delete linked users,
+     * @param mixed[] $options Optional: 'users' (default true) delete linked users,
      *                       'course' (default false) delete a suite-created course,
      *                       'run' (default false) delete the run row too.
      * @return array{attempts: int, results: int, persons: int, users: int, course: int, items: int, run: bool} What was removed.

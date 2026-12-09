@@ -120,7 +120,7 @@ class run_exporter {
      *
      * @param int $runid The anchor run id (for the file name and log).
      * @param string $dataset The dataset name.
-     * @param array<mixed> $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @param string[] $formats The formats.
      * @return string[] The stored file names.
      */
@@ -159,7 +159,7 @@ class run_exporter {
      * Render the table in the given text format, or null if unsupported here.
      *
      * @param string $format The format.
-     * @param array<mixed> $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @return string|null
      */
     protected static function render(string $format, array $table): ?string {
@@ -183,7 +183,7 @@ class run_exporter {
      * Render a spreadsheet to a temp file and return its bytes, or null.
      *
      * @param string $format xlsx or ods.
-     * @param array<mixed> $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @return string|null
      */
     protected static function render_spreadsheet(string $format, array $table): ?string {

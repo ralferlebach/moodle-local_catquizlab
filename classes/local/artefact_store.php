@@ -510,7 +510,7 @@ class artefact_store {
     /**
      * JSON of a structure, redacted.
      *
-     * @param array<mixed> $data The data.
+     * @param mixed[] $data The data.
      * @return string
      */
     protected static function redacted_json(array $data): string {

@@ -103,7 +103,7 @@ class eta {
      * The times of an experiment, and of each of its runs.
      *
      * @param int $experimentid The experiment.
-     * @param array<string, mixed> $progress live_progress::snapshot() without the times: state, runs (runid, done, total, failed,
+     * @param mixed[] $progress live_progress::snapshot() without the times: state, runs (runid, done, total, failed,
      *      inflight, questions).
      * @param int|null $now The clock; null for the real one.
      * @return array<string, mixed>
@@ -234,7 +234,7 @@ class eta {
      *
      * @param int[] $runids Runs a page shows, read together with every claimable one.
      * @param int $now The clock.
-     * @param array<string, mixed>|null $figures A reading from run_figures::read() for these runs at this clock, or null to read.
+     * @param mixed[]|null $figures A reading from run_figures::read() for these runs at this clock, or null to read.
      * @return array{figures: array<string, mixed>, capacity: array{slots: float, measured: float, physical: int,
      *     window: int, inflight: int, basis: string, nextadmission: int, waiting: int},
      *     durations: array<int, array{0: float, 1: float, 2: string, 3: float}>,
@@ -426,8 +426,8 @@ class eta {
      * A run's own remaining work, from that run alone (#160 AK02, AK06).
      *
      * @param int $runid The run.
-     * @param array<string, mixed> $row Its progress row.
-     * @param array<string, mixed> $forecast From forecast().
+     * @param mixed[] $row Its progress row.
+     * @param mixed[] $forecast From forecast().
      * @param int $now The clock.
      * @return array<string, mixed> sittings, inflight, questions (remaining, null where unknown), questionkind, workseconds
      *     (null without
@@ -481,7 +481,7 @@ class eta {
      * What a recoverable run or experiment has left, in words: on hold, and failed for good that can be discarded and
      * started again (order of 01.12.2026 §4.2).
      *
-     * @param array<string, mixed> $times A run's or the experiment's times (held, restartable).
+     * @param mixed[] $times A run's or the experiment's times (held, restartable).
      * @return string
      */
     protected static function recoverable_text(array $times): string {
@@ -501,9 +501,9 @@ class eta {
      * One run's times: its own work, and when it will be done.
      *
      * @param int $runid The run.
-     * @param array<string, mixed> $own From own_work().
-     * @param array<string, mixed> $forecast From forecast().
-     * @param array<string, mixed>|null $f Its figures.
+     * @param mixed[] $own From own_work().
+     * @param mixed[] $forecast From forecast().
+     * @param mixed[]|null $f Its figures.
      * @param int $now The clock.
      * @return array<string, mixed>
      */
@@ -607,10 +607,10 @@ class eta {
      * pace or a known number of questions there is no reference: "unknown", said, nothing inferred.
      *
      * @param int $runid The run.
-     * @param array<string, mixed> $own From own_work().
-     * @param array<string, mixed> $forecast From forecast().
-     * @param array<string, mixed>|null $f Its figures.
-     * @param array<string, mixed> $times Its times so far (remaining, aheadcalendar).
+     * @param mixed[] $own From own_work().
+     * @param mixed[] $forecast From forecast().
+     * @param mixed[]|null $f Its figures.
+     * @param mixed[] $times Its times so far (remaining, aheadcalendar).
      * @param int $now The clock.
      * @return array{verdict: string, reference: ?int, own: ?int, allowance: ?int, causes: string[]}
      */
@@ -650,7 +650,7 @@ class eta {
     /**
      * Whether any work ahead of a run rests on a borrowed or missing duration.
      *
-     * @param array<string, mixed> $forecast From forecast().
+     * @param mixed[] $forecast From forecast().
      * @param int $runid The run.
      * @return bool
      */
@@ -677,8 +677,8 @@ class eta {
      * Why there is no running estimate for the experiment, if there is none.
      *
      * @param string $state The live_progress state.
-     * @param array<string, mixed> $out The estimate so far.
-     * @param array<int, array<string, mixed>> $runs The runs' times, by run.
+     * @param mixed[] $out The estimate so far.
+     * @param mixed[][] $runs The runs' times, by run.
      * @return array{0: string, 1: string}|null [reliability, reason string key] or null.
      */
     protected static function no_estimate_reason(string $state, array $out, array $runs): ?array {
@@ -709,7 +709,7 @@ class eta {
      * Its own (three finished executions or more), else its strategy's within its experiment, else its experiment's.
      * Pools are per experiment, so the same run gets the same duration whichever page asks (#160 AK09).
      *
-     * @param array<string, mixed> $figures From run_figures::read().
+     * @param mixed[] $figures From run_figures::read().
      * @param int $runid The run.
      * @return array{0: float, 1: float, 2: string, 3: float} Mean seconds, its uncertainty (standard error; for a
      *      duration borrowed from other strategies the spread of single sittings), basis run|strategy|experiment|none,
@@ -763,8 +763,8 @@ class eta {
     /**
      * Seconds per question in the finished sittings of a run's experiment, all its runs together.
      *
-     * @param array<string, mixed> $figures From run_figures::read().
-     * @param array<int, array<string, mixed>> $questions From questions().
+     * @param mixed[] $figures From run_figures::read().
+     * @param mixed[][] $questions From questions().
      * @param int $runid The run.
      * @return float|null Null without any.
      */
@@ -787,8 +787,8 @@ class eta {
     /**
      * Two duration samples together.
      *
-     * @param array<string, mixed> $a One.
-     * @param array<string, mixed> $b The other.
+     * @param mixed[] $a One.
+     * @param mixed[] $b The other.
      * @return array{n: int, s: float, ss: float}
      */
     protected static function pooled(array $a, array $b): array {
@@ -831,7 +831,7 @@ class eta {
     /**
      * Question figures of every run read, in one go.
      *
-     * @param array<string, mixed> $figures From run_figures::read().
+     * @param mixed[] $figures From run_figures::read().
      * @return array<int, array<string, mixed>> From question_progress::for_runs().
      */
     protected static function questions(array $figures): array {
@@ -852,8 +852,8 @@ class eta {
      * In questions where they are known: a sitting 600 of 625 questions in is 1/25 of a sitting from its end. Where
      * they are not, from the time the sittings have been running against the run's mean duration.
      *
-     * @param array<string, mixed> $run Its figures.
-     * @param array<string, mixed>|null $q Its question figures.
+     * @param mixed[] $run Its figures.
+     * @param mixed[]|null $q Its question figures.
      * @param float $mean Its mean duration.
      * @param int $now The clock.
      * @return float
@@ -881,7 +881,7 @@ class eta {
      * A run's sittings in flight as the slots hold them, for queue_simulation: the one begun last with what it has left
      * (slowest_left()), the others sharing the rest.
      *
-     * @param array<string, mixed> $run Its figures.
+     * @param mixed[] $run Its figures.
      * @param float $left What all of them have left, in sittings (inflight_left()).
      * @param float $mean Its mean duration.
      * @param int $now The clock.
@@ -905,7 +905,7 @@ class eta {
      * least its mean duration less the time since it began. Four sittings begun a minute apart are not done when the
      * average of them is (#160 DoD05: the forecast came out too early by half near the end of a run).
      *
-     * @param array<string, mixed> $run Its figures.
+     * @param mixed[] $run Its figures.
      * @param float $left What all of them have left, in sittings (inflight_left()).
      * @param float $mean Its mean duration.
      * @param int $now The clock.
@@ -929,7 +929,7 @@ class eta {
      * What queued sittings have already answered, in sitting units: a sitting requeued for a retry keeps its engine
      * attempt and goes on where it stopped (#180). Zero without a length per sitting.
      *
-     * @param array<string, mixed>|null $q A run's question figures (question_progress::for_runs()).
+     * @param mixed[]|null $q A run's question figures (question_progress::for_runs()).
      * @return float
      */
     protected static function queued_credit(?array $q): float {
@@ -951,8 +951,8 @@ class eta {
     /**
      * The pace of a run's sittings in flight, in seconds per question, from the run alone (#142, #160).
      *
-     * @param array<string, mixed> $run Its figures.
-     * @param array<string, mixed>|null $q Its question figures.
+     * @param mixed[] $run Its figures.
+     * @param mixed[]|null $q Its question figures.
      * @param int $now The clock.
      * @return array{seconds: float, questions: int}|null Null below MIN_QUESTIONS.
      */
@@ -990,7 +990,7 @@ class eta {
     /**
      * The capacity the site has: busy time inside the window, at most the workers there are (#160 AK07).
      *
-     * @param array<string, mixed> $figures From run_figures::read().
+     * @param mixed[] $figures From run_figures::read().
      * @return array{slots: float, measured: float, physical: int, window: int, inflight: int, basis: string,
      *     nextadmission: int, waiting: int}
      */
@@ -1038,7 +1038,7 @@ class eta {
     /**
      * The own work of several runs together.
      *
-     * @param array<int|string, array<string, mixed>> $owns From own_work().
+     * @param mixed[][] $owns From own_work().
      * @return array<string, mixed> sittings, questions (null where any is unknown), questionkind (the least certain), workseconds
      *      (null where any is unknown).
      */
@@ -1097,7 +1097,7 @@ class eta {
     /**
      * A run's own work in words: questions, sittings, worker time (#160 AK01, AK10).
      *
-     * @param array<string, mixed> $own From own_work() or sum_own().
+     * @param mixed[] $own From own_work() or sum_own().
      * @return string
      */
     public static function own_text(array $own): string {
@@ -1120,7 +1120,7 @@ class eta {
     /**
      * Add what a page shows: the values as text, the status word and the method.
      *
-     * @param array<string, mixed> $out The estimate.
+     * @param mixed[] $out The estimate.
      * @return array<string, mixed>
      */
     protected static function labelled(array $out): array {

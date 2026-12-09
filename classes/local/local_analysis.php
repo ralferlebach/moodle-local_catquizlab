@@ -51,8 +51,8 @@ class local_analysis {
     /**
      * Per-subscale observations for one attempt.
      *
-     * @param array<mixed> $observation One row from {@see results_query::observations()}.
-     * @param array<mixed> $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $observation One row from {@see results_query::observations()}.
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @return array<array<mixed>> One row per aligned subscale, empty when nothing aligns.
      */
     public static function subscale_rows(array $observation, array $scalemapindex): array {
@@ -166,8 +166,8 @@ class local_analysis {
      * is unique, and the scale result is valid — by the uniform rules or by the
      * engine's own verdict, as the view's rule says.
      *
-     * @param array<mixed> $observation An observation with its detail (profile, trace).
-     * @param array<mixed> $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $observation An observation with its detail (profile, trace).
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @return array<array<mixed>> The rows of subscale_rows() that are valid; none for a sitting that is not.
      */
@@ -192,7 +192,7 @@ class local_analysis {
     /**
      * Whether a scale result is valid by the rule asked for, and has an administered item.
      *
-     * @param array<mixed> $row A row of subscale_rows().
+     * @param mixed[] $row A row of subscale_rows().
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @return bool
      */
@@ -210,8 +210,9 @@ class local_analysis {
     /**
      * Per-subscale observations across a set of attempts.
      *
-     * @param iterable<mixed> $observations Rows, or a stream of rows, from {@see results_query::each_observation()}.
-     * @param array<mixed> $scalemaps Run id => engine scale id => "category:subscale".
+     * @param iterable $observations Rows, or a stream of rows, from {@see results_query::each_observation()}.
+     *     (Shape: iterable<mixed>.)
+     * @param mixed[] $scalemaps Run id => engine scale id => "category:subscale".
      * @return array<array<mixed>> All subscale observations.
      */
     public static function rows(iterable $observations, array $scalemaps): array {
@@ -226,8 +227,8 @@ class local_analysis {
      * own gave every sitting an empty profile — the subscale tab and the
      * subscale export were empty on real data from then until this.
      *
-     * @param iterable<mixed> $observations Rows or a stream of rows.
-     * @param array<mixed> $scalemaps Run id => engine scale id => "category:subscale".
+     * @param iterable $observations Rows or a stream of rows. (Shape: iterable<mixed>.)
+     * @param mixed[] $scalemaps Run id => engine scale id => "category:subscale".
      * @return \Generator<array<mixed>>
      */
     public static function each_row(iterable $observations, array $scalemaps): \Generator {
@@ -251,7 +252,7 @@ class local_analysis {
      * of true and estimated deviation, per class of item count. The classes do
      * not say what is enough — they are for the diagnosis, not for a verdict.
      *
-     * @param iterable<mixed> $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @return array<array<mixed>> One row per class of scale_exposure::CLASSES and one for an unknown count,
      *      each: class, label, and summarise()'s measures; classes without a row are left out.
      */
@@ -274,7 +275,7 @@ class local_analysis {
     /**
      * Summarise the local recovery of a set of subscale observations.
      *
-     * @param iterable<mixed> $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @return array<mixed> The summary: n, bias, rmse, correlation, agreement, mean local SE.
      */
     public static function summarise(iterable $rows): array {
@@ -285,7 +286,7 @@ class local_analysis {
      * Summarise rows by group in one reading of them (#147): what {@see summarise()} gives for each group's rows,
      * computed from the same numbers in the same order, without holding the rows.
      *
-     * @param iterable<mixed> $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @param callable $groupof Row => its group.
      * @return array<string, array<mixed>> Group => summary, in the order first seen.
      */
@@ -321,7 +322,7 @@ class local_analysis {
     /**
      * The summary of what was gathered for a group.
      *
-     * @param array<mixed> $sums What {@see sums()} started and the rows filled in.
+     * @param mixed[] $sums What {@see sums()} started and the rows filled in.
      * @return array<mixed>
      */
     protected static function summary_of(array $sums): array {
@@ -359,7 +360,7 @@ class local_analysis {
     /**
      * Group subscale observations and summarise each group.
      *
-     * @param iterable<mixed> $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @param string $groupby A field of the observations, e.g. 'key' or 'category'.
      * @return array<array<mixed>> One row per group.
      */
@@ -378,7 +379,7 @@ class local_analysis {
     /**
      * Ranking measures for one attempt: did the strategy find the right subscales?
      *
-     * @param array<mixed> $rows The attempt's subscale observations.
+     * @param mixed[] $rows The attempt's subscale observations.
      * @param string $strategy The strategy key, which decides what "first" means.
      * @param float $threshold The deficit threshold in logits.
      * @return array<mixed>|null The measures, or null with fewer than two subscales.
@@ -434,7 +435,7 @@ class local_analysis {
     /**
      * Aggregate ranking measures across attempts.
      *
-     * @param array<mixed> $rankings Results of {@see self::ranking()}, nulls filtered out.
+     * @param mixed[] $rankings Results of {@see self::ranking()}, nulls filtered out.
      * @return array<mixed> The aggregate: spearman, rank error, per-k measures and the pooled confusion matrix.
      */
     public static function aggregate_ranking(array $rankings): array {
@@ -487,7 +488,7 @@ class local_analysis {
     /**
      * Precision, recall and specificity of a pooled confusion matrix.
      *
-     * @param array<mixed> $confusion With tp, fp, fn and tn.
+     * @param mixed[] $confusion With tp, fp, fn and tn.
      * @return array{precision: float|null, recall: float|null, specificity: float|null, accuracy: float|null}
      */
     public static function confusion_rates(array $confusion): array {
@@ -518,8 +519,8 @@ class local_analysis {
     /**
      * Re-key a per-engine-scale map onto subscale keys.
      *
-     * @param array<mixed> $values Engine scale id => value.
-     * @param array<mixed> $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $values Engine scale id => value.
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @return array<string, float>
      */
     protected static function map_by_subscale(array $values, array $scalemapindex): array {
@@ -537,8 +538,8 @@ class local_analysis {
     /**
      * The mean absolute difference between true and estimated rank.
      *
-     * @param array<mixed> $truevalues True values, higher is first.
-     * @param array<mixed> $estvalues Estimated values, higher is first.
+     * @param mixed[] $truevalues True values, higher is first.
+     * @param mixed[] $estvalues Estimated values, higher is first.
      * @return float|null
      */
     protected static function mean_rank_error(array $truevalues, array $estvalues): ?float {
@@ -560,7 +561,7 @@ class local_analysis {
     /**
      * Ranks of a list, 1 for the highest value.
      *
-     * @param array<mixed> $values The values.
+     * @param mixed[] $values The values.
      * @return array<int, int> Index => rank.
      */
     protected static function ranks(array $values): array {
@@ -579,8 +580,8 @@ class local_analysis {
     /**
      * Pearson correlation of two equally long lists.
      *
-     * @param array<mixed> $a First list.
-     * @param array<mixed> $b Second list.
+     * @param mixed[] $a First list.
+     * @param mixed[] $b Second list.
      * @return float|null Null when it is undefined.
      */
     protected static function correlation(array $a, array $b): ?float {

@@ -51,9 +51,9 @@ class materialiser {
     /**
      * Plan the item specs from a blueprint and a run's scale map.
      *
-     * @param array<mixed> $blueprint The pool blueprint (from {@see pool_planner::plan()}).
-     * @param array<mixed> $scalemap The run's scale map rows (from {@see scale_provisioner}).
-     * @param array<mixed> $options 'model': the public model key driving the item parameters; 'replication': for the
+     * @param mixed[] $blueprint The pool blueprint (from {@see pool_planner::plan()}).
+     * @param mixed[] $scalemap The run's scale map rows (from {@see scale_provisioner}).
+     * @param mixed[] $options 'model': the public model key driving the item parameters; 'replication': for the
      *      canonical item key (#154), 1 when not given.
      * @return array<array<mixed>> Item specs ready for the template and the registrar.
      */
@@ -136,8 +136,8 @@ class materialiser {
      * Materialise a run's pool into questions and CAT items.
      *
      * @param int $runid The run.
-     * @param array<mixed> $definition The experiment definition (drives the blueprint).
-     * @param array<mixed> $options 'questioncategoryid' (required), 'seed', 'poolseed', 'mutationseed', 'template'.
+     * @param mixed[] $definition The experiment definition (drives the blueprint).
+     * @param mixed[] $options 'questioncategoryid' (required), 'seed', 'poolseed', 'mutationseed', 'template'.
      * @return array<mixed>|null planned and created counts, or null when unavailable.
      */
     public static function materialise(int $runid, array $definition, array $options = []): ?array {
@@ -604,8 +604,8 @@ class materialiser {
      * questions were created but nothing was registered points at the engine
      * boundary, while "0 visible" alone does not.
      *
-     * @param array<mixed> $counts The stage counters.
-     * @param array<mixed> $errors The recorded item errors.
+     * @param mixed[] $counts The stage counters.
+     * @param mixed[] $errors The recorded item errors.
      * @return string
      */
     protected static function failure_reason(array $counts, array $errors): string {
@@ -631,8 +631,8 @@ class materialiser {
      * A run of 2500 items can fail 2500 times for the same reason; the first
      * few plus the total tell a reader everything the full list would.
      *
-     * @param array<mixed> $errors The errors so far.
-     * @param array<mixed> $error The error to add.
+     * @param mixed[] $errors The errors so far.
+     * @param mixed[] $error The error to add.
      * @return array<mixed>
      */
     protected static function record_error(array $errors, array $error): array {
@@ -653,7 +653,7 @@ class materialiser {
      *
      * @param int $runid The run.
      * @param string $variant The pool variant.
-     * @param array<mixed> $recipe The variant recipe, defaults already applied.
+     * @param mixed[] $recipe The variant recipe, defaults already applied.
      * @param int $poolseed Seed of the ideal blueprint.
      * @param int $mutationseed Seed of the mutation.
      * @return int The pool row id.
@@ -694,7 +694,7 @@ class materialiser {
      * @param int $runid The run.
      * @param int $poolid The realised pool.
      * @param int $questionid The generated question.
-     * @param array<mixed> $spec The item spec from {@see self::plan_items()}.
+     * @param mixed[] $spec The item spec from {@see self::plan_items()}.
      * @return void
      */
     protected static function record_ground_truth(int $runid, int $poolid, int $questionid, array $spec): void {
@@ -760,7 +760,7 @@ class materialiser {
     /**
      * Index the scale map by "categoryindex:subscaleindex" for subscale rows.
      *
-     * @param array<mixed> $scalemap The scale map rows.
+     * @param mixed[] $scalemap The scale map rows.
      * @return array<string, array<mixed>> The lookup.
      */
     protected static function index_scalemap(array $scalemap): array {
@@ -890,7 +890,7 @@ class materialiser {
      * Create one multiple-choice question in a category.
      *
      * @param int $categoryid The question category.
-     * @param array<mixed> $rendered Name, question text, answers and ID number.
+     * @param mixed[] $rendered Name, question text, answers and ID number.
      * @return int The question id, or 0 when it could not be made.
      */
     protected static function create_question(int $categoryid, array $rendered): int {

@@ -103,10 +103,10 @@ class scale_exposure {
     /**
      * The items administered per scale in one sitting.
      *
-     * @param array<mixed> $trace The sitting's trace: items (the question ids administered, in order),
+     * @param mixed[] $trace The sitting's trace: items (the question ids administered, in order),
      *      responses, and what the engine counted (enginevalidity, questionsperscale).
      * @param int $runid The run, for the item-to-scale mapping.
-     * @param array<mixed>|null $map Question id => the scale it is filed under and its ancestors;
+     * @param mixed[]|null $map Question id => the scale it is filed under and its ancestors;
      *      the run's own mapping by default.
      * @return array<mixed> source, reason ('' where known), administered, assigned, unmapped (question ids),
      *      direct and cumulative (scale id => n), checksum (bool), diagnosis (codes),
@@ -193,9 +193,9 @@ class scale_exposure {
     /**
      * Without steps: the engine's counts where they are consistent, unknown otherwise.
      *
-     * @param array<mixed> $exposure The exposure so far.
-     * @param array<mixed> $engine Scale id => the engine's count.
-     * @param array<mixed> $map Question id => scale chain, to tell the scales nothing is filed under directly.
+     * @param mixed[] $exposure The exposure so far.
+     * @param mixed[] $engine Scale id => the engine's count.
+     * @param mixed[] $map Question id => scale chain, to tell the scales nothing is filed under directly.
      * @return array<mixed>
      */
     protected static function without_steps(array $exposure, array $engine, array $map): array {
@@ -235,7 +235,7 @@ class scale_exposure {
     /**
      * What the engine counted per scale: its progress where the trace keeps it, its debug context otherwise.
      *
-     * @param array<mixed> $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @return array<int, int> Scale id => items.
      */
     protected static function engine_counts(array $trace): array {
@@ -263,7 +263,7 @@ class scale_exposure {
     /**
      * The items administered on one scale: a number, zero included, or null where it is not known.
      *
-     * @param array<mixed> $exposure From reconstruct().
+     * @param mixed[] $exposure From reconstruct().
      * @param int $scaleid The scale.
      * @return int|null Null for unknown; 0 only where it is certain that none was administered.
      */

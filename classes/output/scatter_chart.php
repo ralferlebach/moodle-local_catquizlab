@@ -116,7 +116,7 @@ class scatter_chart {
      *
      * @param string $label What the trace is (sitting, strategy, run …).
      * @param string $group What colours and names it in the legend.
-     * @param array<array<mixed>> $points Its points in order; points without a value are skipped.
+     * @param mixed[][] $points Its points in order; points without a value are skipped.
      * @return self
      */
     public function add_series(string $label, string $group, array $points): self {
@@ -134,7 +134,7 @@ class scatter_chart {
     /**
      * Fix the axis ranges by hand; unset ones follow the data.
      *
-     * @param array<mixed> $fixed xmin, xmax, ymin, ymax — numbers or null.
+     * @param mixed[] $fixed xmin, xmax, ymin, ymax — numbers or null.
      * @return self
      */
     public function set_fixed_bounds(array $fixed): self {
@@ -169,8 +169,8 @@ class scatter_chart {
      *
      * @param string $type The plot type, such as "recovery".
      * @param string $context The experiment or run context, such as "exp12".
-     * @param array<mixed> $filters The filters in force.
-     * @param array<array<mixed>> $rows The data behind the plot, for the CSV.
+     * @param mixed[] $filters The filters in force.
+     * @param mixed[][] $rows The data behind the plot, for the CSV.
      * @return self
      */
     public function set_export(string $type, string $context, array $filters, array $rows = []): self {
@@ -237,7 +237,7 @@ class scatter_chart {
      * is the first of its members' labels in byte order, with every member's label kept in 'labels' (sorted), so
      * the provenance of a marker is complete and the same however the rows arrived.
      *
-     * @param array<array<mixed>> $points Points with x, y and label.
+     * @param mixed[][] $points Points with x, y and label.
      * @return list<array{x: float, y: float, n: int, label: string, labels: list<string>}> Each with x, y, n, label and
      *     labels.
      */
@@ -288,7 +288,7 @@ class scatter_chart {
     /**
      * What a marker says, in its tooltip and to a screen reader: how many points, where, whose.
      *
-     * @param array{x: float, y: float, n: int, label: string, labels: list<string>} $cluster From clusters().
+     * @param mixed[] $cluster From clusters(). (Shape: array{x: float, y: float, n: int, label: string, labels: list<string>}.)
      * @return string
      */
     public static function marker_text(array $cluster): string {
@@ -305,7 +305,10 @@ class scatter_chart {
         // One label when all members share it; otherwise every member's, in order, each once with how often it
         // stands there (#143, #144): a tooltip naming one person or subscale and counting the rest kept the
         // others from a reader who cannot see the export.
-        $counted = array_count_values($cluster['labels']);
+        // The members' labels, as clusters() gives them.
+        /** @var list<string> $labels */
+        $labels = $cluster['labels'];
+        $counted = array_count_values($labels);
         $others = count($counted) - 1;
         $named = [];
         foreach ($counted as $member => $times) {
@@ -525,7 +528,7 @@ class scatter_chart {
     /**
      * Shade a band around the points, such as estimate ± standard error.
      *
-     * @param array<array<mixed>> $band Per point: x, lo, hi.
+     * @param mixed[][] $band Per point: x, lo, hi.
      * @param string $label What it shows.
      * @return self
      */
@@ -545,7 +548,7 @@ class scatter_chart {
      *
      * @param string $x Mode of the x axis.
      * @param string $y Mode of the y axis.
-     * @param array<mixed> $options xatleast / yatleast: a half-range a symmetric axis
+     * @param mixed[] $options xatleast / yatleast: a half-range a symmetric axis
      *     covers at least; xfromzero / yfromzero: include 0; xlocal / ylocal:
      *     centre an integer axis on values that lie close together (#143).
      *     Points are never moved: identical ones share a density marker.
@@ -575,7 +578,7 @@ class scatter_chart {
     /**
      * Add the points.
      *
-     * @param array<mixed> $points Each with numeric 'x' and 'y'.
+     * @param mixed[] $points Each with numeric 'x' and 'y'.
      * @return self
      */
     public function set_points(array $points): self {
@@ -1009,7 +1012,7 @@ class scatter_chart {
      * The plot as a downloadable SVG and its data as CSV (#109, #108).
      *
      * @param string $basename File name without extension.
-     * @param array<array<mixed>> $rows The data behind the plot, one array per row.
+     * @param mixed[][] $rows The data behind the plot, one array per row.
      * @return string Links, or '' when there is nothing drawn.
      */
     public function download_links(string $basename, array $rows): string {
@@ -1129,7 +1132,7 @@ class scatter_chart {
     /**
      * The plot with its accessible summary table underneath.
      *
-     * @param array<mixed> $summary Label => value pairs describing the plotted data.
+     * @param mixed[] $summary Label => value pairs describing the plotted data.
      * @return string
      */
     public function render_with_summary(array $summary): string {

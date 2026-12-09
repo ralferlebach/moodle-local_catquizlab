@@ -143,7 +143,7 @@ class research_package {
      * estimates by its sittings times its mapped subscales. Whether the package streams directly is decided on that
      * bound, so a package said to fit does fit.
      *
-     * @param array<mixed> $filter The results filter.
+     * @param mixed[] $filter The results filter.
      * @return array{tables: array<string, int>, exact: array<string, bool>, rows: int, runs: int, direct: bool}
      */
     public static function forecast(array $filter): array {
@@ -220,7 +220,7 @@ class research_package {
     /**
      * Stream the package of a selection to the browser.
      *
-     * @param array<mixed> $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @return void
      */
     public static function send(array $filter): void {
@@ -238,7 +238,7 @@ class research_package {
     /**
      * Build the package into a file (tests, the background task).
      *
-     * @param array<mixed> $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @param string $path Where the ZIP goes.
      * @return array<mixed> The manifest.
      */
@@ -258,7 +258,7 @@ class research_package {
     /**
      * Build the package into an archive.
      *
-     * @param array<mixed> $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @param \core_files\archive_writer $zip Where the files go.
      * @return array<mixed> The manifest.
      */
@@ -431,8 +431,8 @@ class research_package {
      * @param \core_files\archive_writer $zip The archive.
      * @param string $name Its path in the archive.
      * @param string[] $columns Its columns.
-     * @param iterable<mixed> $rows Its rows.
-     * @param array<mixed> $manifest The manifest.
+     * @param iterable $rows Its rows. (Shape: iterable<mixed>.)
+     * @param mixed[] $manifest The manifest.
      * @return void
      */
     protected static function add_csv(
@@ -517,9 +517,9 @@ class research_package {
      * Write a whole table.
      *
      * @param string $table The table.
-     * @param iterable<mixed> $rows Its rows.
+     * @param iterable $rows Its rows. (Shape: iterable<mixed>.)
      * @param \core_files\archive_writer $zip The archive.
-     * @param array<mixed> $manifest The manifest, to which its entry is added.
+     * @param mixed[] $manifest The manifest, to which its entry is added.
      * @return void
      */
     protected static function table(string $table, iterable $rows, \core_files\archive_writer $zip, array &$manifest): void {
@@ -550,7 +550,7 @@ class research_package {
      * Add a row to an open table, in its columns' order.
      *
      * @param string $table The table.
-     * @param array<mixed> $row The row, by column.
+     * @param mixed[] $row The row, by column.
      * @return void
      */
     protected static function add(string $table, array $row): void {
@@ -567,7 +567,7 @@ class research_package {
      *
      * @param string $table The table.
      * @param \core_files\archive_writer $zip The archive.
-     * @param array<mixed> $manifest The manifest.
+     * @param mixed[] $manifest The manifest.
      * @return void
      */
     protected static function close(string $table, \core_files\archive_writer $zip, array &$manifest): void {
@@ -652,9 +652,9 @@ class research_package {
     /**
      * The runs rows, from the runs, their pools and grouped counts of persons and sittings.
      *
-     * @param array<mixed> $runs The selection's runs (results_query::runs()).
+     * @param mixed[] $runs The selection's runs (results_query::runs()).
      * @param int[] $schemas RNG schema by run.
-     * @param array<mixed> $manifest The manifest, to which each run's summary is added.
+     * @param mixed[] $manifest The manifest, to which each run's summary is added.
      * @return array<array<mixed>>
      */
     protected static function runs(array $runs, array $schemas, array &$manifest): array {
@@ -769,7 +769,7 @@ class research_package {
     /**
      * Every twin of every run, with the deviance of its profile.
      *
-     * @param array<mixed> $runs The selection's runs.
+     * @param mixed[] $runs The selection's runs.
      * @return \Generator<array<mixed>>
      */
     protected static function twins(array $runs): \Generator {
@@ -805,7 +805,7 @@ class research_package {
      * The potential answer of every twin to every item of its run's pool (#156 AK3): under RNG schema 2 only, by the
      * function that answers in a sitting (twin_response::draw()).
      *
-     * @param array<mixed> $runs The selection's runs.
+     * @param mixed[] $runs The selection's runs.
      * @param int[] $schemas RNG schema by run.
      * @return \Generator<array<mixed>>
      */

@@ -115,7 +115,7 @@ class orchestrate_run extends \core\task\adhoc_task {
      * Queue a setup for a run.
      *
      * @param int $runid The run.
-     * @param array<mixed> $options Setup options.
+     * @param mixed[] $options Setup options.
      * @param int $retry The transient retry this is, 0 for a first setup.
      * @param int $at When, 0 for now.
      * @param string $generation The run's setup generation (run_lifecycle::setup_generation()), P03.

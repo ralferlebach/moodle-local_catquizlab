@@ -211,7 +211,7 @@ class oracle_answer extends external_api {
      *
      * @param \stdClass $run The run (id, masterseed, replication, manifestjson), read once per call (#183).
      * @param int $questionid The question id.
-     * @param array<mixed> $resolved The resolved item and person.
+     * @param mixed[] $resolved The resolved item and person.
      * @return array{fraction: float, choice: int} The score fraction and chosen category.
      */
     protected static function compute(\stdClass $run, int $questionid, array $resolved): array {

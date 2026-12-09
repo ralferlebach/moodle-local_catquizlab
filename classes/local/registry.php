@@ -183,8 +183,8 @@ class registry {
      *
      * @param string $name Experiment name.
      * @param string $tier Experiment tier.
-     * @param array<mixed> $expansion The result of {@see sweep::expand()}.
-     * @param array<mixed> $sweepspec The sweep spec the expansion came from (stored for reproducibility).
+     * @param mixed[] $expansion The result of {@see sweep::expand()}.
+     * @param mixed[] $sweepspec The sweep spec the expansion came from (stored for reproducibility).
      * @return int The new experiment id.
      */
     public static function persist_expansion(string $name, string $tier, array $expansion, array $sweepspec): int {

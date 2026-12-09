@@ -94,7 +94,7 @@ final class trace_decomposition {
     /**
      * The verdict over the parts: measured only when every part that applies was measured whole.
      *
-     * @param array<mixed> $parts persistence, server, client.
+     * @param mixed[] $parts persistence, server, client.
      * @return array{verdict: string, missing: string[]}
      */
     public static function verdict(array $parts): array {
@@ -112,7 +112,7 @@ final class trace_decomposition {
      * The engine trace INSERTs against the traces: every trace's own INSERT time, or why not.
      *
      * @param string[] $requestids The request ids of the traces of the window.
-     * @param array<mixed> $inserts The logged INSERTs.
+     * @param mixed[] $inserts The logged INSERTs.
      * @return array<mixed> status, why, traces, matched, stats (ms), unmatched (a few request ids)
      */
     public static function persistence(array $requestids, array $inserts): array {
@@ -150,7 +150,7 @@ final class trace_decomposition {
     /**
      * The server's side of every request line: all of them with the edge counters, or why not.
      *
-     * @param array<array<mixed>> $lines request_trace lines.
+     * @param mixed[][] $lines request_trace lines.
      * @return array<mixed> status, why, lines, counted, and stats of durationms, dbms, lockwaitms, lockheldms, otherms
      */
     public static function server(array $lines): array {
@@ -187,8 +187,8 @@ final class trace_decomposition {
     /**
      * The client's side of every sitting: its runtime less the server's busy time for it.
      *
-     * @param array<array<mixed>> $lines request_trace lines.
-     * @param array<mixed> $runtimes Sitting id => the worker's runtime of it, ms (only finished sittings).
+     * @param mixed[][] $lines request_trace lines.
+     * @param mixed[] $runtimes Sitting id => the worker's runtime of it, ms (only finished sittings).
      * @return array<mixed> status, why, sittings, measured, stats (ms of client wait), negative (sitting ids)
      */
     public static function client(array $lines, array $runtimes): array {
@@ -233,7 +233,7 @@ final class trace_decomposition {
     /**
      * The length of the union of intervals.
      *
-     * @param array<mixed> $intervals [start, end] each.
+     * @param mixed[] $intervals [start, end] each.
      * @return float
      */
     public static function union(array $intervals): float {

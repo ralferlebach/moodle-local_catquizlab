@@ -46,7 +46,7 @@ class progress_view {
      * only for a person who may start it.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed>|null $status Its status snapshot.
+     * @param mixed[]|null $status Its status snapshot.
      * @return string|null
      */
     protected static function readiness_before_start(int $experimentid, ?array $status): ?string {

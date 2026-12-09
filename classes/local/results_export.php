@@ -429,7 +429,7 @@ class results_export {
     /**
      * TI@n at the end of a sitting, from the engine; null where its pool is not there.
      *
-     * @param array<mixed> $observation The observation.
+     * @param mixed[] $observation The observation.
      * @return float|null
      */
     protected static function final_ti_at_n(array $observation): ?float {
@@ -601,9 +601,9 @@ class results_export {
      * How a step's answer was drawn (#155 AK5), recomputed by the function that drew it: only under RNG schema 2 and
      * for items with their ground truth. Runs from before keep empty cells — their answers are not reconstructed.
      *
-     * @param array<mixed> $pairing From run_pairing().
+     * @param mixed[] $pairing From run_pairing().
      * @param \stdClass $person The person (id, twinid).
-     * @param array<mixed> $profile The person's profile.
+     * @param mixed[] $profile The person's profile.
      * @param int $questionid The question.
      * @return array<mixed> rngseed, uniform, trueability, trueprobs, responsecategory, oraclefraction.
      */
@@ -632,7 +632,7 @@ class results_export {
     /**
      * Sitting-level export rows from observations.
      *
-     * @param iterable<mixed> $observations Rows or a stream of rows.
+     * @param iterable $observations Rows or a stream of rows. (Shape: iterable<mixed>.)
      * @return \Generator<array<mixed>>
      */
     protected static function attempt_rows(iterable $observations): \Generator {
@@ -927,7 +927,7 @@ class results_export {
     /**
      * Render a dataset as CSV.
      *
-     * @param array<mixed> $dataset A dataset from {@see self::dataset()}.
+     * @param mixed[] $dataset A dataset from {@see self::dataset()}.
      * @return string
      */
     public static function to_csv(array $dataset): string {

@@ -37,7 +37,7 @@ class manifest {
     /**
      * Build the manifest for a run.
      *
-     * @param array<mixed> $config Experiment/run configuration to record (seeds live under the 'seeds' key by convention).
+     * @param mixed[] $config Experiment/run configuration to record (seeds live under the 'seeds' key by convention).
      * @return array<mixed> The manifest as a nested associative array.
      */
     public static function build(array $config = []): array {
@@ -70,8 +70,8 @@ class manifest {
      * model and its engine key, the pool variant with its recipe, the person
      * stratum and severity, and which factors each seed depends on.
      *
-     * @param array<mixed> $definition The normalised experiment definition.
-     * @param array<mixed> $extra Run-level facts: runid, cellkey, replication, seeds.
+     * @param mixed[] $definition The normalised experiment definition.
+     * @param mixed[] $extra Run-level facts: runid, cellkey, replication, seeds.
      * @return array<mixed> The manifest.
      */
     public static function build_for_run(array $definition, array $extra = []): array {
@@ -138,7 +138,7 @@ class manifest {
     /**
      * Build the manifest and encode it as a JSON string for storage.
      *
-     * @param array<mixed> $config Experiment/run configuration to record.
+     * @param mixed[] $config Experiment/run configuration to record.
      * @return string JSON-encoded manifest.
      */
     public static function build_json(array $config = []): string {

@@ -171,7 +171,7 @@ class native_telemetry {
      * What a request or task used since start() (#189 AK01): PHP CPU time apart from wall time, PHP memory apart from
      * the host's.
      *
-     * @param array<mixed> $start start() at its beginning.
+     * @param mixed[] $start start() at its beginning.
      * @return array{status: string, wallms: ?float, userms: ?float, systemms: ?float, cpustatus: string,
      *     memory: ?int, peak: ?int, memoryscope: string}
      */

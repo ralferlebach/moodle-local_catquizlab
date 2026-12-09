@@ -94,8 +94,8 @@ final class output_agreement {
     /**
      * The three filters are a partition of "all", and every sitting stands under its own state.
      *
-     * @param array<mixed> $ids Sitting ids per filter.
-     * @param array<mixed> $states Each sitting's validity state as the analysis says it.
+     * @param mixed[] $ids Sitting ids per filter.
+     * @param mixed[] $states Each sitting's validity state as the analysis says it.
      * @return string[] Problems.
      */
     public static function partition(array $ids, array $states): array {
@@ -206,7 +206,7 @@ final class output_agreement {
      *
      * @param int $experimentid The experiment.
      * @param string $validity The filter.
-     * @param array<mixed> $engineitems The engine's counts.
+     * @param mixed[] $engineitems The engine's counts.
      * @param bool $plots Compare the plots.
      * @return array{problems: string[], facts: string, ids: int[], states: array<int,string>, bystrategy: array<string,int>}
      */
@@ -386,8 +386,8 @@ final class output_agreement {
      * against the analysis.
      *
      * @param results_query $query The filtered query.
-     * @param array<mixed> $filter The filter.
-     * @param array<mixed> $analysis The observations.
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $analysis The observations.
      * @return array{problems: string[], points: int}
      */
     private static function plots(results_query $query, array $filter, array $analysis): array {

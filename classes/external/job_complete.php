@@ -165,7 +165,7 @@ class job_complete extends external_api {
     /**
      * Apply a report, with the sitting's lock held.
      *
-     * @param array<mixed> $params The validated parameters of execute().
+     * @param mixed[] $params The validated parameters of execute().
      * @return array<mixed> The acknowledgement.
      */
     protected static function apply(array $params): array {

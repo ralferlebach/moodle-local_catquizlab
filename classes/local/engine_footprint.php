@@ -177,7 +177,7 @@ class engine_footprint {
     /**
      * What a deletion left of a footprint taken before it, and what of others it took.
      *
-     * @param array<mixed> $before From of_run(), taken before the deletion.
+     * @param mixed[] $before From of_run(), taken before the deletion.
      * @param string[] $kept Owned tables not expected to be gone (a reset keeps the activity's settings, say).
      * @return array{left: array<string, int[]>, lost: array<string, int[]>, ok: bool}
      */
@@ -209,7 +209,7 @@ class engine_footprint {
     /**
      * How many of each, for a preview or a report.
      *
-     * @param array<mixed> $bytable Table => ids (int[]).
+     * @param mixed[] $bytable Table => ids (int[]).
      * @return array<string, int>
      */
     public static function counts(array $bytable): array {
@@ -219,7 +219,7 @@ class engine_footprint {
     /**
      * A footprint's or a check's ids as one line: "table n (first ids …)".
      *
-     * @param array<mixed> $bytable Table => ids (int[]).
+     * @param mixed[] $bytable Table => ids (int[]).
      * @return string
      */
     public static function line(array $bytable): string {
@@ -268,7 +268,7 @@ class engine_footprint {
      *
      * @param string $table The table.
      * @param string $select The condition.
-     * @param array<mixed> $params Its parameters.
+     * @param mixed[] $params Its parameters.
      * @return int[]
      */
     protected static function ids(string $table, string $select, array $params): array {

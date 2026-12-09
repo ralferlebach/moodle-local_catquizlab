@@ -110,7 +110,7 @@ class attempt_scheduler {
      * a regular one. The status alone says "failed" or "collected" for both.
      *
      * @param \stdClass $sitting Its row: status, tries, lasterror, completionjson.
-     * @param array<mixed> $history Its history (attempt_history::of_attempt()).
+     * @param mixed[] $history Its history (attempt_history::of_attempt()).
      * @return array{code: string, label: string}
      */
     public static function state_in_words(\stdClass $sitting, array $history): array {
@@ -389,16 +389,40 @@ class attempt_scheduler {
      * @return int How many sittings were released.
      */
     public static function release_lease(string $workerid, ?int $deadsince = null): int {
+        return self::release_held($workerid, self::held_leases($workerid), $deadsince);
+    }
 
+    /**
+     * The executions a worker id holds now: each sitting with its try and execution (0.8.1, #184 AK04). Read under the
+     * claim lock by a registration, this is exactly what the process before it holds.
+     *
+     * @param string $workerid The worker id.
+     * @return \stdClass[] id, tries and executionid of each sitting held, by sitting id.
+     */
+    public static function held_leases(string $workerid): array {
         global $DB;
 
-        $held = $DB->get_records_select(
+        return $DB->get_records_select(
             'local_catquizlab_attempt',
             'status = :status AND leaseowner = :owner',
             ['status' => self::STATUS_RUNNING, 'owner' => $workerid],
-            '',
+            'id',
             'id, tries, executionid'
         );
+    }
+
+    /**
+     * Give back the executions that were read (held_leases()), each under its sitting's lock and only while that same
+     * execution of the worker id still holds it (0.8.1, #184 AK04): a later claim — a new process's, even in the same
+     * second — is a different execution and stays.
+     *
+     * @param string $workerid The worker id.
+     * @param \stdClass[] $held What held_leases() read.
+     * @param int|null $deadsince The last heartbeat of the process that is gone; null: no such bound.
+     * @return int How many sittings were released.
+     */
+    public static function release_held(string $workerid, array $held, ?int $deadsince = null): int {
+        global $DB;
 
         $now = time();
         $released = 0;
@@ -1045,7 +1069,7 @@ class attempt_scheduler {
      * @param int $attemptid The sitting.
      * @param string $workerid Who reported it, for the record.
      * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
-     * @param array<mixed> $set Further fields of the sitting to write with the new status (such as the runtime).
+     * @param mixed[] $set Further fields of the sitting to write with the new status (such as the runtime).
      * @param string $source The path that collects, kept with the completion verdict (worker-report, late-report, …).
      * @return bool Whether it is collected now.
      */

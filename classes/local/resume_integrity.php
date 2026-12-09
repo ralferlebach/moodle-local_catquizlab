@@ -223,7 +223,7 @@ class resume_integrity {
      * One engine attempt as the audit sees it.
      *
      * @param \stdClass $a The adaptivequiz_attempt row.
-     * @param array<mixed> $design The run's design (attempt_collector::design_of()).
+     * @param mixed[] $design The run's design (attempt_collector::design_of()).
      * @param int $bound The sitting's bound attempt.
      * @param int[] $retired Its retired attempts.
      * @return array<mixed> engineattemptid, qubaid, state, stopcode, answered, timecreated, timemodified, bound, retired,
@@ -289,13 +289,14 @@ class resume_integrity {
      * the engine attempt of a report); otherwise inferred only when the person has exactly one attempt, created
      * before the failure — else it is not established.
      *
-     * @param list<\stdClass> $rows The sitting's history, oldest first.
-     * @param array<array<mixed>> $attempts Its engine attempts (attempt()).
+     * @param \stdClass[] $rows The sitting's history, oldest first.
+     * @param mixed[][] $attempts Its engine attempts (attempt()).
      * @param int $bound Its bound attempt.
      * @param int|null $fixedsince When the fix arrived.
      * @return array<array<mixed>>
      */
     protected static function resumes(array $rows, array $attempts, int $bound, ?int $fixedsince): array {
+        $rows = array_values($rows);
         $out = [];
         $failure = null;
         $before = 0;
@@ -366,7 +367,7 @@ class resume_integrity {
     /**
      * Mark what an audit found in the sittings' histories: once per sitting and finding; nothing else changes.
      *
-     * @param array<mixed> $audit The result of audit().
+     * @param mixed[] $audit The result of audit().
      * @return int How many rows were written now.
      */
     public static function mark(array $audit): int {

@@ -39,7 +39,7 @@ class naming {
      * Expand a single pattern against a set of values.
      *
      * @param string $pattern The name pattern, e.g. 'P-{stratum}-{index:04d}'.
-     * @param array<mixed> $values Map of placeholder key to value.
+     * @param mixed[] $values Map of placeholder key to value.
      * @return string The expanded name.
      * @throws \invalid_parameter_exception If a referenced placeholder has no value.
      */
@@ -69,7 +69,7 @@ class naming {
      * Expand a pattern once per index to produce a sequence of names.
      *
      * @param string $pattern The name pattern.
-     * @param array<mixed> $values Base values shared by every name.
+     * @param mixed[] $values Base values shared by every name.
      * @param int $count How many names to generate.
      * @param string $indexkey Placeholder key that receives the running index.
      * @param int $start First index value.

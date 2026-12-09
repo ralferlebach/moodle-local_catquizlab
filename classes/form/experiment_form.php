@@ -677,8 +677,8 @@ class experiment_form extends \moodleform {
     /**
      * Server-side validation, delegated to the experiment definition.
      *
-     * @param array<mixed> $data The submitted data.
-     * @param array<mixed> $files The submitted files.
+     * @param mixed[] $data The submitted data.
+     * @param mixed[] $files The submitted files.
      * @return array<mixed> Field name => error message.
      */
     public function validation($data, $files) {
@@ -787,7 +787,7 @@ class experiment_form extends \moodleform {
     /**
      * Convert submitted form data into an experiment definition.
      *
-     * @param array<mixed> $data The submitted data.
+     * @param mixed[] $data The submitted data.
      * @return array<mixed> The definition, ready for validation or saving.
      */
     public static function to_definition(array $data): array {
@@ -924,7 +924,7 @@ class experiment_form extends \moodleform {
      * response categories and a field that does not exist, the product was
      * zero, and the check never ran.
      *
-     * @param array<mixed> $data The submitted form data.
+     * @param mixed[] $data The submitted form data.
      * @return array<string, string> Field name => message.
      */
     protected static function impossible_budgets(array $data): array {
@@ -1125,7 +1125,7 @@ JS;
     /**
      * Every strategy this experiment would run.
      *
-     * @param array<mixed> $data The submitted form data.
+     * @param mixed[] $data The submitted form data.
      * @return string[]
      */
     protected static function strategies_in_play(array $data): array {
@@ -1241,7 +1241,7 @@ JS;
     /**
      * The per-cell budgets from the submitted data (#96).
      *
-     * @param array<mixed> $data Submitted data.
+     * @param mixed[] $data Submitted data.
      * @return array<mixed> cellkey => budgets
      */
     protected static function per_cell_budgets(array $data): array {
@@ -1268,7 +1268,7 @@ JS;
     /**
      * The form fields of the per-cell budgets of a definition.
      *
-     * @param array<mixed> $normalised The definition.
+     * @param mixed[] $normalised The definition.
      * @return array<mixed>
      */
     protected static function per_cell_fields(array $normalised): array {
@@ -1294,7 +1294,7 @@ JS;
      * Only what somebody filled in: an empty field means "use the budgets
      * above", and a strategy with four empty fields does not appear at all.
      *
-     * @param array<mixed> $data The submitted form data.
+     * @param mixed[] $data The submitted form data.
      * @return array<string, array<mixed>>
      */
     protected static function per_strategy_budgets(array $data): array {
@@ -1340,7 +1340,7 @@ JS;
     /**
      * The per-strategy budget fields, from a stored definition.
      *
-     * @param array<mixed> $normalised The stored definition.
+     * @param mixed[] $normalised The stored definition.
      * @return array<string, string>
      */
     protected static function per_strategy_fields(array $normalised): array {
@@ -1376,7 +1376,7 @@ JS;
     /**
      * Convert a stored definition back into form data.
      *
-     * @param array<mixed> $definition The stored definition.
+     * @param mixed[] $definition The stored definition.
      * @param int $id The experiment id, or 0 for a new one.
      * @return array<mixed> Form data.
      */
@@ -1613,7 +1613,7 @@ JS;
     /**
      * Render parsed levels back into the textarea format.
      *
-     * @param array<mixed> $levels The levels from the definition.
+     * @param mixed[] $levels The levels from the definition.
      * @param string[] $keys The two keys to join with a slash.
      * @return string
      */
@@ -1643,7 +1643,7 @@ JS;
     /**
      * The log-normal parameters from the two inputs the author set last (#159).
      *
-     * @param array<mixed> $data The submitted data.
+     * @param mixed[] $data The submitted data.
      * @return array<mixed> lognormal::solve(), with field: the input an error belongs to.
      */
     protected static function lognormal_solved(array $data): array {
@@ -1674,7 +1674,7 @@ JS;
     /**
      * Assemble the model parameter block from the form fields.
      *
-     * @param array<mixed> $data The submitted data.
+     * @param mixed[] $data The submitted data.
      * @param string $model The public model key.
      * @return array<mixed>
      */
@@ -1726,7 +1726,7 @@ JS;
     /**
      * Assemble the variant recipe from the form fields.
      *
-     * @param array<mixed> $data The submitted data.
+     * @param mixed[] $data The submitted data.
      * @param string $variant The pool variant.
      * @return array<mixed>
      */
@@ -1761,7 +1761,7 @@ JS;
      * The mockup shows the summary next to the collapsed section, so an author
      * can see the whole design without opening eight panels one after another.
      *
-     * @param array<mixed> $definition The normalised definition being edited.
+     * @param mixed[] $definition The normalised definition being edited.
      * @return array<array<mixed>> One entry per section: number, anchor, title, summary.
      */
     public static function sections(array $definition): array {

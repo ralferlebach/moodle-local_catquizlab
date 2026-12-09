@@ -116,7 +116,7 @@ class preflight {
     /**
      * The blockers as one sentence, for a redirect message.
      *
-     * @param array<mixed> $result The result of {@see self::check()}.
+     * @param mixed[] $result The result of {@see self::check()}.
      * @return string
      */
     public static function summary(array $result): string {

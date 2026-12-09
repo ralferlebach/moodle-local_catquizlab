@@ -66,8 +66,8 @@ class item_identity {
     /**
      * The two fingerprints of an item, from its spec and its rendered question.
      *
-     * @param array<mixed> $spec The item spec (materialiser::plan_items()), with itemkey.
-     * @param array<mixed> $rendered The rendered question (question_template::render()).
+     * @param mixed[] $spec The item spec (materialiser::plan_items()), with itemkey.
+     * @param mixed[] $rendered The rendered question (question_template::render()).
      * @return array{contentfp: string, fingerprint: string}
      */
     public static function fingerprints(array $spec, array $rendered): array {
@@ -112,7 +112,7 @@ class item_identity {
     /**
      * The fingerprint of a pool: its (key, fingerprint) pairs, sorted by key.
      *
-     * @param array<mixed> $items Item key => item fingerprint (strings).
+     * @param mixed[] $items Item key => item fingerprint (strings).
      * @return string
      */
     public static function pool_fingerprint(array $items): string {
@@ -297,7 +297,7 @@ class item_identity {
      * which items keep their content, which the variant changed, which it removed or added (#154 AK3). Groups of
      * different replications or models share no items by design and are not compared.
      *
-     * @param array<array<mixed>> $groups From compare().
+     * @param mixed[][] $groups From compare().
      * @return array<array<mixed>> reference, variant (group labels), same, contentchanged, realisedchanged, removed, added counts.
      */
     protected static function contrasts(array $groups): array {
@@ -357,7 +357,7 @@ class item_identity {
     /**
      * What varies between the groups: the factors the design changes on purpose.
      *
-     * @param array<array<mixed>> $groups From compare().
+     * @param mixed[][] $groups From compare().
      * @return array<string, array<mixed>> Factor => its values.
      */
     protected static function factors(array $groups): array {

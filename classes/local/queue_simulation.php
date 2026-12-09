@@ -50,10 +50,10 @@ final class queue_simulation {
      *
      * @param float $now The clock.
      * @param int $slots Sittings that can be played at once.
-     * @param array<array<mixed>> $runs Run id => mean (seconds a sitting), rank (its experiment's place in the line), scope
+     * @param mixed[][] $runs Run id => mean (seconds a sitting), rank (its experiment's place in the line), scope
      *      (its guard scope, or null where no guard applies), inflight (list of [seconds left, sittings]).
      * @param int[] $caps Guard scope => sittings it may have in play at once (0: it hands out nothing).
-     * @param array<array<mixed>> $groups Queued sittings in claim order: runid, due, n, units (sitting units after credit).
+     * @param mixed[][] $groups Queued sittings in claim order: runid, due, n, units (sitting units after credit).
      * @param float|null $rate Worker seconds the site does per second when bound by its processors (null: $slots).
      * @return array{runs: array<int, array<mixed>>, steps: int, complete: bool} Per run: end (when its last sitting ends, null
      *      if never), lastclaim (when its last sitting is handed out, null if none is), worked (worker seconds of every

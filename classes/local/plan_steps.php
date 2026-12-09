@@ -100,7 +100,7 @@ class plan_steps {
     /**
      * The first thing still to do, in words.
      *
-     * @param array<array<mixed>> $steps The steps.
+     * @param mixed[][] $steps The steps.
      * @param string $component For the strings.
      * @return string
      */
@@ -117,7 +117,7 @@ class plan_steps {
     /**
      * Whether the experiment has a name and a description of what it is for.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_basics(array $definition): bool {
@@ -127,7 +127,7 @@ class plan_steps {
     /**
      * Whether a model and a strategy have been chosen.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_model(array $definition): bool {
@@ -138,7 +138,7 @@ class plan_steps {
     /**
      * Whether the item pool has a shape.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_pool(array $definition): bool {
@@ -150,7 +150,7 @@ class plan_steps {
     /**
      * Whether there are people to simulate.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_persons(array $definition): bool {
@@ -160,7 +160,7 @@ class plan_steps {
     /**
      * Whether the test has budgets to stop on.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_budgets(array $definition): bool {
@@ -170,7 +170,7 @@ class plan_steps {
     /**
      * Whether the design says how many times to repeat each cell.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return bool
      */
     protected static function has_sweep(array $definition): bool {

@@ -43,7 +43,7 @@ class course_provisioner {
      * Provision the course for a run and enrol its users.
      *
      * @param int $runid The run to set up.
-     * @param array<mixed> $options Optional: 'courseid' (reference an existing course),
+     * @param mixed[] $options Optional: 'courseid' (reference an existing course),
      *                       'categoryid', 'fullname', 'shortname', 'role' (default 'student').
      * @return array{courseid: int, enrolled: int, testcmid: int, testready: bool, failed?: bool, reason?: string}
      *     The outcome.
@@ -99,7 +99,7 @@ class course_provisioner {
      * Nothing is created.
      *
      * @param \stdClass $run The run record.
-     * @param array<mixed> $options Provisioning options.
+     * @param mixed[] $options Provisioning options.
      * @return int The course id, or 0 when none can be resolved.
      */
     protected static function resolve_course(\stdClass $run, array $options): int {

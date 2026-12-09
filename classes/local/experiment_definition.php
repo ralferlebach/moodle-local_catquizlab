@@ -84,7 +84,7 @@ class experiment_definition {
     /**
      * Construct from an already-decoded definition array.
      *
-     * @param array<mixed> $definition Raw definition data.
+     * @param mixed[] $definition Raw definition data.
      */
     public function __construct(array $definition) {
         $this->definition = $definition;
@@ -191,7 +191,7 @@ class experiment_definition {
      * Whether this definition describes a publication run, which may not fall
      * back on generic defaults for scientifically meaningful parameters.
      *
-     * @param array<mixed> $def A normalised definition.
+     * @param mixed[] $def A normalised definition.
      * @return bool
      */
     public static function is_publication(array $def): bool {
@@ -204,7 +204,7 @@ class experiment_definition {
     /**
      * Reject a schema version this code does not understand.
      *
-     * @param array<mixed> $raw The raw definition.
+     * @param mixed[] $raw The raw definition.
      * @param string[] $errors Error accumulator (by reference).
      * @return void
      */
@@ -228,7 +228,7 @@ class experiment_definition {
     /**
      * Validate the model choice and the parameters that follow from it.
      *
-     * @param array<mixed> $def The normalised definition.
+     * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
      * @param string[] $warnings Warning accumulator (by reference).
      * @return void
@@ -318,7 +318,7 @@ class experiment_definition {
      * Budgets given to single cells of a sweep (#96): numbers, unlimited where
      * a maximum is meant, and no minimum above its maximum.
      *
-     * @param array<mixed> $def The definition.
+     * @param mixed[] $def The definition.
      * @param string[] $errors Collected errors.
      * @return void
      */
@@ -350,7 +350,7 @@ class experiment_definition {
     /**
      * The pilot-question option, where a definition has one.
      *
-     * @param array<mixed> $def The definition.
+     * @param mixed[] $def The definition.
      * @param string[] $errors Collected errors.
      * @return void
      */
@@ -367,7 +367,7 @@ class experiment_definition {
     /**
      * Validate the strategy choice against the catalogue.
      *
-     * @param array<mixed> $def The normalised definition.
+     * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
      * @return void
      */
@@ -415,7 +415,7 @@ class experiment_definition {
     /**
      * Validate the pool block: variant, recipe, scales, template and naming.
      *
-     * @param array<mixed> $def The normalised definition.
+     * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
      * @return void
      */
@@ -455,7 +455,7 @@ class experiment_definition {
     /**
      * Validate the persons block: stratum, severity, count and naming.
      *
-     * @param array<mixed> $def The normalised definition.
+     * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
      * @param string[] $warnings Warning accumulator (by reference).
      * @return void
@@ -499,7 +499,7 @@ class experiment_definition {
     /**
      * Validate the budgets block: item windows and precision bounds.
      *
-     * @param array<mixed> $def The normalised definition.
+     * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
      * @return void
      */
@@ -576,7 +576,7 @@ class experiment_definition {
     /**
      * Apply defaults and resolve legacy aliases without validating.
      *
-     * @param array<mixed> $def Raw definition.
+     * @param mixed[] $def Raw definition.
      * @return array<mixed> Normalised definition.
      */
     public static function apply_defaults(array $def): array {
@@ -586,7 +586,7 @@ class experiment_definition {
     /**
      * Normalise a definition.
      *
-     * @param array<mixed> $def Raw definition.
+     * @param mixed[] $def Raw definition.
      * @param bool $fillrequired Whether to supply defaults for blocks the author must state.
      * @return array<mixed>
      */
@@ -653,7 +653,7 @@ class experiment_definition {
     /**
      * Finish normalisation: budgets and timing, whatever the persons block looks like.
      *
-     * @param array<mixed> $def The partly normalised definition.
+     * @param mixed[] $def The partly normalised definition.
      * @param bool $fillrequired Whether to supply defaults for blocks the author must state.
      * @return array<mixed>
      */
@@ -674,7 +674,7 @@ class experiment_definition {
      * Resolve the model name to its public key and fill the parameters the
      * model requires.
      *
-     * @param array<mixed> $def Raw definition.
+     * @param mixed[] $def Raw definition.
      * @return array<mixed>
      */
     protected static function normalise_model(array $def): array {
@@ -717,7 +717,7 @@ class experiment_definition {
     /**
      * Normalise the budgets block, promoting schema-1 keys into the split form.
      *
-     * @param array<mixed> $budgets The raw budgets block.
+     * @param mixed[] $budgets The raw budgets block.
      * @param bool $fillrequired Whether to supply defaults for values the author must state.
      * @return array<mixed>
      */
@@ -887,7 +887,7 @@ class experiment_definition {
     /**
      * Require a key to be a non-empty string.
      *
-     * @param array<mixed> $data Data to inspect.
+     * @param mixed[] $data Data to inspect.
      * @param string $key Key to check.
      * @param string[] $errors Error accumulator (by reference).
      * @param string|null $label Optional dotted label for messages.
@@ -903,7 +903,7 @@ class experiment_definition {
     /**
      * Require a key to be an integer.
      *
-     * @param array<mixed> $data Data to inspect.
+     * @param mixed[] $data Data to inspect.
      * @param string $key Key to check.
      * @param string[] $errors Error accumulator (by reference).
      * @param string|null $label Optional dotted label for messages.
@@ -922,7 +922,7 @@ class experiment_definition {
      * The chosen strategy, every level of a swept one, and every strategy
      * given its own budget.
      *
-     * @param array<mixed> $def The definition.
+     * @param mixed[] $def The definition.
      * @return bool
      */
     public static function uses_subscale_budget(array $def): bool {
@@ -968,7 +968,7 @@ class experiment_definition {
     /**
      * Require a key to be a positive integer.
      *
-     * @param array<mixed> $data Data to inspect.
+     * @param mixed[] $data Data to inspect.
      * @param string $key Key to check.
      * @param string[] $errors Error accumulator (by reference).
      * @param string|null $label Optional dotted label for messages.
@@ -984,7 +984,7 @@ class experiment_definition {
     /**
      * Require a key to hold one of an allowed set of string values.
      *
-     * @param array<mixed> $data Data to inspect.
+     * @param mixed[] $data Data to inspect.
      * @param string $key Key to check.
      * @param string[] $allowed Allowed values.
      * @param string[] $errors Error accumulator (by reference).
@@ -1001,7 +1001,7 @@ class experiment_definition {
     /**
      * Require a key to hold a non-empty list (indexed array).
      *
-     * @param array<mixed> $data Data to inspect.
+     * @param mixed[] $data Data to inspect.
      * @param string $key Key to check.
      * @param string[] $errors Error accumulator (by reference).
      * @param string|null $label Optional dotted label for messages.
@@ -1017,7 +1017,7 @@ class experiment_definition {
     /**
      * Require a naming block to exist and carry a non-empty pattern.
      *
-     * @param array<mixed> $data Parent data holding the naming block.
+     * @param mixed[] $data Parent data holding the naming block.
      * @param string $key Naming block key.
      * @param string[] $errors Error accumulator (by reference).
      * @param string $label Dotted label for messages.

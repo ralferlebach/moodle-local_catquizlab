@@ -67,7 +67,7 @@ if (!is_enabled_auth('manual')) {
 /**
  * What a response holds, checked against what its family promises.
  *
- * @param array<mixed> $response The response.
+ * @param mixed[] $response The response.
  * @param string $kind csv, json, meta, package, logjson, pdf, svg, zip, txt.
  * @param string[] $columns For CSV: the expected header.
  * @return array<mixed>

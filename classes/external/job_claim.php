@@ -149,9 +149,8 @@ class job_claim extends external_api {
             // of its own, which the answer gives it (#184). Without a free slot it stays unknown and gets nothing —
             // until 0.7.95 an unknown worker was let through past every slot and limit. A process without a generation
             // whose worker id is registered is not taken for the process registered under it: it is refused as stale.
-            if (\local_catquizlab\local\worker_registry::adopt($workerid)) {
-                $generation = \local_catquizlab\local\worker_registry::generation_of($workerid);
-            }
+            // The generation written with the admission under the claim lock, not read again afterwards (0.8.1, #184).
+            $generation = (string) \local_catquizlab\local\worker_registry::adopt_generation($workerid);
         }
         $refused = self::refusal($workerid, $generation, $none);
         if ($refused !== null) {
@@ -208,8 +207,8 @@ class job_claim extends external_api {
      *
      * @param string $workerid The worker.
      * @param string $generation The calling process's generation.
-     * @param array<mixed> $none The answer without a sitting.
-     * @param array<mixed> $admission Filled with the admission it read.
+     * @param mixed[] $none The answer without a sitting.
+     * @param mixed[] $admission Filled with the admission it read.
      * @return array<mixed>|null
      */
     protected static function refusal(string $workerid, string $generation, array $none, array &$admission = []): ?array {
@@ -260,9 +259,9 @@ class job_claim extends external_api {
      * sitting may be handed out: a retry keeps its place and is taken as soon as its backoff is over, and nothing
      * queued later goes before it.
      *
-     * @param array<mixed> $params The validated parameters.
-     * @param array<mixed> $none The answer when there is nothing to hand out.
-     * @param array<mixed> $admission worker_capacity::admission() as it admitted this claim (#184 AK06).
+     * @param mixed[] $params The validated parameters.
+     * @param mixed[] $none The answer when there is nothing to hand out.
+     * @param mixed[] $admission worker_capacity::admission() as it admitted this claim (#184 AK06).
      * @return array<mixed> The claim result.
      */
     protected static function claim_next(array $params, array $none, array $admission): array {
@@ -555,7 +554,7 @@ class job_claim extends external_api {
      * read by the index of the load guard's window (timecreated, outcome), from the registration on.
      *
      * @param string $workerid The worker.
-     * @param array<mixed> $admission worker_capacity::admission() as it admitted the claim.
+     * @param mixed[] $admission worker_capacity::admission() as it admitted the claim.
      * @param int $executionid The execution this claim started.
      * @return void
      */
@@ -587,7 +586,7 @@ class job_claim extends external_api {
      * process the registry does not admit, written down without letting a caller that asks in a loop fill the log.
      *
      * @param string $workerid The worker.
-     * @param array<mixed> $admission worker_capacity::admission().
+     * @param mixed[] $admission worker_capacity::admission().
      * @return void
      */
     protected static function record_refusal(string $workerid, array $admission): void {

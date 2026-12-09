@@ -153,7 +153,7 @@ class reproducibility {
      *
      * @param int $experimentid The experiment.
      * @param bool $includelog Whether to carry the execution log.
-     * @param array<mixed>|null $filter The results selection the package was downloaded from; null: the
+     * @param mixed[]|null $filter The results selection the package was downloaded from; null: the
      *      experiment's valid sittings under the uniform rule, the results page's default.
      * @return array<mixed>
      */
@@ -244,7 +244,7 @@ class reproducibility {
      * The analysis basis: filter, validity rule and population.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed>|null $filter The selection, or null for the results page's default.
+     * @param mixed[]|null $filter The selection, or null for the results page's default.
      * @return array<mixed> filter, validityrule, validityshown, population — or populationerror where it is not computed.
      */
     public static function analysis(int $experimentid, ?array $filter = null): array {
@@ -279,7 +279,7 @@ class reproducibility {
      * The package as a file: JSON, with anything that looks like a secret redacted (#121).
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed>|null $filter The results selection it was downloaded from, see package().
+     * @param mixed[]|null $filter The results selection it was downloaded from, see package().
      * @return string
      * @throws \moodle_exception When there is no such experiment.
      */

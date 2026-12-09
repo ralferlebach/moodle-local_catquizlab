@@ -51,7 +51,7 @@ class run_registry {
     /**
      * List runs, resolved and filtered.
      *
-     * @param array<mixed> $filters Field => value, restricted to {@see self::FILTERS}.
+     * @param mixed[] $filters Field => value, restricted to {@see self::FILTERS}.
      * @param int $page Zero-based page number.
      * @param int $perpage Rows per page.
      * @return array{rows: array<array<mixed>>, total: int} The page of rows and the filtered total.
@@ -93,7 +93,7 @@ class run_registry {
      * Describe one run: its coordinates, status and progress.
      *
      * @param \stdClass $record The run record.
-     * @param array<mixed>|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
+     * @param mixed[]|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
      * @return array<mixed>
      */
     public static function describe(\stdClass $record, ?array $known = null): array {
@@ -214,7 +214,7 @@ class run_registry {
      * mean something together, so a filter has to offer the condition rather
      * than four separate numbers.
      *
-     * @param array<mixed> $definition The normalised definition.
+     * @param mixed[] $definition The normalised definition.
      * @return string
      */
     public static function budget_key(array $definition): string {
@@ -243,7 +243,7 @@ class run_registry {
      * variant, which is how the robustness view groups it.
      *
      * @param string $variant The pool variant.
-     * @param array<mixed> $recipe The variant recipe.
+     * @param mixed[] $recipe The variant recipe.
      * @return float|null The strength, or null for the ideal pool and unknown variants.
      */
     public static function disturbance_strength(string $variant, array $recipe): ?float {
@@ -565,8 +565,8 @@ class run_registry {
     /**
      * Whether a described run satisfies the PHP-side filters.
      *
-     * @param array<mixed> $row The described run.
-     * @param array<mixed> $filters The requested filters.
+     * @param mixed[] $row The described run.
+     * @param mixed[] $filters The requested filters.
      * @return bool
      */
     protected static function matches(array $row, array $filters): bool {

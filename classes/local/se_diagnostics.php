@@ -37,9 +37,9 @@ class se_diagnostics {
      * SE-aware deficit labels: a subscale is a deficit when its value lies more
      * than `tolerance` standard errors below the reference.
      *
-     * @param array<mixed> $values The per-subscale values.
+     * @param mixed[] $values The per-subscale values.
      * @param float $reference The reference ability (e.g. the person's global level or 0).
-     * @param array<mixed> $ses The standard error per subscale, aligned with $values.
+     * @param mixed[] $ses The standard error per subscale, aligned with $values.
      * @param float $tolerance The tolerance in standard errors (1.0, 2.0, ...).
      * @return array<mixed> Boolean deficit labels aligned with $values.
      */
@@ -55,9 +55,9 @@ class se_diagnostics {
     /**
      * Share of subscales whose estimate lies within `tolerance` standard errors of the truth.
      *
-     * @param array<mixed> $truevalues True values.
-     * @param array<mixed> $estvalues Estimated values, aligned.
-     * @param array<mixed> $ses Standard errors, aligned.
+     * @param mixed[] $truevalues True values.
+     * @param mixed[] $estvalues Estimated values, aligned.
+     * @param mixed[] $ses Standard errors, aligned.
      * @param float $tolerance The tolerance in standard errors.
      * @return array<mixed> n, within (count) and the fraction.
      */

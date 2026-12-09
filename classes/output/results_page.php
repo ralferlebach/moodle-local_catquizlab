@@ -64,7 +64,7 @@ class results_page {
      *
      * @param results_query $query The data source.
      * @param string $tab The active tab.
-     * @param array<mixed> $filter The active filter.
+     * @param mixed[] $filter The active filter.
      */
     public function __construct(results_query $query, string $tab, array $filter) {
         $this->query = $query;
@@ -660,7 +660,7 @@ class results_page {
     /**
      * This page with some filter values changed.
      *
-     * @param array<mixed> $changes Parameter => value.
+     * @param mixed[] $changes Parameter => value.
      * @return \moodle_url
      */
     protected function with_filter(array $changes): \moodle_url {
@@ -938,7 +938,7 @@ class results_page {
      * The overview's key figures from a streamed summary.
      *
      * @param stream_summary $all The whole selection.
-     * @param array<mixed> $exposure Exposure statistics.
+     * @param mixed[] $exposure Exposure statistics.
      * @return string
      */
     protected function render_summary_cards(stream_summary $all, array $exposure): string {
@@ -1606,8 +1606,8 @@ class results_page {
     /**
      * The feasibility summary across the filtered attempts.
      *
-     * @param array<mixed> $counts Verdict => count, and n, as test_flow::summarise_feasibility() counts.
-     * @param array<mixed> $targets SE target => the number of items it requires.
+     * @param mixed[] $counts Verdict => count, and n, as test_flow::summarise_feasibility() counts.
+     * @param mixed[] $targets SE target => the number of items it requires.
      * @return string
      */
     protected function render_feasibility(array $counts, array $targets): string {
@@ -1645,7 +1645,7 @@ class results_page {
     /**
      * A picker for the attempt shown in detail.
      *
-     * @param array<mixed> $observations The filtered observations.
+     * @param mixed[] $observations The filtered observations.
      * @param int $selected The currently selected attempt.
      * @return string
      */
@@ -1761,7 +1761,7 @@ class results_page {
      * The axis settings form beneath a plot.
      *
      * @param string $type The plot type.
-     * @param array<mixed> $settings The settings in force.
+     * @param mixed[] $settings The settings in force.
      * @param string $profile The profile loaded, if any.
      * @return string
      */
@@ -1877,8 +1877,8 @@ class results_page {
      * family, strategy, run or replication; by ability, standard error, test
      * information or scales estimated, globally or for one subscale.
      *
-     * @param array<array<mixed>> $sample The first few hundred observations, for picking tests.
-     * @param array<mixed> $families Twin families with more than one test: twin id => sitting ids.
+     * @param mixed[][] $sample The first few hundred observations, for picking tests.
+     * @param mixed[] $families Twin families with more than one test: twin id => sitting ids.
      * @param int[] $runids The runs of the selection.
      * @return string
      */
@@ -2120,15 +2120,15 @@ class results_page {
     /**
      * The form choosing what to compare.
      *
-     * @param array<array<mixed>> $observations The first few hundred observations, for picking tests.
-     * @param array<mixed> $families Twin families with several sittings, as sitting ids.
+     * @param mixed[][] $observations The first few hundred observations, for picking tests.
+     * @param mixed[] $families Twin families with several sittings, as sitting ids.
      * @param int[] $runids The runs of the selection.
      * @param string $twin The chosen family.
      * @param int[] $picked Sittings picked one by one.
      * @param string $group Grouping.
      * @param string $metric Metric.
      * @param int $scaleid Selected subscale, 0 for global.
-     * @param array<mixed> $fixed Hand-set axis ranges.
+     * @param mixed[] $fixed Hand-set axis ranges.
      * @param string $layout Overlay or small multiples.
      * @param string $template The template loaded, if any.
      * @return string
@@ -2282,7 +2282,7 @@ class results_page {
      * Read as a stream, each person once — twins in other runs share their
      * ability and are the same simulated person. From the overview's own pass where it has read them (#147).
      *
-     * @param array<mixed>|null $values Person key => true ability, as {@see results_query::overview()} gives them.
+     * @param mixed[]|null $values Person key => true ability, as {@see results_query::overview()} gives them.
      * @return string
      */
     protected function render_people(?array $values = null): string {
@@ -2583,7 +2583,7 @@ class results_page {
     /**
      * Where the item counts per scale are from, and what could not be counted (#113).
      *
-     * @param array<mixed> $c The scale coverage.
+     * @param mixed[] $c The scale coverage.
      * @return string
      */
     protected function render_scale_exposure(array $c): string {
@@ -2674,7 +2674,8 @@ class results_page {
     /**
      * At most MAX_POINTS rows to draw, the same ones on every reading (#147): all of them where there are no more.
      *
-     * @param iterable<mixed> $rows Index => row, as {@see \local_catquizlab\local\subscale_store::rows()} gives them.
+     * @param iterable $rows Index => row, as {@see \local_catquizlab\local\subscale_store::rows()} gives them.
+     *     (Shape: iterable<mixed>.)
      * @param string $salt Which plot the sample is for.
      * @return array<array<mixed>> The rows, in the order of the selection.
      */
@@ -2808,7 +2809,7 @@ class results_page {
     /**
      * The local recovery by how many items the scale was given (#113).
      *
-     * @param iterable<mixed> $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @return string
      */
     protected function render_item_classes(iterable $rows): string {
@@ -2883,8 +2884,8 @@ class results_page {
     /**
      * The head of a single test's view: who, what, how it ended.
      *
-     * @param array<mixed> $observation The observation.
-     * @param array<mixed> $flow What test_flow::steps() returned.
+     * @param mixed[] $observation The observation.
+     * @param mixed[] $flow What test_flow::steps() returned.
      * @return string
      */
     protected function render_single_head(array $observation, array $flow): string {
@@ -2958,7 +2959,7 @@ class results_page {
     /**
      * One test's flow, step by step.
      *
-     * @param array<mixed> $observation The observation.
+     * @param mixed[] $observation The observation.
      * @return string
      */
     protected function render_single_flow(array $observation): string {
@@ -3239,8 +3240,8 @@ class results_page {
     /**
      * A table of deltas against the ideal pool.
      *
-     * @param array<mixed> $cells Rows from {@see robustness_analysis::cells()}.
-     * @param array<mixed> $metrics Metric key => language string key.
+     * @param mixed[] $cells Rows from {@see robustness_analysis::cells()}.
+     * @param mixed[] $metrics Metric key => language string key.
      * @return string
      */
     protected function render_delta_table(array $cells, array $metrics): string {
@@ -3296,7 +3297,7 @@ class results_page {
     /**
      * The course of the outcomes over the strength of one variant.
      *
-     * @param array<mixed> $series Cells of one variant, ascending by strength.
+     * @param mixed[] $series Cells of one variant, ascending by strength.
      * @param string $variant The variant.
      * @return string
      */
@@ -3649,7 +3650,7 @@ class results_page {
     /**
      * The summary of the mode-specific detection: one block of rows per targeted mode.
      *
-     * @param array<mixed> $analysis From mode_detection::analyse().
+     * @param mixed[] $analysis From mode_detection::analyse().
      * @return string
      */
     protected function render_mode_summary(array $analysis): string {
@@ -3747,7 +3748,7 @@ class results_page {
     /**
      * Recovery, detection and ranking of a mode and of each side of its comparisons.
      *
-     * @param array<mixed> $rows Each: label, and mode_detection::evaluate()'s figures.
+     * @param mixed[] $rows Each: label, and mode_detection::evaluate()'s figures.
      * @return string
      */
     protected function render_mode_detail(array $rows): string {
@@ -3807,7 +3808,7 @@ class results_page {
      *
      * @param string $target The mode.
      * @param string $baseline The baseline.
-     * @param array<mixed> $comparison From mode_detection::compare(), paired.
+     * @param mixed[] $comparison From mode_detection::compare(), paired.
      * @return string
      */
     protected function render_mode_comparison(string $target, string $baseline, array $comparison): string {
@@ -3874,7 +3875,7 @@ class results_page {
     /**
      * A table of local recovery per group.
      *
-     * @param array<mixed> $groups Rows from {@see local_analysis::group()}.
+     * @param mixed[] $groups Rows from {@see local_analysis::group()}.
      * @param string $level 'category' or 'key', naming the first column.
      * @return string
      */
@@ -3929,7 +3930,7 @@ class results_page {
     /**
      * The KPI cards of the overview.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @return string
      */
     protected function render_kpi_cards(array $rows): string {
@@ -4009,7 +4010,7 @@ class results_page {
     /**
      * A per-group table of the primary global metrics.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @param string $groupby The grouping coordinate.
      * @return string
      */
@@ -4064,7 +4065,7 @@ class results_page {
     /**
      * The cell table: one row per experimental cell.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @return string
      */
     protected function render_cell_table(array $rows): string {
@@ -4220,7 +4221,7 @@ class results_page {
     /**
      * The root mean squared error of a set of observations.
      *
-     * @param array<mixed> $rows Observations.
+     * @param mixed[] $rows Observations.
      * @return float
      */
     protected function rmse(array $rows): float {
@@ -4237,7 +4238,7 @@ class results_page {
     /**
      * Format a statistic as mean with its 95% interval.
      *
-     * @param array<mixed> $stat A block from {@see results_query::describe_values()}.
+     * @param mixed[] $stat A block from {@see results_query::describe_values()}.
      * @return string
      */
     protected function format_stat(array $stat): string {
@@ -4264,7 +4265,7 @@ class results_page {
      * and a half reads as an hour and a half rather than as 5400 s. The reader
      * is asking how long it took, not counting.
      *
-     * @param array<mixed> $stat A block from {@see results_query::describe_values()}.
+     * @param mixed[] $stat A block from {@see results_query::describe_values()}.
      * @return string
      */
     protected function format_runtime(array $stat): string {
@@ -4290,7 +4291,7 @@ class results_page {
      * A labelled select element for the filter bar.
      *
      * @param string $name The field name.
-     * @param array<mixed> $options The options.
+     * @param mixed[] $options The options.
      * @param string $label The accessible label.
      * @return string
      */

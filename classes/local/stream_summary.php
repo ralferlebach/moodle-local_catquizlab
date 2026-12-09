@@ -67,7 +67,7 @@ class stream_summary {
     /**
      * Add one sitting.
      *
-     * @param array<mixed> $row An observation, or any array with the same fields.
+     * @param mixed[] $row An observation, or any array with the same fields.
      * @return void
      */
     public function add(array $row): void {

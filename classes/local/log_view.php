@@ -46,7 +46,7 @@ class log_view {
     /**
      * The merged log.
      *
-     * @param array<mixed> $filter since, until, channel, experimentid, runid, attemptid, workerid, search.
+     * @param mixed[] $filter since, until, channel, experimentid, runid, attemptid, workerid, search.
      * @param int $limit How many lines.
      * @return array<array<mixed>>
      */
@@ -63,7 +63,7 @@ class log_view {
      * whole; the newest lines of the merged log are always among the newest of
      * each source, so nothing that belongs on the page is lost.
      *
-     * @param array<mixed> $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param int $limit Lines per page.
      * @param int $page 0 for the newest page, 1 for the one before it, …
      * @return array<mixed> lines (array[]), page, limit, hasolder, hasnewer, scan (what was read, how long, how much memory).
@@ -133,7 +133,7 @@ class log_view {
      * Newest last: a log is read downwards, and a person pasting the tail of
      * it wants the end to be the end.
      *
-     * @param array<array<mixed>> $lines Lines in any order.
+     * @param mixed[][] $lines Lines in any order.
      * @param int $keep How many.
      * @return array<array<mixed>>
      */
@@ -152,7 +152,7 @@ class log_view {
     /**
      * The whole filtered selection as one block of text.
      *
-     * @param array<mixed> $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param int $limit How many lines.
      * @return string
      */
@@ -176,7 +176,7 @@ class log_view {
      * made it was not in the file. Now each file names its filter, time range,
      * line limit, whether it is cut, and what was read to make it.
      *
-     * @param array<mixed> $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param string $format 'txt' or 'json'.
      * @param int $limit The most lines.
      * @return string
@@ -203,8 +203,8 @@ class log_view {
     /**
      * What a download holds: filter, time range, limit, truncation, order, what was read.
      *
-     * @param array<mixed> $filter The filter.
-     * @param array<mixed> $window The window() it was made from.
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $window The window() it was made from.
      * @return array<mixed>
      */
     public static function export_metadata(array $filter, array $window): array {
@@ -258,7 +258,7 @@ class log_view {
     /**
      * The position of a line in the merged log (#176): milliseconds, then the source's own sequence, then the source.
      *
-     * @param array<mixed> $line A line.
+     * @param mixed[] $line A line.
      * @return string ms:seq:source
      */
     public static function cursor_of(array $line): string {
@@ -268,8 +268,8 @@ class log_view {
     /**
      * Whether a line comes after a cursor in the merged order.
      *
-     * @param array<mixed> $line A line.
-     * @param array<mixed>|null $cursor [ms, seq, source]; null for the beginning.
+     * @param mixed[] $line A line.
+     * @param mixed[]|null $cursor [ms, seq, source]; null for the beginning.
      * @return bool
      */
     protected static function after_cursor(array $line, ?array $cursor): bool {
@@ -290,7 +290,7 @@ class log_view {
      * selection. A limit ends the file early and says where to go on: the next call with 'after' => nextcursor
      * gives exactly the lines after it — none twice, none left out, also within one millisecond.
      *
-     * @param array<mixed> $filter As for lines(); 'after' a cursor (cursor_of()) to start behind.
+     * @param mixed[] $filter As for lines(); 'after' a cursor (cursor_of()) to start behind.
      * @param callable $emit Called with each line.
      * @param int $limit The most lines; 0 for all.
      * @return array{count: int, nextcursor: ?string, first: ?string, last: ?string}
@@ -440,9 +440,9 @@ class log_view {
      * Streamed and bounded (#132): the whole filter is applied to each line as
      * it is read, and only the newest $keep matching lines are held.
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many matching lines to keep, newest.
-     * @param array<mixed>|null $scan Filled with what was read: lines, bytes, skipped bytes, partial, seconds.
+     * @param mixed[]|null $scan Filled with what was read: lines, bytes, skipped bytes, partial, seconds.
      * @return array<array<mixed>>
      */
     protected static function from_requests(array $filter, int $keep = self::PAGE, ?array &$scan = null): array {
@@ -621,7 +621,7 @@ class log_view {
     /**
      * Lines from the debug trace.
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
      * @return array<array<mixed>>
      */
@@ -699,7 +699,7 @@ class log_view {
      * collected, put back — in the same chronology as the worker and the run
      * lifecycle (#90).
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
      * @return array<array<mixed>>
      */
@@ -893,7 +893,7 @@ class log_view {
     /**
      * Lines from the per-run execution log.
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
      * @return array<array<mixed>>
      */
@@ -954,7 +954,7 @@ class log_view {
      * control and the part people most often need to see: a task waiting out an
      * eight-hour retry looks like nothing happening at all.
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @return array<array<mixed>>
      */
     protected static function from_tasks(array $filter): array {
@@ -997,7 +997,7 @@ class log_view {
      * one line that answers "why is nothing running", and it used to exist
      * only in cron's output.
      *
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $filter The filter.
      * @return array<array<mixed>>
      */
     protected static function from_dispatch(array $filter): array {
@@ -1090,9 +1090,9 @@ class log_view {
     /**
      * Add the time window to a query.
      *
-     * @param array<mixed> $filter The filter.
-     * @param array<mixed> $where Conditions, by reference.
-     * @param array<mixed> $params Parameters, by reference.
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $where Conditions, by reference.
+     * @param mixed[] $params Parameters, by reference.
      * @return void
      */
     protected static function apply_time(array $filter, array &$where, array &$params): void {
@@ -1114,7 +1114,7 @@ class log_view {
      * @param int $seq A tiebreaker within the same second.
      * @param string $source Which log it came from.
      * @param string $text What it says.
-     * @param array<mixed> $meta Run, correlation and whether it failed.
+     * @param mixed[] $meta Run, correlation and whether it failed.
      * @return array<mixed>
      */
     protected static function line(int $time, int $seq, string $source, string $text, array $meta = []): array {
@@ -1152,7 +1152,7 @@ class log_view {
      *
      * A support thread is read by somebody in another timezone as often as not.
      *
-     * @param array<mixed> $line A line.
+     * @param mixed[] $line A line.
      * @return string
      */
     protected static function stamp(array $line): string {
@@ -1199,8 +1199,8 @@ class log_view {
      * answer in SQL. Line by line, so that a source can drop what does not
      * match while it reads instead of after it has read everything (#132).
      *
-     * @param array<mixed> $line A line.
-     * @param array<mixed> $filter The filter.
+     * @param mixed[] $line A line.
+     * @param mixed[] $filter The filter.
      * @return bool
      */
     protected static function matches(array $line, array $filter): bool {

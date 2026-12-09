@@ -40,7 +40,7 @@ class metrics {
     /**
      * Ability recovery: how well the estimate tracks the true ability.
      *
-     * @param array<mixed> $attempts Attempts, each with 'truetheta' and 'esttheta'.
+     * @param mixed[] $attempts Attempts, each with 'truetheta' and 'esttheta'.
      * @return array<mixed> The recovery statistics (n, bias, rmse, mae, correlation).
      */
     public static function ability_recovery(array $attempts): array {
@@ -80,7 +80,7 @@ class metrics {
     /**
      * Efficiency: test length and final precision.
      *
-     * @param array<mixed> $attempts Attempts, each optionally with 'nitems' and 'se'.
+     * @param mixed[] $attempts Attempts, each optionally with 'nitems' and 'se'.
      * @return array<mixed> The efficiency statistics.
      */
     public static function efficiency(array $attempts): array {
@@ -107,7 +107,7 @@ class metrics {
     /**
      * Item exposure across the attempts.
      *
-     * @param array<mixed> $attempts Attempts, each optionally with an 'items' list.
+     * @param mixed[] $attempts Attempts, each optionally with an 'items' list.
      * @param int|null $poolsize Total items available, to report unused items.
      * @return array<mixed> The exposure statistics (counts, rates, itemsused, maxrate, unused).
      */
@@ -129,7 +129,7 @@ class metrics {
      * The same figures as {@see exposure()}, for a caller that counted items
      * while streaming the sittings and never held their item lists.
      *
-     * @param array<mixed> $counts Item => number of sittings it appeared in.
+     * @param mixed[] $counts Item => number of sittings it appeared in.
      * @param int $nattempts How many sittings were counted.
      * @param int|null $poolsize The pool size, when known.
      * @return array<mixed> The exposure statistics.
@@ -169,7 +169,7 @@ class metrics {
      * informative. Items never shown count as zero exposure, so a large unused
      * remainder raises the concentration rather than being ignored.
      *
-     * @param array<mixed> $rates Exposure rate per item.
+     * @param mixed[] $rates Exposure rate per item.
      * @param int|null $poolsize Total items available, including unused ones.
      * @return array{n: int, gini: float|null, hhi: float|null, max: float, mean: float, above: float}
      */
@@ -231,7 +231,7 @@ class metrics {
     /**
      * Full metric summary of a run's attempts.
      *
-     * @param array<mixed> $attempts The collected attempts.
+     * @param mixed[] $attempts The collected attempts.
      * @param int|null $poolsize Total items available, for exposure.
      * @return array<mixed> The composed summary (abilityrecovery, efficiency, exposure).
      */

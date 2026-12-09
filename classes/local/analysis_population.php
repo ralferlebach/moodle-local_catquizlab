@@ -216,8 +216,8 @@ class analysis_population {
     /**
      * Where the design has lost something — each as a code and what it concerns.
      *
-     * @param array<mixed> $funnel From funnel().
-     * @param array<mixed>|null $scales A scale coverage (results_query::scale_coverage()), on views made of scale results.
+     * @param mixed[] $funnel From funnel().
+     * @param mixed[]|null $scales A scale coverage (results_query::scale_coverage()), on views made of scale results.
      * @param int|null $threshold The warning threshold in percent; the setting by default.
      * @return array<array<mixed>> Each: code, a (the string's parameters).
      */
@@ -267,7 +267,7 @@ class analysis_population {
     /**
      * A loss as a sentence.
      *
-     * @param array<mixed> $loss One of design_loss()'s.
+     * @param mixed[] $loss One of design_loss()'s.
      * @return string
      */
     public static function message(array $loss): string {
@@ -278,7 +278,7 @@ class analysis_population {
      * The population as an export's metadata carries it: counts, reasons, losses — machine-readable.
      *
      * @param results_query $query The selection.
-     * @param array<mixed>|null $scales A scale coverage, where the export is made of scale results.
+     * @param mixed[]|null $scales A scale coverage, where the export is made of scale results.
      * @return array<mixed>
      */
     public static function metadata(results_query $query, ?array $scales = null): array {

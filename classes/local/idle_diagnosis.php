@@ -134,7 +134,7 @@ final class idle_diagnosis {
     /**
      * The first condition that keeps the run's sittings from being claimed, in the order the claim checks them.
      *
-     * @param array<mixed> $run The run as runs() builds it, before its verdict.
+     * @param mixed[] $run The run as runs() builds it, before its verdict.
      * @param bool $deleting Whether its experiment is being deleted.
      * @return string One of the constants.
      */
@@ -162,7 +162,7 @@ final class idle_diagnosis {
     /**
      * The verdict in words, with what releases it.
      *
-     * @param array<mixed> $run The run with its verdict.
+     * @param mixed[] $run The run with its verdict.
      * @return string
      */
     public static function text(array $run): string {

@@ -112,8 +112,8 @@ function paired_sittings(int $experimentid): array {
 /**
  * Where two sittings of one twin part, or [] when they agree within the tolerance.
  *
- * @param array<mixed> $a One.
- * @param array<mixed> $b The other.
+ * @param mixed[] $a One.
+ * @param mixed[] $b The other.
  * @return string[]
  */
 function paired_differences(array $a, array $b): array {

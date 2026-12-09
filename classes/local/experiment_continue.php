@@ -221,8 +221,8 @@ class experiment_continue {
      * What a Continue does with one run, and why not where it cannot.
      *
      * @param \stdClass $run The run (id, status, manifestjson).
-     * @param array<mixed> $e Its setup_evidence.
-     * @param array<mixed>|null $resume Its experiment_resume preview entry, for a cancelled run.
+     * @param mixed[] $e Its setup_evidence.
+     * @param mixed[]|null $resume Its experiment_resume preview entry, for a cancelled run.
      * @return array{0: string, 1: string} Action and blocker.
      */
     protected static function classify(\stdClass $run, array $e, ?array $resume): array {
@@ -313,7 +313,7 @@ class experiment_continue {
             if (empty($done['queue']['ok'])) {
                 return ['ok' => false, 'reason' => (string) ($done['queue']['reason'] ?? 'busy')] + $done;
             }
-            $result = self::continue_runs($experimentid, $preview, $done);
+            $result = self::continue_runs($experimentid, $preview, $done['queue']);
             // Carried out: the intent's task is done with it. One that cron has started meanwhile finds the runs
             // continued and changes nothing.
             if ($taskid > 0) {
@@ -350,7 +350,7 @@ class experiment_continue {
                 return ['ok' => false, 'reason' => $preview['reason']] + self::NONE;
             }
 
-            return self::continue_runs($experimentid, $preview, self::NONE);
+            return self::continue_runs($experimentid, $preview, []);
         } finally {
             $lock->release();
         }
@@ -360,15 +360,14 @@ class experiment_continue {
      * The runs of a Continue, as its preview says; under the Continue lock, the experiment in the line.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed> $preview Its preview.
-     * @param array{started: int, setup: int, settingup: int, requeuedtasks: int, released: int,
-     *     unpaused: int, resumed: int, blocked: int, created: int, failed: list<array{runid: int, reason: string}>,
-     *     queue: array<mixed>} $done The counts so far.
+     * @param mixed[] $preview Its preview.
+     * @param mixed[] $queue The line's answer to the Continue (execution_queue::enqueue()); [] when it was not queued.
      * @return array{ok: bool, reason: string, started: int, setup: int, settingup: int,
      *     requeuedtasks: int, released: int, unpaused: int, resumed: int, blocked: int, created: int,
      *     failed: list<array{runid: int, reason: string}>, queue: array<mixed>} And the counts.
      */
-    protected static function continue_runs(int $experimentid, array $preview, array $done): array {
+    protected static function continue_runs(int $experimentid, array $preview, array $queue): array {
+        $done = ['queue' => $queue] + self::NONE;
         if ($preview['totals']['create'] > 0) {
             // The planned runs whose rows are missing, created once (AK01); then they are drafts like any other.
             $created = experiment_service::create_missing_runs($experimentid);

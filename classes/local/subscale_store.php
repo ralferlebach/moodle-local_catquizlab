@@ -61,7 +61,7 @@ final class subscale_store implements \Countable {
     /**
      * Keep a subscale result.
      *
-     * @param array<mixed> $row A row of {@see results_query::each_subscale_observation()}.
+     * @param mixed[] $row A row of {@see results_query::each_subscale_observation()}.
      * @return void
      */
     public function add(array $row): void {

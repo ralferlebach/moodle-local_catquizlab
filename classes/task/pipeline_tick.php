@@ -176,7 +176,7 @@ class pipeline_tick extends \core\task\scheduled_task {
      * #186/#184, re-audit 05.12.2026 P04): starting workers does not wait for, nor go through, the tick's retention,
      * hygiene and reconciliation sweeps.
      *
-     * @param array<mixed> $advanced What the line did (execution_queue::advance()).
+     * @param mixed[] $advanced What the line did (execution_queue::advance()).
      * @return void
      */
     public static function dispatch_workers(array $advanced): void {

@@ -60,7 +60,7 @@ class twin_response {
      * @param \stdClass $run The run (id, masterseed, replication, manifestjson).
      * @param \stdClass $person The person (id, twinid, profilejson).
      * @param \stdClass|null $truth The item's ground truth row, or null.
-     * @param array<mixed> $item The engine's item (catscaleid, difficulty, discrimination, guessing, model, steps), used
+     * @param mixed[] $item The engine's item (catscaleid, difficulty, discrimination, guessing, model, steps), used
      *      where there is no ground truth.
      * @param int $questionid The question.
      * @return array{fraction: float, choice: int, schema: int}
@@ -79,9 +79,9 @@ class twin_response {
      *
      * @param \stdClass $run The run (id, masterseed, replication, manifestjson).
      * @param \stdClass $person The person (id, twinid).
-     * @param array<mixed> $profile The person's decoded profile.
+     * @param mixed[] $profile The person's decoded profile.
      * @param \stdClass|null $truth The item's ground truth row, or null.
-     * @param array<mixed> $item The engine's item, used where there is no ground truth.
+     * @param mixed[] $item The engine's item, used where there is no ground truth.
      * @param int $questionid The question.
      * @return array{fraction: float, choice: int, category: int, probabilities: float[], uniform: float,
      *     polytomous: bool, ability: float, seed: int, schema: int}

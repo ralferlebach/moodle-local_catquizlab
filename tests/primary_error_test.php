@@ -48,6 +48,22 @@ require_once($CFG->dirroot . '/webservice/tests/helpers.php');
  * @covers     \local_catquizlab\external\job_complete
  */
 final class primary_error_test extends \externallib_advanced_testcase {
+    /** @var int[] The execution identity of each sitting, by sitting. */
+    protected array $exec = [];
+
+    /**
+     * A sitting's execution identity (run_with_sittings()), 1 for a sitting made otherwise.
+     *
+     * @param int $sitting The sitting.
+     * @return int
+     */
+    protected function e(int $sitting): int {
+        return $this->exec[$sitting] ?? 1;
+    }
+
+    /** @var float When the next request of line() begins: one after the other, a second apart, each 0.2 s long. */
+    protected float $clock = 0.0;
+
     /**
      * A running run and $n running sittings held by "w1", execution 1.
      *
@@ -64,10 +80,18 @@ final class primary_error_test extends \externallib_advanced_testcase {
         for ($i = 0; $i < $n; $i++) {
             $user = $this->getDataGenerator()->create_user();
             $person = $generator->create_person(['runid' => $run->id, 'moodleuserid' => $user->id]);
-            $sittings[] = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
-                'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
+            $sitting = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+                'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 0,
                 'leaseowner' => 'w1', 'leaseexpires' => time() + 600, 'timecreated' => time() - $n + $i,
                 'timemodified' => time() - $n + $i]);
+            // Its execution as the claim starts it (0.8.1, #187): the start's row id is its identity, with the try
+            // number and the correlation id the claim gave the worker.
+            $this->exec[$sitting] = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting,
+                'runid' => $run->id, 'tryno' => 1, 'outcome' => attempt_history::STARTED, 'workerid' => 'w1',
+                'correlationid' => 'c-' . $sitting, 'timecreated' => time() - 60]);
+            $DB->set_field('local_catquizlab_attemptlog', 'executionid', $this->exec[$sitting], ['id' => $this->exec[$sitting]]);
+            $DB->set_field('local_catquizlab_attempt', 'executionid', $this->exec[$sitting], ['id' => $sitting]);
+            $sittings[] = $sitting;
             // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
             $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
         }
@@ -83,6 +107,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
      * @param array|null $exception The exception behind the page.
      * @param string $path The request's path.
      * @param int $userid The account that made the request (request_trace::finish() adds it), 0 for none.
+     * @param float|null $started When it began; null: a second after the one before (one request after the other).
      * @return array
      */
     protected function line(
@@ -90,13 +115,20 @@ final class primary_error_test extends \externallib_advanced_testcase {
         int $status,
         ?array $exception = null,
         string $path = '/mod/adaptivequiz/view.php?id=7',
-        int $userid = 0
+        int $userid = 0,
+        ?float $started = null
     ): array {
+        if ($started === null) {
+            $this->clock = $this->clock > 0.0 ? $this->clock + 1.0 : floor(microtime(true)) - 600.0;
+            $started = $this->clock;
+        }
+
         return request_trace::record(
-            ['correlationid' => 'c-' . $attemptid, 'attemptid' => $attemptid, 'execution' => 1, 'executionid' => 1,
-                'method' => 'GET', 'path' => $path, 'wsfunction' => '', 'started' => microtime(true) - 0.2],
+            ['correlationid' => 'c-' . $attemptid, 'attemptid' => $attemptid, 'execution' => 1,
+                'executionid' => $this->exec[$attemptid] ?? 1,
+                'method' => 'GET', 'path' => $path, 'wsfunction' => '', 'started' => $started],
             $status,
-            microtime(true),
+            $started + 0.2,
             0,
             1048576,
             $exception,
@@ -138,7 +170,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
             . '"bound":true,"state":"inprogress","questionsattempted":4,"slots":5}}',
             'w1',
             '',
-            1
+            $this->exec[$sitting]
         );
     }
 
@@ -171,14 +203,18 @@ final class primary_error_test extends \externallib_advanced_testcase {
             request_trace::note_primary($this->line($sitting, 404, null, '/theme/image.php/boost/core/1/i/x', $user)),
             'a 404 of an image the page loads is not the sitting failing'
         );
-        $this->assertNull(request_trace::primary($sitting, 1, 1));
+        $this->assertNull(request_trace::primary($sitting, 1, $this->e($sitting)));
 
         $exception = ['class' => 'dml_read_exception', 'errorcode' => 'dmlreadexception', 'message' => 'Error reading',
             'file' => 'lib/dml/moodle_database.php', 'line' => 1, 'trace' => ['x'], 'debuginfo' => 'SELECT ...'];
         $this->assertTrue(request_trace::note_primary($this->line($sitting, 500, $exception, $page, $user)));
         $this->assertFalse(request_trace::note_primary($this->line($sitting, 503, null, $page, $user)), 'only the first');
-        $this->assertSame(500, request_trace::first_failure($sitting, 1, 1)['status'], 'the first, for the record');
-        $primary = request_trace::primary($sitting, 1, 1);
+        $this->assertSame(
+            500,
+            request_trace::first_failure($sitting, 1, $this->e($sitting))['status'],
+            'the first, for the record'
+        );
+        $primary = request_trace::primary($sitting, 1, $this->e($sitting));
         $this->assertSame([500, 'dml_read_exception', 'dmlreadexception'], [$primary['status'],
             $primary['exception']['class'], $primary['exception']['errorcode']]);
         $this->assertArrayNotHasKey('trace', $primary['exception'], 'no stack, no query: the class, code and message');
@@ -203,13 +239,17 @@ final class primary_error_test extends \externallib_advanced_testcase {
         $page = '/mod/adaptivequiz/view.php?id=7';
         request_trace::note_primary($this->line($sitting, 500, null, $page, 0));
         request_trace::note_primary($this->line($sitting, 500, null, $page, $stranger));
-        $this->assertNull(request_trace::primary($sitting, 1, 1), 'nothing bound is open');
-        $this->assertNull(request_trace::first_failure($sitting, 1, 1), 'nothing bound is first');
+        $this->assertNull(request_trace::primary($sitting, 1, $this->e($sitting)), 'nothing bound is open');
+        $this->assertNull(request_trace::first_failure($sitting, 1, $this->e($sitting)), 'nothing bound is first');
 
         $exception = ['class' => 'moodle_exception', 'errorcode' => 'servicebusy', 'message' => 'x'];
         request_trace::note_primary($this->line($sitting, 503, $exception, $page, $this->person_user($sitting)));
-        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'the person\'s failure is the open one');
-        $this->assertSame(503, request_trace::first_failure($sitting, 1, 1)['status']);
+        $this->assertSame(
+            503,
+            request_trace::primary($sitting, 1, $this->e($sitting))['status'],
+            'the person\'s failure is the open one'
+        );
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, $this->e($sitting))['status']);
 
         $this->report_no_continue($sitting);
         $failed = $this->failed_entry($sitting);
@@ -236,12 +276,122 @@ final class primary_error_test extends \externallib_advanced_testcase {
         request_trace::note_primary($this->line($sitting, 503, null, '/mod/adaptivequiz/view.php?id=7', $user));
 
         request_trace::note_primary($this->line($sitting, 200, null, $page, 0));
-        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'a page of nobody recovers nothing');
+        $this->assertSame(
+            503,
+            request_trace::primary($sitting, 1, $this->e($sitting))['status'],
+            'a page of nobody recovers nothing'
+        );
         request_trace::note_primary($this->line($sitting, 200, null, $page, $stranger));
-        $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'a page of another account recovers nothing');
+        $this->assertSame(
+            503,
+            request_trace::primary($sitting, 1, $this->e($sitting))['status'],
+            'a page of another account recovers nothing'
+        );
         request_trace::note_primary($this->line($sitting, 200, null, $page, $user));
-        $this->assertNull(request_trace::primary($sitting, 1, 1), 'the person\'s page: recovered');
-        $this->assertSame(503, request_trace::first_failure($sitting, 1, 1)['status'], 'kept for the record');
+        $this->assertNull(request_trace::primary($sitting, 1, $this->e($sitting)), 'the person\'s page: recovered');
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, $this->e($sitting))['status'], 'kept for the record');
+    }
+
+    /**
+     * A line of a request with headers chosen by the test (the headers are the client's to set).
+     *
+     * @param int $attemptid The sitting named.
+     * @param int $execution The try number named.
+     * @param int $executionid The execution named.
+     * @param string $correlation The correlation id sent.
+     * @param int $userid The account that made the request.
+     * @param string $wsfunction The web service function called, '' for a page.
+     * @param int $status The HTTP status.
+     * @return array
+     */
+    protected function sent(
+        int $attemptid,
+        int $execution,
+        int $executionid,
+        string $correlation,
+        int $userid,
+        string $wsfunction = '',
+        int $status = 500
+    ): array {
+        $this->clock = $this->clock > 0.0 ? $this->clock + 1.0 : floor(microtime(true)) - 600.0;
+
+        return request_trace::record(
+            ['correlationid' => $correlation, 'attemptid' => $attemptid, 'execution' => $execution,
+                'executionid' => $executionid, 'method' => 'POST',
+                'path' => $wsfunction === '' ? '/mod/adaptivequiz/attempt.php?attempt=1' : '/webservice/rest/server.php',
+                'wsfunction' => $wsfunction, 'started' => $this->clock],
+            $status,
+            $this->clock + 0.2,
+            0,
+            1048576,
+            null,
+            null
+        ) + ['userid' => $userid];
+    }
+
+    /**
+     * A failure is bound only to the sitting's active execution, by what the server recorded of it (0.8.1, #187 AK02/AK04
+     * DoD01, re-audit 0.8.0): the same account naming an earlier execution of the sitting, a wrong try number or a
+     * correlation id the claim did not give this execution — another worker with the worker capability that knows the
+     * ids — opens nothing and takes no first writer's place; kept apart, for diagnosis. RED with the 0.8.0 binding put
+     * back (the account alone, mutation B1).
+     *
+     * @return void
+     */
+    public function test_the_same_account_naming_another_execution_is_not_bound(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [, [$sitting]] = $this->run_with_sittings(1);
+        $user = $this->person_user($sitting);
+        $admin = (int) get_admin()->id;
+        $active = $this->exec[$sitting];
+        // An earlier execution of the same sitting, by the same person: its start, its own correlation id.
+        $earlier = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting,
+            'runid' => (int) $DB->get_field('local_catquizlab_attempt', 'runid', ['id' => $sitting]), 'tryno' => 1,
+            'executionid' => 0, 'outcome' => attempt_history::STARTED, 'workerid' => 'w0', 'correlationid' => 'c-old',
+            'timecreated' => time() - 600]);
+
+        $this->assertTrue(request_trace::note_primary($this->sent($sitting, 1, $earlier, 'c-old', $user)), 'kept apart');
+        request_trace::note_primary($this->sent($sitting, 2, $active, 'c-' . $sitting, $user));
+        request_trace::note_primary($this->sent($sitting, 1, $active, 'c-guessed', $admin, 'local_catquizlab_job_complete'));
+        request_trace::note_primary($this->sent($sitting, 1, $active, 'c-guessed', $user));
+        $this->assertNull(request_trace::primary($sitting, 1, $active), 'nothing of another execution is open');
+        $this->assertNull(request_trace::first_failure($sitting, 1, $active), 'nor first');
+        $this->assertNull(request_trace::primary($sitting, 1, $earlier), 'the earlier execution is not the active one');
+        $this->assertSame(500, request_trace::unbound($sitting, 1, $active)['status'], 'kept, for diagnosis only');
+
+        // The active execution, its try and its correlation id: the person's page and the worker's call are bound.
+        $this->assertTrue(request_trace::note_primary($this->sent($sitting, 1, $active, 'c-' . $sitting, $user, '', 503)));
+        $this->assertSame(503, request_trace::primary($sitting, 1, $active)['status']);
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, $active)['status']);
+    }
+
+    /**
+     * Only a page that began after the open failure had ended recovers it (0.8.1, #187 AK02 DoD01, re-audit 0.8.0): a
+     * page of the same execution already under way when the failure was answered says nothing about whether the
+     * worker went on. RED with the 0.8.0 recovery put back (any served page of a bound account, mutation B2).
+     *
+     * @return void
+     */
+    public function test_only_a_page_after_the_failure_recovers_it(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [, [$sitting]] = $this->run_with_sittings(1);
+        $user = $this->person_user($sitting);
+        $exec = $this->exec[$sitting];
+        $page = '/mod/adaptivequiz/attempt.php?attempt=1';
+        $start = floor(microtime(true)) - 300.0;
+        request_trace::note_primary($this->line($sitting, 503, null, '/mod/adaptivequiz/view.php?id=7', $user, $start));
+
+        // Began while the failure was being answered (it ended at +0.2 s): in parallel, not after it.
+        request_trace::note_primary($this->line($sitting, 200, null, $page, $user, $start + 0.1));
+        $open = request_trace::primary($sitting, 1, $exec);
+        $this->assertNotNull($open, 'a page under way recovers nothing');
+        $this->assertSame(503, $open['status']);
+        request_trace::note_primary($this->line($sitting, 200, null, $page, $user, $start + 0.2));
+        $this->assertNull(request_trace::primary($sitting, 1, $exec), 'a page begun when it had ended: recovered');
+        $this->assertSame(503, request_trace::first_failure($sitting, 1, $exec)['status'], 'kept for the record');
     }
 
     /**
@@ -309,7 +459,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
             . '"bound":true,"state":"inprogress","questionsattempted":4,"slots":5}}',
             'w1',
             '',
-            1
+            $this->exec[$sitting]
         );
 
         $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(
@@ -387,7 +537,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
             '{"primary":{"status":403,"exception":{"errorcode":"nopermissions"}}}',
             'w1',
             '',
-            1
+            $this->exec[$sitting]
         );
         $failed = $this->failed_entry($sitting);
         $this->assertSame('navigation_error', $failed['reasoncode'], 'not permission_denied from the report');
@@ -410,10 +560,10 @@ final class primary_error_test extends \externallib_advanced_testcase {
             request_trace::note_primary($this->line($sitting, 503, null, '/mod/adaptivequiz/view.php?id=7', $user));
             // Neither a file the page loads nor a web service call is the worker going on.
             request_trace::note_primary($this->line($sitting, 200, null, '/theme/image.php/boost/core/1/i/x', $user));
-            $this->assertSame(503, request_trace::primary($sitting, 1, 1)['status'], 'still open after an image');
+            $this->assertSame(503, request_trace::primary($sitting, 1, $this->e($sitting))['status'], 'still open after an image');
             // A page served: the worker went on.
             request_trace::note_primary($this->line($sitting, 200, null, '/mod/adaptivequiz/attempt.php?attempt=1', $user));
-            $this->assertNull(request_trace::primary($sitting, 1, 1), 'recovered');
+            $this->assertNull(request_trace::primary($sitting, 1, $this->e($sitting)), 'recovered');
         }
         $exception = ['class' => 'required_capability_exception', 'errorcode' => 'nopermissions', 'message' => 'x'];
         request_trace::note_primary($this->line(
@@ -462,7 +612,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
                 '',
                 'w1',
                 '',
-                1
+                $this->exec[$sitting]
             );
             $row = $DB->get_record('local_catquizlab_attempt', ['id' => $sitting]);
             $this->assertSame(
@@ -480,7 +630,8 @@ final class primary_error_test extends \externallib_advanced_testcase {
             ['id' => $sittings[3]]
         ), 'the fourth untouched');
         $this->assertSame(4, $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]), 'nothing deleted');
-        $parts = attempt_history::failure_parts(attempt_history::of_attempt($sittings[0])[0]);
+        // The failed entry (the history also holds the execution's start, since 0.8.1).
+        $parts = attempt_history::failure_parts($this->failed_entry($sittings[0]));
         $this->assertSame('permission', $parts['category']);
     }
 

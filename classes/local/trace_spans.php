@@ -47,7 +47,7 @@ class trace_spans {
     /**
      * One trace's spans, by name.
      *
-     * @param array<mixed> $spans The decoded spans of a trace.
+     * @param mixed[] $spans The decoded spans of a trace.
      * @return array<string, array{n: int, ms: float, queries: ?int, memdeltakb: ?float, peakkb: ?float,
      *     meta: array<string, array<string, int>>}>
      */
@@ -91,7 +91,7 @@ class trace_spans {
     /**
      * The summaries over the traces of a window.
      *
-     * @param array<mixed> $rows One per trace: id, time (unix), kind, position (question number, null when unknown),
+     * @param mixed[] $rows One per trace: id, time (unix), kind, position (question number, null when unknown),
      *     requestms (null when unknown), dbqueries (null when unknown), spans (per_trace()).
      * @return array{spans: array<mixed>, buckets: array<mixed>, regression: ?array<mixed>, poolwaves: array<mixed>,
      *     quantile: string}
@@ -126,7 +126,7 @@ class trace_spans {
     /**
      * Medians per question-position bucket.
      *
-     * @param array<mixed> $rows As summary().
+     * @param mixed[] $rows As summary().
      * @return array<string, array<mixed>> "low–high" => n, requestms, dbqueries, peakkb and the medians of the spans present.
      */
     public static function buckets(array $rows): array {
@@ -161,7 +161,7 @@ class trace_spans {
     /**
      * A least-squares line of the request's queries against the question position: descriptive, not a cause.
      *
-     * @param array<mixed> $rows As summary().
+     * @param mixed[] $rows As summary().
      * @return array{n: int, intercept: float, slope: float}|null Null with fewer than two positions.
      */
     public static function regression(array $rows): ?array {
@@ -190,7 +190,7 @@ class trace_spans {
     /**
      * The pool reloads in time: per minute, the traces that reloaded the pool (span pool:query), and their time.
      *
-     * @param array<mixed> $rows As summary().
+     * @param mixed[] $rows As summary().
      * @return array<int, array{minute: string, traces: int, ms: float}> In time order; minutes without reload left out.
      */
     public static function pool_waves(array $rows): array {
@@ -212,7 +212,7 @@ class trace_spans {
     /**
      * The median of the known values, null when none is known.
      *
-     * @param array<mixed> $values Values, null for unknown.
+     * @param mixed[] $values Values, null for unknown.
      * @return float|null
      */
     public static function median(array $values): ?float {

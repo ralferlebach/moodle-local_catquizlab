@@ -6,6 +6,83 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.8.1] — 2026-12-09 — Version 2026120900. Re-audit of 0.8.0 (08.12.2026): the remaining code criteria of #184, #187, #188, #189, #190, the PHPDoc and taint findings of CI 48176487119, and the one-shot calls for C (#185) and D (#181)
+
+### Fixed
+- **CI 48176487119.**
+  - **PHPDoc, 647 times "incomplete parameters list".** local_moodlecheck 1.3.2 accepts only certain @param types:
+    - for a native `array`, only `array` or a type ending in `[]`;
+    - for `iterable`, only `iterable`;
+    - and it reads a type only up to the first space.
+
+    Every generic @param type is rewritten to that notation:
+    - `array<V>`, `list<V>` → `V[]`;
+    - `array<array<V>>` → `V[][]`;
+    - shapes and other generics → `mixed[]`, with the form kept in the description;
+    - `iterable<…>` → `iterable`.
+
+    That is 824 by `release/0.8.1/analyse/phpdoc_param_types.py` and two by hand. Return types stay precise.
+
+    The precision this took from PHPStan and Psalm is restored without casts:
+    - `resource_guard::mark()` returns its new start;
+    - `experiment_continue::continue_runs()` takes only the queue's answer;
+    - `resume_integrity::resumes()` makes its rows a list;
+    - `engine_hygiene::hand_over()` fails closed on a class that does not exist;
+    - the twelve `iterable` parameters have a narrow, counted PHPStan exception.
+  - **Taint, red on Moodle 4.5 and 5.3.** Psalm ended with 0, and its report held one `TaintedHtml` in Moodle core.
+    `psalm-report.php` took that for a contradiction. Exit status 0 is now a contradiction only with an error-level
+    issue of the plugin. `run.sh` writes why a step failed into the job's log.
+  - **PHPUnit (Moodle 5.3, PHP 8.4, PostgreSQL), `worker_capacity_test::test_the_load_guard`.** The order the test passed
+    to `get_fieldset_select()` was dropped, because that function takes no sort. It reads the events sorted in SQL now.
+    `run_recovery_test` had the same mistake and is fixed the same way.
+- **#188 AK02 — "CI complete" waits for every job of its workflow.** `lint-php` and `lint-structure` were missing.
+  `test_release_policy.py` checks both gate workflows, and the check fails on 0.8.0.
+- **#184 AK01/AK02/AK04 — a registration decides everything under the claim lock.** A registration or an adoption now
+  reads under the claim lock:
+  - the identity, the slot, and for an adoption whether a live process holds it;
+  - the exact executions the process before it holds (`attempt_scheduler::held_leases()`).
+
+  In the same write it records the new generation and, for an adoption, its admission. After the lock it releases
+  exactly those executions (`release_held()`), each under its sitting lock. A claim of the new process in the same second
+  is no longer among them. Two adoptions at once admit one; the other is refused. The generation an adopted process
+  gets is the one the registry holds. `cli/identity_race.php` adds five rounds of adoptions at once.
+- **#187 AK02/AK04 — a failure is bound to the sitting's active execution.** The headers are the client's to set. A
+  failure is bound only when what the server recorded of the execution matches:
+  - its start's row id;
+  - its try number;
+  - the correlation id the claim gave it.
+
+  The same account naming an earlier execution, or another worker with the worker capability, opens nothing; it is kept
+  apart for diagnosis. An open failure is closed only by a page that began after the failure had ended.
+- **#189 AK04 — the count on the operations view.**
+  - Kept under the release's own time, no longer under the guard's rolling window start, which made every view count
+    again.
+  - Read again from the database under the lock.
+  - Its last attempt and its last count are kept apart: a failure keeps the count before it, with its own time.
+  - No count is "unknown", not zero.
+  - A changed window says so (`loadguard:countchanged`, `eventsunknown`, `executionsunknown`, `notcountedfailed`,
+    EN/DE).
+
+- **#182 DoD03 — the readiness check on PostgreSQL 16 within its query budget.** The checkpoint counters are read from
+  the view of the server's version (`pg_stat_checkpointer` from 17, `pg_stat_bgwriter` before). A failed first try cost
+  PostgreSQL 16 a ninth query, one over the budget of 8. Found with `cli/readiness_adapters.php` on Moodle 5.3 against
+  PostgreSQL 16.15, PostgreSQL 17.12 and MariaDB 10.11: 0.8.0 fails on PG16 with 9 queries, 0.8.1 passes all three.
+
+- **Shell scripts pass shellcheck (warning level), which the local gate now runs.** `cli/load_matrix.sh` and
+  `cli/contract_matrix.sh` quote their comma arguments and split the extra arguments explicitly.
+  `.github/scripts/fetch-engine.sh` reads the engine's `version.php` list with `mapfile`. The arguments are the same;
+  the engine fetched by the changed script is file for file the one before.
+
+### Added
+- **#185 C and #181 D on an isolated development site.**
+  - `cli/oneshot_c_suite.sh`: six full suite runs, PG16 and PG17.12 alternating, with `CATQUIZLAB_D2_ANALYZE=0`.
+  - `cli/oneshot_d_eta.sh`: the approved load comparison.
+  - The isolation preflight both scripts run before anything is written: `cli/isolation_check.php` and
+    `cli/isolation_site.php`.
+  - Documentation: `docs/dev/einmalaufruf-c-d.md`.
+  - `cli/eta_load_compare.sh` survives an interruption. It keeps the settings as they were in `OUT/settings-before.env`
+    and refuses a second start over them. `RESTORE_ONLY=1` puts them back and stops its processes and the experiment.
+
 ## [0.8.0] — 2026-12-08 — Version 2026120802. Re-audit of 0.7.99 (08.12.2026): the remaining code criteria of #161, #184, #187, #188, #189, #190, and the three red CI cells of 7351aca
 
 ### Fixed

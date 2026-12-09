@@ -57,7 +57,7 @@ if ((string) $DB->get_field('course', 'shortname', ['id' => SITEID]) !== 'upgrad
  * Insert a row with the columns the table has (the older and the newer schemas differ).
  *
  * @param string $table The table.
- * @param array<mixed> $row Column => value.
+ * @param mixed[] $row Column => value.
  * @return int The id.
  */
 function local_catquizlab_seed_insert(string $table, array $row): int {

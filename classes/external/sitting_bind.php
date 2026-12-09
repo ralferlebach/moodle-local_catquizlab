@@ -108,8 +108,8 @@ class sitting_bind extends external_api {
      * The history rows of a bind call, written with the sitting's lock held: a fence, a refusal once per execution and
      * reason, the baseline once per execution.
      *
-     * @param array<mixed> $params The validated parameters.
-     * @param array<mixed> $answer engine_identity::bind()'s answer.
+     * @param mixed[] $params The validated parameters.
+     * @param mixed[] $answer engine_identity::bind()'s answer.
      * @return void
      */
     protected static function record_answer(array $params, array $answer): void {

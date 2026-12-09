@@ -91,9 +91,9 @@ final class db_health {
     /**
      * What a step did to the database: the counters' growth, and the database layer's exceptions in its requests.
      *
-     * @param array<mixed> $before snapshot() before the step.
-     * @param array<mixed> $after snapshot() after it.
-     * @param array<array<mixed>> $lines The step's request lines.
+     * @param mixed[] $before snapshot() before the step.
+     * @param mixed[] $after snapshot() after it.
+     * @param mixed[][] $lines The step's request lines.
      * @return array{family: string, limits: array<mixed>, connections: array{before: mixed, after: mixed},
      *     delta: array<mixed>, deadlocks: int|null, dmlerrors: array<mixed>, failedwrites: int, readable: bool}
      */

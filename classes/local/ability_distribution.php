@@ -77,7 +77,7 @@ class ability_distribution {
     /**
      * The distribution of a definition, filled from the legacy behaviour where unset.
      *
-     * @param array<mixed> $definition The definition.
+     * @param mixed[] $definition The definition.
      * @return array{distribution: string, mean: float, sd: float, min: float, max: float, explicit: bool}
      */
     public static function of(array $definition): array {
@@ -98,7 +98,7 @@ class ability_distribution {
     /**
      * Validate the persons block's distribution settings.
      *
-     * @param array<mixed> $persons The persons block.
+     * @param mixed[] $persons The persons block.
      * @param string[] $errors Errors, by reference.
      * @param string[] $warnings Warnings, by reference.
      * @return void
@@ -138,7 +138,7 @@ class ability_distribution {
      *
      * Zero where the distribution cannot leave it (truncated, uniform).
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @return float
      */
     public static function share_outside(array $params): float {
@@ -157,7 +157,7 @@ class ability_distribution {
      * normal distribution, not a clamped one, which would pile people up at
      * the bounds.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @return float
      */
     public static function draw(array $params): float {
@@ -175,7 +175,7 @@ class ability_distribution {
     /**
      * An ability anchored on another, with a deviation, kept within the range where truncated.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @param float $anchor The global or category ability.
      * @param float $sd The deviation's standard deviation.
      * @return float
@@ -195,7 +195,7 @@ class ability_distribution {
     /**
      * Whether a value lies within the range.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @param float $value The value.
      * @return bool
      */
@@ -206,7 +206,7 @@ class ability_distribution {
     /**
      * The distribution in words, with explicit parameter names.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @return string
      */
     public static function describe(array $params): string {
@@ -226,7 +226,7 @@ class ability_distribution {
     /**
      * The range as text.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @return string
      */
     public static function range_text(array $params): string {
@@ -236,7 +236,7 @@ class ability_distribution {
     /**
      * Draw again until the value lies within the range.
      *
-     * @param array<mixed> $params What of() returned.
+     * @param mixed[] $params What of() returned.
      * @param callable $redraw A new draw.
      * @param float $value The first draw.
      * @return float

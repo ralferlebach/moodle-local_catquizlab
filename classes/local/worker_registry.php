@@ -46,14 +46,16 @@ class worker_registry {
      * @var array<string, callable> Faults a test injects (order of 01.12.2026 §2.2): 'afterread' runs in reap() after
      *     a dead worker's row was read and before it is marked (a process that registers again in between);
      *     'deadafterread' the same in reap_dead_processes() (#184, re-audit 08.12.2026); 'registerwait' returns the
-     *     seconds a restart waits for the claim lock instead of REGISTER_LOCK_WAIT (0.8.0).
+     *     seconds a registration waits for the claim lock instead of REGISTER_LOCK_WAIT (0.8.0); 'beforeregisterlock'
+     *     runs in register() after its first look and before the claim lock, 'afterregister' after the lock is let go
+     *     and before the executions held before are released (0.8.1, #184 AK04).
      */
     protected static array $faults = [];
 
     /**
      * Inject a fault, for a test. Refused outside PHPUnit and Behat.
      *
-     * @param string $fault 'afterread', 'deadafterread' or 'registerwait'.
+     * @param string $fault 'afterread', 'deadafterread', 'registerwait', 'beforeregisterlock' or 'afterregister'.
      * @param callable|null $fn What happens there; null takes the fault away.
      * @return void
      */
@@ -69,8 +71,8 @@ class worker_registry {
     }
 
     /**
-     * @var int Seconds a restart under a known worker id waits for the claim lock (0.8.0, #184 AK01/AK02): as long as a
-     *     claim may wait for it (job_claim::LOCK_TIMEOUT).
+     * @var int Seconds a registration waits for the claim lock (0.8.0, #184 AK01/AK02; every registration from 0.8.1):
+     *     as long as a claim may wait for it (job_claim::LOCK_TIMEOUT).
      */
     public const REGISTER_LOCK_WAIT = 10;
 
@@ -131,9 +133,30 @@ class worker_registry {
      * @return int|null The registry row id, or null when the slot is taken.
      */
     public static function acquire_slot(int $slot, string $workerid, ?int $pid = null): ?int {
-        global $DB;
+        $registered = self::register($slot, $workerid, $pid, false);
 
-        $now = time();
+        return $registered === null ? null : $registered['id'];
+    }
+
+    /**
+     * Register a process in a slot (0.8.1, #184 AK01/AK02/AK04, re-audit 0.8.0): everything it decides on is read and
+     * written under the claim lock, in one critical section — whether the identity is still what was read, whether the
+     * slot is free, for an adoption whether a live process holds the identity, the exact executions the process before
+     * it holds, and the new generation with, for an adoption, its admission. Nothing is decided from a read before the
+     * lock. The executions held before are released after the lock is let go (no sitting lock under the claim lock,
+     * docs/dev/sperren-reihenfolge.md), each under its sitting lock and only while that same execution still holds it:
+     * a claim of the new process — even in the same second — is never among them. Until 0.8.0 the release asked for
+     * every execution of the worker id that started no later than the registration's second.
+     *
+     * @param int $slot The slot to occupy.
+     * @param string $workerid The instance identity.
+     * @param int|null $pid The operating-system process, when known.
+     * @param bool $adopt An adoption (adopt()): refused while a live process with a generation holds the identity, and
+     *     admitted — running, its planned start now — in the same write.
+     * @return array{id: int, generation: string}|null The row and the new generation, or null when refused.
+     */
+    protected static function register(int $slot, string $workerid, ?int $pid, bool $adopt): ?array {
+        global $DB;
 
         // Anything that stopped reporting first: a crashed worker holds its
         // slot for ever otherwise, and the installation quietly loses capacity.
@@ -141,127 +164,150 @@ class worker_registry {
 
         // A worker restarting into its own slot is not a collision. Without
         // this exception a restarted worker could not come back until its own
-        // heartbeat lapsed, which is the opposite of what a restart is for.
+        // heartbeat lapsed, which is the opposite of what a restart is for. Asked here only to spare the lock a
+        // registration that cannot succeed; asked again under it.
         if (self::slot_is_busy($slot, $workerid)) {
             return null;
         }
-
-        $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
-        // What held this slot before (R2 #184 AK06): another identity, in whatever state the registry has it.
-        $before = $DB->get_records_select(
-            'local_catquizlab_worker',
-            'slot = :slot AND workerid <> :self',
-            ['slot' => $slot, 'self' => $workerid],
-            'timemodified DESC',
-            'id, workerid, status, heartbeat',
-            0,
-            1
-        );
-        $before = $before === [] ? null : reset($before);
-        // The new process's generation, made once: written below and said, as its fingerprint, in the event.
-        $generation = random_string(32);
-        $registered = static function (
-            int $id,
-            bool $restart
-        ) use (
-            $slot,
-            $workerid,
-            $pid,
-            $now,
-            $existing,
-            $before,
-            $generation
-        ): void {
-            run_log::record(0, run_log::WORKER_REGISTERED, [
-                'workerid' => $workerid, 'slot' => $slot, 'row' => $id, 'process' => $now, 'pid' => $pid,
-                'generation' => self::fingerprint($generation),
-                'previousgeneration' => $restart && $existing ? self::fingerprint((string) ($existing->generation ?? '')) : null,
-                'restart' => $restart,
-                'previousprocess' => $restart && $existing ? (int) $existing->timestarted : null,
-                'previousstatus' => $restart && $existing ? (int) $existing->status : null,
-                'replaces' => $before === null ? null : ['workerid' => (string) $before->workerid,
-                    'status' => (int) $before->status, 'heartbeatage' => $now - (int) $before->heartbeat],
-            ]);
-        };
-        if ($existing) {
-            // The new generation is written under the claim lock (0.8.0, #184 AK01/AK02, re-audit 0.7.99): a claim of the
-            // process before it checks its generation under that lock and commits the lease before it lets go, so the
-            // lease is either refused (the new generation is in) or already written when the release below runs. Never in
-            // between, where the old process's lease would stay under the worker id for the new process to renew (0.7.99).
-            // Only a restart of a known id takes the lock: a new id holds no lease. No sitting lock under it
-            // (docs/dev/sperren-reihenfolge.md): the leases are released after the claim lock is let go.
-            $wait = isset(self::$faults['registerwait']) ? (int) (self::$faults['registerwait'])() : self::REGISTER_LOCK_WAIT;
-            $claimlock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', $wait);
-            if (!$claimlock) {
-                run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => 'claim-lock-busy',
-                    'slot' => $slot]);
-
-                return null;
-            }
-            try {
-                // The same identity restarting. Reuse the row rather than failing,
-                // so a restarted worker does not need a different name each time.
-                $DB->update_record('local_catquizlab_worker', (object) [
-                'id'           => $existing->id,
-                'slot'         => $slot,
-                'status'        => self::STATUS_STARTING,
-                'pid'           => $pid,
-                'hostname'      => self::host(),
-                'lasterror'     => null,
-                // Everything that belonged to the process that used this
-                // identity before. A stop asked of it is not a stop asked of
-                // this one, and it was granted at the first heartbeat — which
-                // is why a worker with 250 attempts waiting played exactly one
-                // and finished.
-                'stoprequested' => 0,
-                'currentattempt' => 0,
-                'workerstate'   => 'starting',
-                'heartbeat'     => $now,
-                // A new process: its uptime starts here, not at the identity's
-                // first appearance (#124).
-                'timestarted'   => $now,
-                // And its own generation (#184): every call of the process before it is refused from now on.
-                'generation'    => $generation,
-                'timemodified'  => $now,
-                ]);
-            } finally {
-                $claimlock->release();
-            }
-            $registered((int) $existing->id, true);
-            // What the process before held under this identity is not this process's (#184): a sitting it was playing
-            // goes back to the queue now, its execution void, rather than being renewed by the new process's
-            // heartbeat under the same worker id.
-            attempt_scheduler::release_lease($workerid, $now);
-
-            return (int) $existing->id;
+        if (isset(self::$faults['beforeregisterlock'])) {
+            (self::$faults['beforeregisterlock'])($workerid);
         }
 
-        try {
-            $id = (int) $DB->insert_record('local_catquizlab_worker', (object) [
-                'workerid'     => $workerid,
-                'slot'         => $slot,
-                'status'       => self::STATUS_STARTING,
-                'pid'          => $pid,
-                'hostname'     => self::host(),
-                'jobsdone'      => 0,
-                'stoprequested' => 0,
-                'currentattempt' => 0,
-                'workerstate'   => 'starting',
-                'heartbeat'     => $now,
-                'timestarted'   => $now,
-                'generation'    => $generation,
-                'timecreated'   => $now,
-                'timemodified'  => $now,
-            ]);
-            $registered($id, false);
+        $wait = isset(self::$faults['registerwait']) ? (int) (self::$faults['registerwait'])() : self::REGISTER_LOCK_WAIT;
+        $claimlock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', $wait);
+        if (!$claimlock) {
+            run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => 'claim-lock-busy',
+                'slot' => $slot]);
 
-            return $id;
-        } catch (\dml_exception $e) {
-            // The unique index refused it: another process filled this identity
-            // between the check and the insert. Losing that race is the correct
-            // outcome, not an error.
             return null;
         }
+        $now = time();
+        $id = 0;
+        $held = [];
+        $refused = '';
+        $existing = null;
+        $before = null;
+        // The new process's generation, made once: written below and said, as its fingerprint, in the event.
+        $generation = random_string(32);
+        try {
+            // Under the lock (0.8.1): the identity, the slot and what held the slot before, as they are now.
+            $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]) ?: null;
+            if (self::slot_is_busy($slot, $workerid, $now)) {
+                $refused = 'slot-busy';
+            } else if (
+                $adopt && $existing && (string) ($existing->generation ?? '') !== ''
+                && in_array((int) $existing->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
+                && (int) $existing->heartbeat >= $now - self::HEARTBEAT_TIMEOUT
+            ) {
+                // Not the identity of a live process (#184 AK01/AK02, re-audit 08.12.2026): a call without a generation
+                // — an earlier process, a pre-0.7.98 worker, a direct API call — would fence the live process out and
+                // void its lease. Refused; the live process goes on. Only a free identity is adopted.
+                $refused = 'live-generation';
+            }
+            if ($refused === '') {
+                // What held this slot before (R2 #184 AK06): another identity, in whatever state the registry has it.
+                $before = $DB->get_records_select(
+                    'local_catquizlab_worker',
+                    'slot = :slot AND workerid <> :self',
+                    ['slot' => $slot, 'self' => $workerid],
+                    'timemodified DESC',
+                    'id, workerid, status, heartbeat',
+                    0,
+                    1
+                );
+                $before = $before === [] ? null : reset($before);
+                $admission = $adopt
+                    // Admitted now, and said so (#184 AK01): running, its planned start this moment, not "none".
+                    ? ['status' => self::STATUS_RUNNING, 'startsat' => $now]
+                    : ['status' => self::STATUS_STARTING];
+                if ($existing) {
+                    // Exactly what the process before holds (0.8.1): its claims are committed under this lock, so the set
+                    // read here is complete, and none of the new process's claims can be in it.
+                    $held = attempt_scheduler::held_leases($workerid);
+                    // The same identity restarting. Reuse the row rather than failing, so a restarted worker does not
+                    // need a different name each time.
+                    $DB->update_record('local_catquizlab_worker', (object) ([
+                        'id'           => $existing->id,
+                        'slot'         => $slot,
+                        'pid'           => $pid,
+                        'hostname'      => self::host(),
+                        'lasterror'     => null,
+                        // Everything that belonged to the process that used this identity before. A stop asked of it is
+                        // not a stop asked of this one, and it was granted at the first heartbeat — which is why a worker
+                        // with 250 attempts waiting played exactly one and finished.
+                        'stoprequested' => 0,
+                        'currentattempt' => 0,
+                        'workerstate'   => 'starting',
+                        'heartbeat'     => $now,
+                        // A new process: its uptime starts here, not at the identity's first appearance (#124).
+                        'timestarted'   => $now,
+                        // And its own generation (#184): every call of the process before it is refused from now on.
+                        'generation'    => $generation,
+                        'timemodified'  => $now,
+                    ] + $admission));
+                    $id = (int) $existing->id;
+                } else {
+                    try {
+                        $id = (int) $DB->insert_record('local_catquizlab_worker', (object) ([
+                            'workerid'     => $workerid,
+                            'slot'         => $slot,
+                            'pid'          => $pid,
+                            'hostname'     => self::host(),
+                            'jobsdone'      => 0,
+                            'stoprequested' => 0,
+                            'currentattempt' => 0,
+                            'workerstate'   => 'starting',
+                            'heartbeat'     => $now,
+                            'timestarted'   => $now,
+                            'generation'    => $generation,
+                            'timecreated'   => $now,
+                            'timemodified'  => $now,
+                        ] + $admission));
+                    } catch (\dml_exception $e) {
+                        // The unique index refused it: another process filled this identity between the check and the
+                        // insert. Losing that race is the correct outcome, not an error.
+                        $refused = 'identity-taken';
+                    }
+                }
+            }
+        } finally {
+            $claimlock->release();
+        }
+        if ($refused !== '') {
+            if ($refused === 'live-generation') {
+                debug_trace::record(debug_trace::WORKER, 'adoption_refused', ['workerid' => $workerid,
+                    'why' => $refused], 'refused');
+                run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => $refused,
+                    'slot' => (int) ($existing->slot ?? 0),
+                    'generation' => self::fingerprint((string) ($existing->generation ?? ''))]);
+            }
+
+            return null;
+        }
+        $restart = $existing !== null;
+        run_log::record(0, run_log::WORKER_REGISTERED, [
+            'workerid' => $workerid, 'slot' => $slot, 'row' => $id, 'process' => $now, 'pid' => $pid,
+            'generation' => self::fingerprint($generation),
+            'previousgeneration' => $restart ? self::fingerprint((string) ($existing->generation ?? '')) : null,
+            'restart' => $restart,
+            'previousprocess' => $restart ? (int) $existing->timestarted : null,
+            'previousstatus' => $restart ? (int) $existing->status : null,
+            'replaces' => $before === null ? null : ['workerid' => (string) $before->workerid,
+                'status' => (int) $before->status, 'heartbeatage' => $now - (int) $before->heartbeat],
+            'adopted' => $adopt,
+            'heldbefore' => count($held),
+        ]);
+        if (isset(self::$faults['afterregister'])) {
+            (self::$faults['afterregister'])($workerid);
+        }
+        // What the process before held under this identity is not this process's (#184): a sitting it was playing goes
+        // back to the queue now, its execution void, rather than being renewed by the new process's heartbeat under the
+        // same worker id. Only the executions read under the lock above (0.8.1).
+        if ($held !== []) {
+            attempt_scheduler::release_held($workerid, $held);
+        }
+
+        return ['id' => $id, 'generation' => $generation];
     }
 
     /**
@@ -269,9 +315,10 @@ class worker_registry {
      *
      * @param int $slot The slot.
      * @param string|null $exceptworkerid An instance that does not count against itself.
+     * @param int|null $now The clock (register() asks again under the claim lock with its own, 0.8.1).
      * @return bool
      */
-    public static function slot_is_busy(int $slot, ?string $exceptworkerid = null): bool {
+    public static function slot_is_busy(int $slot, ?string $exceptworkerid = null, ?int $now = null): bool {
         global $DB;
 
         [$insql, $params] = $DB->get_in_or_equal(
@@ -280,7 +327,7 @@ class worker_registry {
             'st'
         );
         $params['slot'] = $slot;
-        $params['cutoff'] = time() - self::HEARTBEAT_TIMEOUT;
+        $params['cutoff'] = ($now ?? time()) - self::HEARTBEAT_TIMEOUT;
 
         $where = 'slot = :slot AND status ' . $insql . ' AND heartbeat >= :cutoff';
         if ($exceptworkerid !== null) {
@@ -507,41 +554,51 @@ class worker_registry {
      * @return bool Whether a slot was free for it.
      */
     public static function adopt(string $workerid): bool {
-        global $DB;
+        return self::adopt_generation($workerid) !== null;
+    }
 
-        // Not the identity of a live process (#184 AK01/AK02, re-audit 08.12.2026): a call without a generation — an
-        // earlier process, a pre-0.7.98 worker, a direct API call — registering under a worker id whose current
-        // process is live and has a generation would have been given a new generation of its own, the live process
-        // fenced out and its lease voided. Refused; the live process goes on. Only a free identity is adopted.
-        $holder = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, status, heartbeat, generation');
-        if (
-            $holder && (string) ($holder->generation ?? '') !== ''
-            && in_array((int) $holder->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
-            && (int) $holder->heartbeat >= time() - self::HEARTBEAT_TIMEOUT
-        ) {
-            debug_trace::record(debug_trace::WORKER, 'adoption_refused', ['workerid' => $workerid,
-                'why' => 'live-generation'], 'refused');
-            run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => 'live-generation',
-                'slot' => (int) ($DB->get_field('local_catquizlab_worker', 'slot', ['id' => $holder->id]) ?: 0),
-                'generation' => self::fingerprint((string) $holder->generation)]);
-
-            return false;
-        }
-
+    /**
+     * Give a worker the registry did not start a slot of its own, and say the generation it was given (0.8.1, #184
+     * AK01/AK02): the one written under the claim lock with its admission — not read again afterwards, when another
+     * process may have registered under the same id. Refused while a live process with a generation holds the identity
+     * (decided under the lock, register()).
+     *
+     * @param string $workerid The worker.
+     * @return string|null The new generation, or null when refused or no slot was free.
+     */
+    public static function adopt_generation(string $workerid): ?string {
         // Within the effective limit (#124): a worker started by hand is not a
         // way past the safety cap or the load guard.
         $concurrency = worker_capacity::effective()['limit'];
 
         for ($slot = 1; $slot <= $concurrency; $slot++) {
-            if (self::acquire_slot($slot, $workerid) !== null) {
-                // Admitted now, and said so (#184 AK01): its planned start is this moment, not "none".
-                $DB->set_field('local_catquizlab_worker', 'startsat', time(), ['workerid' => $workerid]);
-                self::report($workerid, 0, 'starting');
-                return true;
+            $registered = self::register($slot, $workerid, null, true);
+            if ($registered !== null) {
+                return $registered['generation'];
+            }
+            if (self::refused_live($workerid)) {
+                // A live process holds the identity: no other slot changes that.
+                return null;
             }
         }
 
-        return false;
+        return null;
+    }
+
+    /**
+     * Whether the identity is held by a live process with a generation (the adoption's refusal, register()).
+     *
+     * @param string $workerid The worker.
+     * @return bool
+     */
+    protected static function refused_live(string $workerid): bool {
+        global $DB;
+
+        $holder = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, status, heartbeat, generation');
+
+        return $holder && (string) ($holder->generation ?? '') !== ''
+            && in_array((int) $holder->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
+            && (int) $holder->heartbeat >= time() - self::HEARTBEAT_TIMEOUT;
     }
 
     /**

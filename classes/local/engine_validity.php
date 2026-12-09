@@ -128,7 +128,7 @@ class engine_validity {
      * Keep a sitting's measure for its subscales, which are read right after it.
      *
      * @param int $attemptid The sitting.
-     * @param array<mixed>|null $measure Its measure.
+     * @param mixed[]|null $measure Its measure.
      * @return void
      */
     public static function remember(int $attemptid, ?array $measure): void {
@@ -331,7 +331,7 @@ class engine_validity {
     /**
      * Why a sitting has no engine verdict; null where it has one.
      *
-     * @param array<mixed>|null $measure From measure(), measure_from_trace() or the trace.
+     * @param mixed[]|null $measure From measure(), measure_from_trace() or the trace.
      * @param string|null $recorded The cause recorded at collection, where measure() had nothing.
      * @return string|null One of UNKNOWN_REASONS, or null.
      */
@@ -356,7 +356,7 @@ class engine_validity {
      * items are not known here and count — the engine's measure does not. No
      * engine verdict: there is no engine data to give one.
      *
-     * @param array<mixed> $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @param int $runid The run.
      * @return array<mixed>|null As measure(), with engine verdict null; null without responses.
      */
@@ -518,8 +518,8 @@ class engine_validity {
     /**
      * The uniform verdict on one scale: every rule of the engine.
      *
-     * @param array<mixed>|null $scale The scale's measures (n, fraction, se); null when the engine has none.
-     * @param array<mixed> $thresholds From thresholds().
+     * @param mixed[]|null $scale The scale's measures (n, fraction, se); null when the engine has none.
+     * @param mixed[] $thresholds From thresholds().
      * @param bool $root Whether it is the test's root scale: then the minimum is the test's.
      * @return string[] Reasons it is not valid; empty when it is.
      */
@@ -555,8 +555,8 @@ class engine_validity {
     /**
      * The uniform verdict on a sitting: its global result — the root scale — by every rule.
      *
-     * @param array<mixed>|null $measure From measure().
-     * @param array<mixed> $thresholds From thresholds().
+     * @param mixed[]|null $measure From measure().
+     * @param mixed[] $thresholds From thresholds().
      * @param float|null $finalse The trace's final standard error, where the engine stored none for the root.
      * @return string[] Reasons it is not valid; empty when it is.
      */
@@ -579,7 +579,7 @@ class engine_validity {
     /**
      * The engine's own verdict on a sitting, word for word; null where it gave none.
      *
-     * @param array<mixed>|null $measure From measure().
+     * @param mixed[]|null $measure From measure().
      * @return bool|null
      */
     public static function engine_attempt(?array $measure): ?bool {

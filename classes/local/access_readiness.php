@@ -255,7 +255,7 @@ class access_readiness {
      * Assemble the verdict.
      *
      * @param bool $ok Whether access holds.
-     * @param array<array<mixed>> $checks The individual checks.
+     * @param mixed[][] $checks The individual checks.
      * @param string $code The first failing code.
      * @param string $component For the strings.
      * @return array{ok: bool, checks: array<array<mixed>>, code: string, summary: string}

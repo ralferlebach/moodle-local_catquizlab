@@ -126,7 +126,7 @@ class trend_analysis {
     /**
      * Dispersion of a metric across replications (reproducibility).
      *
-     * @param array<mixed> $values The metric values.
+     * @param mixed[] $values The metric values.
      * @return array<mixed> n, mean, sd (sample), cv, min, max and range.
      */
     public static function stability(array $values): array {
@@ -158,8 +158,8 @@ class trend_analysis {
     /**
      * Linear trend of a metric against an ordered parameter.
      *
-     * @param array<mixed> $xs The parameter values (e.g. degradation levels).
-     * @param array<mixed> $ys The metric values, aligned with $xs.
+     * @param mixed[] $xs The parameter values (e.g. degradation levels).
+     * @param mixed[] $ys The metric values, aligned with $xs.
      * @return array<mixed> n, slope, intercept, correlation and r-squared.
      */
     public static function linear_trend(array $xs, array $ys): array {
@@ -200,7 +200,7 @@ class trend_analysis {
     /**
      * Convergence of the running mean of a value sequence.
      *
-     * @param array<mixed> $values The values in order (e.g. per replication).
+     * @param mixed[] $values The values in order (e.g. per replication).
      * @param float $tolerance The step change under which the running mean counts as settled.
      * @return array<mixed> n, the running-mean series, whether it converged and at which index.
      */

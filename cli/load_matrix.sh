@@ -88,7 +88,7 @@ for step in $steps; do
             # Short sittings, valid by design: four questions end with an SE near 1.0, so the largest SE that still
             # counts is 1.5. With 1.0 (before 0.7.72) every control sitting ended just above it, invalid, and the step
             # failed on "no observations" with every sitting collected (re-audit 19.11.2026).
-            control) args=(--strategy=allsubs --budget=2,4,1,2,0.35,1.5) ;;
+            control) args=(--strategy=allsubs '--budget=2,4,1,2,0.35,1.5') ;;
             # The classical test plays its whole pool, which smoke.php sizes at twice the answer floor: half the floor
             # gives MINANSWERS questions.
             classic) args=(--strategy=classic --minanswers=$(( MINANSWERS / 2 ))) ;;
@@ -104,16 +104,16 @@ for step in $steps; do
         if [ "$kind" = faults ]; then
             # Each sitting: the fifth answer's response lost, the ninth request lost, the twelfth response held back past
             # both waits of the worker — three reconciliations per sitting, one of them a timeout (worker-e2e.yml).
-            envs=(CATQUIZLAB_FAULTS=lostresponse@5,lostrequest@9,slowresponse@12)
+            envs=('CATQUIZLAB_FAULTS=lostresponse@5,lostrequest@9,slowresponse@12')
             extra=(--no-navigation-failures --expect-recovered=$(( persons * 3 )) \
-                --expect-recovered-reasons=submit_cdp_timeout:$persons,submit_connect_failed:$(( persons * 2 )))
+                "--expect-recovered-reasons=submit_cdp_timeout:${persons},submit_connect_failed:$(( persons * 2 ))")
         fi
         if [ "$kind" = resume ]; then
             # First execution: the third answer's response lost (stored), the fourth request lost, then the execution
             # ends; the retry continues the engine attempt with three answers in it, and its third answer's response is
             # lost too — stored, as the engine counts it (six), not as the retry alone would (two).
-            envs=(CATQUIZLAB_FAULTS=lostresponse@3,endexecution@4)
-            extra=(--no-navigation-failures --expect-injected-ends=$persons --expect-recovered=$(( persons * 3 )) \
+            envs=('CATQUIZLAB_FAULTS=lostresponse@3,endexecution@4')
+            extra=(--no-navigation-failures "--expect-injected-ends=$persons" --expect-recovered=$(( persons * 3 )) \
                 --expect-recovered-reasons=submit_connect_failed:$(( persons * 3 )))
         fi
         # Every step starts with the load guard released (0.7.78): a throttle set off by the step before — the faults
@@ -159,10 +159,10 @@ for step in $steps; do
             > "$OUT/$name-db.json" 2>/dev/null
         expect=()
         if [ "$kind" = faults ]; then
-            expect=(--expect=request_not_received:$persons,response_not_delivered:$(( persons * 2 )))
+            expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
         fi
         if [ "$kind" = resume ]; then
-            expect=(--expect=request_not_received:$persons,response_not_delivered:$(( persons * 2 )))
+            expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
         fi
         "$PHP" "$CLI/cdp_timeline.php" --from="$from" --until="$until" --json "${expect[@]}" > "$OUT/$name-cdp.json" \
             2>/dev/null

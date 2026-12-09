@@ -355,8 +355,8 @@ class run_contract {
      * The rules a sitting broke, against the limits its run's test was given.
      *
      * @param int $runid The run.
-     * @param array<mixed> $trace The sitting's trace.
-     * @param array<mixed>|null $map Question id => scale chain; the run's own by default.
+     * @param mixed[] $trace The sitting's trace.
+     * @param mixed[]|null $map Question id => scale chain; the run's own by default.
      * @param string $endcode The engine's stop code of the sitting; '' reads it from the trace. A pool
      *     exhausted before the minimum (e.g. noremainingquestionsbeforeminimum, #141) is reported as
      *     pool_exhausted_before_min, not as an undercut — where the pool could not have given the minimum; where
@@ -438,7 +438,7 @@ class run_contract {
     /**
      * The rules an observation of the results broke (#123 AK 4): for the sitting-level export.
      *
-     * @param array<mixed> $observation runid, nitems, items, stopreason, endreasoncode.
+     * @param mixed[] $observation runid, nitems, items, stopreason, endreasoncode.
      * @return string[] Keys of RULES.
      */
     public static function check_observation(array $observation): array {
@@ -462,9 +462,9 @@ class run_contract {
     /**
      * The most items any subscale of its own got in a sitting: leaves only, read from the steps.
      *
-     * @param array<mixed> $trace The trace.
+     * @param mixed[] $trace The trace.
      * @param int $runid The run.
-     * @param array<mixed>|null $map Question id => scale chain.
+     * @param mixed[]|null $map Question id => scale chain.
      * @return int|null Null where the steps cannot say.
      */
     protected static function max_per_subscale(array $trace, int $runid, ?array $map): ?int {
@@ -483,11 +483,11 @@ class run_contract {
      * still allowed. Without a per-scale count of the sitting (no steps in the trace), only where no subscale maximum
      * applies: the pool less the items played. Null where it cannot be told.
      *
-     * @param array<mixed> $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @param int $runid The run.
-     * @param array<mixed>|null $map Question id => scale chain; the run's own by default.
+     * @param mixed[]|null $map Question id => scale chain; the run's own by default.
      * @param int $n Items played.
-     * @param array<mixed> $limits The run's limits.
+     * @param mixed[] $limits The run's limits.
      * @return int|null
      */
     protected static function items_left(array $trace, int $runid, ?array $map, int $n, array $limits): ?int {

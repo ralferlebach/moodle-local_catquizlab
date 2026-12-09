@@ -46,7 +46,7 @@ class deletion_log {
      *
      * @param int $experimentid The experiment.
      * @param string $event queued, started, engine-before, engine-after, failed or finished.
-     * @param array<mixed> $data What belongs to it.
+     * @param mixed[] $data What belongs to it.
      * @return void
      */
     public static function event(int $experimentid, string $event, array $data = []): void {

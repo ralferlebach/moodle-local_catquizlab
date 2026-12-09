@@ -217,7 +217,7 @@ class experiment_metadata {
     /**
      * Sort an array's keys at every level, so a hash does not depend on key order.
      *
-     * @param array<mixed> $value The array.
+     * @param mixed[] $value The array.
      * @return void
      */
     protected static function ksort_deep(array &$value): void {

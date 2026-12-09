@@ -95,7 +95,7 @@ final class trace_reader {
      * The sittings a condition selects, in id order, batch by batch.
      *
      * @param string $where A condition on local_catquizlab_attempt, aliased "a"; named parameters only.
-     * @param array<mixed> $params Its parameters.
+     * @param mixed[] $params Its parameters.
      * @param string $fields What to read, aliased: "a.id" first.
      * @param string $join Joins for the fields (applied when the rows are read, not when they are chosen).
      * @param bool $digests Whether the fields are {@see digest_fields()}: the budget is then counted in their bytes.
@@ -150,7 +150,7 @@ final class trace_reader {
     /**
      * Split sittings into consecutive groups of at most a budget of bytes each, one oversized sitting alone.
      *
-     * @param array<mixed> $sizes Sitting id => bytes, in id order.
+     * @param mixed[] $sizes Sitting id => bytes, in id order.
      * @param int $budget Bytes a group may hold.
      * @return int[][] Groups of ids.
      */

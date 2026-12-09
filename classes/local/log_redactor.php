@@ -247,7 +247,7 @@ class log_redactor {
     /**
      * The script a request ran, without query, fragment or slash arguments — all a fatal-error line needs.
      *
-     * @param array<mixed> $server The request's server variables.
+     * @param mixed[] $server The request's server variables.
      * @return string
      */
     public static function script_path(array $server): string {
@@ -310,7 +310,7 @@ class log_redactor {
      * and that says nothing about who made it: the web server's (mod_unique_id), a proxy's X-Request-Id, the
      * worker's correlation id, or else a random one.
      *
-     * @param array<mixed>|null $server The request's server variables; $_SERVER when null.
+     * @param mixed[]|null $server The request's server variables; $_SERVER when null.
      * @return string
      */
     public static function request_id(?array $server = null): string {

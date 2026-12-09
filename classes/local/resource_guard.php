@@ -110,9 +110,9 @@ class resource_guard {
     public static function phase(string $phase): void {
         self::$peaks[self::$phase] = memory_get_peak_usage();
         if (self::$step !== '') {
-            self::mark(self::$phase . ':' . self::$step, self::$stepsince);
+            self::$stepsince = self::mark(self::$phase . ':' . self::$step, self::$stepsince[0], self::$stepsince[1]);
         }
-        self::mark(self::$phase, self::$since);
+        self::$since = self::mark(self::$phase, self::$since[0], self::$since[1]);
         self::$stepsince = self::$since;
         self::$phase = in_array($phase, self::PHASES, true) ? $phase : 'other';
         self::$step = '';
@@ -128,10 +128,10 @@ class resource_guard {
     public static function step(string $step): void {
         $step = (string) preg_replace('/[^a-z0-9_]/', '', strtolower($step));
         if (self::$step !== '') {
-            self::mark(self::$phase . ':' . self::$step, self::$stepsince);
+            self::$stepsince = self::mark(self::$phase . ':' . self::$step, self::$stepsince[0], self::$stepsince[1]);
         } else {
             // What the phase did before its first step.
-            self::mark(self::$phase . ':-', self::$stepsince);
+            self::$stepsince = self::mark(self::$phase . ':-', self::$stepsince[0], self::$stepsince[1]);
         }
         self::$step = substr($step, 0, 32);
     }
@@ -140,11 +140,11 @@ class resource_guard {
      * Note what the part now ending took — its peak, its time and its queries — and start the next from now.
      *
      * @param string $name The phase or "phase:step".
-     * @param array{0: float, 1: int} $since When and after how many queries the part began; set to now.
-     * @return void
+     * @param float $started When the part began (0.0: not begun).
+     * @param int $queries After how many database queries it began.
+     * @return array{0: float, 1: int} When and after how many queries the next part begins: now.
      */
-    protected static function mark(string $name, array &$since): void {
-        [$started, $queries] = $since;
+    protected static function mark(string $name, float $started, int $queries): array {
         $now = microtime(true);
         $count = self::queries();
         if ($started > 0.0 && count(self::$marks) < self::MAX_MARKS && !isset(self::$marks[$name])) {
@@ -154,7 +154,7 @@ class resource_guard {
                 'queries' => max(0, $count - $queries),
             ];
         }
-        $since = [$now, $count];
+        return [$now, $count];
     }
 
     /**
@@ -239,7 +239,7 @@ class resource_guard {
     /**
      * Which resource a fatal error is about, if any.
      *
-     * @param array<mixed>|null $error What error_get_last() returned.
+     * @param mixed[]|null $error What error_get_last() returned.
      * @return string|null MEMORY, SYSTEM, TIME, or null for anything else.
      */
     public static function classify(?array $error): ?string {
@@ -294,8 +294,8 @@ class resource_guard {
     /**
      * The message for a fatal error, or nothing.
      *
-     * @param array<mixed>|null $error What error_get_last() returned.
-     * @param array<mixed> $texts MEMORY and TIME => text with "{limit}" in it; the memory text may also carry "{peak}"
+     * @param mixed[]|null $error What error_get_last() returned.
+     * @param mixed[] $texts MEMORY and TIME => text with "{limit}" in it; the memory text may also carry "{peak}"
      *     and "{phase}", 'phases' may give each phase its words, and 'requestid' the line with "{rid}" (#149).
      * @return string|null HTML, or null when the error is not a resource limit.
      */
@@ -359,8 +359,8 @@ class resource_guard {
      * a token or a personal filter value — and every value is one printable token of bounded length, so that nothing
      * sent with the request can start a line of its own in the log.
      *
-     * @param array<mixed>|null $error What error_get_last() returned.
-     * @param array<mixed>|null $server The request's server variables; $_SERVER when null.
+     * @param mixed[]|null $error What error_get_last() returned.
+     * @param mixed[]|null $server The request's server variables; $_SERVER when null.
      * @return string|null The line, or null when the error is not a memory exhaustion.
      */
     public static function log_line(?array $error, ?array $server = null): ?string {
@@ -433,7 +433,7 @@ class resource_guard {
      * What the page added, reduced to {@see CONTEXT_FIELDS}: each field in its type, everything else dropped and
      * counted.
      *
-     * @param array<mixed> $context Name => value, as the page's callback returned it.
+     * @param mixed[] $context Name => value, as the page's callback returned it.
      * @return array<string, string|int>
      */
     public static function typed_context(array $context): array {
@@ -605,7 +605,7 @@ class resource_guard {
      * What the guard does at shutdown: after a resource error, discard the half-written analysis, write the log line
      * and show the message. Public so that a process without Moodle can register it (the tests' probes).
      *
-     * @param array<mixed> $texts The resolved texts, as {@see register()} resolves them.
+     * @param mixed[] $texts The resolved texts, as {@see register()} resolves them.
      * @return void
      */
     public static function at_shutdown(array $texts): void {

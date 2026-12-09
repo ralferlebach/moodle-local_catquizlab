@@ -57,7 +57,7 @@ class population_plan {
     /**
      * What an expansion plans, before anything is created.
      *
-     * @param array<mixed> $expansion What sweep::expand() returned.
+     * @param mixed[] $expansion What sweep::expand() returned.
      * @return array{twins: ?int, twinspercell: array<mixed>, cells: int, replications: int, runs: int, runpersons: int,
      *     sittings: int}
      */

@@ -84,8 +84,8 @@ class robustness_analysis {
     /**
      * Compute the outcomes of every cell, and the deltas against its reference.
      *
-     * @param array<mixed> $observations Rows from {@see results_query::observations()}.
-     * @param array<mixed> $scalemaps Run id => scale map, for the local outcomes.
+     * @param mixed[] $observations Rows from {@see results_query::observations()}.
+     * @param mixed[] $scalemaps Run id => scale map, for the local outcomes.
      * @param string $rule Which verdict decides a scale result's validity: uniform rules or the engine's own.
      * @return array<array<mixed>> One row per cell, with 'outcomes', 'deltas' and 'reference'.
      */
@@ -148,8 +148,8 @@ class robustness_analysis {
     /**
      * The outcomes of one cell.
      *
-     * @param array<mixed> $members The cell's observations.
-     * @param array<mixed> $scalemaps Run id => scale map.
+     * @param mixed[] $members The cell's observations.
+     * @param mixed[] $scalemaps Run id => scale map.
      * @return array<string, float|null> Metric key => value.
      */
     public static function outcomes(array $members, array $scalemaps = []): array {
@@ -183,8 +183,8 @@ class robustness_analysis {
     /**
      * The local outcomes of one cell.
      *
-     * @param array<mixed> $members The cell's observations.
-     * @param array<mixed> $scalemaps Run id => scale map.
+     * @param mixed[] $members The cell's observations.
+     * @param mixed[] $scalemaps Run id => scale map.
      * @return array<string, float|null>
      */
     protected static function local_outcomes(array $members, array $scalemaps): array {
@@ -244,8 +244,8 @@ class robustness_analysis {
     /**
      * The differences between a cell's outcomes and its reference's.
      *
-     * @param array<mixed> $outcomes The cell's outcomes.
-     * @param array<mixed> $reference The reference's outcomes.
+     * @param mixed[] $outcomes The cell's outcomes.
+     * @param mixed[] $reference The reference's outcomes.
      * @return array<string, float|null>
      */
     public static function deltas(array $outcomes, array $reference): array {
@@ -288,7 +288,7 @@ class robustness_analysis {
     /**
      * Cells of one variant, ordered by disturbance strength.
      *
-     * @param array<mixed> $cells Rows from {@see self::cells()}.
+     * @param mixed[] $cells Rows from {@see self::cells()}.
      * @param string $variant The variant.
      * @return array<array<mixed>> The cells, ascending by strength.
      */
@@ -305,7 +305,7 @@ class robustness_analysis {
     /**
      * The variants present, excluding the reference.
      *
-     * @param array<mixed> $cells Rows from {@see self::cells()}.
+     * @param mixed[] $cells Rows from {@see self::cells()}.
      * @return string[]
      */
     public static function variants(array $cells): array {
@@ -323,7 +323,7 @@ class robustness_analysis {
     /**
      * The identifying key of a cell.
      *
-     * @param array<mixed> $observation An observation.
+     * @param mixed[] $observation An observation.
      * @return string
      */
     protected static function cell_key(array $observation): string {
@@ -340,7 +340,7 @@ class robustness_analysis {
     /**
      * The key a cell looks its reference up by: everything but the disturbance.
      *
-     * @param array<mixed> $cell A cell.
+     * @param mixed[] $cell A cell.
      * @return string
      */
     protected static function reference_key(array $cell): string {

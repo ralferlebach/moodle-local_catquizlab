@@ -43,7 +43,7 @@ class purge_incomplete extends \moodle_exception {
      * The failure, named.
      *
      * @param int $runid The run.
-     * @param array<mixed> $check What was left and what was lost (engine_footprint::check()).
+     * @param mixed[] $check What was left and what was lost (engine_footprint::check()).
      * @param string $cause The error that stopped it, if one did.
      */
     public function __construct(int $runid, array $check, string $cause = '') {

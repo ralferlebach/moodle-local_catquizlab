@@ -140,7 +140,7 @@ class attempt_history {
      *
      * @param int $attemptid The sitting.
      * @param string $outcome One of the constants above.
-     * @param array<mixed> $detail workerid, engineattemptid, runtimems, tryno, executionid (the sitting's current one by
+     * @param mixed[] $detail workerid, engineattemptid, runtimems, tryno, executionid (the sitting's current one by
      *     default), detail, extra, reasoncode.
      * @return int The new row's id, or 0 when nothing was written.
      */
@@ -236,8 +236,8 @@ class attempt_history {
      * One history row per answer submission that was reconciled and continued (#134).
      *
      * @param int $attemptid The sitting.
-     * @param array<mixed> $reconciliations From the worker: class, verdict, answered, usage, slot, server.
-     * @param array<mixed> $detail workerid, tryno of the execution.
+     * @param mixed[] $reconciliations From the worker: class, verdict, answered, usage, slot, server.
+     * @param mixed[] $detail workerid, tryno of the execution.
      * @return int Rows written.
      */
     public static function record_reconciliations(int $attemptid, array $reconciliations, array $detail = []): int {
@@ -271,7 +271,7 @@ class attempt_history {
      * The diagnosis to store: the reported text taken apart, plus what the
      * browser recorded (events, statuses, transport, artefacts), secrets removed.
      *
-     * @param array<mixed> $detail What record() was given.
+     * @param mixed[] $detail What record() was given.
      * @return string|null JSON, or null when there is nothing to say.
      */
     protected static function diagnosis_json(array $detail): ?string {
@@ -477,7 +477,7 @@ class attempt_history {
      *
      * @param int $attemptid The sitting.
      * @param string $stopreason The stop reason from its trace.
-     * @param array<mixed> $facts What reason_catalog::outcome() tells the ends apart by.
+     * @param mixed[] $facts What reason_catalog::outcome() tells the ends apart by.
      * @return string The code recorded.
      */
     public static function record_outcome_reason(int $attemptid, string $stopreason, array $facts = []): string {
@@ -586,7 +586,7 @@ class attempt_history {
      * worker made (unbound: not taken as the cause), and the execution's first failed request where the worker went on
      * after it (earlier: recovered, not the cause).
      *
-     * @param array<mixed> $entry One of of_attempt()'s.
+     * @param mixed[] $entry One of of_attempt()'s.
      * @return array{primary: string, followup: string, server: string, execution: string, category: string, next: string,
      *     unbound: string, earlier: string}
      */
@@ -623,7 +623,7 @@ class attempt_history {
     /**
      * A failed request the server kept, in words: its status, the request, its time and the exception behind it.
      *
-     * @param array<mixed> $request request_trace::primary() or first_failure(), as stored; [] for none.
+     * @param mixed[] $request request_trace::primary() or first_failure(), as stored; [] for none.
      * @return string '' for none.
      */
     protected static function request_text(array $request): string {

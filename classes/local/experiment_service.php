@@ -79,7 +79,7 @@ class experiment_service {
     /**
      * Validate a definition without storing anything.
      *
-     * @param array<mixed> $definition The definition as written.
+     * @param mixed[] $definition The definition as written.
      * @return array{valid: bool, errors: string[], warnings: string[], normalised: array<mixed>}
      */
     public static function validate(array $definition): array {
@@ -97,7 +97,7 @@ class experiment_service {
      * record of what those runs actually did, and rewriting it would make the
      * stored results describe a configuration that never ran.
      *
-     * @param array<mixed> $definition The definition as written.
+     * @param mixed[] $definition The definition as written.
      * @param int|null $id The experiment to update, or null to create.
      * @param bool $force Allow updating an experiment that already has runs.
      * @return array{id: int, created: bool, valid: bool, errors: string[], warnings: string[], normalised: array<mixed>}
@@ -149,7 +149,7 @@ class experiment_service {
     /**
      * A cell's factors in words: "strategy fastest · model 2pl".
      *
-     * @param array<mixed> $factors Factor => level.
+     * @param mixed[] $factors Factor => level.
      * @return string
      */
     public static function factor_text(array $factors): string {
@@ -164,9 +164,9 @@ class experiment_service {
     /**
      * The effective budgets of every planned run, one row each.
      *
-     * @param array<mixed> $expansion What sweep::expand() returned.
-     * @param array<mixed> $overrides The experiment's per-strategy budgets.
-     * @param array<mixed> $cellbudgets The experiment's per-cell budgets.
+     * @param mixed[] $expansion What sweep::expand() returned.
+     * @param mixed[] $overrides The experiment's per-strategy budgets.
+     * @param mixed[] $cellbudgets The experiment's per-cell budgets.
      * @return array<array<mixed>>
      */
     protected static function budget_preview(array $expansion, array $overrides = [], array $cellbudgets = []): array {
@@ -298,7 +298,7 @@ class experiment_service {
      * The counts come from the same expansion the sweep itself uses, so what
      * the preview promises is what gets created.
      *
-     * @param array<mixed> $definition The definition as written.
+     * @param mixed[] $definition The definition as written.
      * @return array{cells: int, replications: int, runs: int, attempts: int, large: bool,
      *               excluded: int, errors: string[], warnings: string[], factors: array<mixed>, twins: int|null,
      *               twinsvary: bool, runpersons: int, sittings: int, budgetrows: array<array<mixed>>}
@@ -374,8 +374,8 @@ class experiment_service {
      * The row of one planned run, as the expansion gives it.
      *
      * @param int $experimentid The experiment.
-     * @param array<mixed> $run One run of sweep::expand().
-     * @param array<mixed> $normalised The normalised definition.
+     * @param mixed[] $run One run of sweep::expand().
+     * @param mixed[] $normalised The normalised definition.
      * @param int $master The master seed.
      * @param int $now The clock.
      * @return \stdClass
@@ -577,7 +577,7 @@ class experiment_service {
     /**
      * The plan's cells no row has, where the plan is the experiment's (see missing_runs()).
      *
-     * @param array<mixed> $plan planned_runs() or plan_of().
+     * @param mixed[] $plan planned_runs() or plan_of().
      * @param \stdClass[] $runs The run rows (cellkey, replication).
      * @return array<string, array{cellkey: string, replication: int, sittings: int, definition: array<mixed>}>
      */
@@ -600,7 +600,7 @@ class experiment_service {
     /**
      * The sittings one run of a definition plans: one per run-person (population_plan, person_generator).
      *
-     * @param array<mixed> $definition The run's definition.
+     * @param mixed[] $definition The run's definition.
      * @return int
      */
     public static function planned_sittings(array $definition): int {
@@ -739,7 +739,7 @@ class experiment_service {
      * needs is the definition itself as the non-swept base. Keeping this in one
      * place is what guarantees the UI and the CLI expand to the same cells.
      *
-     * @param array<mixed> $normalised The normalised experiment definition.
+     * @param mixed[] $normalised The normalised experiment definition.
      * @return array<mixed> The sweep specification.
      */
     public static function sweep_spec(array $normalised): array {
@@ -771,7 +771,7 @@ class experiment_service {
     /**
      * A summary row per experiment, for the overview table.
      *
-     * @param array<mixed> $conditions Optional field conditions.
+     * @param mixed[] $conditions Optional field conditions.
      * @return array<array<mixed>> One row per experiment.
      */
     public static function overview(array $conditions = []): array {
@@ -815,7 +815,7 @@ class experiment_service {
      * Expanding can fail on an invalid definition, and a draft is allowed to be
      * invalid, so the overview reports a dash rather than refusing to render.
      *
-     * @param array<mixed> $normalised The normalised definition.
+     * @param mixed[] $normalised The normalised definition.
      * @return int|string The cell count, or an em dash when it cannot be determined.
      */
     public static function cell_count(array $normalised) {

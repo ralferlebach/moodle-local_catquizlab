@@ -58,7 +58,7 @@ class experiment_order {
     /**
      * Sort rows of experiments A–Z, keys kept.
      *
-     * @param array<mixed> $rows Arrays or objects, each with a name and an id.
+     * @param mixed[] $rows Arrays or objects, each with a name and an id.
      * @param string $name The name field.
      * @param string $id The id field.
      * @return array<mixed> The rows, sorted.

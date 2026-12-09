@@ -60,7 +60,7 @@ class budget_feasibility {
      * What one strategy's budgets cannot do with this pool.
      *
      * @param string $strategy The strategy key.
-     * @param array<mixed> $budgets 'globalmin', 'globalmax', 'subscalemin', 'subscalemax': int, or null for none or unlimited.
+     * @param mixed[] $budgets 'globalmin', 'globalmax', 'subscalemin', 'subscalemax': int, or null for none or unlimited.
      * @param int $leaves The number of subscales (leaf scales) of the pool.
      * @param int $itemspersubscale Items in each subscale.
      * @return array<array<mixed>> Each: code, field (the budget to change), a (the string's parameters).
@@ -107,7 +107,7 @@ class budget_feasibility {
     /**
      * A problem as a sentence.
      *
-     * @param array<mixed> $problem One of check()'s problems.
+     * @param mixed[] $problem One of check()'s problems.
      * @return string
      */
     public static function message(array $problem): string {

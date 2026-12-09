@@ -85,7 +85,7 @@ class engine_policy {
      * What decides a run's conditions: the states and values, not where they came from (an unset minimum and a set 50
      * are the same condition).
      *
-     * @param array<mixed> $policy As read().
+     * @param mixed[] $policy As read().
      * @return string
      */
     public static function fingerprint(array $policy): string {

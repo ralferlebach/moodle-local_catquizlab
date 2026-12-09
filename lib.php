@@ -72,9 +72,9 @@ function local_catquizlab_render_navbar_output(\renderer_base $renderer): string
  * @param stdClass $cm The course module.
  * @param context $context The context.
  * @param string $filearea The file area.
- * @param array<mixed> $args The remaining path arguments.
+ * @param mixed[] $args The remaining path arguments.
  * @param bool $forcedownload Whether to force download.
- * @param array<mixed> $options Serving options.
+ * @param mixed[] $options Serving options.
  * @return bool False when the file is not served.
  */
 function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []): bool {

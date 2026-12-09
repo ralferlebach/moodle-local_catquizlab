@@ -103,7 +103,7 @@ class diagnose_attempt extends external_api {
      * @param string $class The exception class.
      * @param int $unused Kept for signature stability.
      * @param int $questionid The question, when there was one.
-     * @param array<mixed> $trace The frames.
+     * @param mixed[] $trace The frames.
      * @param string $file Where it threw.
      * @param int $line Which line.
      * @return array<mixed>

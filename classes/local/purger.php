@@ -726,7 +726,7 @@ class purger {
     /**
      * A whole set of counts as one line.
      *
-     * @param array<mixed> $counts Label => count.
+     * @param mixed[] $counts Label => count.
      * @return string
      */
     public static function counts_line(array $counts): string {
