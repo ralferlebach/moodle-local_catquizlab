@@ -73,7 +73,11 @@ expect nonzero "psalm-report: exit status 255 (fatal error) with a clean report"
     php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=255
 expect nonzero "psalm-report: exit status 2 (issues found) but an empty report" \
     php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=2
-expect nonzero "psalm-report: exit status 0 with an error-level issue in the report" \
+expect nonzero "psalm-report: exit status 0 with an error-level issue of the plugin in the report" \
+    php "$sa/psalm-report.php" "$work/psalm-own.json" "$plugin" --rc=0
+# 2026120900: Psalm's exit status does not always count an issue outside the project (CI 48176487119, taint: exit 0 with a
+# TaintedHtml in Moodle core); listed, not an inconsistency.
+expect 0 "psalm-report: exit status 0 and a Moodle core finding only (as CI 48176487119)" \
     php "$sa/psalm-report.php" "$work/psalm-core.json" "$plugin" --rc=0
 expect 0 "psalm-report: exit status 0 and a clean report" php "$sa/psalm-report.php" "$work/psalm-clean.json" "$plugin" --rc=0
 expect 0 "psalm-report: exit status 2 and a Moodle core finding only" \

@@ -323,7 +323,7 @@ class db_readiness {
             // filled up, beside those of its timer — PostgreSQL 17 keeps them in pg_stat_checkpointer, before in
             // pg_stat_bgwriter. A counter, judged only as a delta between two snapshots (evaluate()); not readable:
             // unknown, never fine. Readable for every role (no pg_monitor needed). The view by the server's version, as the
-            // connection reports it (no query): a failed first try cost PostgreSQL 16 a query beyond the budget (0.8.1,
+            // connection reports it (no query): a failed first try cost PostgreSQL 16 a query beyond the budget (2026120900,
             // #182 DoD03, readiness adapters on Moodle 5.3: 9 queries for 8). The other view stays the fallback.
             $major = (int) ($DB->get_server_info()['version'] ?? 0);
             $views = [

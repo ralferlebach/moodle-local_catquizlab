@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #181 D (0.8.1): the real load comparison of the forecast, as approved, on an isolated development site. One call, run
+# #181 D (2026120900): the real load comparison of the forecast, as approved, on an isolated development site. One call, run
 # as the web server user from a directory it may enter:
 #
 #     MOODLE_ROOT=/srv/cql-dev/moodle OUT=/srv/cql-dev/d-run \

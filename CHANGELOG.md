@@ -6,9 +6,66 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.1] — 2026-12-09 — Version 2026120900. Re-audit of 0.8.0 (08.12.2026): the remaining code criteria of #184, #187, #188, #189, #190, the PHPDoc and taint findings of CI 48176487119, and the one-shot calls for C (#185) and D (#181)
+## [0.8.0] — 2026-12-09 — Version 2026120901. Consolidated release 0.8.0 (restart order of 09.12.2026)
 
-### Fixed
+The release is 0.8.0. It is made of three builds, newest first: 2026120901 (this one), 2026120900 and 2026120802. Build
+2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
+taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
+development sites with another release string: the same number must not name two states (Moodle would neither run the
+upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
+version it was taken on.
+
+### Build 2026120901 — 2026-12-09
+
+#### Fixed
+- **The push of 2026120900 (568ff301) left out 11 changed files.** Taken over unchanged from the saved commit d684e9b1
+  (tree 7619c189, freeze b9f3c59f, 860 files), after a file-by-file comparison of the GitHub tree with that commit:
+  every other path, blob and mode was identical. The 11: `.github/scripts/fetch-engine.sh`,
+  `.github/scripts/test_release_policy.py`, `.github/scripts/test_static_analysis_gate.sh`,
+  `.github/static-analysis/gen-psalm-stubs.php`, `.github/static-analysis/phpstan.neon`,
+  `.github/static-analysis/psalm-report.php`, `.github/static-analysis/run.sh`,
+  `.github/static-analysis/semgrep-exceptions.json`, `.github/workflows/moodle-ci.yml`, `docs/dev/einmalaufruf-c-d.md`
+  (new) and `docs/dev/sperren-reihenfolge.md`. Among them the taint evaluation and the PHPStan exceptions without which
+  both static-analysis jobs of CI 48309211487 were red, and the "CI complete" condition of #188 AK02.
+- **#190 AK05 — the coverage cell measured the wrong files.** The plugin ships its own `phpunit.xml`, so
+  moodle-plugin-ci does not build it from `tests/coverage.php` (it builds a plugin's configuration only when there is
+  none), and Moodle's `init.php` builds only the top-level one. The shipped coverage section was Moodle's default:
+  `tests/generator` in, `cli/`, `db/` and the 15 pages at the top level out. The Clover report of the release CI's
+  coverage cell (5.3/8.3/pgsql) would have been refused by `coverage_check.py`, and the step "Issue 190 — PHP coverage
+  checked" would have failed in the first pull-request run; found by the local QS before any CI run of that cell.
+  The section is now the one Moodle generates from `tests/coverage.php`. `tests/coverage_scope_test.php` holds it there
+  (RED on the `phpunit.xml` of 2026120900, GREEN now) and checks that every productive file is in the denominator.
+- **Release string 0.8.0.** `version.php`, README, the C/D call and lock-order documents; source comments that named
+  the build "0.8.1" name it by its number, 2026120900.
+
+#### Added
+- **`tools/qs.sh` (`make qs`): the mandatory local QS as one portable, versionless entry point** (restart order §5).
+  It calls the existing tools only — moodle-plugin-ci as in the CI, `.github/static-analysis/run.sh` in both API
+  contexts, the self-tests under `.github/scripts`, PHPUnit, actionlint, shellcheck — and decides fail closed over a
+  fixed list of expected checks (21, plus one whole PHPUnit suite per configured database). What the local wrapper of build 2026120900 (`gate-081.sh`, kept only as historical
+  reference with its evidence) got wrong is corrected:
+  - `--only` checks a part and ends PARTIAL (exit 3), never PASS; a missing row, FAIL, unknown status (a skip), an N/A
+    without a reason, a duplicate row or a moved freeze is never PASS. Its own self-test covers these cases.
+  - A result of an earlier run is reused (`--reuse`) only for a check whose scope hash (SHA-256 over its files) and
+    tool/engine environment are unchanged.
+  - Node syntax covers `amd/src` (ES modules checked as modules), as its scope says.
+  - The database server of a PHPUnit row is the one Moodle's PHPUnit header reports for its connection, for
+    PostgreSQL and MariaDB alike, not a client's version.
+  - PHP syntax runs per installed context (8.2, 8.3, 8.4); a context not installed is EXTERN ("not checked locally",
+    CI obligation stays), not N/A. XMLDB (`db/install.xml` against Moodle's schema) is a check of its own.
+  - The whole PHPUnit suite per configured database with `--fail-on-skipped`, R required and a clean JUnit report;
+    with `QS_COVERAGE=1` the first run writes the Clover report (pcov) and `coverage_check.py` checks scope, commit and
+    aggregate, without a second test run.
+  - PHPUnit runs with the plugin's own `phpunit.xml`, as `moodle-plugin-ci phpunit` does in the CI.
+  - The worker tests pass only with a TAP summary of tests > 0 and no failure, cancellation, skip or todo
+    (`node --test` exits 0 with skipped tests).
+  - The copy tested must equal the checkout's versioned files (`git ls-files`), byte for byte.
+  No host paths: Moodle trees, tools and output come from the environment. `release-gate.md` §5,
+  `environment-setup.md` and the README point to it; `make check` stays the quick everyday loop.
+
+### Build 2026120900 — 2026-12-09, pushed to development as "0.8.1" (568ff301, without the 11 files taken over in build 2026120901). Re-audit of 0.8.0 (08.12.2026): the remaining code criteria of #184, #187, #188, #189, #190, the PHPDoc and taint findings of CI 48176487119, and the one-shot calls for C (#185) and D (#181)
+
+#### Fixed
 - **CI 48176487119.**
   - **PHPDoc, 647 times "incomplete parameters list".** local_moodlecheck 1.3.2 accepts only certain @param types:
     - for a native `array`, only `array` or a type ending in `[]`;
@@ -21,7 +78,7 @@ versioning follows [Semantic Versioning](https://semver.org/).
     - shapes and other generics → `mixed[]`, with the form kept in the description;
     - `iterable<…>` → `iterable`.
 
-    That is 824 by `release/0.8.1/analyse/phpdoc_param_types.py` and two by hand. Return types stay precise.
+    That is 824 by `release/0.8.1/analyse/phpdoc_param_types.py` (path in the evidence archive of build 2026120900) and two by hand. Return types stay precise.
 
     The precision this took from PHPStan and Psalm is restored without casts:
     - `resource_guard::mark()` returns its new start;
@@ -36,7 +93,7 @@ versioning follows [Semantic Versioning](https://semver.org/).
     to `get_fieldset_select()` was dropped, because that function takes no sort. It reads the events sorted in SQL now.
     `run_recovery_test` had the same mistake and is fixed the same way.
 - **#188 AK02 — "CI complete" waits for every job of its workflow.** `lint-php` and `lint-structure` were missing.
-  `test_release_policy.py` checks both gate workflows, and the check fails on 0.8.0.
+  `test_release_policy.py` checks both gate workflows, and the check fails on build 2026120802.
 - **#184 AK01/AK02/AK04 — a registration decides everything under the claim lock.** A registration or an adoption now
   reads under the claim lock:
   - the identity, the slot, and for an adoption whether a live process holds it;
@@ -66,14 +123,14 @@ versioning follows [Semantic Versioning](https://semver.org/).
 - **#182 DoD03 — the readiness check on PostgreSQL 16 within its query budget.** The checkpoint counters are read from
   the view of the server's version (`pg_stat_checkpointer` from 17, `pg_stat_bgwriter` before). A failed first try cost
   PostgreSQL 16 a ninth query, one over the budget of 8. Found with `cli/readiness_adapters.php` on Moodle 5.3 against
-  PostgreSQL 16.15, PostgreSQL 17.12 and MariaDB 10.11: 0.8.0 fails on PG16 with 9 queries, 0.8.1 passes all three.
+  PostgreSQL 16.15, PostgreSQL 17.12 and MariaDB 10.11: build 2026120802 fails on PG16 with 9 queries, build 2026120900 passes all three.
 
 - **Shell scripts pass shellcheck (warning level), which the local gate now runs.** `cli/load_matrix.sh` and
   `cli/contract_matrix.sh` quote their comma arguments and split the extra arguments explicitly.
   `.github/scripts/fetch-engine.sh` reads the engine's `version.php` list with `mapfile`. The arguments are the same;
   the engine fetched by the changed script is file for file the one before.
 
-### Added
+#### Added
 - **#185 C and #181 D on an isolated development site.**
   - `cli/oneshot_c_suite.sh`: six full suite runs, PG16 and PG17.12 alternating, with `CATQUIZLAB_D2_ANALYZE=0`.
   - `cli/oneshot_d_eta.sh`: the approved load comparison.
@@ -83,9 +140,9 @@ versioning follows [Semantic Versioning](https://semver.org/).
   - `cli/eta_load_compare.sh` survives an interruption. It keeps the settings as they were in `OUT/settings-before.env`
     and refuses a second start over them. `RESTORE_ONLY=1` puts them back and stops its processes and the experiment.
 
-## [0.8.0] — 2026-12-08 — Version 2026120802. Re-audit of 0.7.99 (08.12.2026): the remaining code criteria of #161, #184, #187, #188, #189, #190, and the three red CI cells of 7351aca
+### Build 2026120802 — 2026-12-08, delivered as 0.8.0. Re-audit of 0.7.99 (08.12.2026): the remaining code criteria of #161, #184, #187, #188, #189, #190, and the three red CI cells of 7351aca
 
-### Fixed
+#### Fixed
 - **CI of 7351aca.**
   - PHPUnit (Moodle 4.5, PHP 8.3, PostgreSQL): `host_reconciliation_test` read the cleanup decisions without an order.
     It reads them by id now. Two more tests that read a history's last or first row are fixed the same way.
@@ -134,7 +191,7 @@ versioning follows [Semantic Versioning](https://semver.org/).
 - **#188 AK04 — the test web server is checked before a real test runs against it.** `preflight.sh --web` and
   `cli/eta_load_compare.sh` end before they change anything when it does not answer.
 
-### Changed
+#### Changed
 - **#190 AK07:** README shows the Best Practices badge of project 17731 with its real state. The operator tasks no
   longer ask for what is done: private reporting, the registration, the ruleset. Coveralls becomes an operator task
   only after a refused upload.

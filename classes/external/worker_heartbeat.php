@@ -139,7 +139,7 @@ class worker_heartbeat extends external_api {
                 $generation
             );
         }
-        // An adopted process gets the generation written with its admission (0.8.1, #184), not one read again later.
+        // An adopted process gets the generation written with its admission (2026120900, #184), not one read again later.
         $current = $adopted ?? ($known ? worker_registry::generation_of((string) $params['workerid']) : '');
 
         // The lease of the sitting it is playing, renewed while it holds it

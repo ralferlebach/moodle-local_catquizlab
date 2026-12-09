@@ -21,7 +21,7 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\worker_registry;
 
 /**
- * A worker's registration and adoption against interleaved calls (0.8.1, #184 AK01/AK02/AK04, re-audit 0.8.0):
+ * A worker's registration and adoption against interleaved calls (2026120900, #184 AK01/AK02/AK04, re-audit 0.8.0):
  * deterministic, by the registry's injected faults. What two processes do at once against the real site is in
  * cli/identity_race.php (case registry).
  *
@@ -69,7 +69,7 @@ final class worker_registration_race_test extends \advanced_testcase {
 
     /**
      * A restart of a worker id releases exactly the executions its process before held, read under the claim lock —
-     * not a claim of the new process made in the same second (0.8.1, #184 AK04, re-audit 0.8.0: the release after the
+     * not a claim of the new process made in the same second (2026120900, #184 AK04, re-audit 0.8.0: the release after the
      * lock asked for every execution that started no later than the registration's second). RED with the 0.8.0
      * release put back (release_lease($workerid, $now), mutation R1).
      *
@@ -112,7 +112,7 @@ final class worker_registration_race_test extends \advanced_testcase {
     /**
      * Two adoptions of a free worker id, the second between the first's look and its claim lock: one is adopted, the
      * other refused under the lock; the generation the adopted one is given is the one the registry holds, and its
-     * admission (running, planned start now) is in the same write (0.8.1, #184 AK01/AK02, re-audit 0.8.0: the live
+     * admission (running, planned start now) is in the same write (2026120900, #184 AK01/AK02, re-audit 0.8.0: the live
      * holder was checked before the lock, the admission written and the generation read again after it). RED with the
      * check under the lock taken out (mutation R2).
      *

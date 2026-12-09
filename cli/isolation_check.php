@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * What a measurement's one-shot call needs to know about the site before it starts (0.8.1, #181/#185 C and D on an
+ * What a measurement's one-shot call needs to know about the site before it starts (2026120900, #181/#185 C and D on an
  * isolated development site): read only, no password printed.
  *
  *     php local/catquizlab/cli/isolation_check.php     config.php only (no database): the site's and PHPUnit's

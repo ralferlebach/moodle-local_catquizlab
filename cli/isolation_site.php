@@ -15,7 +15,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * What the site's database says before a measurement's one-shot call starts (0.8.1, #181 D): plugin and engine
+ * What the site's database says before a measurement's one-shot call starts (2026120900, #181 D): plugin and engine
  * versions, the worker's Node path, experiments in progress. Read only; one JSON object on stdout. The site's
  * configuration (database, dataroot, URL, test-site flag) is cli/isolation_check.php, which needs no database.
  *

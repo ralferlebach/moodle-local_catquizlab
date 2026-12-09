@@ -393,7 +393,7 @@ class attempt_scheduler {
     }
 
     /**
-     * The executions a worker id holds now: each sitting with its try and execution (0.8.1, #184 AK04). Read under the
+     * The executions a worker id holds now: each sitting with its try and execution (2026120900, #184 AK04). Read under the
      * claim lock by a registration, this is exactly what the process before it holds.
      *
      * @param string $workerid The worker id.
@@ -413,7 +413,7 @@ class attempt_scheduler {
 
     /**
      * Give back the executions that were read (held_leases()), each under its sitting's lock and only while that same
-     * execution of the worker id still holds it (0.8.1, #184 AK04): a later claim — a new process's, even in the same
+     * execution of the worker id still holds it (2026120900, #184 AK04): a later claim — a new process's, even in the same
      * second — is a different execution and stays.
      *
      * @param string $workerid The worker id.

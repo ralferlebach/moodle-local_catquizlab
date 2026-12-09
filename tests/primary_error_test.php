@@ -84,7 +84,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
                 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 0,
                 'leaseowner' => 'w1', 'leaseexpires' => time() + 600, 'timecreated' => time() - $n + $i,
                 'timemodified' => time() - $n + $i]);
-            // Its execution as the claim starts it (0.8.1, #187): the start's row id is its identity, with the try
+            // Its execution as the claim starts it (2026120900, #187): the start's row id is its identity, with the try
             // number and the correlation id the claim gave the worker.
             $this->exec[$sitting] = (int) $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $sitting,
                 'runid' => $run->id, 'tryno' => 1, 'outcome' => attempt_history::STARTED, 'workerid' => 'w1',
@@ -330,7 +330,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
     }
 
     /**
-     * A failure is bound only to the sitting's active execution, by what the server recorded of it (0.8.1, #187 AK02/AK04
+     * A failure is bound only to the sitting's active execution, by what the server recorded of it (2026120900, #187 AK02/AK04
      * DoD01, re-audit 0.8.0): the same account naming an earlier execution of the sitting, a wrong try number or a
      * correlation id the claim did not give this execution — another worker with the worker capability that knows the
      * ids — opens nothing and takes no first writer's place; kept apart, for diagnosis. RED with the 0.8.0 binding put
@@ -368,7 +368,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
     }
 
     /**
-     * Only a page that began after the open failure had ended recovers it (0.8.1, #187 AK02 DoD01, re-audit 0.8.0): a
+     * Only a page that began after the open failure had ended recovers it (2026120900, #187 AK02 DoD01, re-audit 0.8.0): a
      * page of the same execution already under way when the failure was answered says nothing about whether the
      * worker went on. RED with the 0.8.0 recovery put back (any served page of a bound account, mutation B2).
      *
@@ -630,7 +630,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
             ['id' => $sittings[3]]
         ), 'the fourth untouched');
         $this->assertSame(4, $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]), 'nothing deleted');
-        // The failed entry (the history also holds the execution's start, since 0.8.1).
+        // The failed entry (the history also holds the execution's start, since 2026120900).
         $parts = attempt_history::failure_parts($this->failed_entry($sittings[0]));
         $this->assertSame('permission', $parts['category']);
     }

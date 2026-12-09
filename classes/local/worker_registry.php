@@ -48,7 +48,7 @@ class worker_registry {
      *     'deadafterread' the same in reap_dead_processes() (#184, re-audit 08.12.2026); 'registerwait' returns the
      *     seconds a registration waits for the claim lock instead of REGISTER_LOCK_WAIT (0.8.0); 'beforeregisterlock'
      *     runs in register() after its first look and before the claim lock, 'afterregister' after the lock is let go
-     *     and before the executions held before are released (0.8.1, #184 AK04).
+     *     and before the executions held before are released (2026120900, #184 AK04).
      */
     protected static array $faults = [];
 
@@ -71,7 +71,7 @@ class worker_registry {
     }
 
     /**
-     * @var int Seconds a registration waits for the claim lock (0.8.0, #184 AK01/AK02; every registration from 0.8.1):
+     * @var int Seconds a registration waits for the claim lock (0.8.0, #184 AK01/AK02; every registration from 2026120900):
      *     as long as a claim may wait for it (job_claim::LOCK_TIMEOUT).
      */
     public const REGISTER_LOCK_WAIT = 10;
@@ -139,7 +139,7 @@ class worker_registry {
     }
 
     /**
-     * Register a process in a slot (0.8.1, #184 AK01/AK02/AK04, re-audit 0.8.0): everything it decides on is read and
+     * Register a process in a slot (2026120900, #184 AK01/AK02/AK04, re-audit 0.8.0): everything it decides on is read and
      * written under the claim lock, in one critical section — whether the identity is still what was read, whether the
      * slot is free, for an adoption whether a live process holds the identity, the exact executions the process before
      * it holds, and the new generation with, for an adoption, its admission. Nothing is decided from a read before the
@@ -190,7 +190,7 @@ class worker_registry {
         // The new process's generation, made once: written below and said, as its fingerprint, in the event.
         $generation = random_string(32);
         try {
-            // Under the lock (0.8.1): the identity, the slot and what held the slot before, as they are now.
+            // Under the lock (2026120900): the identity, the slot and what held the slot before, as they are now.
             $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]) ?: null;
             if (self::slot_is_busy($slot, $workerid, $now)) {
                 $refused = 'slot-busy';
@@ -221,7 +221,7 @@ class worker_registry {
                     ? ['status' => self::STATUS_RUNNING, 'startsat' => $now]
                     : ['status' => self::STATUS_STARTING];
                 if ($existing) {
-                    // Exactly what the process before holds (0.8.1): its claims are committed under this lock, so the set
+                    // Exactly what the process before holds (2026120900): its claims are committed under this lock, so the set
                     // read here is complete, and none of the new process's claims can be in it.
                     $held = attempt_scheduler::held_leases($workerid);
                     // The same identity restarting. Reuse the row rather than failing, so a restarted worker does not
@@ -302,7 +302,7 @@ class worker_registry {
         }
         // What the process before held under this identity is not this process's (#184): a sitting it was playing goes
         // back to the queue now, its execution void, rather than being renewed by the new process's heartbeat under the
-        // same worker id. Only the executions read under the lock above (0.8.1).
+        // same worker id. Only the executions read under the lock above (2026120900).
         if ($held !== []) {
             attempt_scheduler::release_held($workerid, $held);
         }
@@ -315,7 +315,7 @@ class worker_registry {
      *
      * @param int $slot The slot.
      * @param string|null $exceptworkerid An instance that does not count against itself.
-     * @param int|null $now The clock (register() asks again under the claim lock with its own, 0.8.1).
+     * @param int|null $now The clock (register() asks again under the claim lock with its own, 2026120900).
      * @return bool
      */
     public static function slot_is_busy(int $slot, ?string $exceptworkerid = null, ?int $now = null): bool {
@@ -558,7 +558,7 @@ class worker_registry {
     }
 
     /**
-     * Give a worker the registry did not start a slot of its own, and say the generation it was given (0.8.1, #184
+     * Give a worker the registry did not start a slot of its own, and say the generation it was given (2026120900, #184
      * AK01/AK02): the one written under the claim lock with its admission — not read again afterwards, when another
      * process may have registered under the same id. Refused while a live process with a generation holds the identity
      * (decided under the lock, register()).

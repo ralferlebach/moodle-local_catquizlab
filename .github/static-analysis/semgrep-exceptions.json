@@ -274,8 +274,8 @@
         {
             "rule": "unlink-use",
             "file": "classes/local/request_trace.php",
-            "match": "@unlink($dir . '/' . self::OPEN . $name)",
-            "reason": "Removes the open-failure marker (#187 AK02) that note_primary() itself wrote under its own dataroot directory once a later page of the same sitting was served; the name is built from integer attempt and execution ids, not from a request."
+            "match": "@unlink($openfile)",
+            "reason": "Removes the open-failure marker (#187 AK02) that note_primary() itself wrote under its own dataroot directory ($openfile = $dir . '/' . self::OPEN . $name) once a page of the same, bound execution begun after the failure had ended was served (2026120900); the name is built from integer attempt and execution ids, not from a request."
         },
         {
             "rule": "unlink-use",

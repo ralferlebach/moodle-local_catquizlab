@@ -52,7 +52,7 @@
  *               none adopted, none applied, generation and lease kept; five rounds each of the drain's compare-and-set
  *               and the dead-process reaper against a new registration of the same id: neither touches a process it did
  *               not read (#184 AK01/AK02/DoD02, re-audit 08.12.2026); five rounds of adoptions at once of a free id: at
- *               most one adopted, with the generation the registry holds (0.8.1, #184 AK04).
+ *               most one adopted, with the generation the registry holds (2026120900, #184 AK04).
  * Around all cases a fingerprint of everything outside the cases' own sittings (other sittings, activity attempts,
  * usages, histories): unchanged.
  *
@@ -1050,7 +1050,7 @@ for ($round = 0; $round < 5; $round++) {
         $fail('registry', 'the reaper marked a process it had not read (round ' . $round . ')');
     }
 }
-// Adoptions at once (0.8.1, #184 AK01/AK02/AK04, re-audit 0.8.0): processes without a generation start under a free
+// Adoptions at once (2026120900, #184 AK01/AK02/AK04, re-audit 0.8.0): processes without a generation start under a free
 // worker id at the same instant. At most one is adopted, and the generation it is given is the one the registry holds;
 // until 0.8.0 the check for a live holder came before the claim lock, so every one of them could be "adopted" in turn,
 // each fencing out the one before.

@@ -30,7 +30,7 @@
 # strategy, POOL the items (a CLASSIC sitting answers the whole pool: the tail), MINUTES the time limit. Every setting
 # it changes is put back on exit. Only for a test site: it plays real sittings with injected execution ends.
 #
-# Interrupted (0.8.1, re-audit 0.8.0: a reboot or a kill -9 runs no trap): the settings as they were are written to
+# Interrupted (2026120900, re-audit 0.8.0: a reboot or a kill -9 runs no trap): the settings as they were are written to
 # $OUT/settings-before.env before the first change, and the file is removed only once they are back. A second start
 # with that file present refuses (exit 4): it would take the changed values for the original ones. Then
 #     RESTORE_ONLY=1 MOODLE_ROOT=... OUT=... local/catquizlab/cli/eta_load_compare.sh

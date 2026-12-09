@@ -61,7 +61,7 @@ tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
 
 ## Status
 
-**0.8.1** (`MATURITY_BETA`, version 2026120900). The whole chain — definition, sweep expansion,
+**0.8.0** (`MATURITY_BETA`, version 2026120901). The whole chain — definition, sweep expansion,
 provisioning, engine materialisation, played attempt, trace collection,
 evaluation and export — has been exercised end to end **against a real CAT
 engine**, not only against guard paths: a simulated person sits an adaptive
@@ -260,6 +260,7 @@ alive, `-` closed. The last two fields tie a line to the sitting.
 
 ## Development
 
+    make qs             # mandatory local QS before a delivery (tools/qs.sh)
     make check          # PHPCS + worker syntax check
     make fix            # phpcbf auto-fix
     make phpunit        # plugin test suite (initialised phpunit env required)

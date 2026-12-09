@@ -6,8 +6,11 @@
 //   message;
 // - an issue whose file is neither in the plugin nor a file that exists (it would drop out of the plugin's scope);
 // - Psalm's exit status (--rc=N, run.sh passes it) other than 0 (no error-level issue) or 2 (error-level issues
-//   found), or one that does not fit the report: 0 with an error-level issue in it, 2 without one. A crash, a
-//   configuration error or a timeout ends with another status, or leaves a report that does not fit.
+//   found), or one that does not fit the report: 0 with an error-level issue of the plugin in it, 2 without any
+//   error-level issue. A crash, a configuration error or a timeout ends with another status, or leaves a report that
+//   does not fit. Exit status 0 with error-level issues in Moodle core files only is not a contradiction (2026120900):
+//   Psalm's exit status does not always count an issue outside the project's files (CI 48176487119, taint on 4.5 and
+//   5.3: exit 0, one TaintedHtml in core); they are listed apart and decide nothing.
 // Usage: php psalm-report.php <psalm json report> <plugin dir> [--rc=N]
 $args = array_slice($argv, 1);
 $rc = null;
@@ -64,8 +67,8 @@ foreach ($json as $n => $issue) {
         $core[] = $issue;
     }
 }
-if ($rc === '0' && $errors > 0) {
-    $fail("exit status 0, but the report holds $errors error-level issue(s)");
+if ($rc === '0' && $own !== []) {
+    $fail('exit status 0, but the report holds ' . count($own) . ' error-level issue(s) of the plugin');
 }
 if ($rc === '2' && $errors === 0) {
     $fail('exit status 2 (issues found), but the report holds none: an incomplete report');

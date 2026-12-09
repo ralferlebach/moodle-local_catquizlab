@@ -48,7 +48,7 @@ namespace local_catquizlab\local;
  * timecreated index) — never per claim or heartbeat. The view takes it through cached() (0.8.0, #189 AK04): centrally at
  * most every TTL seconds, one reader at a time (single flight, the kept count read again under the lock), with when,
  * how long and with how many queries it was taken, and its error; everybody else gets the last count with its age —
- * only for the window it was taken over, and none rather than zeros where there is none (0.8.1).
+ * only for the window it was taken over, and none rather than zeros where there is none (2026120900).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -82,7 +82,7 @@ class guard_metrics {
      * never read it.
      *
      * Kept under a key — window, minimum of failures and the release counted from (its own time, not the guard's rolling
-     * window start, 0.8.1) — so a count is shown only for the window it was taken over. The reader that gets the lock
+     * window start, 2026120900) — so a count is shown only for the window it was taken over. The reader that gets the lock
      * reads the kept count again under it (another may have taken it meanwhile) and counts only if it is still due.
      * When it was last tried (attempted) and when it was last counted (measured) are kept apart: a failure keeps the
      * count before it, its time and its age, and says so (FAILED); a failure, a busy lock or a changed window with

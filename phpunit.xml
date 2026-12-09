@@ -42,12 +42,32 @@
     <include>
       <directory suffix=".php">classes</directory>
       <directory suffix=".php">tests/generator</directory>
+      <directory suffix=".php">cli</directory>
+      <directory suffix=".php">db</directory>
       <file>externallib.php</file>
       <file>lib.php</file>
       <file>locallib.php</file>
       <file>renderer.php</file>
       <file>rsslib.php</file>
+      <file>compare.php</file>
+      <file>enginediagnosis.php</file>
+      <file>experiment.php</file>
+      <file>import.php</file>
+      <file>index.php</file>
+      <file>logs.php</file>
+      <file>operations.php</file>
+      <file>plotpdf.php</file>
+      <file>presets.php</file>
+      <file>report.php</file>
+      <file>results.php</file>
+      <file>runs.php</file>
+      <file>settings.php</file>
+      <file>tasks.php</file>
+      <file>version.php</file>
     </include>
+    <exclude>
+      <directory suffix=".php">tests/generator</directory>
+    </exclude>
   </coverage>
 
 </phpunit>

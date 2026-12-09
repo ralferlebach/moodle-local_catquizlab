@@ -181,7 +181,17 @@ zwei Sekunden ab (`php-rss.csv` in den Evidenzen).
 
 ## 5. Lokal
 
-`make check` führt die statischen Prüfungen und PHPUnit aus. Ohne
+Vor jeder Code-Lieferung läuft die lokale Pflicht-QS `tools/qs.sh` (`make qs`): eine feste Liste der Prüfungen der
+CI — PHP-Syntax 8.2/8.3/8.4, PHPCS, PHPDoc, validate, Savepoints, XMLDB, Mustache, Grunt (YUI nur mit `yui/`),
+Node-Syntax einschließlich `amd/src`, Worker-Unit-Tests, actionlint/shellcheck, die Selbsttests unter `.github/scripts`,
+die statische Analyse in beiden API-Kontexten (4.5 und 5.3), die ganze PHPUnit-Suite je konfigurierter Datenbank und die
+PHP-Coverage mit `coverage_check.py`. Gesamt-PASS nur, wenn jede erwartete Prüfung PASS oder begründet N/A ist; eine
+Teilprüfung (`--only`) ist PARTIAL, nie PASS. Ein früheres Ergebnis wird mit `--reuse` nur übernommen, wenn der
+Scope-Hash seiner Dateien und die Werkzeug-/Engine-Umgebung gleich sind. Jede Zeile nennt Werkzeug und Version, bei
+PHPUnit den Datenbankserver der Verbindung; dazu Freeze vorher/nachher und der Abgleich mit dem Checkout. Alle Pfade
+kommen aus der Umgebung (Kopf von `tools/qs.sh`).
+
+`make check` führt die statischen Prüfungen und PHPUnit aus (schnelle Alltagsschleife, kein Liefernachweis). Ohne
 moodle-plugin-ci prüft `make phpdoc` die Regel, an der die Release-CI am
 16.10. scheiterte: Parameterliste im Docblock gleich der Signatur
 (`tools/phpdoc_params.php`). Die vollständige PHPDoc-Prüfung läuft in der CI.

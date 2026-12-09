@@ -293,7 +293,8 @@ fi
 # on each other: installing some of them is not a smaller engine, it is a broken
 # one.
 BRANCH_VERSION=$(branch_version "${MOODLE_BRANCH}")
-REQUIRED=$(max_required $(find "${ENGINE_DIR}" -name version.php))
+mapfile -t VERSIONFILES < <(find "${ENGINE_DIR}" -name version.php)
+REQUIRED=$(max_required "${VERSIONFILES[@]}")
 
 if [ "${BRANCH_VERSION}" -gt 0 ] && [ "${REQUIRED}" -gt "${BRANCH_VERSION}" ]; then
     echo "== The engine requires Moodle ${REQUIRED}; ${MOODLE_BRANCH} is ${BRANCH_VERSION}."

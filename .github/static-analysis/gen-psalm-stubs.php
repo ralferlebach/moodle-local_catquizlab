@@ -35,7 +35,7 @@ $readstatic = static function (string $name) {
  *
  * @param string $name The name as written (with ::class removed, or a string literal).
  * @param string $namespace The file's namespace.
- * @param array<string, string> $uses The file's use imports (alias => full name).
+ * @param string[] $uses The file's use imports (alias => full name).
  * @param bool $literal Whether the name was a string literal (always fully qualified).
  * @return string
  */

@@ -210,7 +210,7 @@ final class guard_metrics_test extends \advanced_testcase {
     }
 
     /**
-     * The view's count is kept under the release's own time, not under the guard's window start (0.8.1, #189 AK04,
+     * The view's count is kept under the release's own time, not under the guard's window start (2026120900, #189 AK04,
      * re-audit 0.8.0): that start moves with every evaluation of the guard (now - window), so every view counted
      * again. RED with the 0.8.0 behaviour put back (native_view() passing load_guard()['since'], mutation M1).
      *
@@ -253,7 +253,7 @@ final class guard_metrics_test extends \advanced_testcase {
     }
 
     /**
-     * The reader that gets the lock reads the kept count again under it and counts only if it is still due (0.8.1,
+     * The reader that gets the lock reads the kept count again under it and counts only if it is still due (2026120900,
      * #189 AK04): another reader may have counted between the first read and the lock. RED with the 0.8.0 behaviour put
      * back (counting again with what was read before the lock, mutation M2).
      *
@@ -283,7 +283,7 @@ final class guard_metrics_test extends \advanced_testcase {
     }
 
     /**
-     * A failed count keeps when it was last counted apart from when it was tried (0.8.1, #189 AK04): the count before
+     * A failed count keeps when it was last counted apart from when it was tried (2026120900, #189 AK04): the count before
      * it is shown with its own time and age, and the failure with its time; nothing counted at all is unknown, not
      * zero. RED with the 0.8.0 behaviour put back ("measured" renewed on a failure, old data shown as new, mutation M3);
      * native_view() of 0.8.0 showed no count as zero events.
@@ -337,7 +337,7 @@ final class guard_metrics_test extends \advanced_testcase {
     }
 
     /**
-     * A count is shown only for the window it was taken over (0.8.1, #189 AK04): with the window changed and another
+     * A count is shown only for the window it was taken over (2026120900, #189 AK04): with the window changed and another
      * reader counting, the view gets no count and says that the window changed. RED with the 0.8.0 behaviour put back
      * (the count of the old window handed out, mutation M4).
      *

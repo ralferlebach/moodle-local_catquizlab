@@ -38,6 +38,34 @@ parameters:
     tmpDir: %env.PHPSTAN_TMP%
     reportUnmatchedIgnoredErrors: true
     ignoreErrors:
+        # Generators and arrays passed as "iterable" (2026120900, #188/#190): Moodle's PHPDoc check (local_moodlecheck 1.3.2)
+        # takes a @param type only as the native "iterable", not "iterable<...>", and moodle-cs forbids
+        # @phpstan-param; the value types stand in the description. Only these parameters, counted per file.
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/local_analysis.php
+            count: 6
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/research_package.php
+            count: 2
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/output/results_page.php
+            count: 2
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/mode_detection.php
+            count: 1
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/results_export.php
+            count: 1
         # settings.php is included by Moodle's admin tree (admin_get_root()) inside a function that defines it.
         -
             message: '#^Variable \$hassiteconfig might not be defined\.$#'

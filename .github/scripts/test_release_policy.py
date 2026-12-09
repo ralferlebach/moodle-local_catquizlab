@@ -1037,6 +1037,20 @@ class Triggers(unittest.TestCase):
             self.assertIn('ui-e2e', started('ui-e2e.yml', event))
         self.assertIn('ci-complete', started('moodle-ci.yml', 'push', ref='refs/heads/topic'))
 
+    def test_ci_complete_needs_and_checks_every_job_of_its_workflow(self):
+        # 2026120900 (#188 AK02/DoD02): "CI complete" left lint-php and lint-structure out.
+        for name in ('moodle-ci.yml', 'moodle-release.yml'):
+            jobs = load(name)['jobs']
+            complete = jobs['ci-complete']
+            others = sorted(job for job in jobs if job != 'ci-complete')
+            self.assertEqual(sorted(complete['needs']), others, name)
+            self.assertEqual(complete.get('if'), 'always()', name)
+            script = '\n'.join(str(step.get('run', '')) for step in complete['steps'])
+            for job in others:
+                self.assertIn('${{ needs.%s.result }}' % job, script, name + ': ' + job)
+            expected = '-'.join(['success'] * len(others))
+            self.assertIn('"%s"' % expected, script, name)
+
     def test_historical_load_steps_run_only_when_asked_for(self):
         guarded = 0
         for step in load('worker-e2e.yml')['jobs']['e2e']['steps']:

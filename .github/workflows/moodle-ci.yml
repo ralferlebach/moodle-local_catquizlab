@@ -806,14 +806,16 @@ jobs:
 
   ci-complete:
     name: CI complete
-    needs: [worker-check, gate-selftest, static-analysis, phpunit, behat, upgrade]
+    # Every other job of this workflow (2026120900, #188 AK02/DoD02): lint-php and lint-structure were left out, so a red
+    # lint was seen only through the jobs that wait for it. test_release_policy.py checks that none is missing.
+    needs: [worker-check, gate-selftest, static-analysis, lint-php, lint-structure, phpunit, behat, upgrade]
     runs-on: ubuntu-24.04
     if: always()
     steps:
       - name: All matrix jobs must have succeeded
         run: |
-          result="${{ needs.worker-check.result }}-${{ needs.gate-selftest.result }}-${{ needs.static-analysis.result }}-${{ needs.phpunit.result }}-${{ needs.behat.result }}-${{ needs.upgrade.result }}"
-          if [[ "$result" == "success-success-success-success-success-success" ]]; then
+          result="${{ needs.worker-check.result }}-${{ needs.gate-selftest.result }}-${{ needs.static-analysis.result }}-${{ needs.lint-php.result }}-${{ needs.lint-structure.result }}-${{ needs.phpunit.result }}-${{ needs.behat.result }}-${{ needs.upgrade.result }}"
+          if [[ "$result" == "success-success-success-success-success-success-success-success" ]]; then
             echo "All CI jobs passed."
           else
             echo "CI result: $result – one or more jobs failed or were cancelled."

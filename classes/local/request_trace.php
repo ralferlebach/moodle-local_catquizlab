@@ -408,12 +408,12 @@ class request_trace {
      * opens the next. What failed after the open one follows from it. No token, no answer, no person: the line is
      * redacted as the day's file is; the account that made the request is kept as its number only.
      *
-     * Bound when written, not only when read (0.8.0, re-audit 0.7.99; the execution from 0.8.1): the correlation headers
+     * Bound when written, not only when read (0.8.0, re-audit 0.7.99; the execution from 2026120900): the correlation headers
      * are the client's to set, so only a request of the sitting's active execution — its identity, its try number and
      * the correlation id its claim gave, as the server recorded them — made by the sitting's person, or a web service
      * call of an account with the worker capability, opens a failure, writes the first one or recovers the open one
      * (bound()). Anything else is kept apart (UNBOUND) and decides nothing: it cannot take the first writer's place, and
-     * a page served to it closes nothing. A recovery is confirmed, not assumed (0.8.1): only a page begun after the open
+     * a page served to it closes nothing. A recovery is confirmed, not assumed (2026120900): only a page begun after the open
      * failure had ended closes it.
      *
      * @param mixed[] $line A line as record() made it, with the requesting account's userid.
@@ -441,7 +441,7 @@ class request_trace {
                 && !preg_match('#^/(webservice/|lib/ajax/)#', $path);
             $openfile = $dir . '/' . self::OPEN . $name;
             if ($navigation && file_exists($openfile) && self::bound($line)) {
-                // Confirmed, not assumed (0.8.1, #187 AK02/AK04, re-audit 0.8.0): only a page of the same execution that
+                // Confirmed, not assumed (2026120900, #187 AK02/AK04, re-audit 0.8.0): only a page of the same execution that
                 // began after the open failure had ended follows from it. A page already under way when the failure
                 // was answered — the worker's next request in parallel, a page the browser loads on its own — says
                 // nothing about whether the worker went on, and leaves the failure open.
@@ -477,7 +477,7 @@ class request_trace {
 
     /**
      * Whether a request belongs to the sitting's active execution and was made by an account the failure may be bound
-     * to (0.8.0, #187 AK02/AK04; the execution from 0.8.1, re-audit 0.8.0). The request's headers are the client's to
+     * to (0.8.0, #187 AK02/AK04; the execution from 2026120900, re-audit 0.8.0). The request's headers are the client's to
      * set, so each part is checked against the server's own record, the execution's start (attempt_history STARTED, its
      * row id the execution's identity):
      *

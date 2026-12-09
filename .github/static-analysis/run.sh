@@ -154,16 +154,34 @@ run_fixtures() {
     return "$frc"
 }
 
+# Why a step failed, in the job's log and not only in the report artifact (2026120900, re-audit 0.8.0: the taint step of
+# CI 48176487119 failed with no reason in the log): the head of its summary and the tool's exit status.
+show_reason() {
+    local step="$1" file
+    case "$step" in
+        phpstan) file="$SA_OUT/phpstan.txt" ;;
+        psalm) file="$SA_OUT/psalm-summary.txt" ;;
+        taint) file="$SA_OUT/psalm-taint-summary.txt" ;;
+        semgrep) file="$SA_OUT/semgrep-summary.txt" ;;
+        *) file="" ;;
+    esac
+    {
+        echo "static analysis: $step failed (tool exit status: $(cat "$SA_OUT/${step/taint/psalm-taint}.rc" 2>/dev/null \
+            || echo none))"
+        if [ -n "$file" ] && [ -s "$file" ]; then
+            head -n 40 "$file" | sed "s/^/  $step: /"
+        fi
+    } >&2
+}
+
 rc=0
 case "${1:-all}" in
-    phpstan) run_phpstan || rc=$? ;;
-    psalm) run_psalm || rc=$? ;;
-    taint) run_taint || rc=$? ;;
-    semgrep) run_semgrep || rc=$? ;;
-    fixtures) run_fixtures || rc=$? ;;
+    phpstan|psalm|taint|semgrep|fixtures)
+        "run_$1" || { rc=$?; show_reason "$1"; }
+        ;;
     all)
         for step in fixtures phpstan psalm taint semgrep; do
-            "run_$step" || { echo "static analysis: $step failed" >&2; rc=1; }
+            "run_$step" || { show_reason "$step"; rc=1; }
         done
         ;;
     *) echo "usage: run.sh fixtures|phpstan|psalm|taint|semgrep|all" >&2; exit 2 ;;

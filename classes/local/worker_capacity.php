@@ -674,7 +674,7 @@ class worker_capacity {
         $component = 'local_catquizlab';
         $start = native_telemetry::start();
         // Taken centrally, at most every guard_metrics::TTL seconds (0.8.0, #189 AK04): not per view. Kept under the
-        // release's own time, not the guard's window start, which moves with every evaluation (0.8.1).
+        // release's own time, not the guard's window start, which moves with every evaluation (2026120900).
         $released = (array) ($guard['released'] ?? []);
         $counted = guard_metrics::cached(
             (int) $thresholds['window'],
@@ -691,7 +691,7 @@ class worker_capacity {
         $db = (array) $snapshot['db'];
         $time = static fn(int $at): string => $at > 0 ? gmdate('H:i:s', $at) . ' UTC' : '–';
         if ($metrics === null) {
-            // Nothing counted for this window: unknown, not zero (0.8.1, #189 AK04).
+            // Nothing counted for this window: unknown, not zero (2026120900, #189 AK04).
             $events = get_string('loadguard:eventsunknown', $component);
             $executions = get_string('loadguard:executionsunknown', $component);
         } else {

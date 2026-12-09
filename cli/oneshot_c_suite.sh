@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# #185 C (0.8.1): the full PHPUnit suite of local_catquizlab ("B": CATQUIZLAB_D2_ANALYZE=0, no ANALYZE after the
+# #185 C (2026120900): the full PHPUnit suite of local_catquizlab ("B": CATQUIZLAB_D2_ANALYZE=0, no ANALYZE after the
 # 9 000/50 000-sitting fixtures) three times against PostgreSQL 16 and three times against PostgreSQL 17.12, on an
 # isolated Moodle 5.3 development tree. One call, run as the web server user from a directory it may enter:
 #

@@ -69,7 +69,7 @@ final class worker_capacity_test extends \advanced_testcase {
         // In the order they were written: by their time in milliseconds, then by id (0.7.97 release CI, PHPUnit
         // 4.5/pgsql on 05.12.2026, read "released" before "throttled"). get_fieldset_select() takes no sort: the order
         // given to it until 0.8.0 was silently dropped, and CI 48176487119 (5.3/PHP 8.4/pgsql) read them reversed
-        // again (0.8.1). Sorted in SQL.
+        // again (2026120900). Sorted in SQL.
         return array_values($DB->get_fieldset_sql(
             "SELECT event
                FROM {local_catquizlab_runlog}

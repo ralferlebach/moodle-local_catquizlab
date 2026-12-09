@@ -1,6 +1,6 @@
 # Sperren und ihre Reihenfolge (R2-P0-2, seit 0.7.94)
 
-Alle Sperren laufen über Moodles Lock-Factory (`\core\lock\lock_config::get_lock_factory()`). Stand: Quelltext 0.8.0 (zuvor 0.7.98),
+Alle Sperren laufen über Moodles Lock-Factory (`\core\lock\lock_config::get_lock_factory()`). Stand: Quelltext 0.8.0, Build 2026120901 (Registrierung seit Build 2026120900, zuvor 2026120802),
 erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 
 ## Die Sperren
@@ -10,7 +10,7 @@ erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 | `local_catquizlab_attempt` / `attempt<id>` (`sitting_lock`) | bind, oracle_answer, job_complete, collect, host_reconciliation, attempt_scheduler (Reclaim, Reset, Reopen), sitting_recovery, Sweep `resume_cleanup`, `cli/param_cleanup.php` | 0 bzw. `COLLECT_WAIT`; `cli/param_cleanup.php` 5 s |
 | `local_catquizlab_claim` / `claim` | `job_claim` | `LOCK_TIMEOUT` |
 | `local_catquizlab_claim` / `claim` | `experiment_stop` | 10 s; ohne Lock wird trotzdem gestoppt |
-| `local_catquizlab_claim` / `claim` | `worker_registry::acquire_slot()` beim Neustart einer bekannten Worker-ID: nur das Schreiben der neuen Generation (seit 0.8.0, #184) | `REGISTER_LOCK_WAIT` = 10 s; belegt → keine Registrierung (`worker_refused`, `claim-lock-busy`), der Worker fragt erneut |
+| `local_catquizlab_claim` / `claim` | `worker_registry::register()` (aus `acquire_slot()` und `adopt_generation()`), jede Registrierung seit 2026120900 (#184): Lesen von Identität, Slot und den gehaltenen Ausführungen, Schreiben der Generation samt Zulassung | `REGISTER_LOCK_WAIT` = 10 s; belegt → keine Registrierung (`worker_refused`, `claim-lock-busy`), der Worker fragt erneut |
 | `local_catquizlab_claim` / `claim` | `attempt_collector::cleanup_params()` | **0 s (try-lock)**; belegt → `deferred:claim-lock-busy` |
 | `local_catquizlab_queue` / `advance` | `execution_queue::take_turn()` (aus dem Claim), Tick, `take_front()`; seit 0.7.98 auch das Einreihen (`enqueue()`, P01: kein eigener `enqueue`-Lock mehr; ohne Lock `busy`, nichts geschrieben) | 5 s, 10 s bzw. 30 s |
 | `local_catquizlab_loadguard` / … | Kapazität (evaluate 0 s, release 10 s, drain 5 s) | — |
@@ -44,11 +44,15 @@ Seit 0.7.98 außerdem, immer von außen nach innen:
 5. **Setup-Sperre allein:** Setup, Reset und Aggregation eines Laufs schließen einander aus. Keiner von ihnen nimmt
    danach die Queue- oder Claim-Sperre; die Übergabe an die Queue (`advance_now()`) folgt nach der Freigabe.
 
-6. **Registrierung → (keine)** (seit 0.8.0, #184): Der Neustart einer bekannten Worker-ID schreibt die neue Generation
-   unter der Claim-Sperre und nimmt darunter keine andere Sperre. Die Leases des Prozesses davor gibt er erst nach der
-   Freigabe frei, wie bisher je Bearbeitung unter deren Sperre. So steht die Generation entweder vor der zweiten
-   Admission-Prüfung eines Claims des alten Prozesses (Claim abgelehnt, `stale`) oder nach dessen Commit (Lease
-   geschrieben, danach freigegeben), nie dazwischen. Eine neue Worker-ID hat keine Lease und nimmt die Sperre nicht.
+6. **Registrierung → (keine)** (seit 0.8.0, #184; seit 2026120900 jede Registrierung und Adoption): Unter der Claim-Sperre
+   werden Identität, Slot und – bei einer Adoption – ein lebender Halter neu gelesen, die genaue Menge der Ausführungen
+   des Prozesses davor festgehalten (`attempt_scheduler::held_leases()`) und die neue Generation mit der Zulassung
+   geschrieben; darunter keine andere Sperre. Freigegeben werden nach der Freigabe der Claim-Sperre genau diese
+   Ausführungen, je Bearbeitung unter deren Sperre und nur solange dieselbe Ausführung sie hält
+   (`release_held()`). Ein Claim des neuen Prozesses – auch in derselben Sekunde – ist nie darunter (bis 0.8.0 galt
+   „gestartet nicht nach der Sekunde der Registrierung“).
+7. **Worker-Planung → Claim** (`worker_launcher` unter `launch`/`plan` → `acquire_slot()`): Die Claim-Sperre wird mit
+   `REGISTER_LOCK_WAIT` versucht. Kein Pfad unter der Claim-Sperre nimmt die Planungssperre, also kein Zyklus.
 
 Lange Arbeit (Setup, Löschen, Aggregation) läuft nie unter der Queue- oder der Claim-Sperre.
 

@@ -149,7 +149,7 @@ class job_claim extends external_api {
             // of its own, which the answer gives it (#184). Without a free slot it stays unknown and gets nothing —
             // until 0.7.95 an unknown worker was let through past every slot and limit. A process without a generation
             // whose worker id is registered is not taken for the process registered under it: it is refused as stale.
-            // The generation written with the admission under the claim lock, not read again afterwards (0.8.1, #184).
+            // The generation written with the admission under the claim lock, not read again afterwards (2026120900, #184).
             $generation = (string) \local_catquizlab\local\worker_registry::adopt_generation($workerid);
         }
         $refused = self::refusal($workerid, $generation, $none);

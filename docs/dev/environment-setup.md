@@ -212,6 +212,7 @@ vendor/bin/behat --config ~/moodledata_behat/behatrun/behat/behat.yml \
     --tags @local_catquizlab
 ```
 
+Die lokale Pflicht-QS vor jeder Lieferung ist `tools/qs.sh` (`make qs`, siehe `release-gate.md` Abschnitt 5).
 `make check` im Plugin-Verzeichnis bündelt die statischen Prüfungen, sofern
 `moodle-plugin-ci` verfügbar ist; die Einzelaufrufe oben decken dieselben Gates
 auch ohne es ab.
