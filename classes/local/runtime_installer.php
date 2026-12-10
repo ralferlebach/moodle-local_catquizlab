@@ -1,0 +1,486 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace local_catquizlab\local;
+
+/**
+ * The worker runtime of a release, prepared once and switched to safely (#196).
+ *
+ * What a release requires is a fingerprint (runtime_generation::required()): the worker code, the manifest and the
+ * lockfile, the Node minimum and the worker contract. When it differs from the released one — after an install or an
+ * upgrade, or a deployment without a version bump that a start or the setup notices — one durable, idempotent task
+ * (runtime_upgrade) prepares the new runtime beside the old one: Node checked semantically, the lockfile installed exactly
+ * (npm ci, never install or update) with the chosen Node's npm, Puppeteer's version checked against the pin, the browser
+ * installed through Puppeteer's own command line (from its package metadata), the worker's self-test run with a real
+ * browser start and end. Only then is it activated: the prepared directory renamed into place (atomic), the release
+ * written under the claim lock — from that commit on a process of the old generation gets no new work, the sittings it
+ * plays end as they would — and the old runtime removed once no registered worker uses it.
+ *
+ * Nothing of this runs in the upgrade's HTTP request or its database transaction: the upgrade only queues the task.
+ * A failure keeps the data, the line and the last released runtime — and, as the released runtime is not what this
+ * release requires, no worker of it is started either (worker_launcher refuses while a switch is pending). An operating
+ * system prerequisite (Node, rights, disk, network) is a blocker for the operator, retried only when they ask; anything
+ * else is retried a bounded number of times. Nothing here runs as another user, touches the operating system, or ends
+ * a process.
+ *
+ * @package    local_catquizlab
+ * @copyright  2026 Ralf Erlebach
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+class runtime_installer {
+    /** @var string Configuration key of the state (JSON). */
+    public const STATE = 'runtimeupgrade';
+
+    /** @var int Attempts of the task before it gives up and waits for the operator. */
+    public const MAX_ATTEMPTS = 5;
+
+    /** @var string Queued, not yet begun. */
+    public const QUEUED = 'queued';
+    /** @var string Being prepared. */
+    public const PREPARING = 'preparing';
+    /** @var string Prepared and released. */
+    public const RELEASED = 'released';
+    /** @var string Failed; retried by the task until MAX_ATTEMPTS. */
+    public const FAILED = 'failed';
+    /** @var string Blocked by something only the operator can change; retried when they ask. */
+    public const BLOCKED = 'blocked';
+
+    /** @var string[] Reasons that are the operator's (an external blocker), not a defect to retry. */
+    public const EXTERNAL = ['node', 'rights', 'disk', 'network'];
+
+    /** @var \Closure|null Test hook: runs a step's command instead of the shell; fn(string $step, string $command): array. */
+    public static ?\Closure $runner = null;
+
+    /** @var string|null Test hook: the worker's source directory (the release's manifest and lockfile). */
+    public static ?string $source = null;
+
+    /**
+     * The base directory under which each generation has its own.
+     *
+     * @return string
+     */
+    public static function base(): string {
+        global $CFG;
+
+        return $CFG->dataroot . '/local_catquizlab/worker-runtime';
+    }
+
+    /**
+     * The directory of one generation.
+     *
+     * @param string $fingerprint The generation's fingerprint.
+     * @return string
+     */
+    public static function dir_for(string $fingerprint): string {
+        $hex = preg_replace('/[^0-9a-f]/', '', $fingerprint) ?? '';
+
+        return self::base() . '/gen-' . substr($hex, 0, 12);
+    }
+
+    /**
+     * The state, as last written.
+     *
+     * @return array{fingerprint: string, state: string, reason: string, detail: string, attempts: int, time: int,
+     *     versions: array<string, string>}
+     */
+    public static function state(): array {
+        global $DB;
+
+        // Read from the table, not the request's static config cache: the task and the page are different processes.
+        $raw = $DB->get_field('config_plugins', 'value', ['plugin' => 'local_catquizlab', 'name' => self::STATE]);
+        $state = json_decode((string) $raw, true);
+
+        return (is_array($state) ? $state : []) + ['fingerprint' => '', 'state' => '', 'reason' => '', 'detail' => '',
+            'attempts' => 0, 'time' => 0, 'versions' => []];
+    }
+
+    /**
+     * Write the state.
+     *
+     * @param mixed[] $state The state.
+     * @return void
+     */
+    protected static function write(array $state): void {
+        $state['time'] = time();
+        // The detail is the tail of a tool's output: bounded, and without the proxy's credentials.
+        $detail = preg_replace('#//[^/@\s]+@#', '//***@', (string) ($state['detail'] ?? '')) ?? '';
+        $state['detail'] = \core_text::substr($detail, 0, 2000);
+        set_config(self::STATE, json_encode($state), 'local_catquizlab');
+    }
+
+    /**
+     * Ask for the runtime this release requires, once: nothing when it is released, when it is being prepared, or when it
+     * is blocked or gave up (then only the operator asks again: the setup's "Set up worker runtime", which prepares at
+     * once). Called by the install and the upgrade (no npm, no network there), and by a start or the setup that finds a
+     * switch pending.
+     *
+     * @param string $why Who asks (for the trace).
+     * @return bool Whether a task was queued.
+     */
+    public static function request(string $why): bool {
+        $required = runtime_generation::required();
+        if (!runtime_generation::switch_pending()) {
+            return false;
+        }
+        $state = self::state();
+        if (
+            $state['fingerprint'] === $required
+                && (in_array($state['state'], [self::BLOCKED, self::RELEASED], true)
+                    || ($state['state'] === self::FAILED && $state['attempts'] >= self::MAX_ATTEMPTS))
+        ) {
+            return false;
+        }
+        if ($state['fingerprint'] !== $required || $state['state'] === '') {
+            self::write(['fingerprint' => $required, 'state' => self::QUEUED, 'reason' => $why, 'detail' => '', 'attempts' => 0,
+                'versions' => []]);
+        }
+        self::queue($required);
+        debug_trace::record('runtime', 'runtime_requested', ['why' => $why, 'fingerprint' => $required]);
+
+        return true;
+    }
+
+    /**
+     * The task, once per fingerprint: the same custom data finds the queued one (Moodle's reschedule_or_queue).
+     *
+     * @param string $fingerprint The generation.
+     * @return void
+     */
+    protected static function queue(string $fingerprint): void {
+        $task = new \local_catquizlab\task\runtime_upgrade();
+        $task->set_custom_data(['fingerprint' => $fingerprint]);
+        \core\task\manager::reschedule_or_queue_adhoc_task($task);
+    }
+
+    /**
+     * Prepare, check and release the runtime this release requires.
+     *
+     * @param string $fingerprint The generation asked for (a task queued for an older one does nothing).
+     * @return array{state: string, reason: string, detail: string, retry: bool} retry: the task should fail (and be
+     *     retried by Moodle, with its backoff).
+     */
+    public static function prepare(string $fingerprint): array {
+        $required = runtime_generation::required();
+        if ($fingerprint !== $required) {
+            return ['state' => 'superseded', 'reason' => '', 'detail' => '', 'retry' => false];
+        }
+        if (!runtime_generation::switch_pending()) {
+            // Unchanged: nothing to install, nothing downloaded.
+            return ['state' => self::RELEASED, 'reason' => 'unchanged', 'detail' => '', 'retry' => false];
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runtime')->get_lock('upgrade', 0);
+        if (!$lock) {
+            // Another process (the task, the setup) is at it: retried, never run twice at once.
+            return ['state' => 'busy', 'reason' => 'busy', 'detail' => '', 'retry' => true];
+        }
+        try {
+            $state = self::state();
+            $attempts = ($state['fingerprint'] === $fingerprint ? (int) $state['attempts'] : 0) + 1;
+            self::write(['fingerprint' => $fingerprint, 'state' => self::PREPARING, 'reason' => '', 'detail' => '',
+                'attempts' => $attempts, 'versions' => []]);
+            $result = self::steps($fingerprint);
+            $final = $result['ok'] ? self::RELEASED
+                : (in_array($result['reason'], self::EXTERNAL, true) ? self::BLOCKED : self::FAILED);
+            self::write(['fingerprint' => $fingerprint, 'state' => $final, 'reason' => $result['reason'],
+                'detail' => $result['detail'], 'attempts' => $attempts, 'versions' => $result['versions']]);
+            debug_trace::record('runtime', 'runtime_' . $final, ['fingerprint' => $fingerprint, 'reason' => $result['reason'],
+                'attempts' => $attempts, 'versions' => $result['versions']]);
+
+            return ['state' => $final, 'reason' => $result['reason'], 'detail' => $result['detail'],
+                'retry' => $final === self::FAILED && $attempts < self::MAX_ATTEMPTS];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The steps: each one's failure named, nothing after it done.
+     *
+     * @param string $fingerprint The generation.
+     * @return array{ok: bool, reason: string, detail: string, versions: array<string, string>}
+     */
+    protected static function steps(string $fingerprint): array {
+        global $CFG;
+
+        $versions = ['puppeteer' => runtime_generation::PUPPETEER];
+        $fail = static function (string $reason, string $detail = '') use (&$versions): array {
+            return ['ok' => false, 'reason' => $reason, 'detail' => $detail, 'versions' => $versions];
+        };
+
+        // Node, semantically: 22.11 has the major of 22.12 and cannot load Puppeteer 26.
+        $node = trim((string) get_config('local_catquizlab', 'worker_node_path'));
+        if ($node === '' || !is_executable($node)) {
+            $found = worker_runtime::find_node();
+            if ($found === null) {
+                return $fail('node', get_string('runtime:nodenotfound', 'local_catquizlab'));
+            }
+            set_config('worker_node_path', $found, 'local_catquizlab');
+            $node = $found;
+        }
+        $nodeversion = trim(self::run('node', escapeshellarg($node) . ' --version')['output']);
+        $versions['node'] = $nodeversion;
+        if (!runtime_generation::node_ok($nodeversion)) {
+            return $fail('node', get_string('health:nodetooold', 'local_catquizlab', (object) ['found' => $nodeversion,
+                'required' => runtime_generation::NODE_MIN]));
+        }
+
+        // The manifest and its lockfile, as the release ships them; the pin exact.
+        $source = self::$source ?? $CFG->dirroot . '/local/catquizlab/worker';
+        if (!is_readable($source . '/package-lock.json')) {
+            return $fail('lockfile', get_string('runtime:nolockfile', 'local_catquizlab'));
+        }
+        $manifest = json_decode((string) file_get_contents($source . '/package.json'), true);
+        if (($manifest['dependencies']['puppeteer'] ?? '') !== runtime_generation::PUPPETEER) {
+            return $fail('version', 'package.json: puppeteer ' . ($manifest['dependencies']['puppeteer'] ?? '?'));
+        }
+
+        // Rights and disk, in the context this process runs in — the one the workers will run in.
+        foreach (worker_runtime::preflight(false) as $step) {
+            if (empty($step['ok'])) {
+                return $fail($step['id'] === 'diskspace' ? 'disk' : 'rights', $step['detail']);
+            }
+        }
+
+        // Beside the old runtime, never over it: a directory of its own, renamed into place only when complete.
+        $target = self::dir_for($fingerprint);
+        $work = $target . '.tmp-' . getmypid();
+        if (is_dir($work)) {
+            remove_dir($work);
+        }
+        if (!@mkdir($work, 0700, true) && !is_dir($work)) {
+            return $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $work));
+        }
+        foreach (['package.json', 'package-lock.json'] as $file) {
+            copy($source . '/' . $file, $work . '/' . $file);
+        }
+
+        // The npm ci with the npm of the chosen Node (it is put first on the path): exactly the lockfile.
+        $npm = worker_runtime::npm_probe($node)['path'];
+        if ($npm === null) {
+            remove_dir($work);
+
+            return $fail('node', get_string('runtime:nonpm', 'local_catquizlab', dirname($node) . '/npm'));
+        }
+        $env = worker_launcher::environment_prefix() . ' PATH=' . escapeshellarg(dirname($node) . ':/usr/bin:/bin')
+            . ' PUPPETEER_SKIP_DOWNLOAD=1';
+        $ci = self::run('npm', 'cd ' . escapeshellarg($work) . ' && ' . $env . ' ' . escapeshellarg($npm)
+            . ' ci --no-audit --no-fund --ignore-scripts');
+        if ($ci['exitcode'] !== 0) {
+            remove_dir($work);
+
+            return $fail(self::network($ci['output']) ? 'network' : 'npm', $ci['output']);
+        }
+
+        // What was installed is what was pinned.
+        $installed = json_decode((string) @file_get_contents($work . '/node_modules/puppeteer/package.json'), true);
+        if (($installed['version'] ?? '') !== runtime_generation::PUPPETEER) {
+            remove_dir($work);
+
+            return $fail('version', 'node_modules: puppeteer ' . ($installed['version'] ?? 'missing'));
+        }
+
+        // The browser, through Puppeteer's own command line as its package declares it.
+        $cli = self::cli($work);
+        if ($cli === null) {
+            remove_dir($work);
+
+            return $fail('cli', get_string('runtime:nopuppeteercli', 'local_catquizlab'));
+        }
+        $browser = self::run('browser', 'cd ' . escapeshellarg($work) . ' && ' . worker_launcher::environment_prefix()
+            . ' NODE_PATH=' . escapeshellarg($work . '/node_modules') . ' '
+            . escapeshellarg($node) . ' ' . escapeshellarg($cli) . ' browsers install chrome');
+        if ($browser['exitcode'] !== 0) {
+            remove_dir($work);
+
+            return $fail(self::network($browser['output']) ? 'network' : 'browser', $browser['output']);
+        }
+
+        // The worker's self-test with this runtime: a real browser started and ended, no Moodle contacted.
+        $selftest = self::run('selftest', worker_launcher::environment_prefix() . ' NODE_PATH='
+            . escapeshellarg($work . '/node_modules') . ' ' . escapeshellarg($node) . ' '
+            . escapeshellarg($source . '/run_attempt.js') . ' --self-test');
+        if (preg_match('/browser starts \(([^)]*)\)/', $selftest['output'], $m)) {
+            $versions['browser'] = $m[1];
+        }
+        if ($selftest['exitcode'] !== 0) {
+            remove_dir($work);
+
+            return $fail('selftest', $selftest['output']);
+        }
+
+        // Activation: the directory into place (rename is atomic), then the release under the claim lock.
+        if (is_dir($target)) {
+            remove_dir($target);
+        }
+        if (!@rename($work, $target)) {
+            remove_dir($work);
+
+            return $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $target));
+        }
+        if (!self::release($fingerprint)) {
+            return $fail('busy', 'claim lock');
+        }
+        self::remove_unused($fingerprint);
+
+        return ['ok' => true, 'reason' => '', 'detail' => '', 'versions' => $versions];
+    }
+
+    /**
+     * The release, under the claim lock: no claim straddles it. From its commit on a worker of another generation gets
+     * no new work (job_claim, worker_registry); the global control, run pauses and holds are not touched.
+     *
+     * @param string $fingerprint The generation.
+     * @return bool Whether it was released.
+     */
+    protected static function release(string $fingerprint): bool {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
+        if (!$lock) {
+            return false;
+        }
+        try {
+            runtime_generation::release($fingerprint);
+        } finally {
+            $lock->release();
+        }
+
+        return true;
+    }
+
+    /**
+     * Remove the runtimes of other generations that no registered worker uses any more; one in use stays until the next
+     * time. The released one and the base directory's legacy modules of a worker still registered are kept.
+     *
+     * @param string $released The released generation.
+     * @return string[] What was removed.
+     */
+    public static function remove_unused(string $released): array {
+        global $DB;
+
+        $inuse = [];
+        foreach ($DB->get_fieldset_select('local_catquizlab_worker', 'DISTINCT runtimefp', 'runtimefp IS NOT NULL') as $fp) {
+            $inuse[basename(self::dir_for((string) $fp))] = true;
+        }
+        $removed = [];
+        $dirs = glob(self::base() . '/gen-*');
+        foreach ($dirs === false ? [] : $dirs as $dir) {
+            $name = basename($dir);
+            if ($dir === self::dir_for($released) || isset($inuse[$name])) {
+                continue;
+            }
+            if (strpos($name, '.tmp-') !== false && filemtime($dir) > time() - DAYSECS) {
+                // Another process's preparation, perhaps still running.
+                continue;
+            }
+            remove_dir($dir);
+            $removed[] = $name;
+        }
+        // The modules from before generations, once no worker bound to anything but the released one is registered.
+        $legacy = self::base() . '/node_modules';
+        $others = $DB->record_exists_select(
+            'local_catquizlab_worker',
+            'runtimefp IS NULL OR runtimefp <> :fp',
+            ['fp' => $released]
+        );
+        if (is_dir($legacy) && !$others) {
+            remove_dir($legacy);
+            $removed[] = 'node_modules';
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Puppeteer's command line, from its package metadata ("bin"), resolved inside the installed package.
+     *
+     * @param string $dir The runtime directory.
+     * @return string|null
+     */
+    public static function cli(string $dir): ?string {
+        $package = $dir . '/node_modules/puppeteer';
+        $meta = json_decode((string) @file_get_contents($package . '/package.json'), true);
+        $bin = $meta['bin'] ?? null;
+        if (is_array($bin)) {
+            $bin = $bin['puppeteer'] ?? reset($bin);
+        }
+        if (!is_string($bin) || $bin === '') {
+            return null;
+        }
+        $path = realpath($package . '/' . $bin);
+        $root = realpath($package);
+        if ($path === false || $root === false || strpos($path, $root . DIRECTORY_SEPARATOR) !== 0 || !is_readable($path)) {
+            return null;
+        }
+
+        return $path;
+    }
+
+    /**
+     * Whether a tool's output says the network failed (an external blocker), not the tool.
+     *
+     * @param string $output The output.
+     * @return bool
+     */
+    public static function network(string $output): bool {
+        return (bool) preg_match('/ENOTFOUND|ETIMEDOUT|ECONNREFUSED|ECONNRESET|EAI_AGAIN|ENETUNREACH|getaddrinfo|'
+            . 'network|socket hang up|407 Proxy/i', $output);
+    }
+
+    /**
+     * Run one step's command.
+     *
+     * @param string $step Which step.
+     * @param string $command The shell command.
+     * @return array{exitcode: int, output: string}
+     */
+    protected static function run(string $step, string $command): array {
+        if (self::$runner !== null) {
+            return (self::$runner)($step, $command);
+        }
+        $output = [];
+        $exitcode = 0;
+        @exec($command . ' 2>&1', $output, $exitcode);
+
+        return ['exitcode' => $exitcode, 'output' => implode("\n", array_slice($output, -40))];
+    }
+
+    /**
+     * What the setup and the history show.
+     *
+     * @return array{required: string, released: string, pending: bool, state: string, reason: string, detail: string,
+     *     attempts: int, time: int, versions: array<string, string>, external: bool, canretry: bool}
+     */
+    public static function status(): array {
+        $state = self::state();
+        $required = runtime_generation::required();
+        $pending = runtime_generation::switch_pending();
+        $current = $state['fingerprint'] === $required;
+
+        return [
+            'required' => $required,
+            'released' => runtime_generation::released(),
+            'pending' => $pending,
+            'state' => !$pending ? self::RELEASED : ($current ? (string) $state['state'] : ''),
+            'reason' => $current ? (string) $state['reason'] : '',
+            'detail' => $current ? (string) $state['detail'] : '',
+            'attempts' => $current ? (int) $state['attempts'] : 0,
+            'time' => (int) $state['time'],
+            'versions' => (array) $state['versions'],
+            'external' => $current && in_array($state['reason'], self::EXTERNAL, true),
+            'canretry' => $pending && $current && ($state['state'] === self::BLOCKED
+                || ($state['state'] === self::FAILED && (int) $state['attempts'] >= self::MAX_ATTEMPTS)),
+        ];
+    }
+}

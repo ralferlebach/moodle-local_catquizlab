@@ -207,6 +207,8 @@ class progress_view {
         // The population, as the results report it (#117): the same numbers.
         $population = $experimentid > 0 ? population_plan::describe($experimentid) : null;
 
+        $canoperateglobal = has_capability('local/catquizlab:operateglobal', \context_system::instance());
+
         return [
             // All experiments at once (#158): the population, each experiment, each run.
             'overview'    => $experimentid === 0 ? progress_overview::build(optional_param('xpage', 0, PARAM_INT)) : null,
@@ -308,6 +310,9 @@ class progress_view {
             'sesskey'     => sesskey(),
             'experimentid' => $experimentid,
             'canexecute'  => has_capability('local/catquizlab:execute', \context_system::instance()),
+            // The global stop and the maintenance that is allowed only under it (#194): the global capability's.
+            'canoperateglobal' => $canoperateglobal,
+            'maintenanceallowed' => $canoperateglobal && global_control::maintenance_allowed() === '',
         ];
     }
 

@@ -670,11 +670,14 @@ class experiment_service {
     }
 
     /**
-     * Expand an experiment into runs and persist them.
+     * Expand an experiment into runs and persist them — once (#186 AK02/AK03, finding of 09.12.2026): under the same lock
+     * per experiment as create_missing_runs(), each planned cell (cell key and replication) is inserted only when no row
+     * for it exists, read again under the lock. Two starts, a start beside a prepare, a retried task: each run once. Rows
+     * that exist are left as they are, whatever their state; nothing is deleted.
      *
      * @param int $experimentid The experiment.
-     * @return array{created: int, cells: int, runs: int[]}
-     * @throws \moodle_exception If the stored definition does not validate.
+     * @return array{created: int, cells: int, runs: int[]} runs: every planned run's id, created now or before.
+     * @throws \moodle_exception If the stored definition does not validate, or another process holds the lock.
      */
     public static function create_sweep(int $experimentid): array {
         global $DB;
@@ -682,39 +685,63 @@ class experiment_service {
         self::$missingmemo = [];
         self::$absentmemo = [];
 
-        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
-        $definition = json_decode((string) $experiment->configjson, true) ?: [];
-        $validation = self::validate($definition);
-        if (!$validation['valid']) {
-            throw new \moodle_exception(
-                'experiment:invalid',
-                'local_catquizlab',
-                '',
-                implode('; ', $validation['errors'])
-            );
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $experimentid, 10);
+        if (!$lock) {
+            // Nothing written without the lock; the caller's task is retried by Moodle, a page says so.
+            throw new \moodle_exception('experiment:runsbusy', 'local_catquizlab');
         }
+        try {
+            $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
+            $definition = json_decode((string) $experiment->configjson, true) ?: [];
+            $validation = self::validate($definition);
+            if (!$validation['valid']) {
+                throw new \moodle_exception(
+                    'experiment:invalid',
+                    'local_catquizlab',
+                    '',
+                    implode('; ', $validation['errors'])
+                );
+            }
 
-        $normalised = $validation['normalised'];
-        $expansion = sweep::expand(self::sweep_spec($normalised));
-        $master = (int) ($normalised['seed'] ?? 42);
-        $now = time();
+            $normalised = $validation['normalised'];
+            $expansion = sweep::expand(self::sweep_spec($normalised));
+            $master = (int) ($normalised['seed'] ?? 42);
+            $now = time();
 
-        $runids = [];
-        $transaction = $DB->start_delegated_transaction();
-        foreach ($expansion['runs'] ?? [] as $run) {
-            $runids[] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
-                $experimentid,
-                $run,
-                $normalised,
-                $master,
-                $now
-            ));
+            $existing = [];
+            $rows = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id', 'id, cellkey, replication');
+            foreach ($rows as $row) {
+                $key = (string) $row->cellkey . '|' . (int) $row->replication;
+                // The oldest row of a cell stands for it; a duplicate from before is kept, not added to.
+                $existing[$key] = $existing[$key] ?? (int) $row->id;
+            }
+            $runids = [];
+            $created = 0;
+            $transaction = $DB->start_delegated_transaction();
+            foreach ($expansion['runs'] ?? [] as $run) {
+                $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
+                if (isset($existing[$key])) {
+                    $runids[] = $existing[$key];
+                    continue;
+                }
+                $existing[$key] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
+                    $experimentid,
+                    $run,
+                    $normalised,
+                    $master,
+                    $now
+                ));
+                $runids[] = $existing[$key];
+                $created++;
+            }
+            // Expanded, not executed: the runs exist, none of them has run. The
+            // status is then kept in step with the runs by run_lifecycle, so the
+            // two can never tell different stories.
+            run_lifecycle::refresh_experiment_by_id($experimentid);
+            $transaction->allow_commit();
+        } finally {
+            $lock->release();
         }
-        // Expanded, not executed: the runs exist, none of them has run. The
-        // status is then kept in step with the runs by run_lifecycle, so the
-        // two can never tell different stories.
-        run_lifecycle::refresh_experiment_by_id($experimentid);
-        $transaction->allow_commit();
 
         // Runs now depend on whatever building blocks the definition cited, so
         // those blocks may no longer be edited in place.
@@ -726,7 +753,7 @@ class experiment_service {
         }
 
         return [
-            'created' => count($runids),
+            'created' => $created,
             'cells'   => count($expansion['cells'] ?? []),
             'runs'    => $runids,
         ];

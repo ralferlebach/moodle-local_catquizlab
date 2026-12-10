@@ -1,0 +1,101 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template local_catquizlab/global_control
+
+    The global execution control (#194): the mode over all experiments and the actions pause, stop, resume.
+
+    Every action is a POST form with the session key; a stop and a resume show what they would do first.
+
+    Example context (json):
+    {
+        "phase": "stopping",
+        "phaselabel": "Stopping",
+        "phasehelp": "No new work is admitted; sittings being played are interrupted.",
+        "alert": true,
+        "since": "9/12/26, 21:00",
+        "by": "Admin User",
+        "reason": "Server errors on CLARA",
+        "operror": "",
+        "playing": 0,
+        "queued": 120,
+        "hasinterrupted": true,
+        "interrupted": 4,
+        "requested": 1,
+        "confirmed": 3,
+        "unsettled": 0,
+        "canoperate": true,
+        "canpause": false,
+        "canstop": true,
+        "canresume": true,
+        "actionurl": "https://example.com/local/catquizlab/runs.php",
+        "sesskey": "abc123"
+    }
+}}
+<section class="local-catquizlab-globalcontrol card mb-3{{#alert}} border-warning{{/alert}}" data-region="catquizlab-globalcontrol"
+         data-phase="{{phase}}" aria-labelledby="catquizlab-globalcontrol-heading">
+    <div class="card-body">
+        <h3 class="h5 card-title" id="catquizlab-globalcontrol-heading">{{#str}} global:heading, local_catquizlab {{/str}}</h3>
+        <p class="mb-2" role="status" aria-live="polite" data-region="catquizlab-globalcontrol-state">
+            <span class="badge {{#alert}}bg-warning text-dark{{/alert}}{{^alert}}bg-success{{/alert}}" data-region="catquizlab-globalcontrol-phase">{{phaselabel}}</span>
+            <span data-region="catquizlab-globalcontrol-help">{{phasehelp}}</span>
+        </p>
+        <ul class="list-inline small mb-2" data-region="catquizlab-globalcontrol-figures">
+            <li class="list-inline-item">{{#str}} global:playing, local_catquizlab, {{playing}} {{/str}}</li>
+            <li class="list-inline-item">{{#str}} global:queued, local_catquizlab, {{queued}} {{/str}}</li>
+            {{#hasinterrupted}}
+            <li class="list-inline-item" data-region="catquizlab-globalcontrol-quiet">{{#str}} global:quiet, local_catquizlab, {"interrupted": {{interrupted}}, "requested": {{requested}}, "confirmed": {{confirmed}}, "unsettled": {{unsettled}} } {{/str}}</li>
+            {{/hasinterrupted}}
+            {{#operror}}<li class="list-inline-item text-danger">{{#str}} global:operror, local_catquizlab, {{operror}} {{/str}}</li>{{/operror}}
+        </ul>
+        {{#since}}
+        <p class="small text-muted mb-2">{{#str}} global:since, local_catquizlab, {"since": {{#quote}}{{since}}{{/quote}}, "by": {{#quote}}{{by}}{{/quote}} } {{/str}}{{#reason}} — {{#str}} global:reason, local_catquizlab {{/str}}: {{reason}}{{/reason}}</p>
+        {{/since}}
+        {{#canoperate}}
+        <div class="d-flex flex-wrap gap-2 align-items-end">
+            {{#canpause}}
+            <form method="post" action="{{actionurl}}" class="d-flex flex-wrap gap-2 align-items-end" data-action="catquizlab-globalpause">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="globalpause">
+                <div>
+                    <label for="catquizlab-globalpause-reason" class="form-label small mb-0">{{#str}} global:reasonlabel, local_catquizlab {{/str}}</label>
+                    <input type="text" class="form-control form-control-sm" id="catquizlab-globalpause-reason" name="reason" maxlength="255">
+                </div>
+                <button type="submit" class="btn btn-warning btn-sm">{{#str}} global:pause, local_catquizlab {{/str}}</button>
+            </form>
+            {{/canpause}}
+            {{#canstop}}
+            <form method="post" action="{{actionurl}}" data-action="catquizlab-globalstop">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="globalstop">
+                <button type="submit" class="btn btn-danger btn-sm">{{#str}} global:stop, local_catquizlab {{/str}}</button>
+            </form>
+            {{/canstop}}
+            {{#canresume}}
+            <form method="post" action="{{actionurl}}" data-action="catquizlab-globalresume">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="globalresume">
+                <button type="submit" class="btn btn-primary btn-sm">{{#str}} global:resume, local_catquizlab {{/str}}</button>
+            </form>
+            {{/canresume}}
+        </div>
+        {{/canoperate}}
+        {{^canoperate}}
+        <p class="small mb-0">{{#str}} global:askadmin, local_catquizlab {{/str}}</p>
+        {{/canoperate}}
+    </div>
+</section>

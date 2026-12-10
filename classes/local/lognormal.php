@@ -30,8 +30,8 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class lognormal {
-    /** @var float Default μlog for a new experiment. */
-    public const DEFAULT_MU = 0.0;
+    /** @var float Default μlog for a new experiment (#192 AK02): with σlog 0.3, E(a) = exp(0.145) ≈ 1.156040. */
+    public const DEFAULT_MU = 0.1;
 
     /** @var float Default σlog for a new experiment. */
     public const DEFAULT_SIGMA = 0.3;

@@ -40,11 +40,11 @@ jobs:
     name: "Worker syntax check"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: Syntax-check worker scripts
         working-directory: worker
@@ -61,7 +61,7 @@ jobs:
     name: "Issue 170 — benchmark gate: negative matrix, reference replay"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: The CLARA benchmark gate's negative matrix (each injected defect must end nonzero)
         run: |
@@ -147,7 +147,7 @@ jobs:
           bash .github/scripts/test_static_analysis_gate.sh | tee gate-selftest/static-analysis-gate.txt
           python3 .github/scripts/test_coverage_check.py 2>&1 | tee gate-selftest/coverage-check.txt
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -188,11 +188,11 @@ jobs:
           --health-interval=10s --health-retries=10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, pdo, pdo_mysql, gd, xml, zip, intl
@@ -267,7 +267,7 @@ jobs:
 
       - name: Keep the static analysis reports
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: static-analysis-${{ matrix.moodle }}
@@ -296,11 +296,11 @@ jobs:
           --health-interval=10s --health-retries=10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, pdo, pdo_mysql, gd, xml, zip, intl
@@ -350,9 +350,9 @@ jobs:
       - name: Mustache templates
         run: moodle-plugin-ci mustache
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: Install Node dependencies
         run: npm install
@@ -418,11 +418,11 @@ jobs:
           --health-interval=10s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, pdo, pdo_mysql, pdo_pgsql, gd, xml, zip, intl
@@ -514,7 +514,7 @@ jobs:
 
       - name: Keep the PHP coverage report
         if: always() && matrix.moodle == 'MOODLE_503_STABLE' && matrix.php == '8.3' && matrix.db.engine == 'pgsql'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: coverage-php
@@ -544,7 +544,7 @@ jobs:
 
       - name: Keep the engine manifest
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: engine-manifest-release-phpunit-${{ matrix.moodle }}-${{ matrix.php }}-${{ matrix.db.engine }}
@@ -552,7 +552,7 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -583,11 +583,11 @@ jobs:
           --health-interval=10s --health-retries=10
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, pdo, pdo_mysql, gd, xml, zip, intl
@@ -645,7 +645,7 @@ jobs:
 
       - name: Upload failure screenshots
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: behat-screenshots-release-${{ matrix.moodle }}
@@ -654,7 +654,7 @@ jobs:
 
       - name: Keep the engine manifest
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: engine-manifest-release-behat-${{ matrix.moodle }}
@@ -669,7 +669,7 @@ jobs:
         run: |
           mkdir -p manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-release-behat-${{ matrix.moodle }}.json"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -713,17 +713,17 @@ jobs:
           --health-interval=10s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
       # 0.7.60 as released (a09be96b, version 2026111400).
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin-old
           ref: a09be96b319120487dbc8456c1036075b19c0f7e
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: mbstring, pdo, pdo_mysql, pdo_pgsql, gd, xml, zip, intl
@@ -829,7 +829,7 @@ jobs:
 
       - name: Keep the upgrade record
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: upgrade-release-${{ matrix.moodle }}-${{ matrix.db.engine }}
@@ -877,11 +877,11 @@ jobs:
           --health-interval=10s --health-retries=5
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: mbstring, pdo, pdo_mysql, pdo_pgsql, gd, xml, zip, intl
@@ -960,7 +960,7 @@ jobs:
 
       - name: Keep the upgrade record
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: upgrade-moodle-502-503-${{ matrix.db.engine }}

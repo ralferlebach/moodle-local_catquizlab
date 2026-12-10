@@ -307,6 +307,15 @@ async function claimJob() {
         // Not due yet is not empty: wait for it, within MAX_IDLE_S in all, polling at most every 30 s.
         const due = job ? Number(job.nextdue || 0) : 0;
         const wait = nextIdleWait(due, idle, MAX_IDLE_S);
+        const hold = globalHold(job);
+        if (wait > 0 && hold) {
+            // The operator paused or stopped all execution (#194): nothing is handed out; waited for like any not-due
+            // sitting, and the worker leaves after MAX_IDLE_S in all. A resume starts workers again.
+            console.log(`Worker ${WORKER_ID}: execution is ${hold} by an operator; asking again in ${wait} s.`);
+            await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+            idle += wait;
+            continue;
+        }
         if (wait > 0) {
             console.log(`Worker ${WORKER_ID}: nothing due yet; the next sitting is due in ${due} s, asking again in ${wait} s.`);
             await new Promise((resolve) => setTimeout(resolve, wait * 1000));
@@ -315,6 +324,18 @@ async function claimJob() {
         }
         return null;
     }
+}
+
+/**
+ * Whether a claim was refused because an operator paused or stopped all execution (#194), and which: '' if not.
+ *
+ * @param {object|null} job The claim's answer.
+ * @returns {string} 'paused', 'stopped', 'resuming', 'blocked' or ''.
+ */
+function globalHold(job) {
+    const refusal = job && typeof job.refusal === 'string' ? job.refusal : '';
+    const match = /^global-(paused|stopped|resuming|blocked)$/.exec(refusal);
+    return match ? match[1] : '';
 }
 
 /**
@@ -2175,6 +2196,63 @@ async function waitForStart(delayMs, beat, sleep, every = 20000) {
     return true;
 }
 
+/** The minimum Node version, semantically (#196): Puppeteer 26 is an ES module loaded through require(). */
+const NODE_MIN = '22.12.0';
+
+/**
+ * Whether a Node version satisfies NODE_MIN, compared part by part — 22.11 has the major of 22.12 and fails.
+ *
+ * @param {string} version "v22.12.0" or "22.12.0".
+ * @returns {boolean}
+ */
+function nodeOk(version) {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || '').trim());
+    if (!m) {
+        return false;
+    }
+    const want = NODE_MIN.split('.').map(Number);
+    for (let i = 0; i < 3; i++) {
+        const have = Number(m[i + 1]);
+        if (have !== want[i]) {
+            return have > want[i];
+        }
+    }
+    return true;
+}
+
+/**
+ * Chrome's arguments. Without the sandbox by default: the worker runs as the web server's unprivileged account,
+ * where Chrome's own sandbox usually cannot start (no user namespaces, no setuid helper) — a documented residual risk
+ * (#196, docs/dev/worker-runtime.md). An installation whose account can run it sets CATQUIZLAB_CHROME_SANDBOX=1.
+ *
+ * @param {object} env The environment.
+ * @returns {string[]}
+ */
+function chromeArgs(env = process.env) {
+    return env.CATQUIZLAB_CHROME_SANDBOX === '1' ? [] : ['--no-sandbox'];
+}
+
+/**
+ * The Puppeteer version this worker's manifest pins, and the one installed.
+ *
+ * @returns {{pinned: string, installed: string}}
+ */
+function puppeteerVersions() {
+    let pinned = '';
+    let installed = '';
+    try {
+        pinned = String(require('./package.json').dependencies.puppeteer || '');
+    } catch (e) {
+        pinned = '';
+    }
+    try {
+        installed = String(require('puppeteer/package.json').version || '');
+    } catch (e) {
+        installed = '';
+    }
+    return {pinned, installed};
+}
+
 async function selfTest() {
     const failures = [];
     const check = (label, condition) => {
@@ -2195,7 +2273,11 @@ async function selfTest() {
     console.log(`info PUPPETEER_CACHE_DIR=${process.env.PUPPETEER_CACHE_DIR || '(unset)'}`);
     console.log(`info XDG_CONFIG_HOME=${process.env.XDG_CONFIG_HOME || '(unset)'}`);
 
-    check('node >= 20', parseInt(process.versions.node.split('.')[0], 10) >= 20);
+    check(`node >= ${NODE_MIN} (${process.versions.node})`, nodeOk(process.versions.node));
+    const versions = puppeteerVersions();
+    check(`puppeteer is the pinned ${versions.pinned} (installed ${versions.installed || 'none'})`,
+        versions.pinned !== '' && versions.installed === versions.pinned);
+    console.log(`info sandbox=${chromeArgs().includes('--no-sandbox') ? 'off' : 'on'}`);
     check('home is writable', (() => {
         // The failure this catches reads as EACCES on mkdir deep inside
         // Puppeteer, which looks like a plugin problem and is not.
@@ -2235,7 +2317,7 @@ async function selfTest() {
 
     if (puppeteer && !args['no-browser']) {
         try {
-            const browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox']});
+            const browser = await puppeteer.launch({headless: true, args: chromeArgs()});
             const version = await browser.version();
             await browser.close();
             check(`browser starts (${version})`, true);
@@ -2290,7 +2372,7 @@ async function main() {
     let browser = null;
     const ownBrowser = async() => {
         if (!browser) {
-            browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox'],
+            browser = await puppeteer.launch({headless: true, args: chromeArgs(),
                 protocolTimeout: PROTOCOL_TIMEOUT_S * 1000});
         }
         return browser;
@@ -2391,6 +2473,11 @@ async function main() {
 }
 
 if (require.main === module) {
+    if (!SELF_TEST && !nodeOk(process.versions.node)) {
+        // Refused before anything is claimed: a worker that dies on loading Puppeteer would look like a served queue.
+        console.error(`Worker needs Node ${NODE_MIN} or newer; this is ${process.versions.node}.`);
+        process.exit(1);
+    }
     const entry = SELF_TEST ? selfTest : main;
     entry().catch(async (error) => {
         console.error(error);
@@ -2564,7 +2651,12 @@ async function beginWork(ws, workerid, delayms, sleep) {
 }
 
 module.exports = {
+    NODE_MIN,
+    nodeOk,
+    chromeArgs,
+    puppeteerVersions,
     beginWork,
+    globalHold,
     login,
     loginFormReady,
     startAttempt,

@@ -1106,3 +1106,94 @@ class EngineSets(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class DispatchCheck(unittest.TestCase):
+    """#188 DoD02: before a measurement is dispatched — premature, missing, running, wrong commit, failed gate, duplicate,
+    and evidence that exists already. Synthetic runs; nothing is dispatched or polled."""
+
+    SHA = 'a' * 40
+    PINS = 'legacy=1;m5=2'
+
+    def gate(self, **over):
+        runs = {wf: {'run': n, 'head_sha': self.SHA, 'status': 'completed', 'conclusion': 'success'}
+                for n, wf in enumerate(('moodle-release.yml', 'worker-e2e.yml', 'ui-e2e.yml'), start=1)}
+        for wf, change in over.items():
+            wf = wf.replace('_', '-') + '.yml'
+            runs[wf] = None if change is None else {**runs[wf], **change}
+        return runs
+
+    def acceptance(self, status='completed', conclusion='success', **over):
+        run = {'run': 99, 'head_sha': self.SHA, 'status': status, 'conclusion': conclusion,
+               'inputs': {'campaign': 'setup-recovery', 'line': 'both'}, 'pins': self.PINS}
+        run.update(over)
+        return run
+
+    def check(self, gate, runs, inputs=None):
+        return rp.dispatch_check(gate, runs, self.SHA, self.PINS, 'setup-recovery',
+                                 inputs if inputs is not None else {'line': 'both'})
+
+    def test_a_green_gate_and_no_earlier_measurement_dispatches(self):
+        out = self.check(self.gate(), [])
+        self.assertTrue(out['dispatch'], out)
+
+    def test_premature_missing_running_red_or_wrong_commit_gate_blocks(self):
+        for over, text in [({'worker_e2e': None}, 'no run'),
+                           ({'worker_e2e': {'status': 'in_progress', 'conclusion': None}}, 'in_progress'),
+                           ({'ui_e2e': {'conclusion': 'failure'}}, 'failure'),
+                           ({'moodle_release': {'head_sha': 'b' * 40}}, 'not ' + self.SHA)]:
+            out = self.check(self.gate(**over), [])
+            self.assertFalse(out['dispatch'])
+            self.assertTrue(any(text in b for b in out['blockers']), (over, out))
+        self.assertFalse(self.check({}, [])['dispatch'])
+
+    def test_a_queued_or_running_duplicate_is_not_dispatched_again(self):
+        for status in ('queued', 'in_progress'):
+            out = self.check(self.gate(), [self.acceptance(status=status, conclusion=None)])
+            self.assertFalse(out['dispatch'])
+            self.assertEqual(['acceptance.yml run 99: ' + status], out['duplicates'])
+
+    def test_existing_green_evidence_is_referenced_not_measured_again(self):
+        out = self.check(self.gate(), [self.acceptance()])
+        self.assertFalse(out['dispatch'])
+        self.assertEqual(['acceptance.yml run 99'], out['evidence'])
+
+    def test_runs_of_another_commit_pins_campaign_or_parameters_count_for_nothing(self):
+        for other in [self.acceptance(head_sha='c' * 40), self.acceptance(pins='legacy=9;m5=9'),
+                      self.acceptance(inputs={'campaign': 'release-report', 'line': 'both'}),
+                      self.acceptance(inputs={'campaign': 'setup-recovery', 'line': 'legacy'}),
+                      self.acceptance(conclusion='failure')]:
+            out = self.check(self.gate(), [other])
+            self.assertTrue(out['dispatch'], (other, out))
+
+
+
+class PinnedActions(unittest.TestCase):
+    """#190 AK06: every action of every workflow by its full commit SHA (immutable), with the tag it was in a comment;
+    the Scorecard workflow with no write permission at the top and its report read back by commit."""
+
+    def test_every_action_is_pinned_by_commit(self):
+        root = os.path.join(os.path.dirname(__file__), '..', 'workflows')
+        loose = []
+        for name in sorted(os.listdir(root)):
+            if not name.endswith('.yml'):
+                continue
+            for number, line in enumerate(read(os.path.join(root, name)).splitlines(), start=1):
+                match = re.search(r'uses:\s*([^\s#]+)', line)
+                if match and not match.group(1).startswith('./') and not re.search(r'@[0-9a-f]{40}$', match.group(1)):
+                    loose.append(f'{name}:{number} {match.group(1)}')
+        self.assertEqual([], loose)
+
+    def test_the_scorecard_workflow_is_least_privilege_and_verifies_its_report(self):
+        spec = load('scorecard.yml')
+        self.assertEqual('read-all', spec['permissions'])
+        self.assertNotIn('env', spec)
+        analysis = spec['jobs']['analysis']
+        self.assertEqual({'security-events': 'write', 'id-token': 'write', 'contents': 'read', 'actions': 'read'},
+                         analysis['permissions'])
+        self.assertEqual({}, spec['jobs']['report']['permissions'])
+        steps = ' '.join(str(step.get('run', '')) for step in spec['jobs']['report']['steps'])
+        self.assertIn('api.scorecard.dev', steps)
+        self.assertIn('.repo.commit', steps)
+        triggers_of = spec.get(True, spec.get('on'))
+        self.assertEqual({'push', 'schedule', 'branch_protection_rule'}, set(triggers_of))

@@ -119,86 +119,122 @@ final class purger_test extends \advanced_testcase {
     }
 
     /**
-     * Killing the pipeline empties it and keeps what was measured.
+     * There is one global emergency instrument (#194): "Stop the pipeline" is the global stop; the maintenance actions
+     * refuse while execution is not stopped and quiet, and never act as a stop themselves.
      *
+     * @covers \local_catquizlab\local\purger::kill_tasks
+     * @covers \local_catquizlab\local\purger::kill_workers
      * @return void
      */
-    public function test_killing_the_pipeline_keeps_runs_and_results(): void {
+    public function test_the_maintenance_actions_refuse_unless_stopped_and_quiet(): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
 
+        $this->assertFalse(method_exists(purger::class, 'kill_pipeline'), 'no second global emergency mechanism');
         $runid = $this->make_run();
         \local_catquizlab\task\orchestrate_run::queue($runid);
         worker_registry::acquire_slot(1, 'zombie');
+        $tasks = $DB->count_records('task_adhoc');
 
-        $result = purger::kill_pipeline();
-
-        $this->assertGreaterThan(0, $result['tasks']);
-        $this->assertSame(1, $result['workers']);
-        $this->assertSame(2, $result['attempts']);
-
-        // The blunt instrument, and it stops at the data: this empties the
-        // pipeline, it does not discard what has been measured.
-        $this->assertTrue($DB->record_exists('local_catquizlab_run', ['id' => $runid]));
-        $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', [
-            'runid' => $runid, 'status' => attempt_scheduler::STATUS_QUEUED,
-        ]));
+        $this->assertSame(-1, purger::kill_tasks());
+        $this->assertSame('not-stopped', purger::kill_workers()['refused']);
+        \local_catquizlab\local\global_control::pause(2);
+        $this->assertSame(-1, purger::kill_tasks());
+        $this->assertSame('not-stopped', purger::kill_workers()['refused']);
+        $this->assertSame($tasks, $DB->count_records('task_adhoc'));
+        $this->assertTrue($DB->record_exists('local_catquizlab_worker', ['workerid' => 'zombie']));
+        $this->assertSame(2, $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
+            'status' => attempt_scheduler::STATUS_QUEUED]), 'nothing closed');
     }
 
     /**
-     * Only this plugin's tasks are dropped.
+     * Stopped and quiet: only this plugin's stuck work-building tasks are dropped — not a running one, not one that
+     * carries an order, not another plugin's.
      *
+     * @covers \local_catquizlab\local\purger::kill_tasks
      * @return void
      */
-    public function test_only_our_tasks_are_dropped(): void {
+    public function test_only_our_stuck_work_building_tasks_are_dropped(): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
 
         $runid = $this->make_run();
         \local_catquizlab\task\orchestrate_run::queue($runid);
+        $stuck = (int) $DB->get_field('task_adhoc', 'id', ['classname' => '\local_catquizlab\task\orchestrate_run']);
+        $DB->set_field('task_adhoc', 'faildelay', 3600, ['id' => $stuck]);
+        $planning = new \local_catquizlab\task\schedule_attempts();
+        $planning->set_custom_data(['runid' => $runid]);
+        \core\task\manager::queue_adhoc_task($planning);
+        $healthy = (int) $DB->get_field('task_adhoc', 'id', ['classname' => '\local_catquizlab\task\schedule_attempts']);
+        \local_catquizlab\task\prepare_experiment::queue(1, 0, 1);
 
         $stranger = new \core\task\asynchronous_backup_task();
         $stranger->set_custom_data(['backupid' => 'abc']);
         \core\task\manager::queue_adhoc_task($stranger);
+        $DB->execute('UPDATE {task_adhoc} SET faildelay = 60');
+        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $healthy]);
 
+        \local_catquizlab\local\global_control::stop(2);
         $before = $DB->count_records('task_adhoc');
-        $dropped = purger::kill_tasks();
-
-        // Dropping somebody else's task from a plugin page would be a way to
-        // break a site from a page about experiments.
-        $this->assertGreaterThan(0, $dropped);
-        $this->assertSame($before - $dropped, $DB->count_records('task_adhoc'));
-        $this->assertTrue($DB->record_exists('task_adhoc', [
-            'classname' => '\core\task\asynchronous_backup_task',
-        ]));
+        [$insql, $params] = $DB->get_in_or_equal(\local_catquizlab\local\experiment_stop::TASKS);
+        $droppable = $DB->count_records_select(
+            'task_adhoc',
+            "classname {$insql} AND timestarted IS NULL AND faildelay > 0",
+            $params
+        );
+        $this->assertGreaterThan(0, $droppable);
+        $this->assertSame($droppable, purger::kill_tasks());
+        $before -= $droppable - 1;
+        $this->assertSame($before - 1, $DB->count_records('task_adhoc'));
+        $this->assertFalse($DB->record_exists('task_adhoc', ['id' => $stuck]));
+        $this->assertTrue($DB->record_exists('task_adhoc', ['id' => $healthy]), 'a running task stays');
+        $this->assertTrue(
+            $DB->record_exists('task_adhoc', ['classname' => '\local_catquizlab\task\prepare_experiment']),
+            'an order is not dropped'
+        );
+        $this->assertTrue($DB->record_exists('task_adhoc', ['classname' => '\core\task\asynchronous_backup_task']));
+        $this->assertTrue(
+            $DB->record_exists('task_adhoc', ['classname' => '\local_catquizlab\task\global_operation']),
+            'the stop\'s own handoff stays'
+        );
     }
 
     /**
-     * Clearing the registry hands back what the workers held.
+     * Stopped and quiet: the registry is cleared generation by generation; a process registered since keeps its row,
+     * and no lease of another execution is given back.
      *
+     * @covers \local_catquizlab\local\purger::kill_workers
      * @return void
      */
-    public function test_clearing_workers_releases_their_claims(): void {
+    public function test_clearing_workers_waits_for_quiet_and_keeps_newer_generations(): void {
         global $DB;
         $this->resetAfterTest();
         $this->setAdminUser();
 
         $runid = $this->make_run(registry::STATUS_RUNNING, 1, attempt_scheduler::STATUS_RUNNING);
         $DB->set_field('local_catquizlab_attempt', 'leaseowner', 'gone', ['runid' => $runid]);
+        $DB->set_field('local_catquizlab_attempt', 'executionid', 77, ['runid' => $runid]);
         worker_registry::acquire_slot(1, 'gone');
+        worker_registry::acquire_slot(2, 'alive');
+
+        $stop = \local_catquizlab\local\global_control::stop(2);
+        $this->assertSame(1, $stop['result']['interrupted']);
+        // The interrupted execution is not confirmed ended: no maintenance yet.
+        $this->assertSame('not-quiet', purger::kill_workers()['refused']);
+        // Its process is found gone (the same generation, crashed): confirmed.
+        $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => 'gone']);
+        $this->assertSame('', \local_catquizlab\local\global_control::maintenance_allowed());
 
         $result = purger::kill_workers();
-
-        $this->assertSame(1, $result['workers']);
-        // A slot held by a process that is not there stays busy until the
-        // heartbeat lapses, and with a long attempt that is a long wait.
-        $this->assertSame(1, $result['attempts']);
+        $this->assertSame(2, $result['workers']);
+        $this->assertSame(0, $result['attempts'], 'the stop gave the sitting back already; nothing of another');
         $this->assertSame(
             attempt_scheduler::STATUS_QUEUED,
             (int) $DB->get_field_sql('SELECT status FROM {local_catquizlab_attempt} WHERE runid = ?', [$runid])
         );
+        $this->assertSame(0, $DB->count_records('local_catquizlab_worker'));
     }
 
     /**

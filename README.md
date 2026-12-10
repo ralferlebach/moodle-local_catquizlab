@@ -95,7 +95,7 @@ identical definition expands to identical cells either way.
   and the Wunderbyte fork of `mod_adaptivequiz` including the
   `adaptivequizcatmodel_catquiz` bridge, plus their own dependency
   `local_wunderbyte_table`.
-- For the Puppeteer worker: Node.js 20+ on the worker host.
+- For the Puppeteer worker: Node.js 22.12.0 or newer on the worker host (Puppeteer 26.1.0, pinned with its lockfile).
 
 The engine plugins are **deliberately not declared as hard dependencies**:
 the suite detects them at runtime (`classes/local/environment.php`) and shows

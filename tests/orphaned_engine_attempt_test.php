@@ -61,7 +61,19 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
         $run = $generator->create_run();
         $user = $this->getDataGenerator()->create_user();
         $course = $this->getDataGenerator()->create_course();
-        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
+        // A stand-in adaptive quiz the claim can bind to (#187): its course module and an instance row of that id.
+        $record = ['id' => 4712];
+        foreach ($DB->get_columns('adaptivequiz') as $name => $column) {
+            if ($name !== 'id' && $column->not_null && !$column->has_default) {
+                $record[$name] = in_array($column->meta_type, ['I', 'N', 'R'], true) ? 0 : '';
+            }
+        }
+        $record['course'] = $course->id;
+        if (!$DB->record_exists('adaptivequiz', ['id' => 4712])) {
+            $DB->import_record('adaptivequiz', (object) $record);
+        }
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
+            'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']),
             'instance' => 4712, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
         // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context

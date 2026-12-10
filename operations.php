@@ -265,38 +265,45 @@ if ($action !== '') {
         redirect($pageurl, get_string('health:phpcliset', $component, $found));
     }
 
+    // The button "Stop the pipeline" is the global stop (#194, decision of 09.12.2026): the same preview, confirmation,
+    // capability and mechanism — no second global emergency instrument beside it. POST only.
     if ($action === 'killpipeline') {
-        if (!optional_param('confirm', 0, PARAM_BOOL)) {
-            echo $OUTPUT->header();
-            echo $OUTPUT->confirm(
-                get_string('purge:confirmpipeline', $component),
-                new moodle_url('/local/catquizlab/operations.php', [
-                    'action' => 'killpipeline', 'sesskey' => sesskey(), 'confirm' => 1,
-                ]),
-                $pageurl
-            );
-            echo $OUTPUT->footer();
-            exit;
+        if (!data_submitted()) {
+            throw new moodle_exception('invalidrequest', 'error');
         }
-
-        $result = \local_catquizlab\local\purger::kill_pipeline();
-        redirect($pageurl, get_string('purge:done', $component, get_string('purge:killedpipeline', $component, (object) [
-            'tasks' => $result['tasks'], 'workers' => $result['workers'], 'attempts' => $result['attempts'],
-        ])));
+        require_capability('local/catquizlab:operateglobal', $context);
+        echo $OUTPUT->header();
+        echo \local_catquizlab\output\global_control_view::stop_confirmation();
+        echo $OUTPUT->footer();
+        exit;
     }
 
-    if ($action === 'killtasks') {
-        $count = \local_catquizlab\local\purger::kill_tasks();
-        redirect($pageurl, $count > 0
-            ? get_string('purge:done', $component, get_string('purge:killedtasks', $component, $count))
-            : get_string('purge:nothing', $component));
-    }
-
-    if ($action === 'killworkers') {
+    // Destructive maintenance, apart from the control (#194): only while all execution is stopped and quiet, with the
+    // global capability, POST only. They do not stop anything themselves and cannot bypass the stop or its recovery.
+    if ($action === 'killtasks' || $action === 'killworkers') {
+        if (!data_submitted()) {
+            throw new moodle_exception('invalidrequest', 'error');
+        }
+        require_capability('local/catquizlab:operateglobal', $context);
+        $why = \local_catquizlab\local\global_control::maintenance_allowed();
+        if ($why !== '') {
+            redirect($pageurl, get_string('purge:maintenancerefused', $component, get_string(
+                'global:maint_' . $why,
+                $component
+            )), null, \core\output\notification::NOTIFY_WARNING);
+        }
+        if ($action === 'killtasks') {
+            $count = \local_catquizlab\local\purger::kill_tasks();
+            redirect($pageurl, $count > 0
+                ? get_string('purge:done', $component, get_string('purge:killedtasks', $component, $count))
+                : get_string('purge:nothing', $component));
+        }
         $result = \local_catquizlab\local\purger::kill_workers();
-        redirect($pageurl, get_string('purge:done', $component, get_string('purge:killedworkers', $component, (object) [
-            'workers' => $result['workers'], 'attempts' => $result['attempts'],
-        ])));
+        redirect($pageurl, isset($result['refused'])
+            ? get_string('purge:maintenancerefused', $component, get_string('global:maint_' . $result['refused'], $component))
+            : get_string('purge:done', $component, get_string('purge:killedworkers', $component, (object) [
+                'workers' => $result['workers'], 'attempts' => $result['attempts'],
+            ])));
     }
 
     if ($action === 'purgeempty') {

@@ -817,6 +817,62 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026120801, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026120902) {
+        // The global execution control (#194): its operations, one row each (the audit), and the mode as one value —
+        // the row every admission of new work locks in its own commit. Written as running: an upgrade holds nothing.
+        $table = new xmldb_table('local_catquizlab_globalop');
+        if (!$dbman->table_exists($table)) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_globalop'
+            );
+        }
+        // What an archive import stored, entry by entry (#195): nothing twice on a resubmission.
+        $table = new xmldb_table('local_catquizlab_importlog');
+        if (!$dbman->table_exists($table)) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_importlog'
+            );
+        }
+        if (get_config('local_catquizlab', 'globalcontrol') === false) {
+            set_config('globalcontrol', json_encode(['mode' => 'running', 'seq' => 0, 'opid' => 0]), 'local_catquizlab');
+        }
+        // The execution order of #186: the line's entry carries its pending intent, its generation, its plan and the
+        // artefacts confirmed so far; and the runs an operator's stop of the experiment cancelled (#194).
+        $table = new xmldb_table('local_catquizlab_execqueue');
+        $fields = [
+            new xmldb_field('intent', XMLDB_TYPE_CHAR, '20', null, null, null, null, 'timefinished'),
+            new xmldb_field('intentrun', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'intent'),
+            new xmldb_field('generation', XMLDB_TYPE_CHAR, '32', null, null, null, null, 'intentrun'),
+            new xmldb_field('planned', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'generation'),
+            new xmldb_field('planhash', XMLDB_TYPE_CHAR, '40', null, null, null, null, 'planned'),
+            new xmldb_field('confirmed', XMLDB_TYPE_TEXT, null, null, null, null, null, 'planhash'),
+            new xmldb_field('stopped', XMLDB_TYPE_TEXT, null, null, null, null, null, 'confirmed'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        // The runtime a worker process runs on, bound by the server (#196).
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('runtimefp', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'startsat');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026120902, 'local', 'catquizlab');
+    }
+
+    // Every upgrade (#196): the worker runtime this release requires is
+    // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
+    // request that cannot be queued now is asked for again by the next start or the setup.
+    try {
+        \local_catquizlab\local\runtime_installer::request('upgrade');
+    } catch (\Throwable $e) {
+        debugging('local_catquizlab: worker runtime not requested: ' . $e->getMessage(), DEBUG_DEVELOPER);
+    }
+
     return true;
 }
 

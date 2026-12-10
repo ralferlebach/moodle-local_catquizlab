@@ -93,7 +93,8 @@ class experiment_stop {
             );
             $workers = count(self::lease_owners(array_map('intval', array_keys($runs))));
         }
-        $tasks = count(self::task_ids(array_map('intval', array_keys($runs))));
+        // Tasks of the runs a stop would cancel: they end without doing anything afterwards (no task row is deleted).
+        $tasks = count(self::task_ids(array_map('intval', $stoppable)));
         $queue = $DB->get_manager()->table_exists('local_catquizlab_execqueue') ? $DB->count_records_select(
             'local_catquizlab_execqueue',
             'experimentid = :experimentid AND state IN (:waiting, :running)',
@@ -117,29 +118,45 @@ class experiment_stop {
      *
      * Idempotent: a second stop finds nothing left to stop and changes nothing.
      *
+     * Takes the claim lock itself: never called by a holder of it (the lock is not reentrant). Not the global stop's
+     * mechanism (#194): that one cancels nothing (global_control).
+     *
      * @param int $experimentid The experiment.
-     * @return array{runs: int, queued: int, running: int, workers: int, tasks: int, queue: int, aggregating: int}
+     * @return array{busy: bool, runs: int, queued: int, running: int, workers: int, tasks: int, queue: int,
+     *     aggregating: int} busy: the claim lock was not had, nothing changed.
      */
     public static function stop(int $experimentid): array {
         global $DB;
 
-        $runs = $DB->get_records_menu('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id, status');
-        $stoppable = array_keys(array_filter($runs, static fn($status): bool => in_array((int) $status, self::STOPPABLE, true)));
-        $aggregating = count(array_filter($runs, static fn($status): bool => (int) $status === registry::STATUS_AGGREGATING));
-
-        // Under the claim lock where it can be had: a claim that reads the run as ready while the stop is half done
-        // would hand out a sitting of a cancelled run. Not having it is not a reason not to stop — a claim that slips
-        // through holds a sitting this closes anyway, and its worker hears so at its next heartbeat.
+        // Under the claim lock, or not at all (#194, consolidation): a claim that reads a run as ready while the stop is
+        // half done would hand out a sitting of a cancelled run. A stop that cannot have the lock changes nothing and
+        // says so — it is asked for again, it does not go on without it.
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
+        if (!$lock) {
+            return ['busy' => true, 'runs' => 0, 'queued' => 0, 'running' => 0, 'workers' => 0, 'tasks' => 0,
+                'queue' => 0, 'aggregating' => 0];
+        }
+        $transaction = null;
         try {
             $transaction = $DB->start_delegated_transaction();
+            // Read under the lock: the runs this stop changes are exactly those that can still build or hand out work.
+            // A run held, finished, failed, aggregating or cancelled before is not touched (no change to all runs).
+            $runs = $DB->get_records_menu('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id, status');
+            $stoppable = array_map('intval', array_keys(array_filter(
+                $runs,
+                static fn($status): bool => in_array((int) $status, self::STOPPABLE, true)
+            )));
+            $aggregating = count(array_filter(
+                $runs,
+                static fn($status): bool => (int) $status === registry::STATUS_AGGREGATING
+            ));
 
             // Runs first, so nothing claims from them while their sittings are closed.
             foreach ($stoppable as $runid) {
-                run_lifecycle::set_status((int) $runid, registry::STATUS_CANCELLED, self::REASON, ['timemodified' => time()]);
+                run_lifecycle::set_status($runid, registry::STATUS_CANCELLED, self::REASON, ['timemodified' => time()]);
             }
 
-            $owners = $runs === [] ? [] : self::lease_owners(array_map('intval', array_keys($runs)));
+            $owners = $stoppable === [] ? [] : self::lease_owners($stoppable);
             $workers = 0;
             foreach ($owners as $workerid) {
                 if (worker_registry::request_stop($workerid)) {
@@ -147,38 +164,39 @@ class experiment_stop {
                 }
             }
 
-            $closed = $runs === [] ? ['queued' => 0, 'running' => 0] : self::close_sittings(array_map('intval', array_keys($runs)));
+            $closed = self::close_sittings($stoppable);
 
-            $tasks = self::task_ids(array_map('intval', array_keys($runs)));
-            if ($tasks !== []) {
-                $DB->delete_records_list('task_adhoc', 'id', $tasks);
-            }
+            // No task row is deleted (#194): a setup, planning or dispatch task of a cancelled run finds it cancelled
+            // and ends without doing anything (run_orchestrator::setup(), schedule_attempts, dispatch_worker).
+            $tasks = self::task_ids($stoppable);
 
             $queue = execution_queue::forget($experimentid, self::REASON);
+            // The evidence of this stop (#194, #186): the runs it cancelled, in the experiment's order record. Its
+            // resume continues those, not every cancelled run of the experiment.
+            execution_queue::record_stop($experimentid, $stoppable);
 
             $transaction->allow_commit();
         } catch (\Throwable $e) {
             // Rolled back here, not left open for whoever catches it: a caller that records the failure would
             // otherwise write into the transaction that is about to be thrown away.
-            if (isset($transaction)) {
+            if ($transaction !== null) {
                 $transaction->rollback($e);
             }
             throw $e;
         } finally {
-            if ($lock) {
-                $lock->release();
-            }
+            $lock->release();
         }
 
         run_lifecycle::refresh_experiment_by_id($experimentid);
         foreach ($stoppable as $runid) {
             \local_catquizlab\event\run_aborted::create([
-                'objectid' => (int) $runid,
+                'objectid' => $runid,
                 'context'  => \context_system::instance(),
             ])->trigger();
         }
 
         return [
+            'busy'        => false,
             'runs'        => count($stoppable),
             'queued'      => $closed['queued'],
             'running'     => $closed['running'],
@@ -206,55 +224,71 @@ class experiment_stop {
      * (REASON); the page says it in the reader's.
      *
      * @param int[] $runids The runs.
+     * @param string $reason Why, as a code: REASON unless the caller closes them for a reason of its own.
      * @return array{queued: int, running: int} How many of each were closed.
      */
-    public static function close_sittings(array $runids): array {
+    public static function close_sittings(array $runids, string $reason = self::REASON): array {
         global $DB;
 
         if ($runids === []) {
             return ['queued' => 0, 'running' => 0];
         }
         [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'r');
-        $reason = self::REASON;
 
-        // The sittings being played get a line in their history: which worker held them, and that it was a stop,
-        // not a failure of theirs.
+        // The sittings being played: each closed only while exactly the execution read still holds it (#194) — never a
+        // lease of another or a newer execution. Each gets a line in its history: which worker held it, and that it was
+        // a stop, not a failure of theirs.
         $running = $DB->get_records_select(
             'local_catquizlab_attempt',
             'runid ' . $insql . ' AND status = :running',
             $params + ['running' => attempt_scheduler::STATUS_RUNNING],
-            '',
-            'id, leaseowner'
+            'id',
+            'id, leaseowner, executionid'
         );
+        $closedrunning = 0;
         foreach ($running as $attempt) {
+            $owner = $attempt->leaseowner === null ? 'leaseowner IS NULL' : 'leaseowner = :owner';
+            $DB->execute(
+                'UPDATE {local_catquizlab_attempt}
+                    SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0, timemodified = :now
+                  WHERE id = :id AND status = :running AND executionid = :execution AND ' . $owner,
+                ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'reason' => $reason, 'now' => time(),
+                    'id' => $attempt->id, 'running' => attempt_scheduler::STATUS_RUNNING,
+                    'execution' => (int) $attempt->executionid] + ($attempt->leaseowner === null ? []
+                    : ['owner' => $attempt->leaseowner])
+            );
+            if (
+                (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attempt->id])
+                    !== attempt_scheduler::STATUS_CANCELLED
+            ) {
+                continue;
+            }
             attempt_history::record((int) $attempt->id, attempt_history::CANCELLED, [
                 'workerid'   => $attempt->leaseowner,
+                'executionid' => (int) $attempt->executionid,
                 'detail'     => get_string('history:experimentstopped', 'local_catquizlab'),
                 'reasoncode' => $reason,
             ]);
+            $closedrunning++;
         }
 
         // The waiting ones too, each with its line (AK1: auditable): who decided is the stop, not a worker.
-        $queuedids = $DB->get_fieldset_select(
+        $queuedids = array_map('intval', $DB->get_fieldset_select(
             'local_catquizlab_attempt',
             'id',
             'runid ' . $insql . ' AND status = :queued',
             $params + ['queued' => attempt_scheduler::STATUS_QUEUED]
-        );
-        $queued = count($queuedids);
-
-        $DB->execute(
-            'UPDATE {local_catquizlab_attempt}
-                SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0, timemodified = :now
-              WHERE runid ' . $insql . ' AND status IN (:queued, :running)',
-            $params + [
-                'cancelled' => attempt_scheduler::STATUS_CANCELLED,
-                'reason'  => $reason,
-                'now'     => time(),
-                'queued'  => attempt_scheduler::STATUS_QUEUED,
-                'running' => attempt_scheduler::STATUS_RUNNING,
-            ]
-        );
+        ));
+        foreach (array_chunk($queuedids, 500) as $chunk) {
+            [$idsql, $idparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'q');
+            $DB->execute(
+                'UPDATE {local_catquizlab_attempt}
+                    SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0, timemodified = :now
+                  WHERE id ' . $idsql . ' AND status = :queued',
+                $idparams + ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'reason' => $reason, 'now' => time(),
+                    'queued' => attempt_scheduler::STATUS_QUEUED]
+            );
+        }
 
         attempt_history::record_many(
             $queuedids,
@@ -263,7 +297,7 @@ class experiment_stop {
             get_string('history:experimentstopped', 'local_catquizlab')
         );
 
-        return ['queued' => $queued, 'running' => count($running)];
+        return ['queued' => count($queuedids), 'running' => $closedrunning];
     }
 
     /**

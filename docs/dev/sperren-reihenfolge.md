@@ -9,7 +9,9 @@ erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 |---|---|---|
 | `local_catquizlab_attempt` / `attempt<id>` (`sitting_lock`) | bind, oracle_answer, job_complete, collect, host_reconciliation, attempt_scheduler (Reclaim, Reset, Reopen), sitting_recovery, Sweep `resume_cleanup`, `cli/param_cleanup.php` | 0 bzw. `COLLECT_WAIT`; `cli/param_cleanup.php` 5 s |
 | `local_catquizlab_claim` / `claim` | `job_claim` | `LOCK_TIMEOUT` |
-| `local_catquizlab_claim` / `claim` | `experiment_stop` | 10 s; ohne Lock wird trotzdem gestoppt |
+| `local_catquizlab_claim` / `claim` | `experiment_stop` | 10 s; seit 0.8.1 (#194) ohne Lock **nichts** – Antwort `busy`, kein Lauf und keine Bearbeitung verändert |
+| `local_catquizlab_globalop` / `op<id>` | Ausführung eines globalen Vorgangs (`global_control::carry_out()`): die Anfrage (0 s, belegt → `busy`) oder der Task `global_operation` (5 s, belegt → Moodle-Retry) | 0 s / 5 s |
+| Zeile `config_plugins` `local_catquizlab/globalcontrol` (Zaun, DB-Zeilensperre) | jede bindende Annahme (`global_control::admit()`: `FOR SHARE` / `LOCK IN SHARE MODE`) und jeder Moduswechsel (`FOR UPDATE`), immer in der Transaktion, die annimmt bzw. wechselt | Sperrwartezeit der Datenbank |
 | `local_catquizlab_claim` / `claim` | `worker_registry::register()` (aus `acquire_slot()` und `adopt_generation()`), jede Registrierung seit 2026120900 (#184): Lesen von Identität, Slot und den gehaltenen Ausführungen, Schreiben der Generation samt Zulassung | `REGISTER_LOCK_WAIT` = 10 s; belegt → keine Registrierung (`worker_refused`, `claim-lock-busy`), der Worker fragt erneut |
 | `local_catquizlab_claim` / `claim` | `attempt_collector::cleanup_params()` | **0 s (try-lock)**; belegt → `deferred:claim-lock-busy` |
 | `local_catquizlab_queue` / `advance` | `execution_queue::take_turn()` (aus dem Claim), Tick, `take_front()`; seit 0.7.98 auch das Einreihen (`enqueue()`, P01: kein eigener `enqueue`-Lock mehr; ohne Lock `busy`, nichts geschrieben) | 5 s, 10 s bzw. 30 s |
@@ -53,6 +55,15 @@ Seit 0.7.98 außerdem, immer von außen nach innen:
    „gestartet nicht nach der Sekunde der Registrierung“).
 7. **Worker-Planung → Claim** (`worker_launcher` unter `launch`/`plan` → `acquire_slot()`): Die Claim-Sperre wird mit
    `REGISTER_LOCK_WAIT` versucht. Kein Pfad unter der Claim-Sperre nimmt die Planungssperre, also kein Zyklus.
+
+8. **… → Zaun** (seit 0.8.1, #194): Die Zeilensperre des Zauns ist immer die **innerste**. Sie wird in der Transaktion
+   genommen, die etwas annimmt (Einreihen unter der Queue-Sperre, Claim und Registrierung unter der Claim-Sperre,
+   Setup-Stufe, Laufstart) oder den Modus wechselt, und mit deren Commit freigegeben. Unter ihr wird keine weitere
+   Sperre genommen und keine lange Arbeit getan. Annahmen teilen sich die Sperre (kein Engpass: Annahmen warten nicht
+   aufeinander); ein Moduswechsel wartet, bis laufende Annahmen committet sind, und jede danach gesendete Annahme
+   wartet auf den Commit des Wechsels und sieht ihn. Belegt durch `tests/fence_race_test.php` mit zwei echten
+   Prozessen auf PostgreSQL und MariaDB. Die Vorgangssperre `op<id>` liegt außen: der Stopp nimmt unter ihr je
+   Bearbeitung deren Sperre (Unterbrechung per CAS auf die genaue Ausführung) und den Zaun nur in seinem ersten Commit.
 
 Lange Arbeit (Setup, Löschen, Aggregation) läuft nie unter der Queue- oder der Claim-Sperre.
 

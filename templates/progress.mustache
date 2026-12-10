@@ -26,6 +26,8 @@
     * formurl, sesskey - where recovery actions post
     * logsurl - the execution log, filtered to what is shown here
     * canexecute - whether to offer them at all
+    * canoperateglobal - whether to offer the global stop (#194)
+    * maintenanceallowed - whether the destructive maintenance may run now (only while all execution is stopped and quiet)
 
     Example context (json):
 {
@@ -106,7 +108,9 @@
         "sesskey": "abc123",
         "logsurl": "/local/catquizlab/logs.php?hours=24",
         "experimentid": 0,
-        "canexecute": true
+        "canexecute": true,
+        "canoperateglobal": true,
+        "maintenanceallowed": false
 }
 
 }}
@@ -755,6 +759,8 @@
                         {{#str}}ops:releaseorphans, local_catquizlab{{/str}}
                     </button>
                 </form>
+                {{#canoperateglobal}}
+                {{#maintenanceallowed}}
                 <form method="post" action="{{formurl}}" class="d-inline">
                     <input type="hidden" name="sesskey" value="{{sesskey}}">
                     <input type="hidden" name="action" value="killtasks">
@@ -762,6 +768,7 @@
                         {{#str}}purge:killtasks, local_catquizlab{{/str}}
                     </button>
                 </form>
+                {{/maintenanceallowed}}
                 <form method="post" action="{{formurl}}" class="d-inline">
                     <input type="hidden" name="sesskey" value="{{sesskey}}">
                     <input type="hidden" name="action" value="killpipeline">
@@ -769,7 +776,13 @@
                         {{#str}}purge:killpipeline, local_catquizlab{{/str}}
                     </button>
                 </form>
+                {{/canoperateglobal}}
             </div>
+            {{#canoperateglobal}}
+            {{^maintenanceallowed}}
+            <p class="small text-muted mt-1 mb-0" data-region="catquizlab-maintenance-note">{{#str}}purge:maintenanceonlystopped, local_catquizlab{{/str}}</p>
+            {{/maintenanceallowed}}
+            {{/canoperateglobal}}
             </details>
         </div>
     </details>

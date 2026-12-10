@@ -63,15 +63,16 @@ jobs:
     name: "Worker toolchain and unit tests"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: Install worker dependencies (Puppeteer + Chromium)
         working-directory: worker
-        run: npm install --no-audit --no-fund
+        # Exactly the lockfile (#196): no install, no update, no newest-of-the-morning.
+        run: npm ci --no-audit --no-fund
 
       - name: Check worker syntax
         working-directory: worker
@@ -126,7 +127,7 @@ jobs:
 
       - name: Keep the worker JavaScript coverage
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: coverage-js-worker
@@ -150,7 +151,7 @@ jobs:
     outputs:
       include: ${{ steps.sets.outputs.include }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - id: sets
         run: |
           set -o pipefail
@@ -167,7 +168,7 @@ jobs:
           python3 .github/scripts/engine-sets.py .github/engine-pins.env .github/engine-pins-candidate.env matrix.json \
               | tee -a "$GITHUB_OUTPUT"
           cat engine-sets.json >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: engine-sets
@@ -223,7 +224,7 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
@@ -233,11 +234,11 @@ jobs:
           PREFLIGHT_REPORT: ${{ github.workspace }}/preflight.json
         run: bash plugin/.github/scripts/preflight.sh --min-mem-mib 3072 --min-disk-mib 6144 --min-cpus 2 --db pgsql
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: pgsql, gd, soap, intl, mbstring, curl, zip, bcmath
@@ -403,7 +404,7 @@ jobs:
 
       - name: Install worker dependencies
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Play one attempt through the real UI
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
@@ -823,7 +824,7 @@ jobs:
 
       - name: Upload the evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}
@@ -841,7 +842,7 @@ jobs:
         run: |
           mkdir -p manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}.json"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true

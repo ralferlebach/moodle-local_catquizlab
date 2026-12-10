@@ -542,6 +542,45 @@ def evaluate(policy, specs, runs, manifests, sha, pins, campaign='release-report
             'cells': cells, 'problems': problems, 'warnings': warnings}
 
 
+def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None):
+    """Whether one measurement may be dispatched now (#188 DoD02, 09.12.2026): before any dispatch, not instead of the
+    report. gate_runs: the latest run of each gate workflow on the commit, as the API reads them ({wf: run}); acceptance_runs:
+    the runs of acceptance.yml, each with its head_sha, status, conclusion and the inputs it was dispatched with
+    (campaign, line, … and the pins it recorded, 'pins').
+
+    Blocked — said, nothing dispatched — while a gate run of this commit is missing, still running, or not green
+    (premature); a duplicate while a run of the same commit, pins, campaign and inputs is queued or running; not needed
+    while one of them has already completed green (the evidence exists, it is referenced instead). Runs of another
+    commit or other pins count for nothing. Never polls, never dispatches: the decision is the caller's.
+    """
+    inputs = dict(inputs or {})
+    out = {'dispatch': False, 'blockers': [], 'duplicates': [], 'evidence': []}
+    for wf, run in sorted((gate_runs or {}).items()):
+        if not run:
+            out['blockers'].append(f'{wf}: no run on {sha}')
+        elif run.get('head_sha') != sha:
+            out['blockers'].append(f"{wf}: the latest run is of {run.get('head_sha')}, not {sha}")
+        elif run.get('status') != 'completed':
+            out['blockers'].append(f"{wf} run {run.get('run')}: {run.get('status')}, not completed")
+        elif run.get('conclusion') != 'success':
+            out['blockers'].append(f"{wf} run {run.get('run')}: {run.get('conclusion')}, not success")
+    if not gate_runs:
+        out['blockers'].append('no gate run named')
+    for run in acceptance_runs or []:
+        given = dict(run.get('inputs') or {})
+        same = (run.get('head_sha') == sha and given.pop('campaign', None) == campaign
+                and {k: str(v) for k, v in given.items() if k != 'pins'} == {k: str(v) for k, v in inputs.items()}
+                and (run.get('pins') or given.get('pins')) in (None, pins))
+        if not same:
+            continue
+        if run.get('status') in ('queued', 'in_progress', 'waiting', 'requested', 'pending'):
+            out['duplicates'].append(f"acceptance.yml run {run.get('run')}: {run.get('status')}")
+        elif run.get('status') == 'completed' and run.get('conclusion') == 'success':
+            out['evidence'].append(f"acceptance.yml run {run.get('run')}")
+    out['dispatch'] = not out['blockers'] and not out['duplicates'] and not out['evidence']
+    return out
+
+
 def read_pins(path):
     """engine-pins.env as a dict."""
     pins = {}

@@ -62,6 +62,12 @@ class schedule_attempts extends \core\task\adhoc_task {
             (int) $this->get_fail_delay(),
             $this->get_attempts_available()
         );
+        // The global control (#194): paused, stopped or resuming, this task begins nothing. It is parked once — a copy
+        // due far ahead, checked under the fence row in the same commit — and a resume brings it forward in its own
+        // commit (global_control::park()); no waiting cycle, no retry, nothing lost.
+        if (\local_catquizlab\local\global_control::park($this)) {
+            return;
+        }
 
         if (!get_config('local_catquizlab', 'enabled')) {
             mtrace('local_catquizlab: experiment runs are disabled — skipping attempt scheduling.');
@@ -74,6 +80,20 @@ class schedule_attempts extends \core\task\adhoc_task {
             return;
         }
 
+        // A run cancelled, failed, finished or being aggregated meanwhile gets no sittings: its task ends without doing
+        // anything (#194 — a stop deletes no task row).
+        global $DB;
+        $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
+        $ended = [
+            \local_catquizlab\local\registry::STATUS_CANCELLED,
+            \local_catquizlab\local\registry::STATUS_FAILED,
+            \local_catquizlab\local\registry::STATUS_FINISHED,
+            \local_catquizlab\local\registry::STATUS_AGGREGATING,
+        ];
+        if (in_array($status, $ended, true)) {
+            mtrace("local_catquizlab: run {$runid} has ended (status {$status}); nothing scheduled.");
+            return;
+        }
         $created = attempt_scheduler::schedule($runid);
         mtrace("local_catquizlab: scheduled {$created} attempt(s) for run {$runid}.");
     }

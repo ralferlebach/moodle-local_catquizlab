@@ -92,6 +92,13 @@ class run_lifecycle {
         // status did not change. The status is set only while the run is still a draft (a stop or a second start in
         // between keeps what it set).
         $transaction = $DB->start_delegated_transaction();
+        // The admission of the run's setup (#194 AK05): bound to the fence row in this commit. Paused or stopped, the run
+        // stays a draft — its intent is the order in the line, carried out after a resume.
+        $hold = global_control::admit();
+        if ($hold !== '') {
+            $transaction->allow_commit();
+            return ['started' => false, 'reason' => $hold];
+        }
         $from = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         if ($from !== registry::STATUS_DRAFT) {
             $transaction->allow_commit();
@@ -919,6 +926,10 @@ class run_lifecycle {
      * @return array{ok: bool, removed: array<mixed>, reason: string, message?: string}
      */
     public static function reset(int $runid): array {
+        // Destructive, and the start of a new setup (#194): not while all execution is paused, stopped or resuming.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'removed' => [], 'reason' => global_control::hold_reason()];
+        }
         // A reset shares the setup lock (P03): a setup that is still building the run is not taken apart under it,
         // and a setup task that runs after the reset finds the run a draft without its generation and does nothing.
         // A lock not obtained is not taken as leave to go on.

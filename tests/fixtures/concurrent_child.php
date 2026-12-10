@@ -1,0 +1,76 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * One of several processes doing the same thing at once (#186 AK02/AK03, finding of 09.12.2026), started by
+ * concurrent_setup_test on the PHPUnit database: waits for the go marker, then plays its role and prints what it got as
+ * one JSON line. Roles: create_sweep, create_missing_runs, provision, start.
+ *
+ * @package    local_catquizlab
+ * @category   test
+ * @copyright  2026 Ralf Erlebach
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+// phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
+// phpcs:disable moodle.Files.RequireLogin.Missing
+define('PHPUNIT_UTIL', true);
+require_once(dirname(__DIR__, 4) . '/vendor/autoload.php');
+require(dirname(__DIR__, 4) . '/lib/phpunit/bootstrap.php');
+
+use local_catquizlab\local\experiment_container;
+use local_catquizlab\local\experiment_runner;
+use local_catquizlab\local\experiment_service;
+
+[, $role, $go, $experimentid] = $argv + [null, '', '', 0];
+$experimentid = (int) $experimentid;
+$until = microtime(true) + 30;
+while (!file_exists($go)) {
+    if (microtime(true) > $until) {
+        fwrite(STDERR, 'no go');
+        exit(2);
+    }
+    usleep(5000);
+}
+\core\session\manager::set_user(get_admin());
+$out = ['role' => $role];
+try {
+    switch ($role) {
+        case 'create_sweep':
+            $out += experiment_service::create_sweep($experimentid);
+            break;
+        case 'create_missing_runs':
+            $out += experiment_service::create_missing_runs($experimentid);
+            break;
+        case 'provision':
+            $out += experiment_container::provision($experimentid);
+            break;
+        case 'start':
+            $out += experiment_runner::start($experimentid);
+            break;
+        default:
+            fwrite(STDERR, 'unknown role ' . $role);
+            exit(2);
+    }
+} catch (\moodle_exception $e) {
+    $out['exception'] = $e->errorcode;
+    $out['class'] = get_class($e);
+    $out['debuginfo'] = substr((string) $e->debuginfo, 0, 600);
+    $out['at'] = $e->getFile() . ':' . $e->getLine();
+    $out['trace'] = array_slice(array_map(static fn($f) => basename($f['file'] ?? '') . ':' . ($f['line'] ?? 0)
+        . ' ' . ($f['function'] ?? ''), $e->getTrace()), 0, 12);
+}
+echo json_encode($out), "\n";

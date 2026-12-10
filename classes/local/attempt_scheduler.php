@@ -893,10 +893,14 @@ class attempt_scheduler {
     public static function stopped_executions(int $attemptid): int {
         global $DB;
 
+        // An operator's stop of the experiment, and a global stop's interruption (#194, #175): neither is a failure of
+        // the execution, neither uses one of its tries.
         return $DB->count_records_select(
             'local_catquizlab_attemptlog',
-            "attemptid = :id AND outcome = :cancelled AND reasoncode = :reason AND workerid IS NOT NULL AND workerid <> ''",
-            ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON]
+            "attemptid = :id AND workerid IS NOT NULL AND workerid <> '' AND ((outcome = :cancelled AND reasoncode = :reason)
+                OR (outcome = :interrupted AND reasoncode = :global))",
+            ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON,
+                'interrupted' => attempt_history::INTERRUPTED, 'global' => global_control::REASON]
         );
     }
 

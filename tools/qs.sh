@@ -63,7 +63,7 @@ done
 # The expected checks, in the order they run (fast and static first). Every one must end PASS, reused PASS or N/A with
 # a reason for an overall PASS. "phpunit-<db>" rows follow QS_PHPUNIT.
 EXPECTED=(php-syntax-8.2 php-syntax-8.3 php-syntax-8.4 phpcs phpdoc validate savepoints xmldb mustache grunt grunt-yui
-    node-syntax worker-unit actionlint shell python-selftests gate-selftests qs-selftest static-analysis-4.5
+    node-syntax worker-runtime worker-unit actionlint shell python-selftests gate-selftests qs-selftest static-analysis-4.5
     static-analysis-5.3)
 IFS=';' read -r -a PHPUNIT_DBS <<< "$QS_PHPUNIT"
 for entry in "${PHPUNIT_DBS[@]}"; do
@@ -86,6 +86,7 @@ scope_of() {
         grunt|grunt-yui) echo "amd styles.css tests/behat yui templates" ;;
         node-syntax) echo "worker amd/src tests/playwright" ;;
         worker-unit) echo "worker amd/src" ;;
+        worker-runtime) echo "worker/package.json worker/package-lock.json classes/local/runtime_generation.php" ;;
         actionlint) echo ".github/workflows" ;;
         shell) echo "cli .github/scripts .github/static-analysis tools" ;;
         python-selftests|gate-selftests) echo ".github" ;;
@@ -107,7 +108,7 @@ plugin_files() { # NUL-separated list of the plugin's files below the given path
 import fnmatch, os, sys
 inc = [p for p in sys.argv[1:] if not p.startswith(':!')]
 exc = [p[2:] for p in sys.argv[1:] if p.startswith(':!')]
-skip = {'.git', 'node_modules', '__pycache__'}
+skip = {'.git', 'node_modules', '__pycache__', '.pytest_cache'}
 out = []
 for root, dirs, files in os.walk('.'):
     dirs[:] = [d for d in dirs if d not in skip]
@@ -133,7 +134,7 @@ scope_hash() { # sha256 over "sha256  path" of the scope's files, sorted by path
 }
 
 freeze() { # SHA-256 over the sha256sum list of every file of the plugin (./-paths, LC_ALL=C order), as in earlier freezes
-    (cd "$PLUGIN" && find . -type f ! -path './.git' ! -path './.git/*' ! -path '*/__pycache__/*' \
+    (cd "$PLUGIN" && find . -type f ! -path './.git' ! -path './.git/*' ! -path '*/__pycache__/*' ! -path '*/.pytest_cache/*' \
         ! -path './worker/node_modules/*' ! -path '*/node_modules/*' | LC_ALL=C sort | xargs -d '\n' sha256sum) > "$1"
     sha256sum "$1" | cut -d' ' -f1
 }
@@ -259,9 +260,9 @@ QS_OUT="$(cd "$QS_OUT" && pwd)"
 MATRIX="$QS_OUT/matrix.tsv"
 
 if [ "${QS_SYNC:-0}" = 1 ]; then
-    rsync -a --delete --exclude .git --exclude node_modules --exclude __pycache__ "$HERE/" "$MOODLE/local/catquizlab/"
+    rsync -a --delete --exclude .git --exclude node_modules --exclude __pycache__ --exclude .pytest_cache "$HERE/" "$MOODLE/local/catquizlab/"
     if [ -n "$MOODLE53" ]; then
-        rsync -a --delete --exclude .git --exclude node_modules --exclude __pycache__ "$HERE/" \
+        rsync -a --delete --exclude .git --exclude node_modules --exclude __pycache__ --exclude .pytest_cache "$HERE/" \
             "$MOODLE53/public/local/catquizlab/"
     fi
 fi
@@ -338,6 +339,32 @@ node_syntax() { # every worker, test, Playwright and AMD source file; an ES modu
     [ "$n" -gt 0 ]
 }
 run node-syntax "node $(node -v)" -- node_syntax
+worker_runtime() { # #196 AK05, every iteration: Node semantic, Puppeteer exact and the lockfile consistent, known advisories
+    local dir="$QS_OUT/worker-runtime"
+    rm -rf "$dir" && mkdir -p "$dir" && cp "$PLUGIN/worker/package.json" "$PLUGIN/worker/package-lock.json" "$dir/" || return 2
+    node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&(b>12||(b===12&&c>=0)))?0:1)' \
+        || { echo "node $(node -v) is older than 22.12.0"; return 1; }
+    local php_min
+    php_min=$(sed -n "s/.*NODE_MIN = '\([0-9.]*\)'.*/\1/p" "$PLUGIN/classes/local/runtime_generation.php")
+    local php_pin
+    php_pin=$(sed -n "s/.*PUPPETEER = '\([0-9.]*\)'.*/\1/p" "$PLUGIN/classes/local/runtime_generation.php")
+    (cd "$dir" && node -e '
+        const m = require("./package.json"), l = require("./package-lock.json");
+        const [min, pin] = process.argv.slice(1);
+        const bad = [];
+        if (m.dependencies.puppeteer !== pin) bad.push(`package.json puppeteer ${m.dependencies.puppeteer} != ${pin}`);
+        if (m.engines.node !== ">=" + min) bad.push(`engines.node ${m.engines.node} != >=${min}`);
+        if (l.packages["node_modules/puppeteer"].version !== pin) bad.push("lockfile puppeteer differs");
+        for (const [k, v] of Object.entries(l.packages)) { if (k && !(v.resolved && v.integrity)) bad.push(`${k} unresolved`); }
+        if (bad.length) { console.log(bad.join("\n")); process.exit(1); }
+        console.log(`pinned puppeteer ${pin}, node >= ${min}, ${Object.keys(l.packages).length - 1} locked packages`);
+    ' "$php_min" "$php_pin") || return 1
+    # The lockfile installs as it is (npm ci refuses a lockfile out of step with the manifest).
+    (cd "$dir" && PUPPETEER_SKIP_DOWNLOAD=1 npm ci --ignore-scripts --no-audit --no-fund > /dev/null) || { echo "npm ci failed"; return 1; }
+    # Known advisories of the production dependencies; an unreachable registry is said, not taken as clean.
+    (cd "$dir" && npm audit --omit=dev --audit-level=high) || { echo "npm audit: high advisories or registry unreachable"; return 1; }
+}
+run worker-runtime "node $(node -v), npm $(npm -v)" -- worker_runtime
 worker_unit() { # the worker's tests read ../amd/src: a copy of the whole plugin, its dependencies installed there
     local copy="$QS_OUT/worker-tree/catquizlab"
     mkdir -p "$copy" && rsync -a --delete --exclude .git --exclude node_modules "$PLUGIN/" "$copy/" || return 2

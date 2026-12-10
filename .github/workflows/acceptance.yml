@@ -181,12 +181,12 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd="mariadb-admin ping --silent" --health-interval=10s --health-retries=10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, ${{ matrix.db }}, Apache + PHP-FPM
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: '${{ matrix.db }}', WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -258,14 +258,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-scheduler-${{ matrix.db }}-${{ matrix.workers }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-scheduler.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-scheduler-${{ matrix.db }}-${{ matrix.workers }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -299,12 +299,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -369,14 +369,14 @@ jobs:
           cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
           tail -c 2000000 /tmp/apache-access.log > evidence/apache-access-tail.log 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-load-${{ matrix.mode }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -403,12 +403,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -439,14 +439,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-2500-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-2500-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -482,12 +482,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Anything left to play
         id: todo
         run: |
@@ -551,7 +551,7 @@ jobs:
       # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
       # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
       # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: success()
         with:
           overwrite: true
@@ -568,14 +568,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-1-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-twenty-1-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -601,13 +601,13 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
-      - uses: actions/download-artifact@v7
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
           name: long-run-twenty-state-${{ matrix.line }}-1
@@ -704,7 +704,7 @@ jobs:
       # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
       # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
       # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: success()
         with:
           overwrite: true
@@ -721,14 +721,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-2-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-twenty-2-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -754,13 +754,13 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
-      - uses: actions/download-artifact@v7
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
           name: long-run-twenty-state-${{ matrix.line }}-2
@@ -852,14 +852,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-3-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-twenty-3-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -886,12 +886,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -985,14 +985,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-retry-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-retry-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1017,12 +1017,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1064,14 +1064,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-admission-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-worker-admission-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1098,12 +1098,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1153,14 +1153,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-paired-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-paired-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1187,12 +1187,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1241,14 +1241,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-failure-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-long-run-failure-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1294,7 +1294,7 @@ jobs:
         ports: ['3308:3306']
         options: --health-cmd "mysqladmin ping -h 127.0.0.1 -proot" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
       - name: Moodle 4.5, the release engine set, PostgreSQL, PHP's built-in server
@@ -1345,14 +1345,14 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-readiness-adapters.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-readiness-adapters
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1379,12 +1379,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1472,14 +1472,14 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-setup-recovery-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-setup-recovery-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1504,12 +1504,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1558,14 +1558,14 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-trace-${{ matrix.cache }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-trace.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-trace-${{ matrix.cache }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1595,12 +1595,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1643,14 +1643,14 @@ jobs:
           # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
           # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
           cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-engine-session-${{ matrix.stack }}-${{ matrix.pins }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1678,12 +1678,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}) with the PREVIOUS engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: previous, DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1747,14 +1747,14 @@ jobs:
           # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
           # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
           cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-engine-migration-${{ matrix.stack }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1784,12 +1784,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1813,14 +1813,14 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-bench.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1855,12 +1855,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the ${{ matrix.pins }} engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1928,14 +1928,14 @@ jobs:
           cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
           rm -f evidence/load/*-requests.csv
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
           name: catquizlab-acceptance-clara-bench-${{ matrix.leg }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1949,10 +1949,10 @@ jobs:
     needs: [select, clara-bench]
     if: ${{ !cancelled() && inputs.campaign == 'clara-bench' && needs.clara-bench.result != 'skipped' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: catquizlab-acceptance-clara-bench-*
           path: legs
@@ -1973,7 +1973,7 @@ jobs:
         run: |
           cat report/clara-bench.md >> "$GITHUB_STEP_SUMMARY" || echo "no clara-bench.md" >> "$GITHUB_STEP_SUMMARY"
           python3 plugin/cli/clara_bench.py --verify-report report
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -1999,11 +1999,11 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
       # One directory per artifact (no merge): two manifests of one cell stay two files and are judged as a duplicate.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: manifest-*
           path: manifests/acceptance.yml
@@ -2092,7 +2092,7 @@ jobs:
           status=("${PIPESTATUS[@]}")
           echo "release report exit ${status[0]}, tee ${status[1]}"
           [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true

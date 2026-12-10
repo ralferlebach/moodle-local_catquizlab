@@ -61,6 +61,12 @@ class dispatch_worker extends \core\task\adhoc_task {
             (int) $this->get_fail_delay(),
             $this->get_attempts_available()
         );
+        // The global control (#194): paused, stopped or resuming, no worker is started. Nothing is lost by ending here:
+        // the resume asks for workers itself (kick_pipeline, queued in its commit). The binding check is the slot
+        // reservation's own (launch_pool()).
+        if (\local_catquizlab\local\global_control::idle()) {
+            return;
+        }
 
         if (!get_config('local_catquizlab', 'enabled')) {
             return;

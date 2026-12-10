@@ -1,0 +1,361 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace local_catquizlab;
+
+defined('MOODLE_INTERNAL') || die();
+
+global $CFG;
+require_once(__DIR__ . '/fixtures/cross_process.php');
+
+use local_catquizlab\local\global_control;
+use local_catquizlab\local\runtime_generation;
+use local_catquizlab\local\runtime_installer;
+use local_catquizlab\local\worker_launcher;
+
+/**
+ * The worker runtime switch (#196): Node checked semantically, the lockfile installed exactly, Puppeteer's pin and its
+ * command line from the package metadata, a self-test, an atomic activation and a release under the claim lock — and every
+ * failure named, the operator's blockers apart from what is retried, nothing released before it is checked, nothing
+ * downloaded when nothing changed. The commands are replaced by a recorder; the directories and the release are real.
+ *
+ * @package    local_catquizlab
+ * @category   test
+ * @copyright  2026 Ralf Erlebach
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @covers     \local_catquizlab\local\runtime_installer
+ * @covers     \local_catquizlab\local\runtime_generation
+ * @covers     \local_catquizlab\task\runtime_upgrade
+ */
+final class runtime_installer_test extends \advanced_testcase {
+    /** @var array<int, array{0: string, 1: string}> The commands run, step and command. */
+    protected $ran = [];
+
+    /** @var array<string, array{exitcode: int, output: string}> What a step answers, by step. */
+    protected $answers = [];
+
+    /** @var string The installed Puppeteer's version the fake npm ci writes. */
+    protected $installs = runtime_generation::PUPPETEER;
+
+    /**
+     * A site whose released runtime is an older one, a real Node, and the recorder.
+     *
+     * @return void
+     */
+    protected function setUp(): void {
+        global $DB;
+
+        parent::setUp();
+        $this->resetAfterTest();
+        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        if ($node === '') {
+            $this->markTestSkipped('no node on this host');
+        }
+        set_config('worker_node_path', $node, 'local_catquizlab');
+        // From a clean state, also after a test that had to leave the suite's transaction (the cross-process lock).
+        unset_config(runtime_installer::STATE, 'local_catquizlab');
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\runtime_upgrade']);
+        runtime_generation::reset_memo();
+        runtime_generation::release(str_repeat('0', 40));
+        $this->answers = ['node' => ['exitcode' => 0, 'output' => 'v22.12.0']];
+        runtime_installer::$runner = function (string $step, string $command): array {
+            $this->ran[] = [$step, $command];
+            if (
+                $step === 'npm' && ($this->answers['npm']['exitcode'] ?? 0) === 0
+                    && preg_match("/^cd '([^']+)'/", $command, $m)
+            ) {
+                // What npm ci leaves: the pinned package with its declared command line.
+                $package = $m[1] . '/node_modules/puppeteer';
+                make_writable_directory($package . '/lib/puppeteer/node');
+                file_put_contents($package . '/package.json', json_encode(['name' => 'puppeteer',
+                    'version' => $this->installs, 'bin' => './lib/puppeteer/node/cli.js']));
+                file_put_contents($package . '/lib/puppeteer/node/cli.js', '');
+            }
+
+            return $this->answers[$step] ?? ['exitcode' => 0,
+                'output' => $step === 'selftest' ? "ok   browser starts (Chrome/159.0.8154.59)\nWorker self test passed" : 'ok'];
+        };
+    }
+
+    /**
+     * The hooks off.
+     *
+     * @return void
+     */
+    protected function tearDown(): void {
+        \local_catquizlab_test_mark_tables_written();
+        runtime_installer::$runner = null;
+        runtime_installer::$source = null;
+        runtime_generation::reset_memo();
+        parent::tearDown();
+    }
+
+    /**
+     * The steps run, in order.
+     *
+     * @return string[]
+     */
+    protected function steps(): array {
+        return array_column($this->ran, 0);
+    }
+
+    /**
+     * Node is compared by version, not by major: 22.11 cannot load Puppeteer 26.
+     *
+     * @return void
+     */
+    public function test_node_is_checked_semantically(): void {
+        $this->assertFalse(runtime_generation::node_ok('v22.11.0'));
+        $this->assertFalse(runtime_generation::node_ok('v20.18.1'));
+        $this->assertFalse(runtime_generation::node_ok('garbage'));
+        $this->assertTrue(runtime_generation::node_ok('v22.12.0'));
+        $this->assertTrue(runtime_generation::node_ok('22.23.5'));
+        $this->assertTrue(runtime_generation::node_ok('v24.0.0'));
+
+        $this->answers['node'] = ['exitcode' => 0, 'output' => 'v22.11.0'];
+        $result = runtime_installer::prepare(runtime_generation::required());
+        $this->assertSame(runtime_installer::BLOCKED, $result['state']);
+        $this->assertSame('node', $result['reason']);
+        $this->assertFalse($result['retry'], 'an operating system prerequisite is the operator\'s, not retried');
+        $this->assertSame(['node'], $this->steps(), 'nothing installed on a Node that cannot run it');
+        $this->assertTrue(runtime_generation::switch_pending(), 'nothing released');
+        $this->assertTrue(runtime_installer::status()['canretry']);
+        $this->assertTrue(runtime_installer::status()['external']);
+    }
+
+    /**
+     * The whole switch: npm ci exactly, the browser through the package's own command line, the self-test, then the
+     * directory in place and the release.
+     *
+     * @return void
+     */
+    public function test_a_prepared_and_checked_runtime_is_released(): void {
+        $required = runtime_generation::required();
+        $result = runtime_installer::prepare($required);
+
+        $this->assertSame(runtime_installer::RELEASED, $result['state'], $result['detail']);
+        $this->assertSame(['node', 'npm', 'browser', 'selftest'], $this->steps());
+        [, $npm] = $this->ran[1];
+        $this->assertStringContainsString(' ci --no-audit --no-fund', $npm);
+        $this->assertStringNotContainsString(' install', $npm);
+        $this->assertStringContainsString('PATH=' . escapeshellarg(dirname((string) get_config(
+            'local_catquizlab',
+            'worker_node_path'
+        )) . ':/usr/bin:/bin'), $npm, 'npm runs with the chosen Node');
+        [, $browser] = $this->ran[2];
+        $this->assertStringContainsString('/node_modules/puppeteer/lib/puppeteer/node/cli.js\' browsers install chrome', $browser);
+        $this->assertSame($required, runtime_generation::released());
+        $this->assertFalse(runtime_generation::switch_pending());
+        $this->assertDirectoryExists(runtime_installer::dir_for($required) . '/node_modules/puppeteer');
+        $this->assertSame(runtime_installer::dir_for($required), worker_launcher::runtime_dir());
+        $this->assertSame([], glob(runtime_installer::base() . '/gen-*.tmp-*'), 'no half-prepared directory left');
+        $state = runtime_installer::state();
+        $this->assertSame('Chrome/159.0.8154.59', $state['versions']['browser']);
+        $this->assertSame('v22.12.0', $state['versions']['node']);
+        $this->assertSame(runtime_generation::PUPPETEER, $state['versions']['puppeteer']);
+
+        // Unchanged: nothing installed, nothing downloaded.
+        $this->ran = [];
+        $this->assertSame('unchanged', runtime_installer::prepare($required)['reason']);
+        $this->assertSame([], $this->ran);
+        $this->assertFalse(runtime_installer::request('again'));
+    }
+
+    /**
+     * A network failure is a blocker for the operator; another failure is retried a bounded number of times; nothing is
+     * released and nothing half-prepared stays.
+     *
+     * @return void
+     */
+    public function test_failures_are_named_retried_within_a_bound_and_release_nothing(): void {
+        $required = runtime_generation::required();
+        $this->answers['npm'] = ['exitcode' => 1, 'output' => 'npm ERR! code ENOTFOUND registry.npmjs.org'];
+        $blocked = runtime_installer::prepare($required);
+        $this->assertSame(
+            [runtime_installer::BLOCKED, 'network', false],
+            [$blocked['state'], $blocked['reason'], $blocked['retry']]
+        );
+
+        $this->answers['npm'] = ['exitcode' => 1, 'output' => 'npm ERR! code EINTEGRITY'];
+        for ($i = 1; $i <= runtime_installer::MAX_ATTEMPTS; $i++) {
+            $failed = runtime_installer::prepare($required);
+            $this->assertSame(runtime_installer::FAILED, $failed['state']);
+            $this->assertSame('npm', $failed['reason']);
+            // The blocked attempt counted as the first: attempts 2 … MAX_ATTEMPTS + 1, retried while below the bound.
+            $this->assertSame($i + 1 < runtime_installer::MAX_ATTEMPTS, $failed['retry'], 'attempt ' . ($i + 1));
+        }
+        $this->assertTrue(runtime_installer::status()['canretry']);
+        $this->assertFalse(runtime_installer::request('start'), 'given up: only the operator asks again');
+        $this->assertTrue(runtime_generation::switch_pending());
+        $this->assertSame([], glob(runtime_installer::base() . '/gen-*'));
+
+        // The self-test is what releases: a runtime whose browser does not start is not released.
+        unset($this->answers['npm']);
+        $this->answers['selftest'] = ['exitcode' => 1, 'output' => 'FAIL browser starts (Failed to launch)'];
+        $this->assertSame('selftest', runtime_installer::prepare($required)['reason']);
+        $this->assertTrue(runtime_generation::switch_pending());
+    }
+
+    /**
+     * What npm installed must be the pin; a lockfile must be there; the manifest must pin exactly.
+     *
+     * @return void
+     */
+    public function test_the_pin_and_the_lockfile_are_required(): void {
+        global $CFG;
+
+        $required = runtime_generation::required();
+        $this->installs = '24.9.0';
+        $this->assertSame('version', runtime_installer::prepare($required)['reason']);
+        $this->assertTrue(runtime_generation::switch_pending());
+
+        $source = make_request_directory();
+        copy($CFG->dirroot . '/local/catquizlab/worker/package.json', $source . '/package.json');
+        runtime_installer::$source = $source;
+        $this->ran = [];
+        $this->assertSame('lockfile', runtime_installer::prepare($required)['reason']);
+        $this->assertSame(['node'], $this->steps(), 'no npm without a lockfile, and no npm install instead');
+
+        file_put_contents($source . '/package-lock.json', '{}');
+        file_put_contents($source . '/package.json', json_encode(['dependencies' => ['puppeteer' => '^26.0.0']]));
+        $this->assertSame('version', runtime_installer::prepare($required)['reason'], 'a range is not a pin');
+    }
+
+    /**
+     * Puppeteer's command line comes from its package metadata and must stay inside the package.
+     *
+     * @return void
+     */
+    public function test_the_command_line_is_resolved_inside_the_package(): void {
+        $dir = make_request_directory();
+        $package = $dir . '/node_modules/puppeteer';
+        make_writable_directory($package . '/lib');
+        file_put_contents($package . '/lib/cli.js', '');
+        file_put_contents($dir . '/outside.js', '');
+        file_put_contents($package . '/package.json', json_encode(['bin' => ['puppeteer' => './lib/cli.js']]));
+        $this->assertSame(realpath($package . '/lib/cli.js'), runtime_installer::cli($dir));
+        file_put_contents($package . '/package.json', json_encode(['bin' => '../../outside.js']));
+        $this->assertNull(runtime_installer::cli($dir));
+        file_put_contents($package . '/package.json', json_encode(['bin' => './lib/missing.js']));
+        $this->assertNull(runtime_installer::cli($dir));
+        unlink($package . '/package.json');
+        $this->assertNull(runtime_installer::cli($dir));
+    }
+
+    /**
+     * Asked for once: a second request queues no second task; a task for an older release does nothing; two at once never
+     * prepare together.
+     *
+     * @return void
+     */
+    public function test_the_request_is_idempotent_and_serialised(): void {
+        global $DB;
+
+        $this->assertTrue(runtime_installer::request('upgrade'));
+        $this->assertTrue(runtime_installer::request('start'));
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\runtime_upgrade']));
+
+        $this->assertSame('superseded', runtime_installer::prepare(str_repeat('a', 40))['state']);
+        $this->assertSame([], $this->ran);
+
+        // A second process preparing at the same time (another task run, the setup): this one does nothing and is retried.
+        // Out of the suite's test transaction (PostgreSQL), so that both processes' locks meet in the database.
+        if ($DB->is_transaction_started()) {
+            $DB->force_transaction_rollback();
+            // What the rollback took back: the site's older runtime and its Node.
+            set_config('worker_node_path', trim((string) shell_exec('command -v node 2>/dev/null')), 'local_catquizlab');
+            runtime_generation::release(str_repeat('0', 40));
+            $this->assertTrue(runtime_installer::request('upgrade'));
+        }
+        $marker = make_request_directory() . '/locked';
+        $other = proc_open(
+            [PHP_BINARY, __DIR__ . '/fixtures/runtime_lock_child.php', $marker, '3000'],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $until = microtime(true) + 20;
+        while (!file_exists($marker) && microtime(true) < $until) {
+            usleep(20000);
+        }
+        // Not reading the other process's output before: that would wait for its end.
+        $this->assertFileExists($marker, 'the other process took the lock');
+        $busy = runtime_installer::prepare(runtime_generation::required());
+        fclose($pipes[1]);
+        $childerr = stream_get_contents($pipes[2]);
+        fclose($pipes[2]);
+        $this->assertSame(0, proc_close($other), (string) $childerr);
+        $this->assertSame(['busy', true], [$busy['state'], $busy['retry']]);
+        $this->assertSame([], $this->ran);
+
+        // The task runs it; a failure to retry is Moodle's retry (an exception), an operator's blocker is not.
+        $this->answers['node'] = ['exitcode' => 0, 'output' => 'v22.11.0'];
+        $task = \core\task\manager::get_next_adhoc_task(time());
+        $this->assertInstanceOf(\local_catquizlab\task\runtime_upgrade::class, $task);
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+        \core\task\manager::adhoc_task_complete($task);
+        $this->assertSame(runtime_installer::BLOCKED, runtime_installer::state()['state']);
+        $this->assertFalse(runtime_installer::request('start'), 'blocked: not asked again until the operator does');
+    }
+
+    /**
+     * While a switch is pending no worker is started, and the start asks for the runtime; the global control is not
+     * touched by a release.
+     *
+     * @return void
+     */
+    public function test_no_worker_starts_before_the_release_and_the_release_lifts_no_hold(): void {
+        global $DB;
+
+        $config = worker_launcher::config_from_settings();
+        $config['enabled'] = true;
+        $launched = worker_launcher::launch_pool($config);
+        $this->assertSame('runtime-switch-pending', $launched['reason']);
+        $this->assertSame(0, $launched['launched']);
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\runtime_upgrade']));
+
+        $this->setAdminUser();
+        global_control::pause(2, 'maintenance');
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare(runtime_generation::required())['state']);
+        $this->assertSame(global_control::PAUSED, global_control::mode(), 'the release lifts no pause');
+    }
+
+    /**
+     * The old runtime goes once nobody uses it; one a registered worker still uses stays.
+     *
+     * @return void
+     */
+    public function test_an_old_runtime_is_removed_only_when_unused(): void {
+        global $DB;
+
+        $old = str_repeat('1', 40);
+        $other = str_repeat('2', 40);
+        make_writable_directory(runtime_installer::dir_for($old) . '/node_modules');
+        make_writable_directory(runtime_installer::dir_for($other) . '/node_modules');
+        $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w-old', 'slot' => 1, 'pid' => 1,
+            'heartbeat' => time(), 'jobsdone' => 0, 'runtimefp' => $old, 'timecreated' => time(), 'timemodified' => time()]);
+
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare(runtime_generation::required())['state']);
+        $this->assertDirectoryExists(runtime_installer::dir_for($old), 'in use: kept');
+        $this->assertDirectoryDoesNotExist(runtime_installer::dir_for($other), 'unused: removed');
+
+        $DB->delete_records('local_catquizlab_worker');
+        runtime_installer::remove_unused(runtime_generation::required());
+        $this->assertDirectoryDoesNotExist(runtime_installer::dir_for($old));
+        $this->assertDirectoryExists(runtime_installer::dir_for(runtime_generation::required()));
+    }
+}

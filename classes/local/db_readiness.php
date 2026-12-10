@@ -715,14 +715,26 @@ class db_readiness {
     public static function plan_site(): array {
         global $DB;
 
-        $out = null;
         $ids = $DB->get_manager()->table_exists('local_catquizlab_execqueue') ? $DB->get_fieldset_select(
             'local_catquizlab_execqueue',
             'DISTINCT experimentid',
             'state IN (:waiting, :running)',
             ['waiting' => execution_queue::WAITING, 'running' => execution_queue::RUNNING]
         ) : [];
-        foreach ($ids as $id) {
+
+        return self::plan_for(array_map('intval', $ids));
+    }
+
+    /**
+     * The plan of several experiments together (#182, #195): a batch start judged as what will be in the line with it,
+     * the same way a single start is — not a second rule.
+     *
+     * @param int[] $experimentids The experiments.
+     * @return array<mixed> As plan().
+     */
+    public static function plan_for(array $experimentids): array {
+        $out = null;
+        foreach (array_values(array_unique(array_map('intval', $experimentids))) as $id) {
             $plan = self::plan((int) $id);
             if ($out === null) {
                 $out = $plan;

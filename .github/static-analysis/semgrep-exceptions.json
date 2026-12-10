@@ -462,6 +462,54 @@
             "file": "results.php",
             "match": "results_export::metadata($query, $level, true, $written),",
             "reason": "The metadata download of an export: a JSON file (Content-Type: application/json, Content-Disposition: attachment), then die; no HTML page around it. (0.8.0, #190 AK03)"
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/archive_import.php",
+            "match": "sha1($file['path'] . \"\\0\" . $bytes)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache. (#195: the identity of an archive entry within one import, for its idempotency.)"
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/execution_queue.php",
+            "match": "sha1(implode(\"\\n\", $cells))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache. (#186: the plan of an order, compared with what was created.)"
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/runtime_generation.php",
+            "match": "sha1_file($file)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache. (#196: the worker runtime's fingerprint, computed by the server from its own files.)"
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/runtime_generation.php",
+            "match": "sha1_file($dir . '/' . $name)",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache. (#196: the worker runtime's fingerprint, computed by the server from its own files.)"
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "classes/local/runtime_generation.php",
+            "match": "sha1(implode(\"\\n\", $parts))",
+            "reason": "A fingerprint for comparing or keying data, not cryptography: no secret, no signature, no password; a collision would only make two equal-looking states compare as equal in a check or cache. (#196: the worker runtime's fingerprint, computed by the server from its own files.)"
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/runtime_installer.php",
+            "match": "@exec($command . ' 2>&1'",
+            "reason": "Every variable part of each step's command is quoted with escapeshellarg() where it is built (Node, npm, the runtime directory, Puppeteer's command line, the worker script) or comes from worker_launcher::environment_prefix(), which quotes its values; all from the site's own configuration and paths, never from a request (#196). Runs only in the runtime task and the administrator's setup action."
+        },
+        {
+            "rule": "lazy-load-module",
+            "file": "worker/run_attempt.js",
+            "match": "require('./package.json')",
+            "reason": "Read only by the self-test (#196), inside a try so that a missing or broken manifest is reported as a failed check instead of ending the process; a JSON file, no code is loaded."
+        },
+        {
+            "rule": "lazy-load-module",
+            "file": "worker/run_attempt.js",
+            "match": "require('puppeteer/package.json')",
+            "reason": "Read only by the self-test (#196), inside a try so that a missing Puppeteer is reported as a failed check instead of ending the process; a JSON file, no code is loaded."
         }
     ],
     "replaced": [

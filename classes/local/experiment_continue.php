@@ -145,6 +145,13 @@ class experiment_continue {
 
             return $out;
         }
+        // Stopped or blocked by the global control (#194 AK05): no continue/resume until an operator resumes all
+        // execution; that resume continues what the global stop stopped. A pause accepts it: it waits in the line.
+        if (\local_catquizlab\local\global_control::refuses_requests()) {
+            $out['reason'] = \local_catquizlab\local\global_control::hold_reason();
+
+            return $out;
+        }
         $runs = $DB->get_records(
             'local_catquizlab_run',
             ['experimentid' => $experimentid],
@@ -294,30 +301,37 @@ class experiment_continue {
             // under the line's lock — the line entry is the intent's generation. The work is then done here, at once;
             // a process dying in its middle leaves the task, and Moodle carries the same Continue on (continue_work()).
             // A stop or a deletion in between ends that entry, and the task does nothing.
-            $taskid = 0;
+            $entryid = 0;
             $userid = (int) ($USER->id ?? 0);
-            $done['queue'] = execution_queue::enqueue($experimentid, true, static function (int $entryid) use (
+            $done['queue'] = execution_queue::enqueue($experimentid, true, static function (int $id) use (
                 $experimentid,
                 $userid,
-                &$taskid
+                &$entryid
             ): void {
-                $taskid = \local_catquizlab\task\prepare_experiment::queue(
+                $entryid = $id;
+                \local_catquizlab\task\prepare_experiment::queue(
                     $experimentid,
                     $userid,
-                    $entryid,
+                    $id,
                     \local_catquizlab\task\prepare_experiment::MODE_CONTINUE
                 );
-            });
+            }, execution_queue::INTENT_CONTINUE);
             // Not in the line, nothing changed (#186 AK03, re-audit 05.12.2026 P06): a Continue the line did not take
             // must not reset, release or resume a single run — nobody would come back to them.
             if (empty($done['queue']['ok'])) {
                 return ['ok' => false, 'reason' => (string) ($done['queue']['reason'] ?? 'busy')] + $done;
             }
+            $heldby = $done['queue']['held'] ?? '';
+            if ($heldby !== '') {
+                // Paused (#194): the order is taken and kept; no run is reset, released, started or resumed until the
+                // global resume — then its task carries it out (continue_work()).
+                return ['ok' => true, 'reason' => $heldby] + $done;
+            }
             $result = self::continue_runs($experimentid, $preview, $done['queue']);
-            // Carried out: the intent's task is done with it. One that cron has started meanwhile finds the runs
-            // continued and changes nothing.
-            if ($taskid > 0) {
-                \local_catquizlab\task\prepare_experiment::retire($taskid);
+            // Carried out: the order's intent is done (#186). Its task, when cron runs it, finds nothing pending and ends;
+            // no task row is deleted.
+            if ($entryid > 0) {
+                execution_queue::intent_done($entryid);
             }
 
             return $result;

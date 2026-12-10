@@ -89,6 +89,13 @@ class experiment_resume {
 
             return $out;
         }
+        // Stopped, resuming or blocked by the global control (#194 AK05): refused. A pause accepts it as an order in
+        // the line (resume()), carried out after the global resume.
+        if (\local_catquizlab\local\global_control::refuses_requests()) {
+            $out['reason'] = \local_catquizlab\local\global_control::hold_reason();
+
+            return $out;
+        }
         $runs = $DB->get_records(
             'local_catquizlab_run',
             ['experimentid' => $experimentid, 'status' => registry::STATUS_CANCELLED]
@@ -96,6 +103,13 @@ class experiment_resume {
             'id ASC',
             'id, cellkey, status, testcmid'
         );
+        // Only what the stop cancelled (#194): the runs its order record keeps. A run cancelled on its own, before or
+        // after, goes on only when it is named ($onlyrunid). An experiment stopped before 0.8.0 has no such record: its
+        // cancelled runs go on as before.
+        $evidence = execution_queue::stopped_runs($experimentid);
+        if ($onlyrunid <= 0 && $evidence !== null) {
+            $runs = array_intersect_key($runs, array_flip($evidence));
+        }
         if ($runs === []) {
             $out['reason'] = 'nothing';
 
@@ -232,33 +246,41 @@ class experiment_resume {
 
                 return ['ok' => true, 'reason' => ''] + $done;
             }
-            // The intent first (re-audit 05.12.2026 P06): the experiment's place in the line and the task that carries
-            // out this Resume, in one commit under the line's lock. Then the runs, in their own transaction; a process
-            // dying before that commit leaves the task, and Moodle does the same Resume (resume_work()).
-            $taskid = 0;
+            // The intent first (re-audit 05.12.2026 P06, #186): the experiment's order in the line with its intent and
+            // the task that carries it out, in one commit under the line's lock. Then the runs, in their own transaction;
+            // a process dying before that commit leaves the task, and Moodle does the same Resume (resume_work()). Done
+            // here, the order's intent is marked done: the task finds nothing pending and ends (no task row deleted).
             $userid = (int) ($USER->id ?? 0);
-            $queue = execution_queue::enqueue($experimentid, true, static function (int $entryid) use (
+            $entryid = 0;
+            $queue = execution_queue::enqueue($experimentid, true, static function (int $id) use (
                 $experimentid,
                 $onlyrunid,
                 $userid,
-                &$taskid
+                &$entryid
             ): void {
-                $taskid = \local_catquizlab\task\prepare_experiment::queue(
+                $entryid = $id;
+                \local_catquizlab\task\prepare_experiment::queue(
                     $experimentid,
                     $userid,
-                    $entryid,
+                    $id,
                     \local_catquizlab\task\prepare_experiment::MODE_RESUME,
                     $onlyrunid
                 );
-            });
+            }, execution_queue::INTENT_RESUME, $onlyrunid);
             if (empty($queue['ok'])) {
                 // Not taken by the line, nothing changed: no run would be played.
                 return ['ok' => false, 'reason' => (string) ($queue['reason'] ?? 'busy'), 'queue' => $queue] + self::NONE;
             }
+            $heldby = $queue['held'] ?? '';
+            if ($heldby !== '') {
+                // Paused (#194): the order is taken, nothing of it is carried out — no run changed, no sitting queued —
+                // until the global resume; then its task does it.
+                return ['ok' => true, 'reason' => $heldby, 'queue' => $queue] + self::NONE;
+            }
             $done = self::resume_runs($experimentid, $preview);
             $done['queue'] = $queue;
-            if ($taskid > 0) {
-                \local_catquizlab\task\prepare_experiment::retire($taskid);
+            if ($entryid > 0) {
+                execution_queue::intent_done($entryid);
             }
             \local_catquizlab\task\kick_pipeline::queue_workers('experiment-resumed');
 
@@ -377,6 +399,24 @@ class experiment_resume {
             run_lifecycle::set_status($runid, registry::STATUS_READY, self::REASON, ['timemodified' => time()]);
             run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => count($ids), 'why' => self::REASON]);
             $done['runs']++;
+        }
+        // The stop's evidence is spent with the runs it named (#194): a run cancelled on its own later is not resumed
+        // by a resume of the experiment because an earlier stop had named it.
+        $resumed = array_map('intval', array_column(array_filter(
+            $preview['runs'],
+            static fn(array $r): bool => $r['action'] !== self::BLOCKED
+        ), 'runid'));
+        foreach (
+            $DB->get_records_select(
+                'local_catquizlab_execqueue',
+                'experimentid = :e AND stopped IS NOT NULL',
+                ['e' => $experimentid],
+                '',
+                'id, stopped'
+            ) as $entry
+        ) {
+            $left = array_values(array_diff(array_map('intval', json_decode((string) $entry->stopped, true) ?: []), $resumed));
+            $DB->set_field('local_catquizlab_execqueue', 'stopped', json_encode($left), ['id' => $entry->id]);
         }
         $transaction->allow_commit();
         run_lifecycle::refresh_experiment_by_id($experimentid);

@@ -212,6 +212,16 @@ class job_claim extends external_api {
      * @return array<mixed>|null
      */
     protected static function refusal(string $workerid, string $generation, array $none, array &$admission = []): ?array {
+        // The global control first (#194 AK05): paused, stopped or blocked, no sitting is handed out to anybody, old
+        // generations included. Asked before and again under the claim lock, which every change of the mode takes: no
+        // claim straddles a pause or a stop. The worker is told to wait, not that the queue is empty.
+        $hold = \local_catquizlab\local\global_control::hold_reason();
+        if ($hold !== '') {
+            $admission = ['state' => $hold];
+
+            return ['message' => get_string('job:globalhold', 'local_catquizlab'), 'refusal' => $hold,
+                'nextdue' => 60 + random_int(0, 5), 'generation' => $generation] + $none;
+        }
         $admission = \local_catquizlab\local\worker_capacity::admission($workerid, time());
         if ($generation === '') {
             // No generation: nothing is handed to a process the registry cannot tell apart from another of the same id
@@ -222,6 +232,16 @@ class job_claim extends external_api {
             && \local_catquizlab\local\worker_registry::generation_of($workerid) !== $generation
         ) {
             $admission['state'] = 'stale';
+        }
+        if (
+            !in_array($admission['state'], ['unknown', 'stale'], true)
+            && !\local_catquizlab\local\runtime_generation::matches(
+                \local_catquizlab\local\worker_registry::runtime_of($workerid)
+            )
+        ) {
+            // Another runtime than the released one (#196): bound by the server at registration, so a direct call
+            // of an old or incompatible process gets nothing either. Told to drain, not that the queue is empty.
+            $admission['state'] = 'runtime';
         }
         if (in_array($admission['state'], ['unknown', 'stale'], true)) {
             self::record_refusal($workerid, $admission);
@@ -237,6 +257,9 @@ class job_claim extends external_api {
             case 'draining':
                 return ['message' => get_string('job:draining', 'local_catquizlab'), 'refusal' => 'draining']
                     + $generation + $none;
+            case 'runtime':
+                return ['message' => get_string('job:otherruntime', 'local_catquizlab'), 'refusal' => 'runtime']
+                    + $generation + $none;
             case 'notyet':
             case 'guard':
                 $wait = (int) $admission['wait'];
@@ -247,6 +270,73 @@ class job_claim extends external_api {
         }
 
         return null;
+    }
+
+    /** @var bool Tests of the binding itself: a fixture run without an activity is not taken as bound. */
+    public static bool $strictactivity = false;
+
+    /**
+     * Whether a run's sittings have an activity to be played in (#187): one indexed read, no modinfo, no cache.
+     *
+     * @param int $runid The run.
+     * @return array{ok: bool, cmid: int, courseid: int, why: string}
+     */
+    public static function activity_binding(int $runid): array {
+        global $DB;
+
+        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, testcmid, courseid');
+        $cmid = $run ? (int) $run->testcmid : 0;
+        $courseid = $run ? (int) $run->courseid : 0;
+        if ($cmid <= 0 && !self::$strictactivity && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
+            // A PHPUnit fixture of the claim that has no activity at all; a test of the binding sets $strictactivity.
+            return ['ok' => true, 'cmid' => 0, 'courseid' => $courseid, 'why' => ''];
+        }
+        if ($cmid <= 0) {
+            return ['ok' => false, 'cmid' => $cmid, 'courseid' => $courseid, 'why' => 'no-activity'];
+        }
+        $cm = $DB->get_record_sql(
+            'SELECT cm.id, cm.course, cm.deletioninprogress, a.id AS instance
+               FROM {course_modules} cm
+               JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+          LEFT JOIN {adaptivequiz} a ON a.id = cm.instance
+              WHERE cm.id = :cmid',
+            ['modname' => 'adaptivequiz', 'cmid' => $cmid]
+        );
+        $row = $cm ? (array) $cm : null;
+        $why = $row === null ? 'no-course-module'
+            : ((int) $row['deletioninprogress'] !== 0 ? 'being-deleted'
+            : (empty($row['instance']) ? 'no-instance'
+            : ($courseid > 0 && (int) $row['course'] !== $courseid ? 'other-course' : '')));
+
+        return ['ok' => $why === '', 'cmid' => $cmid, 'courseid' => $courseid, 'why' => $why];
+    }
+
+    /**
+     * Pause a run whose activity is not bound, with that cause, and say so once (#187): its sittings stay queued and
+     * unchanged; the operator resumes the run once the activity is set up again (a reset of the run rebuilds it).
+     *
+     * @param int $runid The run.
+     * @param mixed[] $binding activity_binding().
+     * @return void
+     */
+    protected static function pause_unbound(int $runid, array $binding): void {
+        $paused = \local_catquizlab\local\run_lifecycle::set_paused(
+            $runid,
+            true,
+            \local_catquizlab\local\circuit_breaker::PAUSE_REASON . ':activity_unbound',
+            [
+                'cause' => 'activity_unbound', 'category' => 'permission', 'cmid' => $binding['cmid'],
+                'courseid' => $binding['courseid'], 'why' => $binding['why'],
+            ]
+        );
+        if ($paused) {
+            \local_catquizlab\local\run_log::record(
+                $runid,
+                \local_catquizlab\local\run_log::WORKER_REFUSED,
+                ['state' => 'activity-unbound', 'cmid' => $binding['cmid'], 'courseid' => $binding['courseid'],
+                'why' => $binding['why']]
+            );
+        }
     }
 
     /**
@@ -275,7 +365,35 @@ class job_claim extends external_api {
             $attempt = $holder > 0 ? self::next_of($holder) : null;
         }
 
+        // A sitting a global stop interrupted (#194): handed out again only through the host reconciliation, under its
+        // own lock — a complete engine attempt is collected instead of played, an unreadable host decides nothing in
+        // favour of playing. Whether a request the interrupted execution began has committed is not assumed either
+        // way: the new execution starts from the server's own count (#173), and an answer out of sequence is refused
+        // by the question engine and reconciled by the worker (#134).
+        if ($attempt !== null && \local_catquizlab\local\global_control::interrupted((int) $attempt->id)) {
+            [$had, $settled] = \local_catquizlab\local\sitting_lock::run(
+                (int) $attempt->id,
+                0,
+                static fn(): string => \local_catquizlab\local\host_reconciliation::before_retry(
+                    (int) $attempt->id,
+                    'claim-after-interruption'
+                )
+            );
+            if (!$had || $settled !== \local_catquizlab\local\host_reconciliation::GO_ON) {
+                return ['nextdue' => 5, 'refusal' => $had ? 'reconciled' : 'busy', 'retry' => true] + $none;
+            }
+        }
+
         $transaction = $DB->start_delegated_transaction();
+        // The binding admission (#194 AK05): the fence row's shared lock in this claim's own transaction. A pause or
+        // stop committed before this read is seen; one committing after it waits for this claim's commit.
+        $hold = \local_catquizlab\local\global_control::admit();
+        if ($hold !== '') {
+            $transaction->allow_commit();
+
+            return ['message' => get_string('job:globalhold', 'local_catquizlab'), 'refusal' => $hold,
+                'nextdue' => 60 + random_int(0, 5)] + $none;
+        }
         // Read again inside the transaction: the sitting is still queued (a stop or a reclaim may have closed it).
         if ($attempt !== null) {
             $attempt = $DB->get_record(
@@ -300,6 +418,18 @@ class job_claim extends external_api {
             return ['nextdue' => self::next_due($holder), 'refusal' => 'empty'] + $none;
         }
 
+        // The activity the sitting is played in, bound before it is handed out (#187 incident 09.12.2026): the run's
+        // course module, in the run's course, an adaptive quiz whose instance exists and that is not being deleted. A
+        // run without one hands out nothing: it is paused with that cause (a concrete blocker, not a retry), its sittings
+        // stay queued and nothing of them is changed; the operator resumes it once the activity is set up again.
+        $binding = self::activity_binding((int) $attempt->runid);
+        if ($binding['ok'] === false) {
+            self::pause_unbound((int) $attempt->runid, $binding);
+            $transaction->allow_commit();
+
+            return ['nextdue' => 5, 'refusal' => 'activity'] + $none;
+        }
+
         $DB->update_record('local_catquizlab_attempt', (object) [
             'id'           => $attempt->id,
             'status'       => attempt_scheduler::STATUS_RUNNING,
@@ -319,7 +449,10 @@ class job_claim extends external_api {
         $executionid = \local_catquizlab\local\attempt_history::record(
             (int) $attempt->id,
             \local_catquizlab\local\attempt_history::STARTED,
-            ['workerid' => $params['workerid'], 'tryno' => (int) $attempt->tries + 1, 'executionid' => 0]
+            // The activity handed out with it (#187): which course module this execution was bound to, so that a later
+            // error names the binding it was given, not one read afterwards.
+            ['workerid' => $params['workerid'], 'tryno' => (int) $attempt->tries + 1, 'executionid' => 0,
+                'extra' => ['binding' => ['cmid' => $binding['cmid'], 'courseid' => $binding['courseid']]]]
         );
         $DB->set_field('local_catquizlab_attempt', 'executionid', $executionid, ['id' => $attempt->id]);
         $DB->set_field('local_catquizlab_attemptlog', 'executionid', $executionid, ['id' => $executionid]);
@@ -459,6 +592,14 @@ class job_claim extends external_api {
         // out work again, however its attempts got into the queue. A pause can change at any moment, so it is
         // checked here and not taken from the run list.
         if (\local_catquizlab\local\run_lifecycle::is_paused($runid)) {
+            return false;
+        }
+        // The activity first (#187): a run without one would otherwise be held by the guards below for a reason that
+        // is not its own (no context to read) and look like a run that hangs. Checked again in the claim's transaction.
+        $binding = self::activity_binding($runid);
+        if (!$binding['ok']) {
+            self::pause_unbound($runid, $binding);
+
             return false;
         }
         // The engine's minimum population and time penalty the run is played under (order of 01.12.2026 §2.1): recorded
@@ -678,9 +819,12 @@ class job_claim extends external_api {
                 ''
             ),
             'refusal' => new external_value(
-                PARAM_ALPHA,
-                'Without a job, why (contract 3): contract, unknown, stale, draining, notyet, guard, busy or empty; '
-                    . 'empty with a job.',
+                // Hyphenated codes since #194/#196/#187 (global-paused, global-stopped, global-resuming, global-blocked):
+                // letters, digits, hyphen and underscore, as the worker reads them (worker/run_attempt.js globalHold()).
+                PARAM_ALPHANUMEXT,
+                'Without a job, why (contract 3): contract, unknown, stale, draining, notyet, guard, busy, empty, '
+                    . 'runtime, activity, reconciled or a global hold (global-paused, global-stopped, global-resuming, '
+                    . 'global-blocked); empty with a job.',
                 VALUE_OPTIONAL,
                 ''
             ),

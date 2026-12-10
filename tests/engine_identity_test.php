@@ -72,7 +72,19 @@ final class engine_identity_test extends \advanced_testcase {
         $run = $generator->create_run();
         $user = $this->getDataGenerator()->create_user();
         $course = $this->getDataGenerator()->create_course();
-        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
+        // A stand-in adaptive quiz the claim can bind to (#187): its course module and an instance row of that id.
+        $record = ['id' => self::INSTANCE];
+        foreach ($DB->get_columns('adaptivequiz') as $name => $column) {
+            if ($name !== 'id' && $column->not_null && !$column->has_default) {
+                $record[$name] = in_array($column->meta_type, ['I', 'N', 'R'], true) ? 0 : '';
+            }
+        }
+        $record['course'] = $course->id;
+        if (!$DB->record_exists('adaptivequiz', ['id' => self::INSTANCE])) {
+            $DB->import_record('adaptivequiz', (object) $record);
+        }
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
+            'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']),
             'instance' => self::INSTANCE, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
         $this->cmid = $cmid;
@@ -1004,6 +1016,14 @@ final class engine_identity_test extends \advanced_testcase {
         );
         $this->assertSame($attemptid, (int) $first['attemptid']);
         $this->assertSame(1, (int) $first['execution']);
+        // Bound to its activity before it was handed out, and the history says to which (#187).
+        $started = json_decode((string) $DB->get_field(
+            'local_catquizlab_attemptlog',
+            'diagnosis',
+            ['id' => (int) $first['executionid']]
+        ), true);
+        $this->assertSame($this->cmid, (int) $started['binding']['cmid']);
+        $this->assertSame($this->cmid, (int) $first['quizcmid']);
         $this->assertTrue(sitting_bind::execute($attemptid, $usage, 'w1', (int) $first['executionid'])['found']);
         // A broken invariant: held; a person puts it back, which clears the try counter.
         job_complete::execute(

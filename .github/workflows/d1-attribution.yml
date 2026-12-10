@@ -57,7 +57,7 @@ jobs:
       haschains: ${{ steps.plan.outputs.haschains }}
       cells: ${{ steps.plan.outputs.cells }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
       - name: The campaign's own tools, checked
@@ -101,12 +101,12 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: The lab before #183 AK01 (labbase)
         if: ${{ matrix.variant == 'labbase' }}
         run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
@@ -164,7 +164,7 @@ jobs:
           mkdir -p evidence
           bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
           cp engine-manifest.txt installed-versions.txt evidence/
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}
@@ -198,12 +198,12 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: The lab before #183 AK01 (labbase)
         if: ${{ matrix.variant == 'labbase' }}
         run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
@@ -239,7 +239,7 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ success() }}
         with:
           name: d1-state-${{ matrix.line }}-1
@@ -256,7 +256,7 @@ jobs:
           mkdir -p evidence
           bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
           cp engine-manifest.txt installed-versions.txt evidence/
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg1
@@ -287,11 +287,11 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
       # No state of segment 1 (it was red): this download fails, and the segment is red — nothing older is played.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: d1-state-${{ matrix.line }}-1
           path: state
@@ -305,10 +305,10 @@ jobs:
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 2 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: ${{ steps.todo.outputs.todo == 'true' }}
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: The lab before #183 AK01 (labbase)
         if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
         run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
@@ -347,7 +347,7 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ success() }}
         with:
           name: d1-state-${{ matrix.line }}-2
@@ -363,7 +363,7 @@ jobs:
           set -euo pipefail
           bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
           cp engine-manifest.txt installed-versions.txt evidence/
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg2
@@ -394,10 +394,10 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: d1-state-${{ matrix.line }}-2
           path: state
@@ -411,10 +411,10 @@ jobs:
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 3 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: ${{ steps.todo.outputs.todo == 'true' }}
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: The lab before #183 AK01 (labbase)
         if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
         run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
@@ -453,7 +453,7 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ success() }}
         with:
           name: d1-state-${{ matrix.line }}-3
@@ -469,7 +469,7 @@ jobs:
           set -euo pipefail
           bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
           cp engine-manifest.txt installed-versions.txt evidence/
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg3
@@ -500,10 +500,10 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: d1-state-${{ matrix.line }}-3
           path: state
@@ -517,10 +517,10 @@ jobs:
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 4 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: ${{ steps.todo.outputs.todo == 'true' }}
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: The lab before #183 AK01 (labbase)
         if: ${{ steps.todo.outputs.todo == 'true' && matrix.variant == 'labbase' }}
         run: python3 plugin/.github/scripts/d1-lab-baseline.py plugin evidence
@@ -568,7 +568,7 @@ jobs:
           set -euo pipefail
           bash plugin/.github/scripts/release-manifest.sh > evidence/manifest.json
           cp engine-manifest.txt installed-versions.txt evidence/
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-${{ matrix.db }}-${{ matrix.variant }}-${{ matrix.answers }}-w${{ matrix.workers }}-seg4
@@ -584,14 +584,14 @@ jobs:
     if: ${{ !cancelled() }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: d1-pgsql-*
           path: d1
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: d1-mariadb-*
           path: d1
@@ -601,7 +601,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" | tee d1-comparison.txt
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-comparison

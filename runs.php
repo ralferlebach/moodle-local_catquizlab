@@ -139,7 +139,65 @@ if ($action === 'stopexperiment') {
 
     $stopped = \local_catquizlab\local\experiment_stop::stop($target);
     \local_catquizlab\local\debug_trace::record('ui', 'stopexperiment', ['experimentid' => $target] + $stopped);
+    if (!empty($stopped['busy'])) {
+        // Not stopped without the claim lock (#194): said, asked for again.
+        redirect($back, get_string('stop:busy', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     redirect($back, get_string('stop:done', $component, (object) $stopped), null, \core\output\notification::NOTIFY_SUCCESS);
+}
+
+// The global execution control (#194): pause, controlled stop and resume of all execution. POST with the session key only,
+// and only with the global capability; a stop and a resume show what they would do first and are done on a second POST.
+// Repeated submissions change nothing (global_control is idempotent; an open operation is carried on, not begun again).
+if (in_array($action, ['globalpause', 'globalstop', 'globalresume'], true)) {
+    require_sesskey();
+    $syscontext = context_system::instance();
+    require_capability('local/catquizlab:operateglobal', $syscontext);
+    $back = new moodle_url('/local/catquizlab/runs.php');
+    if (!data_submitted()) {
+        redirect($back);
+    }
+    $reason = optional_param('reason', '', PARAM_TEXT);
+    $confirmed = optional_param('confirm', 0, PARAM_BOOL);
+    $said = static function (array $result, string $done) use ($component): array {
+        if ($result['changed'] || $result['reason'] === 'continued') {
+            return [get_string($done, $component), \core\output\notification::NOTIFY_WARNING];
+        }
+        $key = 'global:refused_' . $result['reason'];
+
+        return [get_string_manager()->string_exists($key, $component) ? get_string($key, $component)
+            : get_string('global:unchanged', $component), \core\output\notification::NOTIFY_INFO];
+    };
+    if ($action === 'globalpause') {
+        $result = \local_catquizlab\local\global_control::pause((int) $USER->id, $reason);
+        \local_catquizlab\local\debug_trace::record('ui', 'globalpause', $result);
+        [$text, $type] = $said($result, 'global:paused');
+        redirect($back, $text, null, $type);
+    }
+    if ($action === 'globalstop' && !$confirmed) {
+        echo $OUTPUT->header();
+        echo \local_catquizlab\output\global_control_view::stop_confirmation();
+        echo $OUTPUT->footer();
+        exit;
+    }
+    if ($action === 'globalstop') {
+        $result = \local_catquizlab\local\global_control::stop((int) $USER->id, $reason);
+        \local_catquizlab\local\debug_trace::record('ui', 'globalstop', ['opid' => $result['opid'],
+            'result' => $result['result'] ?? []]);
+        [$text, $type] = $said($result, (($result['result']['state'] ?? '') === 'open') ? 'global:stopopen' : 'global:stopped');
+        redirect($back, $text, null, $type);
+    }
+    if (!$confirmed) {
+        echo $OUTPUT->header();
+        echo \local_catquizlab\output\global_control_view::resume_confirmation();
+        echo $OUTPUT->footer();
+        exit;
+    }
+    $result = \local_catquizlab\local\global_control::resume((int) $USER->id, $reason);
+    \local_catquizlab\local\debug_trace::record('ui', 'globalresume', ['opid' => $result['opid'],
+        'result' => $result['result'] ?? [], 'reason' => $result['reason']]);
+    [$text, $type] = $said($result, 'global:resumed');
+    redirect($back, $text, null, $result['changed'] ? \core\output\notification::NOTIFY_SUCCESS : $type);
 }
 
 // Resume a stopped experiment, keeping what it collected (#165). Shown first, run by run: what is kept, what is
@@ -369,11 +427,18 @@ if ($action === 'startexperiment') {
     $back = new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $target]);
     if ($started['ok']) {
         $message = get_string('runner:accepted', $component, $started['position']);
+        if (\local_catquizlab\local\global_control::mode() === \local_catquizlab\local\global_control::PAUSED) {
+            // Accepted into the line; nothing begins before the operator resumes all execution (#194).
+            $message .= ' ' . get_string('global:acceptedpaused', $component);
+        }
         if ($started['warning'] !== '') {
             $message .= ' ' . get_string('runner:acceptedwaiting', $component, s($started['warning']));
         }
     } else if ($started['reason'] === 'being-deleted') {
         $message = get_string('runner:beingdeleted', $component);
+    } else if (strpos($started['reason'], 'global-') === 0) {
+        // Stopped or blocked by the global control (#194).
+        $message = get_string('global:refused_' . $started['reason'], $component);
     } else if ($started['reason'] === 'invalid-definition') {
         $message = get_string('runner:invaliddefinition', $component, s($started['detail']));
     } else {
@@ -623,7 +688,9 @@ if ($action === 'resetcircuit' && $runid > 0) {
         new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid]),
         $reset['ok']
             ? get_string('circuit:reset', $component, $reset['released'])
-            : get_string('circuit:resumerefused', $component, $reset['reason'] ?? ''),
+            : (strpos((string) ($reset['reason'] ?? ''), 'global-') === 0
+                ? get_string('global:refused_' . ($reset['reason'] ?? ''), $component)
+                : get_string('circuit:resumerefused', $component, $reset['reason'] ?? '')),
         null,
         $reset['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
     );
@@ -951,6 +1018,13 @@ echo \local_catquizlab\output\shell::render('progress', optional_param('experime
 // the operations page, the queue on a third, recovery on a fourth — and holding
 // the pieces together was left to the reader.
 if ($runid === 0) {
+    // The global execution control first (#194 AK01), on its own: an experiment whose status cannot be read does not
+    // hide it.
+    echo \local_catquizlab\output\global_control_view::render(
+        has_capability('local/catquizlab:operateglobal', context_system::instance())
+    );
+    // The engine's prior population minimum, beside the execution's state (#193): read only, nothing changed.
+    echo \local_catquizlab\local\population_notice::render();
     // This is the page somebody watches while a run is playing, so it is the
     // page that has to keep itself current. It was the one page without the
     // updater.

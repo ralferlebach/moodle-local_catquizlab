@@ -101,15 +101,32 @@ export const solve = (given) => {
 };
 
 /**
- * A number as the user writes it, or NaN; empty is NaN, not zero.
+ * A number as the user writes it, or NaN; empty is NaN, not zero (#192): a point or a comma as the decimal mark,
+ * whichever language is set, but one mark at most — "1.000,5" or "1,2,3" are not read as a guess. The same rule as
+ * the server's (classes/local/decimal.php).
+ *
+ * @param {string} text What is in the input.
+ * @returns {number}
+ */
+export const parse = (text) => {
+    const t = String(text).replace(/[\s\u00a0]/g, '');
+    if (t === '' || (t.match(/[.,]/g) || []).length > 1) {
+        return NaN;
+    }
+    const n = t.replace(',', '.');
+    return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(n) ? Number(n) : NaN;
+};
+
+/**
+ * A typed number shown with the language's decimal mark, its digits as typed (no rounding); anything else as it is.
  *
  * @param {string} text What is in the input.
  * @param {string} separator The decimal separator (the user's language's when not given).
- * @returns {number}
+ * @returns {string}
  */
-export const parse = (text, separator = decsep) => {
-    const t = String(text).trim().replace(separator, '.');
-    return t === '' || !/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t) ? NaN : Number(t);
+export const localiseTyped = (text, separator = decsep) => {
+    const t = String(text).trim();
+    return Number.isNaN(parse(t)) ? t : t.replace(/[.,]/, separator);
 };
 
 /**
@@ -392,6 +409,13 @@ const start = (separator) => {
     };
 
     ROLES.forEach((role) => {
+        // Committed (blur, enter): a typed number shown in the language's way, its value unchanged (#192). Only the
+        // mark is replaced, so nothing is rounded and the caret is not moved while typing.
+        inputs[role].addEventListener('change', () => {
+            if (!inputs[role].hasAttribute('data-computed')) {
+                inputs[role].value = localiseTyped(inputs[role].value);
+            }
+        });
         inputs[role].addEventListener('input', () => {
             // Typed: this one decides now, with the other one typed last; its exact value is what was typed.
             delete exact[role];

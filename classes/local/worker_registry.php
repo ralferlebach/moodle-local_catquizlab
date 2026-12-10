@@ -189,10 +189,20 @@ class worker_registry {
         $before = null;
         // The new process's generation, made once: written below and said, as its fingerprint, in the event.
         $generation = random_string(32);
+        $transaction = null;
         try {
+            // The registration and its admission in one transaction (#194 AK05, #196): a new generation is new work —
+            // the fence row's shared lock here; and its runtime is the released one, bound by the server, or none.
+            $transaction = $DB->start_delegated_transaction();
+            $hold = global_control::admit();
+            $runtime = runtime_generation::released();
             // Under the lock (2026120900): the identity, the slot and what held the slot before, as they are now.
             $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]) ?: null;
-            if (self::slot_is_busy($slot, $workerid, $now)) {
+            if ($hold !== '') {
+                $refused = $hold;
+            } else if ($runtime === '' || runtime_generation::switch_pending()) {
+                $refused = 'runtime-not-released';
+            } else if (self::slot_is_busy($slot, $workerid, $now)) {
                 $refused = 'slot-busy';
             } else if (
                 $adopt && $existing && (string) ($existing->generation ?? '') !== ''
@@ -216,10 +226,12 @@ class worker_registry {
                     1
                 );
                 $before = $before === [] ? null : reset($before);
-                $admission = $adopt
+                $admission = ($adopt
                     // Admitted now, and said so (#184 AK01): running, its planned start this moment, not "none".
                     ? ['status' => self::STATUS_RUNNING, 'startsat' => $now]
-                    : ['status' => self::STATUS_STARTING];
+                    : ['status' => self::STATUS_STARTING])
+                    // The runtime this generation runs on, as the server released it (#196).
+                    + ['runtimefp' => $runtime];
                 if ($existing) {
                     // Exactly what the process before holds (2026120900): its claims are committed under this lock, so the set
                     // read here is complete, and none of the new process's claims can be in it.
@@ -270,6 +282,22 @@ class worker_registry {
                     }
                 }
             }
+            if ($refused === 'identity-taken') {
+                // A failed insert leaves the transaction unusable on PostgreSQL: rolled back, nothing of it kept.
+                try {
+                    $transaction->rollback(new \dml_exception('identitytaken'));
+                } catch (\dml_exception $ignored) {
+                    $transaction = null;
+                }
+            } else {
+                $transaction->allow_commit();
+            }
+            $transaction = null;
+        } catch (\Throwable $e) {
+            if ($transaction !== null) {
+                $transaction->rollback($e);
+            }
+            throw $e;
         } finally {
             $claimlock->release();
         }
@@ -361,6 +389,18 @@ class worker_registry {
 
             return true;
         });
+    }
+
+    /**
+     * The runtime the registered process of a worker id runs on, as the server bound it (#196); '' when unbound.
+     *
+     * @param string $workerid The worker.
+     * @return string
+     */
+    public static function runtime_of(string $workerid): string {
+        global $DB;
+
+        return (string) ($DB->get_field('local_catquizlab_worker', 'runtimefp', ['workerid' => $workerid]) ?: '');
     }
 
     /**

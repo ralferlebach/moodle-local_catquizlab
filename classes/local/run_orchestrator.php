@@ -136,7 +136,7 @@ class run_orchestrator {
      * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
      * @param string|null $generation The setup generation of the task that asks (P03); null when not asked by a task.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
-     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int}
+     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool}
      */
     public static function setup(int $runid, array $options = [], ?string $generation = null): array {
         global $DB;
@@ -226,7 +226,7 @@ class run_orchestrator {
      * @param int $runid The run to set up.
      * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
-     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int}
+     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool}
      */
     protected static function setup_locked(int $runid, array $options = []): array {
         global $DB;
@@ -270,6 +270,15 @@ class run_orchestrator {
             if (experiment_stop::is_stopped($runid)) {
                 return self::stopped_during_setup($runid, $stages);
             }
+            // The global control (#194): paused or stopped, the setup ends at this stage boundary — the stages done are
+            // kept, the run stays scheduled with its generation (its intent), and a resume hands it its setup task
+            // again (experiment_continue::ensure_setup_task()). Reported as concurrent: nothing failed.
+            $hold = global_control::admits_now();
+            if ($hold !== '') {
+                run_log::record($runid, run_log::SETUP_SKIPPED, ['why' => $hold, 'stages' => array_keys($stages)]);
+
+                return ['ok' => false, 'reason' => $hold, 'stages' => $stages, 'concurrent' => true, 'held' => true];
+            }
             $stages[$stage] = self::run_stage($stage, $context);
 
             if (self::stage_failed($stage, $stages[$stage])) {
@@ -305,9 +314,12 @@ class run_orchestrator {
             // Transient only when the engine said so (re-audit 03.12.2026 §3.5, #186 AK03): every scale it could not
             // answer for failed with a transient code (pool changed while read, lock busy). A refusal (no such scale, a
             // deterministic error) blocks at once — retrying it would only repeat it, a retry storm with one outcome.
-            $transient = $failedstage === self::STAGE_MATERIALISE && is_array($stages[$failedstage])
+            $transient = ($failedstage === self::STAGE_MATERIALISE && is_array($stages[$failedstage])
                 && (string) ($stages[$failedstage]['reason'] ?? '') === cat_item_provisioner::REASON_VISIBILITY_UNAVAILABLE
-                && self::only_transient((array) ($stages[$failedstage]['diagnostics'] ?? []));
+                && self::only_transient((array) ($stages[$failedstage]['diagnostics'] ?? [])))
+                // The section's lock held by another run's setup (#186): retried within the same bound, nothing created.
+                || (is_array($stages[$failedstage])
+                    && (string) ($stages[$failedstage]['reason'] ?? '') === experiment_container::REASON_BUSY);
             if ($transient) {
                 $tries = self::count_setup_retry($runid);
                 if ($tries <= self::TRANSIENT_SETUP_RETRIES) {

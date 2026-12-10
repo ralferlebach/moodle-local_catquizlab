@@ -180,7 +180,17 @@ class pipeline_tick extends \core\task\scheduled_task {
      * @return void
      */
     public static function dispatch_workers(array $advanced): void {
-        $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        try {
+            $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        } catch (\Throwable $e) {
+            // What was decided is kept where the interface reads it in a failure too (#196/#184 incident 09.12.2026): the
+            // page does not go on showing the dispatch before. Moodle's own task failure follows (native retry).
+            set_config('lastdispatch', json_encode(['time' => time(), 'launched' => 0,
+                'reason' => 'failed: ' . \core_text::substr($e->getMessage(), 0, 300), 'claimable' => 0, 'why' => [],
+                'queue' => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
+            ]), 'local_catquizlab');
+            throw $e;
+        }
         $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown();
         $why = $result['launched'] === 0 ? worker_launcher::idle_reasons($breakdown, $advanced) : [];
 

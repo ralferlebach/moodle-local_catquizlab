@@ -59,6 +59,12 @@ class attempt_history {
     /** @var string Closed by an operator: the experiment or its run was stopped (#166). Not a failure of the sitting. */
     public const CANCELLED = 'cancelled';
 
+    /**
+     * @var string A global stop interrupted the execution playing it (#194): the execution fenced, the sitting back in the
+     *     line with its engine attempt; handed out again only through the host reconciliation.
+     */
+    public const INTERRUPTED = 'interrupted';
+
     /** @var string Given back to the queue when its stopped experiment was resumed (#165). */
     public const RESUMED = 'resumed';
 
@@ -290,7 +296,11 @@ class attempt_history {
             'cleanup', 'finalisation', 'refusal', 'qubaid',
             // The execution's open failed request on the server, its primary error (#187 AK02/AK05); one nobody bound to
             // the sitting, and an earlier one the worker went on after (re-audit 08.12.2026).
-            'primary', 'primaryunbound', 'earlierfailure'];
+            'primary', 'primaryunbound', 'earlierfailure',
+            // A global stop's interruption (#194): its sequence number and the fingerprint of the generation it fenced.
+            'global',
+            // The activity the execution was bound to when it was handed out (#187): course module and course, no names.
+            'binding'];
         foreach ($keys as $key) {
             if (!empty($extra[$key])) {
                 $diagnosis[$key] = json_decode(self::redact((string) json_encode($extra[$key], JSON_UNESCAPED_SLASHES)), true);

@@ -154,3 +154,44 @@ test('several strategies with levels: each level a row with its own name, twins 
     const cells = await page.locator('.card', {hasText: 'Sweep preview'}).locator('li').first().locator('strong').innerText();
     expect(Number(cells)).toBe(6);
 });
+
+test('#191 AK03: the budget check in the browser uses the swept levels, as the run does', async({page}) => {
+    await login(page);
+    await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
+    const expand = page.locator('a.collapseexpand').first();
+    if (await expand.count() && !(await expand.getAttribute('class')).includes('collapse-all')) {
+        await expand.click();
+    }
+    // The CAT has no subscale budgets (#191 AK02): the shared subscale fields are not offered for it.
+    await page.selectOption('#id_strategy', 'fastest');
+    await expect(page.locator('#id_subscalemin')).toBeHidden();
+    await expect(page.locator('#id_subscalemin')).toBeDisabled();
+    await page.selectOption('#id_strategy', 'allsubs');
+    await expect(page.locator('#id_subscalemin')).toBeEnabled();
+    await page.fill('#id_poolcategories', '1');
+    await page.fill('#id_poolsubcategories', '9');
+    await page.fill('#id_poolitems', '25');
+    await page.fill('#id_globalmin', '27');
+    await page.fill('#id_globalmax', '34');
+    await page.fill('#id_subscalemin', '3');
+    await page.fill('#id_subscalemax', '5');
+    const box = page.locator('[data-catquizlab-feasibility]');
+    await expect(box).toBeHidden();
+
+    // One possible and one impossible swept level: the impossible one is said.
+    const editor = page.locator('[data-region="catquizlab-levels-sweepglobalbudgets"]');
+    for (const [min, max] of [['27', '34'], ['300', '400']]) {
+        await editor.getByRole('button', {name: 'Add level'}).click();
+        await page.keyboard.type(min);
+        await page.keyboard.press('Tab');
+        await page.keyboard.type(max);
+    }
+    await expect(page.locator('#id_sweepglobalbudgets')).toHaveValue('27/34\n300/400');
+    await expect(box).toBeVisible();
+    await expect(box).toContainText('300');
+
+    // Without the impossible level, nothing is said.
+    await editor.getByRole('button', {name: 'Remove level 2'}).click();
+    await expect(page.locator('#id_sweepglobalbudgets')).toHaveValue('27/34');
+    await expect(box).toBeHidden();
+});

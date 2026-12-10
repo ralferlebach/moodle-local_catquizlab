@@ -279,3 +279,13 @@ JS-Coverage; das ist offen dokumentiert.
 `publish_results` ist an und `fail_on_publish_error` auch. Die Ergebnisse gehen als SARIF an Code Scanning und als
 Artefakt. Der Job „Scorecard publication“ ist rot, wenn nicht veröffentlicht wurde. Der Score entscheidet nie über
 das Gate.
+
+## Vor einem Mess-Dispatch (#188, seit 0.8.1)
+
+`release_policy.dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs)` entscheidet, ob eine Messung
+jetzt beauftragt werden darf — es beauftragt selbst nichts und fragt nichts ab: blockiert (gemeldet, nichts beauftragt),
+solange ein Gate-Lauf des Commits fehlt, läuft oder nicht grün ist; ein Duplikat, solange ein Lauf mit demselben
+Commit, denselben Pins, derselben Kampagne und denselben Parametern wartet oder läuft; nicht nötig, wenn ein solcher
+Lauf schon grün abgeschlossen ist (die vorhandene Evidenz wird referenziert). Läufe anderer Commits oder Pins zählen
+nicht. Synthetische Tests: `.github/scripts/test_release_policy.py` (`DispatchCheck`). Ein PR-Lauf prüft den
+Merge-Ref, nicht den Kopf von `development`: verbindlich ist der SHA, auf dem das Gate grün war.

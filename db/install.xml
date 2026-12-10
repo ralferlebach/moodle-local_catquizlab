@@ -316,6 +316,7 @@
         <FIELD NAME="heartbeat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Last sign of life. A worker that stops reporting is crashed, not merely slow."/>
         <FIELD NAME="startsat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When a staggered worker begins to claim work; 0 for at once (#120)."/>
         <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When the current process took its slot. The row is reused across restarts, so timecreated is the identity's age, not the process's uptime (#124)."/>
+        <FIELD NAME="runtimefp" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="The runtime the current process runs on, bound by the server at registration (#196): worker code, Node, Puppeteer, browser and API contract. A process of another runtime than the released one gets no work."/>
         <FIELD NAME="generation" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="The current process's generation, new with every registration: every claim, heartbeat, report, stop and release names it, and one of an earlier process is refused (#184)."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -391,6 +392,13 @@
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
         <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timefinished" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="intent" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false" COMMENT="The execution order's pending lifecycle intent (#186): prepare, continue or resume; null when nothing is pending. The authoritative order; a task only carries it out."/>
+        <FIELD NAME="intentrun" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="For a resume or continue intent: the one run it concerns, 0 for all."/>
+        <FIELD NAME="generation" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="The order's generation: new with every acceptance; a task of an earlier generation does nothing (#186)."/>
+        <FIELD NAME="planned" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="How many runs the order's plan has (the expanded sweep), fixed at acceptance (#186)."/>
+        <FIELD NAME="planhash" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Fingerprint of the planned cells (cellkey and replication), fixed at acceptance (#186)."/>
+        <FIELD NAME="confirmed" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The artefacts confirmed so far (JSON: runs created, section, activities), written where they are created (#186)."/>
+        <FIELD NAME="stopped" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The runs an operator's stop of this experiment cancelled (JSON list): what its resume continues, and nothing else (#194)."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -468,6 +476,45 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="attemptid-engineattemptid" UNIQUE="true" FIELDS="attemptid, engineattemptid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_globalop" COMMENT="The operations of the global execution control (#194): one row per pause, stop or resume — who, when, why, how it went. The audit; the mode itself is one configuration value.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="seq" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The control's sequence number this operation set."/>
+        <FIELD NAME="kind" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="pause, stop or resume."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="open, done or superseded."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The operator."/>
+        <FIELD NAME="reason" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why, as the operator wrote it."/>
+        <FIELD NAME="result" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Counts, as JSON; no content, no personal data."/>
+        <FIELD NAME="error" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the operation is not finished yet, where it is not."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timefinished" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="seq" UNIQUE="false" FIELDS="seq"/>
+        <INDEX NAME="state" UNIQUE="false" FIELDS="state"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_importlog" COMMENT="What an archive import stored (#195): one row per entry, keyed by the import's token and the entry's content hash — a resubmitted or retried import stores nothing twice. The import's audit; no content of the definitions.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="token" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="The import's token, the same on a resubmission."/>
+        <FIELD NAME="entryhash" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-1 of the entry's bytes."/>
+        <FIELD NAME="path" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="The entry's path in the archive, normalised."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment it was stored as."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who imported it."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="tokenhash" UNIQUE="true" FIELDS="token, entryhash"/>
+        <INDEX NAME="experimentid" UNIQUE="false" FIELDS="experimentid"/>
       </INDEXES>
     </TABLE>
   </TABLES>

@@ -150,6 +150,10 @@ class sitting_recovery {
         if (!isset(self::CODES[$decision])) {
             return ['ok' => false, 'changed' => false, 'reason' => 'unknown-decision', 'retired' => []];
         }
+        // A person's recovery decision changes what is played next (#194): not while all execution is held.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'changed' => false, 'reason' => global_control::hold_reason(), 'retired' => []];
+        }
         if (trim($note) === '') {
             return ['ok' => false, 'changed' => false, 'reason' => 'no-note', 'retired' => []];
         }
@@ -191,6 +195,11 @@ class sitting_recovery {
     public static function discard_and_restart(int $sittingid, string $note, int $userid = 0, ?array $expected = null): array {
         global $DB;
 
+        // A recovery that starts a new engine generation is new work (#194): refused while all execution is paused,
+        // stopped or resuming — said, not queued for later.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'changed' => false, 'reason' => global_control::hold_reason(), 'retired' => []];
+        }
         if (trim($note) === '') {
             return ['ok' => false, 'changed' => false, 'reason' => 'no-note', 'retired' => []];
         }

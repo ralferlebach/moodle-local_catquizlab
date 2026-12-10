@@ -362,6 +362,9 @@ $templatecontext = [
     'environment' => ['items' => $envitems],
     'disabled'    => !get_config($component, 'enabled'),
     'experiments' => ['hasany' => $experimentrows !== [], 'rows' => $experimentrows,
+        // Several chosen and started together (#195 AK03): a common preview and one confirmation on batch.php.
+        'canbatch' => $canexecute && $experimentrows !== [],
+        'batchurl' => (new moodle_url('/local/catquizlab/batch.php'))->out(false),
         'library' => $librarycontext, 'none' => $allexperiments === [],
         'nomatch' => $allexperiments !== [] && $experimentrows === []],
     'situation'   => $situation,
@@ -502,8 +505,13 @@ if ($tab === 'experiments') {
 }
 
 if ($tab === 'experiments') {
+    // Before a start (#193): the engine's prior population minimum, when it can hold runs up.
+    if ($canexecute) {
+        echo \local_catquizlab\local\population_notice::render();
+    }
     echo $OUTPUT->render_from_template('local_catquizlab/manage', $templatecontext);
 } else if ($tab === 'setup') {
+    echo \local_catquizlab\local\population_notice::render();
     echo $OUTPUT->render_from_template(
         'local_catquizlab/operations',
         \local_catquizlab\local\operations_view::context()

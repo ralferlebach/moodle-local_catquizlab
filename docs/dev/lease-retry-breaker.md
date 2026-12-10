@@ -112,3 +112,17 @@ zählt solche Antworten getrennt (`injected`), nicht als 5xx des Servers.
 **Tests:** `primary_error_test` (PHP), `start_resume_contract.test.js` (Fehlerseiten, 403, Anmeldeseite),
 Worker-E2E-Schritt „Issue 187“ (vier Bearbeitungen, Server-500 vor dem Speichern einer Antwort und vor der Seite der
 fortgesetzten Bearbeitung).
+
+## Globale Steuerung (#194, #175, seit 0.8.1)
+
+Eine globale Pause oder ein globaler Stopp ist ein eigener Haltegrund (`reason_catalog::GLOBAL_HOLDS`: `global_stop`,
+`global_paused`), getrennt vom Operator-Stopp eines Experiments, vom Lease, von Navigationsfehlern und vom Breaker:
+
+- Eine durch den globalen Stopp unterbrochene Ausführung (Historie `interrupted`, Grund `global_stop`) ist kein
+  Fehlschlag: der Breaker zählt sie nicht, und sie verbraucht keinen der Versuche der Bearbeitung
+  (`attempt_scheduler::stopped_executions()` zieht sie wie Operator-Stopps ab). Die Versuchsnummer bleibt die der
+  Ausführung in der Historie.
+- Das globale Fortsetzen hebt keinen Breaker-HOLD und keine einzeln pausierten Runs auf; Backoff und Streuung bereits
+  geplanter Wiederholungen bleiben, wie sie waren.
+- Eine unterbrochene Bearbeitung wird erst nach der Host-Abstimmung (`host_reconciliation::before_retry()`) wieder
+  ausgegeben; eine vollständige Engine-Ausführung wird eingesammelt statt erneut gespielt.

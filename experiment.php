@@ -173,6 +173,10 @@ if ($action === 'delete' && $id > 0) {
     // delete_user() and every question through question_delete_question(): minutes for a large experiment,
     // which the request did not survive. Nothing runs from the moment of the click.
     $stopped = \local_catquizlab\local\experiment_stop::stop($id);
+    if (!empty($stopped['busy'])) {
+        // Not stopped without the claim lock (#194), so not deleted either: said, asked for again.
+        redirect($manageurl, get_string('stop:busy', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     $accepted = \local_catquizlab\task\delete_experiment::queue($id, (bool) $deep);
     // A deletion of the other depth is already under way (#161, P08): not a second one beside it.
     if (!$accepted['ok']) {

@@ -1130,10 +1130,19 @@ final class experiment_continue_test extends \advanced_testcase {
         $this->drop_setup_tasks();
         $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
 
-        // A Continue that finishes leaves no task behind.
+        // A Continue that finishes leaves its order done: its task finds nothing pending.
         run_lifecycle::set_status($runs[1], registry::STATUS_FAILED, 'setup_failed');
         $this->assertTrue(experiment_continue::continue($experimentid)['ok']);
-        $this->assertSame([], $intents(), 'carried out: its task taken back');
+        // Carried out by the request: the order's intent is done (#186); its task is not deleted, it ends without
+        // doing anything when it runs (#194: no task row is taken back).
+        $done = $intents();
+        $this->assertCount(1, $done);
+        $carrier = new \local_catquizlab\task\prepare_experiment();
+        $carrier->set_custom_data($done[0]);
+        ob_start();
+        $carrier->execute();
+        $this->assertStringContainsString('was carried out already', ob_get_clean());
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
 
         // Stopped, and a Continue task of the earlier entry turns up: nothing.
         $stale = ['experimentid' => $experimentid, 'entryid' => (int) execution_queue::entry_of($experimentid)->id,

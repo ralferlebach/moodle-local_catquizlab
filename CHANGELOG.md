@@ -6,14 +6,83 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-09 — Version 2026120901. Consolidated release 0.8.0 (restart order of 09.12.2026)
+## [0.8.0] — 2026-12-10 — Version 2026120902. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of three builds, newest first: 2026120901 (this one), 2026120900 and 2026120802. Build
+The release is 0.8.0. It is made of four builds, newest first: 2026120902 (this one), 2026120901, 2026120900 and
+2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026120902 — 2026-12-10 (follow-up order Rev. 5: 25 issues)
+
+#### Added
+
+- **Global execution control (#194).** Pause, stop and resume all execution at once (Verlauf page, capability
+  `local/catquizlab:operateglobal`). A fence row read with a shared lock inside every admitting transaction (start
+  order, claim, worker registration, setup stage, run start) and written under an exclusive lock: a mode change and an
+  admission serialise on PostgreSQL and MariaDB (two-process regression `tests/fence_race_test.php`). Operations are
+  durable (`local_catquizlab_globalop`, at most 500 kept, task `global_operation`), a newer one supersedes an older
+  open one. A stop interrupts every sitting being played by a CAS on its exact execution and cancels nothing; an
+  interrupted sitting is handed out again only through the host reconciliation; a resume waits for actual quiet
+  (requested / confirmed / unsettled) and brings parked tasks forward in the same commit as `running`. While paused,
+  start orders are accepted into the line and nothing of them is provisioned; while stopped they are refused.
+  `killpipeline` leads to this stop; "drop stuck setup tasks" and "clear worker registry" are maintenance allowed only
+  while stopped and quiet. Docs: `docs/dev/globale-steuerung.md`.
+- **ZIP import and batch start (#195).** An archive of several JSON definitions, checked as a whole before anything is
+  read (paths, links, encryption, nesting, entry count, sizes, compression ratio), each definition validated as in the
+  editor, previewed with conflicts and totals, the chosen ones stored once each (`local_catquizlab_importlog`: a
+  resubmission stores nothing twice). Several experiments chosen in the library (or the imported ones) previewed in
+  order and accepted with one confirmation under the line's lock and the fence; refused ones are named one by one.
+  Docs: `docs/dev/archiv-import.md`.
+- **Worker runtime switch (#196).** Puppeteer pinned to exactly 26.1.0 with its complete lockfile, installed only with
+  `npm ci`; Node 22.12.0 or newer, checked semantically everywhere (PHP, worker, setup, CI). Install and upgrade only
+  queue the task `runtime_upgrade`; it prepares the runtime beside the old one (Node, rights, disk, `npm ci`, pinned
+  version, browser through Puppeteer's own command line from its `bin`, self-test with a real browser), renames it into
+  place and releases it under the claim lock; until then no worker starts. External blockers (Node, rights, disk,
+  network) wait for the operator, other failures are retried a bounded number of times. Docs:
+  `docs/dev/worker-runtime.md` (with the sandbox decision).
+- **Prior population warning (#193).** Where experiments are started, prepared and followed: the engine's effective
+  minimum, what it can hold up, the recommendation 0 and the link to the engine's setting — read only.
+- Typed reasons `global_stop` and `global_paused` (#175); an interrupted execution uses none of the sitting's tries.
+- DB readiness on the batch start and the global resume, by the same plan rule as a single start (#182).
+- Pre-dispatch check for measurements: premature, duplicate, existing evidence (#188).
+
+#### Changed
+
+- A run's sweep and the experiment's section are created once also when several processes do it at once: under a lock
+  per experiment and per course, rows read again under it; nothing is deleted (#186). A section lock held is a bounded
+  transient retry.
+- A sitting is handed out only with its activity bound: the run's course module exists, is an adaptive quiz with its
+  instance, is not being deleted and is in the run's course; otherwise the run is paused with that cause and its
+  sittings stay as they are. The execution's history names the course module it was bound to (#187).
+- Decimals in the editor: a point or a comma read unambiguously (one mark at most; never silently 0), shown in the
+  person's language without rounding, locale neutral in JSON; new experiments default to μlog 0.1, σlog 0.3
+  (E(a) = exp(0.145)) and 1000 DigiTwins per replication; stored definitions keep their values (#192).
+- Every GitHub action is pinned by its commit SHA; the Scorecard workflow reads its published report back and checks
+  it is of this commit (#190).
+- The editor keeps the chosen base strategy with a sweep: the field stays operable (no longer disabled and therefore
+  no longer silently sent as `fastest`), a missing or unknown base strategy is an error (#191 AK01).
+- The editor's budget check uses the budgets each cell is run with — shared, swept level, the strategy's own, the
+  cell's own, then the strategy's neutralisation, as `sweep::apply_factors()` resolves them — on the server and, for
+  the swept levels and the strategy's own budgets, in the browser. A problem is reported on the field that set the
+  value, a swept level or a cell's own budget with the cell named (#191 AK03). Regressions
+  `tests/effective_budget_test.php`, `tests/base_strategy_test.php`, Playwright `sweep_levels.spec.js`.
+
+#### Fixed
+
+- A claim refused with a hyphenated code (`global-paused` …) failed the web service's response validation and ended
+  the worker instead of letting it wait (found by the parallel worker E2E).
+- Two starts of one experiment at once could fail one of them with a database error on MariaDB: the start's setup
+  check wrote the runtime preflight's cached answer with `set_config()`, which reads and then inserts, so two first
+  writes of the same key met on the unique key. The order itself was always accepted once. The cache is now written
+  so that the second writer updates (found by `concurrent_setup_test` under load: 3 of 30 runs failed before, 0 of 30 after).
+- The global control's check between two setup stages works inside a caller's transaction; the attempt scheduling
+  task skips only ended runs; `batch.php` is in the coverage scope.
+- Python bytecode caches were versioned by mistake in this build and are removed; `__pycache__/` is ignored. The local
+  gate neither copies nor counts the self-tests' `.pytest_cache` (it made the tested copy differ from the checkout).
 
 ### Build 2026120901 — 2026-12-09
 

@@ -107,7 +107,7 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
@@ -117,11 +117,11 @@ jobs:
           PREFLIGHT_REPORT: ${{ github.workspace }}/preflight.json
         run: bash plugin/.github/scripts/preflight.sh --min-mem-mib 3072 --min-disk-mib 6144 --min-cpus 2 --db pgsql
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: pgsql, gd, soap, intl, mbstring, curl, zip, bcmath
@@ -276,7 +276,8 @@ jobs:
 
       - name: Install the worker's dependencies
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
-        run: npm install --no-audit --no-fund
+        # Exactly the lockfile (#196): no install, no update, no newest-of-the-morning.
+        run: npm ci --no-audit --no-fund
 
       # The plugin starts its own workers, and the pipeline task is what makes
       # a queued experiment actually run. Without cron the interface would show
@@ -353,7 +354,7 @@ jobs:
       # below (#122 DoD 3): written by tests/playwright/screenreader_snapshot.spec.js.
       - name: Keep the results page for the screen readers
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: screenreader-snapshot-${{ matrix.stack }}
@@ -433,7 +434,7 @@ jobs:
 
       - name: Upload the results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-ui-e2e-${{ matrix.stack }}
@@ -451,7 +452,7 @@ jobs:
         run: |
           mkdir -p manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-ui-e2e-${{ matrix.stack }}.json"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           overwrite: true
@@ -491,14 +492,14 @@ jobs:
         working-directory: tests/screenreader
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: The results page the interface run kept (${{ matrix.stack }})
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: screenreader-snapshot-${{ matrix.stack }}
           path: tests/screenreader/snapshot
@@ -522,7 +523,7 @@ jobs:
 
       - name: Upload what the screen reader said
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-screenreader-nvda-${{ matrix.stack }}
@@ -554,14 +555,14 @@ jobs:
         working-directory: tests/screenreader
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: The results pages the interface runs kept (all three stacks)
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: screenreader-snapshot-*
           path: tests/screenreader/snapshots
@@ -613,7 +614,7 @@ jobs:
 
       - name: Upload what the screen reader said (legacy)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-screenreader-voiceover-legacy
@@ -623,7 +624,7 @@ jobs:
 
       - name: Upload what the screen reader said (moodle5)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-screenreader-voiceover-moodle5
@@ -633,7 +634,7 @@ jobs:
 
       - name: Upload what the screen reader said (moodle53)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           overwrite: true
           name: catquizlab-screenreader-voiceover-moodle53

@@ -458,9 +458,18 @@ class execution_queue {
      * @param bool $continuing Put there by a Continue, before it acts (#186 AK03): no check of the state.
      * @param \Closure|null $handoff Called with the entry's id in the same commit as the entry, under the line's lock:
      *     the durable work that goes with it (re-audit 05.12.2026 P06) — written with the entry or not at all.
-     * @return array{ok: bool, position: int, place?: int, reason: string, warning?: string, entryid?: int}
+     * @param string $intent What the order does when it is admitted (self::INTENT_*), kept with it (#194).
+     * @param int $intentrun The run a Continue or Resume concerns; 0 for a preparation.
+     * @return array{ok: bool, position: int, place?: int, reason: string, warning?: string, entryid?: int, held?: string}
+     *     held: the global hold under which the order was accepted (a pause), when there is one (#194).
      */
-    public static function enqueue(int $experimentid, bool $continuing = false, ?\Closure $handoff = null): array {
+    public static function enqueue(
+        int $experimentid,
+        bool $continuing = false,
+        ?\Closure $handoff = null,
+        string $intent = self::INTENT_PREPARE,
+        int $intentrun = 0
+    ): array {
         global $DB;
 
         // An experiment being deleted (0.7.50) does not go back into the line.
@@ -493,10 +502,234 @@ class execution_queue {
             return ['ok' => false, 'position' => 0, 'reason' => 'busy', 'warning' => $warning];
         }
         try {
-            return self::enqueue_once($experimentid, $warning, $handoff);
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                // The binding acceptance (#194/#195): the fence row in this commit. Stopped, resuming or blocked: refused.
+                // Paused: accepted into the line — the order is kept, nothing of it is carried out until a resume.
+                $hold = global_control::admit();
+                if ($hold !== '' && $hold !== global_control::hold_reason(global_control::PAUSED)) {
+                    $transaction->allow_commit();
+
+                    return ['ok' => false, 'position' => 0, 'reason' => $hold, 'warning' => $warning];
+                }
+                // The checks again at the binding acceptance, not only before the lock: deleted, valid, startable.
+                $why = $continuing ? '' : experiment_runner::refusal($experimentid);
+                if ($why !== '') {
+                    $transaction->allow_commit();
+
+                    return ['ok' => false, 'position' => 0, 'warning' => $warning,
+                        'reason' => strpos($why, 'not-startable-') === 0 ? 'not-ready' : $why];
+                }
+                $result = self::enqueue_once($experimentid, $warning, $handoff, $intent, $intentrun);
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
+                throw $e;
+            }
+
+            return $result + ($hold !== '' ? ['held' => $hold] : []);
         } finally {
             $lock->release();
         }
+    }
+
+    /** @var string An order to prepare and run the experiment (a start). */
+    public const INTENT_PREPARE = 'prepare';
+    /** @var string An order to continue it (experiment_continue). */
+    public const INTENT_CONTINUE = 'continue';
+    /** @var string An order to resume it after a stop (experiment_resume). */
+    public const INTENT_RESUME = 'resume';
+
+    /**
+     * URL parameters naming several experiments for the batch start (#195): ids[0], ids[1], … as batch.php reads them.
+     *
+     * @param int[] $ids The experiments, in order.
+     * @return array<string, int>
+     */
+    public static function batch_params(array $ids): array {
+        $params = [];
+        foreach (array_values(array_unique(array_map('intval', $ids))) as $i => $id) {
+            $params['ids[' . $i . ']'] = $id;
+        }
+
+        return $params;
+    }
+
+    /**
+     * Accept several experiments into the line at once (#195 batch start): every one checked at the binding acceptance
+     * itself — under the line's lock and the fence row, in one transaction — exactly as a single start checks it
+     * (experiment_runner::start(): not deleted, a valid definition, startable, not stopped globally). The admissible ones
+     * are accepted together, in the order given; each one refused is said with its reason and does not fail the others.
+     * Nothing is prepared or dispatched in the transaction: the line moves afterwards (advance_now()).
+     *
+     * @param int[] $experimentids The experiments, in the order they are to run.
+     * @return array{ok: bool, reason: string, accepted: array<int, array<mixed>>, refused: array<int, string>, held: string}
+     */
+    public static function accept_batch(array $experimentids): array {
+        global $DB;
+
+        $out = ['ok' => false, 'reason' => '', 'accepted' => [], 'refused' => [], 'held' => ''];
+        $experimentids = array_values(array_unique(array_map('intval', $experimentids)));
+        if ($experimentids === []) {
+            $out['reason'] = 'none';
+
+            return $out;
+        }
+        $setup = setup_wizard::state();
+        $warning = empty($setup['ready']) ? 'setup-incomplete: ' . implode(', ', $setup['blockers']) : '';
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('advance', 10);
+        if (!$lock) {
+            $out['reason'] = 'busy';
+
+            return $out;
+        }
+        try {
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $hold = global_control::admit();
+                if ($hold !== '' && $hold !== global_control::hold_reason(global_control::PAUSED)) {
+                    // Stopped: no start order is taken, none of them.
+                    foreach ($experimentids as $id) {
+                        $out['refused'][$id] = $hold;
+                    }
+                    $out['reason'] = $hold;
+                    $transaction->allow_commit();
+
+                    return $out;
+                }
+                foreach ($experimentids as $id) {
+                    $why = experiment_runner::refusal($id);
+                    if ($why !== '') {
+                        $out['refused'][$id] = $why;
+                        continue;
+                    }
+                    $out['accepted'][$id] = self::enqueue_once($id, $warning, null, self::INTENT_PREPARE, 0);
+                }
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
+                throw $e;
+            }
+        } finally {
+            $lock->release();
+        }
+        $out['ok'] = $out['accepted'] !== [];
+        $out['held'] = $hold;
+        debug_trace::record('ui', 'batch_accepted', ['accepted' => array_keys($out['accepted']), 'refused' => $out['refused'],
+            'held' => $hold]);
+
+        return $out;
+    }
+
+    /**
+     * Keep what an operator's stop of an experiment cancelled (#194, #186): in its newest order record, the evidence its
+     * resume goes by. Called in the stop's own transaction.
+     *
+     * @param int $experimentid The experiment.
+     * @param int[] $runids The runs the stop cancelled.
+     * @return void
+     */
+    public static function record_stop(int $experimentid, array $runids): void {
+        global $DB, $USER;
+
+        $rows = $DB->get_records('local_catquizlab_execqueue', ['experimentid' => $experimentid], 'id DESC', 'id', 0, 1);
+        $stopped = json_encode(array_values(array_map('intval', $runids)));
+        if ($rows !== []) {
+            $DB->set_field('local_catquizlab_execqueue', 'stopped', $stopped, ['id' => reset($rows)->id]);
+
+            return;
+        }
+        // An experiment that never was in the line (runs started on their own): a closed record carries the evidence.
+        $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $experimentid, 'state' => self::CANCELLED,
+            'position' => 0, 'reason' => experiment_stop::REASON, 'userid' => (int) ($USER->id ?? 0), 'timecreated' => time(),
+            'timefinished' => time(), 'stopped' => $stopped]);
+    }
+
+    /**
+     * The runs the newest operator's stop of an experiment cancelled, as its order record keeps them; null where no
+     * stop since 0.8.0 left any (an experiment stopped before: its cancelled runs are resumed as before).
+     *
+     * @param int $experimentid The experiment.
+     * @return int[]|null
+     */
+    public static function stopped_runs(int $experimentid): ?array {
+        global $DB;
+
+        $rows = $DB->get_records_select(
+            'local_catquizlab_execqueue',
+            'experimentid = :e AND stopped IS NOT NULL',
+            ['e' => $experimentid],
+            'id DESC',
+            'id, stopped',
+            0,
+            1
+        );
+        if ($rows === []) {
+            return null;
+        }
+        $ids = json_decode((string) reset($rows)->stopped, true);
+
+        return is_array($ids) ? array_values(array_map('intval', $ids)) : [];
+    }
+
+    /**
+     * Record artefacts of an order as they are confirmed (#186): runs created, the section, activities.
+     *
+     * @param int $experimentid The experiment.
+     * @param mixed[] $facts What was confirmed, merged into what is there.
+     * @return void
+     */
+    public static function confirm(int $experimentid, array $facts): void {
+        global $DB;
+
+        $entry = self::entry_of($experimentid);
+        if ($entry === null) {
+            return;
+        }
+        $have = json_decode(
+            (string) ($DB->get_field('local_catquizlab_execqueue', 'confirmed', ['id' => $entry->id]) ?: ''),
+            true
+        ) ?: [];
+        $DB->set_field('local_catquizlab_execqueue', 'confirmed', json_encode($facts + $have), ['id' => $entry->id]);
+    }
+
+    /**
+     * The order's pending intent is carried out (#186): it is no longer pending.
+     *
+     * @param int $entryid The order (line entry).
+     * @return void
+     */
+    public static function intent_done(int $entryid): void {
+        global $DB;
+
+        $DB->set_field('local_catquizlab_execqueue', 'intent', null, ['id' => $entryid]);
+        $DB->set_field('local_catquizlab_execqueue', 'intentrun', 0, ['id' => $entryid]);
+    }
+
+    /**
+     * The plan of an experiment as its definition expands now: how many runs, and their fingerprint (#186).
+     *
+     * @param int $experimentid The experiment.
+     * @return array{planned: int, planhash: string}
+     */
+    public static function plan_of(int $experimentid): array {
+        global $DB;
+
+        $config = json_decode(
+            (string) $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $experimentid]),
+            true
+        ) ?: [];
+        $validation = experiment_service::validate($config);
+        if (empty($validation['valid'])) {
+            return ['planned' => 0, 'planhash' => ''];
+        }
+        $cells = [];
+        foreach (sweep::expand(experiment_service::sweep_spec($validation['normalised']))['runs'] ?? [] as $run) {
+            $cells[] = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
+        }
+        sort($cells);
+
+        return ['planned' => count($cells), 'planhash' => sha1(implode("\n", $cells))];
     }
 
     /**
@@ -505,9 +738,17 @@ class execution_queue {
      * @param int $experimentid The experiment.
      * @param string $warning What is missing on the installation, if anything.
      * @param \Closure|null $handoff Called with the entry's id before the commit.
+     * @param string $intent What the order does when it is admitted (self::INTENT_*).
+     * @param int $intentrun The run a Continue or Resume concerns; 0 for a preparation.
      * @return array{ok: bool, position: int, place: int, reason: string, warning: string, entryid: int}
      */
-    protected static function enqueue_once(int $experimentid, string $warning, ?\Closure $handoff = null): array {
+    protected static function enqueue_once(
+        int $experimentid,
+        string $warning,
+        ?\Closure $handoff = null,
+        string $intent = self::INTENT_PREPARE,
+        int $intentrun = 0
+    ): array {
         global $DB, $USER;
 
         // The entry and its handoff are one commit, made before the line's lock is released: no other process sees the
@@ -526,6 +767,11 @@ class execution_queue {
             );
 
             if ($existing) {
+                // The order there already takes the new intent (#186): a Continue or Resume of an experiment in the line.
+                if ($intent !== self::INTENT_PREPARE) {
+                    $DB->update_record('local_catquizlab_execqueue', (object) ['id' => $existing->id, 'intent' => $intent,
+                        'intentrun' => $intentrun]);
+                }
                 if ($handoff !== null) {
                     $handoff((int) $existing->id);
                 }
@@ -541,12 +787,19 @@ class execution_queue {
                 'SELECT COALESCE(MAX(position), 0) FROM {local_catquizlab_execqueue}'
             );
 
+            // The persistent order (#186): its intent, a generation of its own, and the plan it was accepted with.
+            $plan = self::plan_of($experimentid);
             $entryid = (int) $DB->insert_record('local_catquizlab_execqueue', (object) [
                 'experimentid' => $experimentid,
                 'state'        => self::WAITING,
                 'position'     => $position,
                 'userid'       => (int) ($USER->id ?? 0),
                 'timecreated'  => time(),
+                'intent'       => $intent,
+                'intentrun'    => $intentrun,
+                'generation'   => random_string(32),
+                'planned'      => $plan['planned'],
+                'planhash'     => $plan['planhash'],
             ]);
             if ($handoff !== null) {
                 $handoff($entryid);
@@ -640,7 +893,8 @@ class execution_queue {
      * leave the work lying until the scheduled tick (no lost wake-up).
      *
      * @param string $why The transition, for the diagnosis.
-     * @return array<mixed> See advance().
+     * @return array{started: int, reason: string, holder?: int, since?: int, preparing?: bool, closed?: array<array<mixed>>,
+     *     adopted?: array<int>} See advance().
      */
     public static function advance_now(string $why): array {
         $result = self::advance();
@@ -662,6 +916,36 @@ class execution_queue {
      *     adopted?: array<int>} See advance().
      */
     protected static function advance_locked(bool $forclaim = false): array {
+        global $DB;
+
+        // The global control (#194): paused, stopped, resuming or blocked, the line does not move — no turn, no
+        // setup, nothing closed or adopted — until it runs again. A plain read first spares the transaction; the
+        // binding one is admit(), in the transaction every write of this move is made in: a pause committed before it
+        // is seen, one committing after it waits for this move's commit.
+        if (!global_control::allows_new_work()) {
+            return ['started' => 0, 'reason' => global_control::hold_reason()];
+        }
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $hold = global_control::admit();
+            $result = $hold !== '' ? ['started' => 0, 'reason' => $hold] : self::advance_admitted($forclaim);
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+            throw $e;
+        }
+
+        return $result;
+    }
+
+    /**
+     * advance_locked(), admitted: under the line's lock, in the admitting transaction.
+     *
+     * @param bool $forclaim See advance_locked().
+     * @return array{started: int, reason: string, holder?: int, since?: int, preparing?: bool, closed?: array<array<mixed>>,
+     *     adopted?: array<int>} See advance().
+     */
+    protected static function advance_admitted(bool $forclaim): array {
         global $DB;
 
         // Runs started outside the line get a place at its end before anything moves (#163).
@@ -1111,7 +1395,7 @@ class execution_queue {
      * (re-audit 05.12.2026 P06/P07), its state and who queued it.
      *
      * @param int $experimentid The experiment.
-     * @return \stdClass|null id, state, userid.
+     * @return \stdClass|null id, state, userid, intent, intentrun, generation (the order, #186).
      */
     public static function entry_of(int $experimentid): ?\stdClass {
         global $DB;
@@ -1124,7 +1408,7 @@ class execution_queue {
             'experimentid = :experimentid AND state IN (:waiting, :running)',
             ['experimentid' => $experimentid, 'waiting' => self::WAITING, 'running' => self::RUNNING],
             'id DESC',
-            'id, state, userid',
+            'id, state, userid, intent, intentrun, generation',
             0,
             1
         );

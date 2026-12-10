@@ -43,14 +43,8 @@ class system_health {
     /** @var string This stops experiments from running. */
     public const FAIL = 'fail';
 
-    /** @var int The Node major version the worker needs. */
-    /**
-     * The oldest Node the worker runs on: Puppeteer 24's own floor.
-     *
-     * It was 20, which refused the Node Ubuntu 24.04 ships (18.19) with a
-     * red cross and no way forward, although nothing in the worker needs more.
-     */
-    public const NODE_MAJOR = 18;
+    /** @var string The minimum Node version, semantic (#196): runtime_generation::NODE_MIN. */
+    public const NODE_MIN = runtime_generation::NODE_MIN;
 
     /**
      * The whole health picture.
@@ -190,14 +184,16 @@ class system_health {
         } else {
             // A worker that starts on Node 18 and dies on its first dependency
             // is worse than one that refuses to start: the queue looks served.
-            $oldenough = $node['major'] >= self::NODE_MAJOR;
+            // Semantic, not by major (#196): Puppeteer 26 loads as an ES module through require(), which Node has
+            // without a flag from 22.12.0 on; 22.11 has the same major and fails.
+            $oldenough = runtime_generation::node_ok($node['version']);
             $checks[] = self::check(
                 'node',
                 get_string('health:node', $component),
                 $oldenough ? self::OK : self::FAIL,
                 $oldenough ? $node['version'] : get_string('health:nodetooold', $component, (object) [
                     'found'    => $node['version'],
-                    'required' => self::NODE_MAJOR,
+                    'required' => runtime_generation::NODE_MIN,
                 ])
             );
         }

@@ -101,6 +101,11 @@ class experiment_runner {
         if ((int) $experiment->timedeleting > 0) {
             return $answer(false, 'being-deleted');
         }
+        // Stopped or blocked by the global control (#194 AK05): not accepted. Paused: accepted, it waits in the line
+        // (advance_now does not move it) until the operator resumes.
+        if (global_control::refuses_requests()) {
+            return $answer(false, global_control::hold_reason());
+        }
         // A definition that is not valid blocks the start, at once and with its reasons: it is the one thing a
         // person has to change, and the line is no place to find that out.
         $validation = experiment_service::validate(json_decode((string) $experiment->configjson, true) ?: []);
@@ -126,6 +131,32 @@ class experiment_runner {
             (int) ($queued['place'] ?? $queued['position']),
             (string) ($queued['warning'] ?? '')
         );
+    }
+
+    /**
+     * Why an experiment cannot be accepted for a start now, '' when it can — the checks of start(), apart from the global
+     * control's, for the binding acceptance under the line's lock (execution_queue::enqueue(), accept_batch(), #195).
+     *
+     * @param int $experimentid The experiment.
+     * @return string experiment-not-found, being-deleted, invalid-definition or not-startable-<state>; ''.
+     */
+    public static function refusal(int $experimentid): string {
+        global $DB;
+
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, timedeleting, configjson');
+        if (!$experiment) {
+            return 'experiment-not-found';
+        }
+        if ((int) $experiment->timedeleting > 0) {
+            return 'being-deleted';
+        }
+        $validation = experiment_service::validate(json_decode((string) $experiment->configjson, true) ?: []);
+        if (empty($validation['valid'])) {
+            return 'invalid-definition';
+        }
+        $state = self::state($experimentid)['state'];
+
+        return in_array($state, self::STARTABLE, true) ? '' : 'not-startable-' . $state;
     }
 
     /**

@@ -27,7 +27,7 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
 - Moodle Coding Standard (moodle-cs) über Composer:
   `export PATH=$PATH:~/.config/composer/vendor/bin`.
 - `phpmd` (informativ, siehe unten).
-- Node 20+ für die Worker-Tests.
+- Node 22.12.0 oder neuer für die Worker-Tests (Puppeteer 26.1.0, exakt gepinnt).
 - Für PHPUnit/Behat: eine vollständige Moodle-Installation (im reinen
   Container nicht vorhanden — diese laufen in der CI bzw. der Instanz).
 

@@ -1,0 +1,26 @@
+{
+  "comment": "#192: how the editor and the server read a typed decimal. value: the number, null for empty, false for not a number. Read by tests/decimal_test.php and worker/test/decimal_parity.test.js.",
+  "cases": [
+    {"raw": "0.1", "value": 0.1},
+    {"raw": "0,1", "value": 0.1},
+    {"raw": "2.5", "value": 2.5},
+    {"raw": "2,5", "value": 2.5},
+    {"raw": "-0,3", "value": -0.3},
+    {"raw": "+1.25", "value": 1.25},
+    {"raw": ".5", "value": 0.5},
+    {"raw": ",5", "value": 0.5},
+    {"raw": "3", "value": 3},
+    {"raw": " 0,145 ", "value": 0.145},
+    {"raw": "1e-3", "value": 0.001},
+    {"raw": "0.12345678901", "value": 0.12345678901},
+    {"raw": "", "value": null},
+    {"raw": "   ", "value": null},
+    {"raw": "1.000,5", "value": false},
+    {"raw": "1,2,3", "value": false},
+    {"raw": "0,1.5", "value": false},
+    {"raw": "abc", "value": false},
+    {"raw": "1..2", "value": false},
+    {"raw": "-", "value": false},
+    {"raw": "0x10", "value": false}
+  ]
+}

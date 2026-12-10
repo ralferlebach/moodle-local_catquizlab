@@ -73,6 +73,12 @@ class prepare_experiment extends \core\task\adhoc_task {
             (int) $this->get_fail_delay(),
             $this->get_attempts_available()
         );
+        // The global control (#194): paused, stopped or resuming, this task begins nothing. It is parked once — a copy
+        // due far ahead, checked under the fence row in the same commit — and a resume brings it forward in its own
+        // commit (global_control::park()); no waiting cycle, no retry, nothing lost.
+        if (\local_catquizlab\local\global_control::park($this)) {
+            return;
+        }
         if ($experimentid <= 0 || !$DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
             return;
         }
@@ -97,14 +103,26 @@ class prepare_experiment extends \core\task\adhoc_task {
             mtrace("local_catquizlab: experiment {$experimentid} is no longer in the line as it was; nothing done.");
             return;
         }
+        // The order's intent (#186) is the authority, the task only carries it out: a Continue or Resume its request
+        // did itself is marked done, and this task ends without doing it again.
+        if (in_array($mode, [self::MODE_CONTINUE, self::MODE_RESUME], true) && empty($entry->intent)) {
+            mtrace("local_catquizlab: experiment {$experimentid}: its {$mode} was carried out already; nothing to do.");
+            return;
+        }
         if ($mode === self::MODE_CONTINUE) {
             $done = \local_catquizlab\local\experiment_continue::continue_work($experimentid);
+            if (!empty($done['ok'])) {
+                execution_queue::intent_done((int) $entry->id);
+            }
             mtrace("local_catquizlab: experiment {$experimentid} continued by its task: "
                 . ($done['ok'] ? 'ok' : (string) $done['reason']) . '.');
             return;
         }
         if ($mode === self::MODE_RESUME) {
             $done = \local_catquizlab\local\experiment_resume::resume_work($experimentid, (int) ($data->onlyrunid ?? 0));
+            if (!empty($done['ok']) || in_array((string) ($done['reason'] ?? ''), ['nothing', 'allblocked'], true)) {
+                execution_queue::intent_done((int) $entry->id);
+            }
             mtrace("local_catquizlab: experiment {$experimentid} resumed by its task: "
                 . ($done['ok'] ? 'ok' : (string) $done['reason']) . '.');
             return;
@@ -182,23 +200,5 @@ class prepare_experiment extends \core\task\adhoc_task {
         }
 
         return (int) \core\task\manager::queue_adhoc_task($task, true);
-    }
-
-    /**
-     * Take back a task whose work its request has done itself: a Continue or Resume carried out at once.
-     *
-     * A task cron has picked up meanwhile is not stopped by this; it finds nothing left to do.
-     *
-     * @param int $taskid The task.
-     * @return void
-     */
-    public static function retire(int $taskid): void {
-        global $DB;
-
-        $DB->delete_records_select(
-            'task_adhoc',
-            'id = :id AND classname = :classname AND timestarted IS NULL',
-            ['id' => $taskid, 'classname' => '\\' . self::class]
-        );
     }
 }

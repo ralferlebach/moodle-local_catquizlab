@@ -58,6 +58,12 @@ class orchestrate_run extends \core\task\adhoc_task {
             (int) $this->get_fail_delay(),
             $this->get_attempts_available()
         );
+        // The global control (#194): paused, stopped or resuming, this task begins nothing. It is parked once — a copy
+        // due far ahead, checked under the fence row in the same commit — and a resume brings it forward in its own
+        // commit (global_control::park()); no waiting cycle, no retry, nothing lost.
+        if (\local_catquizlab\local\global_control::park($this)) {
+            return;
+        }
 
         $data = $this->get_custom_data();
         $runid = (int) ($data->runid ?? 0);

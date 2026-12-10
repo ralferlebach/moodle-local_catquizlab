@@ -25,11 +25,13 @@
 namespace local_catquizlab\form;
 
 use local_catquizlab\local\experiment_definition;
+use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\lognormal;
 use local_catquizlab\local\model_catalog;
 use local_catquizlab\local\pool_mutator;
 use local_catquizlab\local\preset_library;
 use local_catquizlab\local\budget_feasibility;
+use local_catquizlab\local\decimal;
 use local_catquizlab\local\strategy_catalog;
 
 defined('MOODLE_INTERNAL') || die();
@@ -299,7 +301,8 @@ class experiment_form extends \moodleform {
 
         $mform->addElement('text', 'personcount', get_string('form:personcount', $component), ['size' => 8]);
         $mform->setType('personcount', PARAM_INT);
-        $mform->setDefault('personcount', 50);
+        // A new experiment: 1000 DigiTwins per replication (#192 AK03); a stored, copied or imported one keeps its own.
+        $mform->setDefault('personcount', self::DEFAULT_PERSONS);
         $mform->addHelpButton('personcount', 'form:personcount', $component);
 
         // The simulated abilities: distribution, parameters and range, named
@@ -364,7 +367,7 @@ class experiment_form extends \moodleform {
         $mform->addElement('static', 'na_strategy', '', \html_writer::span(
             '',
             'text-muted',
-            ['data-catquizlab-na' => 'strategy', 'hidden' => 'hidden']
+            ['data-catquizlab-na' => 'strategy', 'hidden' => 'hidden', 'id' => 'catquizlab-na-strategy']
         ));
 
         $mform->addElement('text', 'globalmin', get_string('form:globalmin', $component), ['size' => 8]);
@@ -659,6 +662,33 @@ class experiment_form extends \moodleform {
     }
 
     /**
+     * The submission, its decimals made unambiguous first (#192): a point or a comma, whichever language is set, is given
+     * the language's mark before Moodle reads the field as a localised float — "0.1" on a German site and "0,1" on an
+     * English one are 0.1, not an error and not 0. Anything ambiguous is left as typed and refused by its field's check.
+     *
+     * @param string $method post or get.
+     * @return void
+     */
+    public function _process_submission($method) { // phpcs:ignore PSR2.Methods.MethodDeclaration.Underscore
+        $decsep = get_string('decsep', 'langconfig');
+        $normalise = static function (array &$values) use ($decsep): void {
+            foreach (self::LOCALISED_FLOATS as $field) {
+                if (isset($values[$field]) && is_string($values[$field])) {
+                    $values[$field] = \local_catquizlab\local\decimal::to_locale($values[$field], $decsep);
+                }
+            }
+        };
+        if (!empty($this->_ajaxformdata)) {
+            $normalise($this->_ajaxformdata);
+        } else if ($method == 'post') {
+            $normalise($_POST);
+        } else {
+            $normalise($_GET);
+        }
+        parent::_process_submission($method);
+    }
+
+    /**
      * Open the varied-factors section where it holds levels (#126).
      *
      * @return void
@@ -688,13 +718,18 @@ class experiment_form extends \moodleform {
         // zero — which the old float type did for "0,3" on a German site — made
         // a standard-error floor of 0 and a discrimination of 0 out of typing
         // mistakes, and the experiment ran with them without a word.
-        $floats = [
-            'discriminationa', 'discriminationb', 'guessingmin', 'guessingmax',
-            'recipeshift', 'recipefactor', 'recipefraction', 'recipesd',
-            'recipegapmin', 'recipegapmax', 'semin', 'semax',
-        ];
-        foreach ($floats as $field) {
+        // The base strategy is always the author's (#191 AK01): missing or unknown is an error, never "fastest".
+        if (!isset($data['strategy']) || !strategy_catalog::has((string) $data['strategy'])) {
+            $errors['strategy'] = get_string('form:strategymissing', 'local_catquizlab');
+        }
+        foreach (self::LOCALISED_FLOATS as $field) {
             if (array_key_exists($field, $data) && $data[$field] === false) {
+                $errors[$field] = get_string('form:notanumber', 'local_catquizlab');
+            }
+        }
+        // The local deviations are free text (empty follows the stratum); typed, they must be numbers (#192).
+        foreach (['catsd', 'subsd'] as $field) {
+            if (\local_catquizlab\local\decimal::parse($data[$field] ?? '') === false) {
                 $errors[$field] = get_string('form:notanumber', 'local_catquizlab');
             }
         }
@@ -826,7 +861,7 @@ class experiment_form extends \moodleform {
             'persons'       => [
                 'stratum'  => (string) ($data['stratum'] ?? 'conforming'),
                 'severity' => (string) ($data['severity'] ?? 'none'),
-                'count'    => (int) ($data['personcount'] ?? 50),
+                'count'    => (int) ($data['personcount'] ?? self::DEFAULT_PERSONS),
                 'distribution' => (string) ($data['abilitydistribution']
                     ?? \local_catquizlab\local\ability_distribution::RECOMMENDED['distribution']),
                 'abilitymean'  => (float) unformat_float((string) ($data['abilitymean'] ?? 0)),
@@ -836,10 +871,8 @@ class experiment_form extends \moodleform {
                     'max' => (float) unformat_float((string) ($data['abilitymax'] ?? 3)),
                 ],
                 'variation'    => array_filter([
-                    'category' => trim((string) ($data['catsd'] ?? '')) === '' ? null
-                        : unformat_float((string) $data['catsd']),
-                    'subscale' => trim((string) ($data['subsd'] ?? '')) === '' ? null
-                        : unformat_float((string) $data['subsd']),
+                    'category' => is_float($catsd = \local_catquizlab\local\decimal::parse($data['catsd'] ?? '')) ? $catsd : null,
+                    'subscale' => is_float($subsd = \local_catquizlab\local\decimal::parse($data['subsd'] ?? '')) ? $subsd : null,
                 ], static fn($v): bool => $v !== null),
                 'severityscale' => [
                     'mild'   => (float) unformat_float((string) ($data['severitymild'] ?? 0.5)),
@@ -917,9 +950,12 @@ class experiment_form extends \moodleform {
      * Budgets that the chosen strategies cannot satisfy with the chosen pool.
      *
      * The arithmetic is budget_feasibility's — the same the browser applies
-     * while the form is filled in — for every strategy this experiment will
-     * run, with whichever budget each of them will actually use: its own where
-     * it has one, the shared one otherwise. The pool's shape is the pool's:
+     * while the form is filled in — for every cell this experiment will run,
+     * with the budgets that cell is actually given (#191 AK03): shared, swept
+     * level, the strategy's own, the cell's own, then the strategy's
+     * neutralisation, as sweep::apply_factors() resolves them. Each problem is
+     * reported on the field that set the effective value, a swept level or a
+     * cell's own budget with the cell named. The pool's shape is the pool's:
      * domains × subscales per domain. It used to be read from the model's
      * response categories and a field that does not exist, the product was
      * zero, and the check never ran.
@@ -928,6 +964,103 @@ class experiment_form extends \moodleform {
      * @return array<string, string> Field name => message.
      */
     protected static function impossible_budgets(array $data): array {
+        $cells = self::effective_cells($data);
+        if ($cells === null) {
+            return self::impossible_budgets_by_strategy($data);
+        }
+        $leaves = max(0, (int) ($data['poolcategories'] ?? 0)) * max(0, (int) ($data['poolsubcategories'] ?? 0));
+        $items = max(0, (int) ($data['poolitems'] ?? 0));
+        $overrides = self::per_strategy_budgets($data);
+        $cellbudgets = self::per_cell_budgets($data);
+        $sweepfield = [
+            'global' => ['globalbudget', 'sweepglobalbudgets'],
+            'subscale' => ['subscalebudget', 'sweepsubscalebudgets'],
+        ];
+        $many = count($cells) > 1;
+        $errors = [];
+
+        foreach ($cells as $cellkey => $cell) {
+            $definition = $cell['definition'];
+            $strategy = (string) ($definition['strategy'] ?? '');
+            $budgets = [];
+            foreach (['globalmin', 'globalmax', 'subscalemin', 'subscalemax'] as $name) {
+                [$level, $key] = self::CELL_FIELDS[$name];
+                $budgets[$name] = $definition['budgets'][$level][$key] ?? null;
+            }
+            foreach (budget_feasibility::check($strategy, $budgets, $leaves, $items) as $problem) {
+                // Reported on the field itself by the definition's own validation, with its level.
+                if ($problem['code'] === 'minabovemax') {
+                    continue;
+                }
+                [$level, $key] = self::CELL_FIELDS[$problem['field']];
+                // Where the effective value came from, in the order the run resolves it (sweep::apply_factors):
+                // the cell's own budget over the strategy's, over the swept level, over the shared field (#191 AK03).
+                $incell = false;
+                if (isset($cellbudgets[$cellkey][$level][$key])) {
+                    $field = self::cell_prefix($cellkey) . 'group';
+                    $incell = true;
+                } else if (isset($overrides[$strategy][$level][$key])) {
+                    $field = 'perstrategygroup_' . $strategy;
+                } else if (isset($sweepfield[$level]) && array_key_exists($sweepfield[$level][0], $cell['factors'])) {
+                    $field = $sweepfield[$level][1];
+                    $incell = true;
+                } else {
+                    $field = $problem['field'];
+                }
+                $message = budget_feasibility::message($problem);
+                if ($incell && $many) {
+                    $message = get_string('feasibility:incell', 'local_catquizlab', (object) [
+                        'cell' => experiment_service::factor_text($cell['factors']),
+                        'message' => $message,
+                    ]);
+                }
+                $errors[$field][$message] = $message;
+            }
+        }
+
+        return array_map(static fn(array $messages): string => implode(' ', $messages), $errors);
+    }
+
+    /**
+     * Every cell the experiment would run, each with the definition its runs are given (#191 AK03).
+     *
+     * The same resolution as the saved runs: the submitted form as a definition, normalised, expanded by the sweep —
+     * shared budgets, then the swept level, the strategy's own budgets, the cell's own, and the strategy's neutralisation
+     * (the classical test plays every item, a strategy without subscales has no subscale budget).
+     *
+     * @param mixed[] $data The submitted form data.
+     * @return array<string, array<string, mixed>>|null Cell key => factors, definition; null when the form cannot be
+     *     read as a definition yet (its own validation then says why).
+     */
+    protected static function effective_cells(array $data): ?array {
+        try {
+            $normalised = (new experiment_definition(self::to_definition($data)))->get_normalised();
+            $expansion = \local_catquizlab\local\sweep::expand(experiment_service::sweep_spec($normalised));
+        } catch (\Throwable $e) {
+            return null;
+        }
+        $factors = [];
+        foreach ((array) ($expansion['cells'] ?? []) as $cell) {
+            $factors[(string) $cell['cellkey']] = (array) ($cell['factors'] ?? []);
+        }
+        $cells = [];
+        foreach ((array) ($expansion['runs'] ?? []) as $run) {
+            $cellkey = (string) $run['cellkey'];
+            if (!isset($cells[$cellkey])) {
+                $cells[$cellkey] = ['factors' => $factors[$cellkey] ?? [], 'definition' => (array) $run['definition']];
+            }
+        }
+
+        return $cells === [] ? null : $cells;
+    }
+
+    /**
+     * Budgets the chosen strategies cannot satisfy, per strategy, when the form cannot be expanded into its cells.
+     *
+     * @param mixed[] $data The submitted form data.
+     * @return array<string, string> Field name => message.
+     */
+    protected static function impossible_budgets_by_strategy(array $data): array {
         $leaves = max(0, (int) ($data['poolcategories'] ?? 0)) * max(0, (int) ($data['poolsubcategories'] ?? 0));
         $items = max(0, (int) ($data['poolitems'] ?? 0));
         $overrides = self::per_strategy_budgets($data);
@@ -1037,9 +1170,14 @@ var update = function() {
     var play = inplay();
     var keys = play.keys;
 
-    // The choice above, replaced by the sweep's strategies.
+    // The choice above, replaced by the sweep's strategies for the runs (#191): kept as the experiment's base strategy,
+    // and therefore not disabled — a disabled select is not sent, and the base strategy silently became "fastest".
     var main = byid('id_strategy');
-    if (main) { main.disabled = play.swept; }
+    if (main) {
+        main.disabled = false;
+        if (play.swept) { main.setAttribute('aria-describedby', 'catquizlab-na-strategy'); }
+        else { main.removeAttribute('aria-describedby'); }
+    }
     document.querySelectorAll('[data-catquizlab-na="strategy"]').forEach(function(note) {
         note.textContent = play.swept ? fill(cfg.replaced, {strategies: keys.map(function(k) {
             return cfg.strategies[k].label;
@@ -1092,17 +1230,41 @@ var update = function() {
     var leaves = (num(byid('id_poolcategories') && byid('id_poolcategories').value) || 0)
         * (num(byid('id_poolsubcategories') && byid('id_poolsubcategories').value) || 0);
     var items = num(byid('id_poolitems') && byid('id_poolitems').value) || 0;
+    // The swept levels, as the run resolves them (#191 AK03): the strategy's own budget over the swept level over the
+    // shared field. A line that cannot be read is left to the server, which names it.
+    var levelsof = function(id) {
+        var el = byid(id);
+        var out = [];
+        (el && !el.disabled ? String(el.value) : '').split(/\r?\n/).forEach(function(line) {
+            var m = line.trim().match(/^([^/]*)\/(.*)$/);
+            if (m) {
+                out.push({min: m[1].trim(), max: m[2].trim()});
+            }
+        });
+        return out.length ? out : [null];
+    };
+    var glevels = levelsof('id_sweepglobalbudgets');
+    var slevels = levelsof('id_sweepsubscalebudgets');
     var problems = [];
     keys.forEach(function(key) {
-        var b = {};
-        ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
-            var own = byid('id_perstrategy_' + key + '_' + field);
-            var base = byid('id_' + field);
-            var value = own && !own.disabled && String(own.value).trim() !== '' ? own.value
-                : (base && !base.disabled ? base.value : '');
-            b[field] = num(value);
+        glevels.forEach(function(gl) {
+            slevels.forEach(function(sl) {
+                var b = {};
+                ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
+                    var own = byid('id_perstrategy_' + key + '_' + field);
+                    var base = byid('id_' + field);
+                    var level = field.indexOf('global') === 0 ? gl : sl;
+                    var value = own && !own.disabled && String(own.value).trim() !== '' ? own.value
+                        : (level ? level[field.slice(-3)] : (base && !base.disabled ? base.value : ''));
+                    b[field] = num(value);
+                });
+                check(key, b, leaves, items).forEach(function(text) {
+                    if (problems.indexOf(text) < 0) {
+                        problems.push(text);
+                    }
+                });
+            });
         });
-        problems = problems.concat(check(key, b, leaves, items));
     });
     document.querySelectorAll('[data-catquizlab-feasibility]').forEach(function(box) {
         box.innerHTML = '';
@@ -1258,7 +1420,7 @@ JS;
                 $budgets[(string) $cellkey][$level][$key] = \local_catquizlab\local\experiment_definition::is_unlimited($raw)
                     || \core_text::strtolower($raw) === \core_text::strtolower(get_string('budget:unlimited', 'local_catquizlab'))
                     ? \local_catquizlab\local\experiment_definition::UNLIMITED
-                    : (is_numeric(unformat_float($raw)) ? unformat_float($raw) : $raw);
+                    : (is_float(decimal::parse($raw)) ? decimal::parse($raw) : $raw);
             }
         }
 
@@ -1472,9 +1634,10 @@ JS;
                         return '';
                     }
 
+                    // In the person's language (#192); the key stays as it is.
                     return $key === 'fraction'
-                        ? (string) round(100 * (float) $level[$key], 4)
-                        : $key . '=' . $level[$key];
+                        ? \local_catquizlab\local\decimal::localise(round(100 * (float) $level[$key], 4))
+                        : $key . '=' . \local_catquizlab\local\decimal::localise($level[$key]);
                 },
                 (array) ($factors['recipe'] ?? [])
             )),
@@ -1489,6 +1652,18 @@ JS;
     public const STRENGTH_KEYS = ['fraction', 'shift', 'factor', 'sd'];
 
     /** @var array<string, string> The sweep fields with levels, and the kind of their levels (#126). */
+    /** @var int DigiTwins per replication of a new experiment (#192 AK03). */
+    public const DEFAULT_PERSONS = 1000;
+
+    /** @var string[] The fields read as localised floats (PARAM_LOCALISEDFLOAT), each checked as a number (#192). */
+    public const LOCALISED_FLOATS = [
+        'discriminationa', 'discriminationb', 'guessingmin', 'guessingmax',
+        'recipeshift', 'recipefactor', 'recipefraction', 'recipesd', 'recipegapmin', 'recipegapmax', 'semin', 'semax',
+        'abilitymean', 'abilitysd', 'abilitymin', 'abilitymax', 'severitymild', 'severitymedium', 'severitystrong',
+        'pilotratio',
+    ];
+
+    /** @var array<string, string> Sweep level fields and the kind of value each level holds. */
     public const LEVEL_FIELDS = [
         'sweepglobalbudgets' => 'items',
         'sweepsubscalebudgets' => 'items',
@@ -1621,7 +1796,9 @@ JS;
         $lines = [];
         foreach ($levels as $level) {
             if (isset($level[$keys[0]], $level[$keys[1]])) {
-                $lines[] = $level[$keys[0]] . '/' . $level[$keys[1]];
+                // In the person's language (#192): "0,3/0,6" on a German site; integers stay integers.
+                $lines[] = \local_catquizlab\local\decimal::localise($level[$keys[0]]) . '/'
+                    . \local_catquizlab\local\decimal::localise($level[$keys[1]]);
             }
         }
 
@@ -1657,7 +1834,7 @@ JS;
         $given = [];
         foreach ($source as $role) {
             $raw = trim((string) ($data[lognormal::FIELDS[$role]] ?? ''));
-            $value = $raw === '' ? false : unformat_float($raw, true);
+            $value = \local_catquizlab\local\decimal::parse($raw);
             if ($value === false || $value === null) {
                 return ['ok' => false, 'error' => 'form:notanumber', 'field' => lognormal::FIELDS[$role]];
             }

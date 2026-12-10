@@ -79,10 +79,22 @@ class worker_runtime {
         $steps[] = self::step(
             'node',
             get_string('health:node', $component),
-            $version !== null && $version['major'] >= system_health::NODE_MAJOR,
+            $version !== null && runtime_generation::node_ok($version['version']),
             $version !== null
                 ? $version['version'] . ' (' . $node . ')'
                 : get_string('health:nodemissing', $component)
+        );
+
+        // The runtime this release requires, prepared and released (#196): otherwise no worker is started.
+        $generation = runtime_installer::status();
+        $steps[] = self::step(
+            'generation',
+            get_string('runtime:generation', $component),
+            !$generation['pending'],
+            !$generation['pending']
+                ? get_string('runtime:generationreleased', $component, substr($generation['released'], 0, 12))
+                : get_string('runtime:state_' . ($generation['state'] !== '' ? $generation['state'] : 'pending'), $component)
+                    . ($generation['reason'] !== '' ? ' (' . $generation['reason'] . ')' : '')
         );
 
         $steps[] = self::step(
@@ -255,9 +267,37 @@ class worker_runtime {
         $ok = $errno === 0 && $status > 0;
         $error = $ok ? '' : ($curl->error !== '' ? $curl->error : 'HTTP ' . $status);
 
-        set_config($key, json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]), 'local_catquizlab');
+        self::remember($key, (string) json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]));
 
         return ['ok' => $ok, 'error' => $error];
+    }
+
+    /**
+     * Keep a preflight answer for its TTL, also when another process writes the same key in the same moment.
+     *
+     * set_config() reads whether the row exists and then inserts it. Two starts at once on a site where the key does not
+     * exist yet (a fresh site, or the first preflight of a release) both read "missing" and both insert: the second
+     * insert hits the unique key and its start failed with a database error (MariaDB, concurrent_setup_test). The value
+     * is only a cache of a reachability answer, so the loser writes again — the row exists now, so it is an update.
+     * Inside a caller's transaction it is written as before: a failed statement there would abort that transaction on
+     * PostgreSQL, so it cannot be retried in it.
+     *
+     * @param string $key The config key.
+     * @param string $value The value.
+     * @return void
+     */
+    protected static function remember(string $key, string $value): void {
+        global $DB;
+
+        if ($DB->is_transaction_started()) {
+            set_config($key, $value, 'local_catquizlab');
+            return;
+        }
+        try {
+            set_config($key, $value, 'local_catquizlab');
+        } catch (\dml_write_exception $e) {
+            set_config($key, $value, 'local_catquizlab');
+        }
     }
 
     /**
@@ -430,15 +470,18 @@ class worker_runtime {
             }
         }
 
-        if (!system_health::worker_modules_installed() && system_health::node_version() !== null) {
-            $result = self::install_dependencies();
-            $log[] = $result['output'];
-            if ($result['exitcode'] === 0) {
+        if (runtime_generation::switch_pending() && system_health::node_version() !== null) {
+            // The same preparation the upgrade's task makes (#196): beside the old runtime, checked, then released.
+            $result = runtime_installer::prepare(runtime_generation::required());
+            if ($result['state'] === runtime_installer::RELEASED) {
                 $changed[] = 'modules';
+                $changed[] = 'browser';
+            } else {
+                $log[] = get_string('runtime:state_' . ($result['state'] === 'busy' ? 'busy' : $result['state']), $component)
+                    . ($result['reason'] !== '' ? ' (' . $result['reason'] . ')' : '')
+                    . ($result['detail'] !== '' ? ': ' . self::tail($result['detail']) : '');
             }
-        }
-
-        if (!self::browser_present() && system_health::worker_modules_installed()) {
+        } else if (!self::browser_present() && system_health::worker_modules_installed()) {
             $result = worker_launcher::install_browser(worker_launcher::config_from_settings());
             $log[] = self::tail($result['output']);
             if ($result['exitcode'] === 0) {
@@ -488,7 +531,7 @@ class worker_runtime {
             $version = trim((string) ($output[0] ?? ''));
             if (
                 $exit === 0 && $version !== ''
-                && (int) ltrim(explode('.', $version)[0], 'v') >= system_health::NODE_MAJOR
+                && runtime_generation::node_ok($version)
             ) {
                 return $candidate;
             }
@@ -533,10 +576,12 @@ class worker_runtime {
             }
         }
 
-        // The `npm ci` form where a lockfile exists: it installs exactly what was
-        // tested, which is the difference between a reproducible worker and one
-        // that picked up whatever was newest that morning.
-        $subcommand = is_readable($dir . '/package-lock.json') ? 'ci' : 'install';
+        // Only `npm ci` (#196): exactly what was tested. Without a lockfile there is nothing to install exactly, and
+        // `npm install` would pick up whatever was newest that morning — refused, not fallen back to.
+        if (!is_readable($dir . '/package-lock.json')) {
+            return ['exitcode' => 1, 'output' => get_string('runtime:nolockfile', 'local_catquizlab')];
+        }
+        $subcommand = 'ci';
 
         $command = 'cd ' . escapeshellarg($dir) . ' && ' . worker_launcher::environment_prefix()
             . ' ' . escapeshellarg($npm) . ' ' . $subcommand . ' --no-audit --no-fund';

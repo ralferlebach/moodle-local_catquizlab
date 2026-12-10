@@ -189,11 +189,10 @@ class worker_launcher {
         // failed the same way npm did when npx was a link into somebody's home
         // directory, and where it worked it downloaded Puppeteer a second time
         // because it ran in the plugin directory, where no packages are.
-        $cli = self::runtime_dir() . '/node_modules/puppeteer/lib/cjs/puppeteer/node/cli.js';
-        if (!is_readable($cli)) {
-            $cli = $CFG->dirroot . '/local/catquizlab/worker/node_modules/puppeteer/lib/cjs/puppeteer/node/cli.js';
-        }
-        if (!is_readable($cli)) {
+        // From the package's own metadata ("bin"), not a file path inside it that a release of Puppeteer moves (#196:
+        // 26 has no lib/cjs). A developer's checkout keeps its modules beside the script.
+        $cli = runtime_installer::cli(self::runtime_dir()) ?? runtime_installer::cli($CFG->dirroot . '/local/catquizlab/worker');
+        if ($cli === null) {
             return [
                 'exitcode' => 127,
                 'output'   => get_string('runtime:nopuppeteercli', 'local_catquizlab'),
@@ -381,6 +380,30 @@ class worker_launcher {
     }
 
     /**
+     * The runtime in this process's own context, before a slot is reserved (#196/#184): '' when workers can be started;
+     * otherwise the blocker as a code with its class — runtime-blocked:<missing|unwritable|readonly|failed>:<path>
+     * (user <account>).
+     *
+     * @param mixed[] $config The worker configuration.
+     * @return string
+     */
+    public static function runtime_preflight(array $config): string {
+        try {
+            self::runtime_environment($config);
+        } catch (\moodle_exception $e) {
+            $path = (string) ($e->a ?? '');
+            $class = $e->errorcode === 'worker:runtimedirunwritable' ? (is_dir($path) ? 'unwritable' : 'missing')
+                : (is_dir(dirname($path)) && !is_writable(dirname($path)) ? 'readonly' : 'failed');
+            run_log::record(0, run_log::WORKER_REFUSED, ['state' => 'runtime-blocked', 'class' => $class, 'path' => $path,
+                'user' => worker_runtime::process_user()]);
+
+            return 'runtime-blocked:' . $class . ':' . $path . ' (user ' . worker_runtime::process_user() . ')';
+        }
+
+        return '';
+    }
+
+    /**
      * The environment a headless browser needs to start at all.
      *
      * Puppeteer resolves its cache from the runtime environment of the unix
@@ -499,14 +522,19 @@ class worker_launcher {
     }
 
     /**
-     * The directory the worker's dependencies are installed in.
+     * The directory the worker's dependencies are installed in: the released generation's.
      *
      * @return string
      */
     public static function runtime_dir(): string {
-        global $CFG;
+        // The released generation's own directory (#196); before generations, and on a site that never released one,
+        // the base directory the modules were installed in until then.
+        $released = runtime_generation::released();
+        if ($released !== '' && is_dir(runtime_installer::dir_for($released) . '/node_modules')) {
+            return runtime_installer::dir_for($released);
+        }
 
-        return $CFG->dataroot . '/local_catquizlab/worker-runtime';
+        return runtime_installer::base();
     }
 
     /**
@@ -563,6 +591,21 @@ class worker_launcher {
         // fifteen minutes on an installation whose worker switch was off, got
         // null back, printed nothing, and the page said "stalled" with no word
         // about what was missing.
+        // The global control (#194 AK02): no worker and no new worker generation while paused, stopped or resuming — a
+        // hint here; the binding check is the slot reservation's own (worker_registry::register(): admit() in its commit).
+        if (!global_control::allows_new_work()) {
+            return ['launched' => 0, 'skipped' => 0, 'reason' => global_control::hold_reason(), 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
+        // No new generation on a runtime that is not released, or while a switch is pending (#196 AK03).
+        if (runtime_generation::switch_pending()) {
+            // A deployment without a version bump, or an upgrade whose task has not run yet: asked for once, by this
+            // start (runtime_installer::request() is idempotent and asks nothing while it is prepared or blocked).
+            runtime_installer::request('start');
+
+            return ['launched' => 0, 'skipped' => 0, 'reason' => 'runtime-switch-pending', 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
         $missing = self::missing($config);
         if ($missing !== []) {
             return [
@@ -611,6 +654,15 @@ class worker_launcher {
         // Workers above a lowered limit are asked to finish and stop (#124).
         worker_capacity::note_change();
 
+        // The runtime in the context that will run the workers, before any slot is reserved (#196/#184 incident
+        // 09.12.2026): its directories created and writable by this process's own account. A failure is a blocker said
+        // with its class and path — not a slot reserved for a process that cannot start, nor a reap wave after.
+        $preflight = self::runtime_preflight($config);
+        if ($preflight !== '') {
+            return ['launched' => 0, 'skipped' => $concurrency, 'reason' => $preflight, 'failures' => [], 'exitcode' => 0,
+                'output' => ''];
+        }
+
         // Only the slots nobody holds. Before this every dispatch started the
         // configured number of workers again, so a site limited to one job at a
         // time accumulated workers with each scheduler tick and claimed several
@@ -644,14 +696,29 @@ class worker_launcher {
         $launched = 0;
         $failures = [];
         $plan = [];
+        $pending = $planned;
         foreach ($planned as ['workerid' => $workerid, 'startsat' => $startsat]) {
             // The generation its slot was taken with (#184): the process is that generation, nothing before it.
             $generation = worker_registry::generation_of($workerid);
-            $command = self::command_with_environment(
-                $config,
-                self::build_command(['workerid' => $workerid, 'generation' => $generation,
-                    'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
-            );
+            try {
+                $command = self::command_with_environment(
+                    $config,
+                    self::build_command(['workerid' => $workerid, 'generation' => $generation,
+                        'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
+                );
+            } catch (\Throwable $e) {
+                // After the reservation after all (#184 incident): only this dispatch's own slots not started yet are
+                // given back — each by its generation; a process already confirmed keeps its slot and its leases.
+                foreach ($pending as $unstarted) {
+                    worker_registry::release(
+                        (string) $unstarted['workerid'],
+                        'not-started: ' . $e->getMessage(),
+                        (string) ($unstarted['generation'] ?? '')
+                    );
+                }
+                throw $e;
+            }
+            array_shift($pending);
 
             // Detached: the caller must not wait for a worker that plays
             // attempts for minutes. A blocking exec() is also why interrupting
@@ -758,12 +825,15 @@ class worker_launcher {
                 $startsat = max($now, (int) array_shift($starts));
                 worker_registry::plan_start($workerid, $startsat);
                 $planned[] = ['workerid' => $workerid, 'slot' => $slot, 'startsat' => $startsat,
-                    'generation' => worker_registry::fingerprint(worker_registry::generation_of($workerid))];
+                    'generation' => worker_registry::generation_of($workerid)];
             }
             if ($planned !== []) {
-                // Plan apart from what happens (#184 AK06): the windows given out, the ones taken, the interval, the clock.
+                // Plan apart from what happens (#184 AK06): the windows given out, the ones taken, the interval, the clock;
+                // the generations as fingerprints, never themselves.
                 run_log::record(0, run_log::WORKER_PLANNED, ['now' => $now, 'stagger' => $stagger, 'taken' => $taken,
-                    'planned' => $planned]);
+                    'planned' => array_map(static fn(array $p): array => ['generation' => worker_registry::fingerprint(
+                        (string) $p['generation']
+                    )] + $p, $planned)]);
             }
         } finally {
             $lock->release();

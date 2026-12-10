@@ -48,6 +48,8 @@
       modellabel, strategylabel, cells, runs, modified, main (label, url), more (label, url, link|post, id, action,
       sesskey), candelete, deleteurl (#129), deletelabel, statedetail (0.7.50)
     * runs object - has hasany bool, hassummary bool, summary string, rows array
+    * canbatch bool - whether several experiments may be chosen and started together (#195)
+    * batchurl string - the batch start preview
 
     Example context (json):
     {
@@ -68,6 +70,8 @@
             "items": [ { "text": "CAT engine detected", "class": "text-success" } ]
         },
         "disabled": false,
+        "canbatch": true,
+        "batchurl": "/local/catquizlab/batch.php",
         "experiments": { "hasany": true, "none": false, "nomatch": false,
             "library": {"q": "", "hassearch": false, "sorts": [{"key": "modified", "label": "Last change", "selected": true}],
                 "actionurl": "/local/catquizlab/index.php", "reseturl": "/local/catquizlab/index.php?tab=experiments",
@@ -177,11 +181,18 @@
         {{/library}}
         {{/none}}
         {{#hasany}}
+            {{#canbatch}}
+            <form method="get" action="{{batchurl}}" id="catquizlab-batch-form" class="mb-2" data-region="catquizlab-batch-form">
+                <button type="submit" class="btn btn-sm btn-outline-primary" data-action="catquizlab-batch-start">{{#str}}batch:startselected, local_catquizlab{{/str}}</button>
+                <span class="small text-muted ml-2">{{#str}}batch:selecthint, local_catquizlab{{/str}}</span>
+            </form>
+            {{/canbatch}}
             <div class="table-responsive position-relative">
             <table class="generaltable table-sm" data-region="catquizlab-library">
                 <caption class="sr-only">{{#str}}manage:experiments, local_catquizlab{{/str}}</caption>
                 <thead>
                     <tr>
+                        {{#canbatch}}<th scope="col"><span class="sr-only">{{#str}}batch:col_select, local_catquizlab{{/str}}</span></th>{{/canbatch}}
                         <th scope="col">{{#str}}manage:col_name, local_catquizlab{{/str}}</th>
                         <th scope="col">{{#str}}manage:col_status, local_catquizlab{{/str}}</th>
                         <th scope="col">{{#str}}manage:col_design, local_catquizlab{{/str}}</th>
@@ -193,6 +204,13 @@
                 <tbody>
                     {{#rows}}
                         <tr data-experiment="{{id}}" data-phase="{{phase}}">
+                            {{#canbatch}}
+                            <td>
+                                <input type="checkbox" name="ids[]" value="{{id}}" form="catquizlab-batch-form" id="catquizlab-batch-{{id}}"
+                                       data-region="catquizlab-batch-select">
+                                <label for="catquizlab-batch-{{id}}" class="sr-only">{{#str}}batch:selectnamed, local_catquizlab, {"name": {{#quote}}{{name}}{{/quote}} }{{/str}}</label>
+                            </td>
+                            {{/canbatch}}
                             <th scope="row"><a href="{{editurl}}">{{name}}</a></th>
                             <td>
                                 <span class="badge {{statebadge}}">{{state}}</span>

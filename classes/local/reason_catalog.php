@@ -204,6 +204,13 @@ class reason_catalog {
         'unknown_failure',
     ];
 
+    /**
+     * @var string[] Holds of all execution by the global control (#194, #175): its own reasons, apart from an operator's
+     *     stop of one experiment, a lease, a navigation error or the breaker — never a failure, never counted by the
+     *     breaker, never a used try; a global resume releases no breaker hold and keeps backoff and jitter.
+     */
+    public const GLOBAL_HOLDS = [global_control::REASON, 'global_paused'];
+
     /** @var string[] The codes a worker may report itself (#175); the rest are the server's to decide. */
     public const WORKER_REASONS = ['budget_violation', 'no_progress', 'identity_mismatch', 'state_unavailable', 'lease_lost'];
 

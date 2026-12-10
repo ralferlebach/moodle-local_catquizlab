@@ -49,8 +49,51 @@ if ($form->is_cancelled()) {
 }
 
 $inspection = null;
+$archive = null;
+$archivedraft = 0;
+$archivetoken = '';
+$archiveresult = null;
 
-if ($data = $form->get_data()) {
+// The second step of an archive import (#195 AK02): the entries chosen, each with its conflict mode, stored once each.
+// POST with the session key; the archive is read again from the person's own draft area, not from anything sent.
+if (optional_param('action', '', PARAM_ALPHA) === 'storearchive') {
+    require_sesskey();
+    if (!data_submitted()) {
+        throw new moodle_exception('invalidrequest', 'error');
+    }
+    $archivedraft = required_param('draftitemid', PARAM_INT);
+    $archivetoken = required_param('token', PARAM_ALPHANUM);
+    $path = \local_catquizlab\local\archive_ui::draft_archive($archivedraft);
+    $archive = $path === null ? ['ok' => false, 'error' => 'unreadable', 'entries' => [], 'totals' => []]
+        : \local_catquizlab\local\archive_import::inspect($path);
+    if ($archive['ok']) {
+        $chosen = optional_param_array('entry', [], PARAM_ALPHA);
+        $selected = [];
+        $modes = [\local_catquizlab\local\experiment_io::CONFLICT_NEW, \local_catquizlab\local\experiment_io::CONFLICT_VERSION,
+            \local_catquizlab\local\experiment_io::CONFLICT_REPLACE];
+        foreach ($archive['entries'] as $i => $entry) {
+            if (isset($chosen[$i]) && in_array($chosen[$i], $modes, true) && !empty($entry['ok'])) {
+                $selected[(string) $entry['path']] = $chosen[$i];
+            }
+        }
+        $partial = count($selected) < count(array_filter($archive['entries'], static fn(array $e): bool => !empty($e['ok'])))
+            || count($selected) < count($archive['entries']);
+        if ($selected === []) {
+            \core\notification::error(get_string('import:nothingchosen', $component));
+        } else if ($partial && !optional_param('confirmpartial', 0, PARAM_BOOL)) {
+            \core\notification::error(get_string('import:confirmpartialneeded', $component));
+        } else {
+            $archiveresult = \local_catquizlab\local\archive_import::store(
+                $archive['entries'],
+                $selected,
+                $archivetoken,
+                (int) $USER->id
+            );
+            \local_catquizlab\local\debug_trace::record('ui', 'archive_imported', ['token' => $archivetoken,
+                'result' => array_map(static fn(array $r): string => $r['status'], $archiveresult)]);
+        }
+    }
+} else if ($data = $form->get_data()) {
     // Every submission of a form is recorded with what was entered (#90),
     // without the session key and anything that is a password or a token.
     \local_catquizlab\local\debug_trace::record(
@@ -59,8 +102,24 @@ if ($data = $form->get_data()) {
         \local_catquizlab\local\debug_trace::submitted((array) $data),
         'ok'
     );
-    $json = $form->get_file_content('definitionfile');
-    if (!is_string($json) || $json === '') {
+    $filename = (string) $form->get_new_filename('definitionfile');
+    $json = '';
+    if (\core_text::strtolower(pathinfo($filename, PATHINFO_EXTENSION)) === 'zip') {
+        // An archive (#195): inspected from a temporary copy in a request directory Moodle removes with the request.
+        // The same copy the second step reads: from the person's draft area into a request directory, removed with the
+        // request (nothing to unlink, nothing left behind).
+        $archivedraft = (int) $data->definitionfile;
+        $path = \local_catquizlab\local\archive_ui::draft_archive($archivedraft);
+        $archive = $path !== null ? \local_catquizlab\local\archive_import::inspect($path)
+            : ['ok' => false, 'error' => 'unreadable', 'entries' => [], 'totals' => []];
+        $archivetoken = random_string(32);
+    } else {
+        $json = $form->get_file_content('definitionfile');
+    }
+    if ($archive !== null) {
+        // Shown below; nothing stored in this step.
+        $inspection = null;
+    } else if (!is_string($json) || $json === '') {
         \core\notification::error(get_string('import:nofile', $component));
     } else {
         $inspection = experiment_io::inspect($json);
@@ -92,9 +151,6 @@ echo $OUTPUT->header();
 // the reader out of the process they were in the middle of.
 echo \local_catquizlab\output\shell::render('plan', optional_param('experimentid', 0, PARAM_INT));
 
-// The same frame as every other CatQuizLab page: opening a run used to
-// drop the reader out of the process they were in the middle of.
-echo \local_catquizlab\output\shell::render('plan', 0);
 echo $OUTPUT->heading(get_string('heading:import', $component));
 
 if ($inspection !== null) {
@@ -140,6 +196,11 @@ if ($inspection !== null) {
     }
 }
 
-$form->display();
+if ($archive !== null) {
+    echo \local_catquizlab\local\archive_ui::render($archive, $archivedraft, $archivetoken, $archiveresult);
+}
+if ($archiveresult === null) {
+    $form->display();
+}
 
 echo $OUTPUT->footer();

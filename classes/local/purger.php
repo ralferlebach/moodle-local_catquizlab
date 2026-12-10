@@ -411,6 +411,11 @@ class purger {
         // deleted. The stop takes the work away instead: no run hands out a sitting any more, the ones being
         // played are closed, and their workers stop before their next answer. No claim is left to strand.
         $stopped = experiment_stop::stop($experimentid);
+        if (!empty($stopped['busy'])) {
+            // Not stopped without the claim lock (#194), so nothing is deleted under work still being handed out: the
+            // deletion task tries again (Moodle's own retry).
+            return ['ok' => false, 'removed' => [], 'reason' => 'stop-busy'];
+        }
 
         $totals = ['runs' => 0];
         // Its runs, named now: once they are gone, rows still carrying their ids are only found by these (#145).
@@ -488,14 +493,17 @@ class purger {
     }
 
     /**
-     * Remove this plugin's queued ad-hoc tasks.
+     * Remove this plugin's queued ad-hoc tasks — of one run (its reset), or, as an administrative maintenance action,
+     * the work-building tasks that are stuck.
      *
-     * A task that cannot complete keeps being retried with a growing delay and
-     * never goes away on its own. Moodle offers no way to drop one from the
-     * queue, so a stuck task is permanent unless somebody deletes the row.
+     * With a run: that run's tasks, as its reset has always removed them. Without one (#194, consolidated): only while
+     * all execution is stopped and quiet (global_control::maintenance_allowed()), and only tasks that build work
+     * (setup, planning, dispatch), are not running and keep failing — the ones a person has no other way to get rid of.
+     * Never a task that carries an order (preparation, a global operation), never collection, aggregation, export or
+     * deletion: their loss would lose work or a handoff. Marked as destructive in the interface.
      *
-     * @param int|null $runid Only this run's tasks, or null for all of them.
-     * @return int How many were removed.
+     * @param int|null $runid Only this run's tasks, or null for the stuck work-building tasks.
+     * @return int How many were removed; -1 when the maintenance action is not allowed now.
      */
     public static function kill_tasks(?int $runid = null): int {
         if ($runid !== null) {
@@ -504,88 +512,75 @@ class purger {
 
         global $DB;
 
-        [$insql, $params] = $DB->get_in_or_equal(task_overview::ADHOC, SQL_PARAMS_NAMED, 'cls');
-        $count = $DB->count_records_select('task_adhoc', 'classname ' . $insql, $params);
-        $DB->delete_records_select('task_adhoc', 'classname ' . $insql, $params);
+        if (global_control::maintenance_allowed() !== '') {
+            return -1;
+        }
+        [$insql, $params] = $DB->get_in_or_equal(experiment_stop::TASKS, SQL_PARAMS_NAMED, 'cls');
+        $select = 'classname ' . $insql . ' AND timestarted IS NULL AND faildelay > 0';
+        $count = $DB->count_records_select('task_adhoc', $select, $params);
+        $DB->delete_records_select('task_adhoc', $select, $params);
 
         return $count;
     }
 
     /**
-     * Clear the worker registry and hand back everything it was holding.
+     * Clear the worker registry of processes that are gone — an administrative maintenance action (#194, consolidated):
+     * only while all execution is stopped and quiet, under the claim lock, each registry row removed only while it still
+     * holds the generation read (a process registered since keeps its row), and only the executions that generation held,
+     * read under the lock, given back — never another's or a newer lease.
      *
-     * For workers that are gone without having said so: the slot stays busy
-     * until the heartbeat lapses, and with a long attempt that is a long time
-     * to wait for an installation somebody is trying to use.
-     *
-     * @return array{workers: int, attempts: int}
+     * @return array{workers: int, attempts: int, refused?: string}
      */
     public static function kill_workers(): array {
         global $DB;
 
-        $attempts = 0;
-        foreach ($DB->get_records('local_catquizlab_worker', null, '', 'id, workerid') as $worker) {
-            $attempts += attempt_scheduler::release_lease((string) $worker->workerid);
+        $why = global_control::maintenance_allowed();
+        if ($why !== '') {
+            return ['workers' => 0, 'attempts' => 0, 'refused' => $why];
         }
-
-        $workers = $DB->count_records('local_catquizlab_worker');
-        $DB->delete_records('local_catquizlab_worker');
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
+        if (!$lock) {
+            return ['workers' => 0, 'attempts' => 0, 'refused' => 'busy'];
+        }
+        $released = [];
+        $workers = 0;
+        try {
+            foreach ($DB->get_records('local_catquizlab_worker', null, 'id', 'id, workerid, generation') as $worker) {
+                $held = attempt_scheduler::held_leases((string) $worker->workerid);
+                $generation = $worker->generation === null ? 'generation IS NULL' : 'generation = :generation';
+                $DB->delete_records_select(
+                    'local_catquizlab_worker',
+                    'id = :id AND ' . $generation,
+                    ['id' => $worker->id] + ($worker->generation === null ? [] : ['generation' => $worker->generation])
+                );
+                if (!$DB->record_exists('local_catquizlab_worker', ['id' => $worker->id])) {
+                    $workers++;
+                    // A list of pairs, not a map: a numeric worker id would become an integer key.
+                    $released[] = [(string) $worker->workerid, $held];
+                }
+            }
+        } finally {
+            $lock->release();
+        }
+        // After the claim lock (no sitting lock under it): each execution read above, only while it still holds it.
+        $attempts = 0;
+        foreach ($released as [$workerid, $held]) {
+            if ($held !== []) {
+                $attempts += attempt_scheduler::release_held($workerid, $held);
+            }
+        }
 
         return ['workers' => $workers, 'attempts' => $attempts];
     }
 
-    /** @var string Why kill_pipeline() closed a sitting, as stored with it (#166). */
+    /**
+     * @var string Why kill_pipeline() closed a sitting before 0.8.0, as stored with it (#166). The method is gone (#194):
+     *     "Stop the pipeline" is the global stop. Kept for the sittings it closed then.
+     */
     public const PIPELINE_STOPPED = 'pipeline_stopped_by_operator';
 
     /** @var string[] What 0.7.x before 2026111501 stored instead (`history:pipelinestopped`, English and German). */
     public const LEGACY_PIPELINE_TEXTS = ['pipeline stopped by an operator', 'Pipeline von einer Person angehalten'];
-
-    /**
-     * Stop everything: tasks, workers, and every queued attempt.
-     *
-     * The blunt instrument, for an installation that is stuck rather than
-     * slow. Runs and results survive — this empties the pipeline, it does not
-     * discard what has been measured.
-     *
-     * @return array{tasks: int, workers: int, attempts: int}
-     */
-    public static function kill_pipeline(): array {
-        global $DB;
-
-        $tasks = self::kill_tasks();
-        $workers = self::kill_workers();
-
-        $queued = $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_QUEUED]);
-        $closing = $DB->get_fieldset_select(
-            'local_catquizlab_attempt',
-            'id',
-            'status IN (:queued, :running)',
-            ['queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING]
-        );
-        // Closed by an operator, not failed (#166): the reason in the same words in every language.
-        $DB->execute(
-            'UPDATE {local_catquizlab_attempt}
-                SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0,
-                    timemodified = :now
-              WHERE status IN (:queued, :running)',
-            [
-                'cancelled' => attempt_scheduler::STATUS_CANCELLED,
-                'reason' => self::PIPELINE_STOPPED,
-                'now'    => time(),
-                'queued' => attempt_scheduler::STATUS_QUEUED,
-                'running' => attempt_scheduler::STATUS_RUNNING,
-            ]
-        );
-
-        attempt_history::record_many(
-            $closing,
-            attempt_history::CANCELLED,
-            self::PIPELINE_STOPPED,
-            get_string('history:pipelinestopped', 'local_catquizlab')
-        );
-
-        return ['tasks' => $tasks, 'workers' => $workers['workers'], 'attempts' => $queued];
-    }
 
     /**
      * The lab's own rows for a run.

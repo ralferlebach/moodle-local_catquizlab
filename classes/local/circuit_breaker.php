@@ -364,6 +364,11 @@ class circuit_breaker {
         if (!$run) {
             return ['ok' => false, 'released' => 0, 'reason' => 'no-run'];
         }
+        // A recovery entry like any start (#194 AK05): refused while all execution is stopped or blocked.
+        // Releasing held sittings is a recovery with effects (#194): not while all execution is held, paused included.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'released' => 0, 'reason' => global_control::hold_reason()];
+        }
         $failed = (int) $run->status === registry::STATUS_FAILED;
         if (!$failed && !run_lifecycle::is_paused($runid)) {
             // Nothing held: a second press, or a run somebody else resumed.

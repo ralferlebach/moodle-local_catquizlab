@@ -21,7 +21,8 @@
 // The deep deletion of the experiment the run played (#161 DoD2, deep_delete.spec.js) runs on its own, after every
 // other spec, with CATQUIZLAB_DEEP_DELETE=<experiment id>: only that spec then, into folders of its own, so that the
 // recordings and the report of the main run stay as they are.
-const DEEP = Boolean(process.env.CATQUIZLAB_DEEP_DELETE);
+// The regular deletion of an activity through the course (#161 DoD2, CATQUIZLAB_REGULAR_DELETE) runs the same way.
+const DEEP = Boolean(process.env.CATQUIZLAB_DEEP_DELETE || process.env.CATQUIZLAB_REGULAR_DELETE);
 const REPORT = DEEP ? 'report-deep-delete' : 'report';
 // The engine's session and migration tests (#136, #137, acceptance.yml) need two activities and two learners seeded by
 // cli/engine_session_seed.php, and the migration test an engine upgrade between its two phases: they run only where

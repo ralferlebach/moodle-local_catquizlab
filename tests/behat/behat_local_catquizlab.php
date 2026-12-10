@@ -412,4 +412,59 @@ class behat_local_catquizlab extends behat_base {
 
         set_config('experimentcourseid', (int) $courseid, 'local_catquizlab');
     }
+
+    /**
+     * Hold all execution through the global control (#194), as an operator would.
+     *
+     * @Given /^all execution is (?P<mode_string>paused|stopped)$/
+     * @param string $mode paused or stopped.
+     * @return void
+     */
+    public function all_execution_is(string $mode): void {
+        $admin = get_admin();
+        if ($mode === 'paused') {
+            \local_catquizlab\local\global_control::pause((int) $admin->id, 'behat');
+        } else {
+            \local_catquizlab\local\global_control::stop((int) $admin->id, 'behat');
+        }
+    }
+
+    /**
+     * The experiment's place in the line (#195): whether an order for it was accepted.
+     *
+     * @Then /^the experiment "(?P<name_string>(?:[^"]|\\")*)" should (?P<not_string>not )?be in the line$/
+     * @param string $name The experiment's name.
+     * @param string $not "not " or "".
+     * @return void
+     * @throws \coding_exception If it is (not) in the line.
+     */
+    public function the_experiment_should_be_in_the_line(string $name, string $not = ''): void {
+        global $DB;
+
+        $id = (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        $inline = \local_catquizlab\local\execution_queue::entry_of($id) !== null;
+        if ($inline === ($not !== '')) {
+            throw new \coding_exception('"' . $name . '" is ' . ($inline ? '' : 'not ') . 'in the line.');
+        }
+    }
+
+    /**
+     * Open the batch start's preview for experiments named in order, as the library's selection would (#195).
+     *
+     * @Given /^I open the batch start of "(?P<names_string>(?:[^"]|\\")*)"$/
+     * @param string $names Names, comma separated, in order.
+     * @return void
+     */
+    public function i_open_the_batch_start_of(string $names): void {
+        global $DB;
+
+        $ids = [];
+        foreach (array_map('trim', explode(',', $names)) as $name) {
+            $ids[] = (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        }
+        $this->execute('behat_general::i_visit', [(new \moodle_url(
+            '/local/catquizlab/batch.php',
+            \local_catquizlab\local\execution_queue::batch_params($ids)
+        ))->out_as_local_url(false)]);
+    }
 }
