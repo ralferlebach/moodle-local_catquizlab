@@ -636,6 +636,37 @@ jobs:
           DB: mariadb
           MOODLE_BRANCH: ${{ matrix.moodle }}
 
+      - name: Keep Behat failure dumps
+        # Moodle writes a screenshot and the page of every failed step only to behat_faildump_path; without it the
+        # upload below finds nothing.
+        run: |
+          dir="$GITHUB_WORKSPACE/moodle/behatfaildumps"
+          mkdir -p "$dir"
+          chmod 0777 "$dir"
+          moodle-plugin-ci add-config "\$CFG->behat_faildump_path = '$dir';"
+
+      - name: German language pack for the German scenarios
+        # german.feature runs the site in German. Moodle uses a plugin's lang/de only when the pack de is installed;
+        # the CI site has none. The pack goes into its own directory, kept by Behat through behat_extraallowedsettings
+        # (as in the development environment). Without a download the scenario's own step installs a minimal one.
+        run: |
+          case "${{ matrix.moodle }}" in
+            MOODLE_405_STABLE) ver=4.5 ;;
+            MOODLE_502_STABLE) ver=5.2 ;;
+            MOODLE_503_STABLE) ver=5.3 ;;
+            *) ver="" ;;
+          esac
+          dir="$GITHUB_WORKSPACE/langpacks"
+          mkdir -p "$dir"
+          if [ -n "$ver" ] && curl -fsSL --retry 4 -o /tmp/de.zip \
+              "https://download.moodle.org/download.php/direct/langpack/$ver/de.zip"; then
+            unzip -q /tmp/de.zip -d "$dir"
+            test -f "$dir/de/langconfig.php"
+            moodle-plugin-ci add-config "\$CFG->langotherroot = '$dir'; \$CFG->behat_extraallowedsettings = ['langotherroot'];"
+          else
+            echo "::warning::No German language pack for $ver; the scenario installs a minimal one."
+          fi
+
       - name: Behat – plugin scenarios
         run: |
           moodle-plugin-ci behat \

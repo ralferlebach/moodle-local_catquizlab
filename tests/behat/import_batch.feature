@@ -111,8 +111,9 @@ Feature: Importing several definitions from an archive and starting several expe
 
   @javascript
   Scenario: The library's selection works on a narrow screen
+    # Opened by its address: on a narrow screen the site administration menu is collapsed and cannot be navigated.
     Given I change the window size to "mobile"
-    When I navigate to "Reports > CAT experiment suite" in site administration
+    When I visit "/local/catquizlab/index.php"
     And I click on "Select Behat existing" "checkbox"
     And I press "Start selected …"
     Then I should see "Behat existing" in the "[data-region='catquizlab-batch-preview']" "css_element"
