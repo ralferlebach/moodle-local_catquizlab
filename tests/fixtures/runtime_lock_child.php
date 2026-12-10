@@ -27,7 +27,13 @@
 // phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
 // phpcs:disable moodle.Files.RequireLogin.Missing
 define('PHPUNIT_UTIL', true);
-require_once(dirname(__DIR__, 4) . '/vendor/autoload.php');
+// Composer's autoloader: beside the plugin's Moodle root up to 5.0, one level above it (the root of the checkout) since
+// 5.1, where the web root is public/.
+$cqlautoload = dirname(__DIR__, 4) . '/vendor/autoload.php';
+if (!is_readable($cqlautoload)) {
+    $cqlautoload = dirname(__DIR__, 5) . '/vendor/autoload.php';
+}
+require_once($cqlautoload);
 require(dirname(__DIR__, 4) . '/lib/phpunit/bootstrap.php');
 
 [, $marker, $holdms] = $argv + [null, '', 2000];

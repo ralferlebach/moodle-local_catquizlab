@@ -467,4 +467,35 @@ class behat_local_catquizlab extends behat_base {
             \local_catquizlab\local\execution_queue::batch_params($ids)
         ))->out_as_local_url(false)]);
     }
+
+    /**
+     * Make German an installed language of the test site, so that the plugin's own German strings are used.
+     *
+     * Moodle uses a plugin's lang/de only when the language pack de is installed. The CI site has none; a minimal
+     * langconfig in the language directory installs it (core strings fall back to English, the plugin's are German).
+     * A site that has the pack already is left as it is.
+     *
+     * @Given /^the German language is installed$/
+     * @return void
+     */
+    public function the_german_language_is_installed(): void {
+        global $CFG;
+
+        if (get_string_manager()->translation_exists('de', false)) {
+            return;
+        }
+        $dir = $CFG->langotherroot . '/de';
+        check_dir_exists($dir);
+        $config = "<?php\n"
+            . "\$string['thislanguage'] = 'Deutsch';\n"
+            . "\$string['thislanguageint'] = 'German';\n"
+            . "\$string['parentlanguage'] = '';\n"
+            . "\$string['locale'] = 'de_DE.UTF-8';\n"
+            . "\$string['localewin'] = 'German_Germany.1252';\n"
+            . "\$string['decsep'] = ',';\n"
+            . "\$string['thousandssep'] = '.';\n"
+            . "\$string['alphabet'] = 'A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z';\n";
+        file_put_contents($dir . '/langconfig.php', $config);
+        get_string_manager()->reset_caches();
+    }
 }

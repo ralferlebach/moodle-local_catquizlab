@@ -5,7 +5,8 @@ Feature: The global control, the batch start and the population warning in Germa
   I need the new controls and messages in German
 
   Background:
-    Given the following "users" exist:
+    Given the German language is installed
+    And the following "users" exist:
       | username | firstname | lastname | email          | lang |
       | leiterin | Lea       | Leiterin | lea@example.com | de   |
     And the following "role assigns" exist:
