@@ -23,6 +23,12 @@
 // recordings and the report of the main run stay as they are.
 // The regular deletion of an activity through the course (#161 DoD2, CATQUIZLAB_REGULAR_DELETE) runs the same way.
 const DEEP = Boolean(process.env.CATQUIZLAB_DEEP_DELETE || process.env.CATQUIZLAB_REGULAR_DELETE);
+// Each deletion is a run of its own, of the one test its variable names (both variables: both tests). The interface
+// CI names only the deep deletion; the regular one is not part of that run, rather than a test without its fixture.
+const DELETIONS = [
+    process.env.CATQUIZLAB_DEEP_DELETE ? 'deleted deeply through the interface' : '',
+    process.env.CATQUIZLAB_REGULAR_DELETE ? 'deleted through the course' : '',
+].filter(Boolean);
 const REPORT = DEEP ? 'report-deep-delete' : 'report';
 // The engine's session and migration tests (#136, #137, acceptance.yml) need two activities and two learners seeded by
 // cli/engine_session_seed.php, and the migration test an engine upgrade between its two phases: they run only where
@@ -32,6 +38,7 @@ const ENGINE = Boolean(process.env.ENGINE_SESSION);
 module.exports = {
     testDir: '.',
     testMatch: DEEP ? 'deep_delete.spec.js' : '**/*.spec.js',
+    grep: DEEP ? new RegExp(DELETIONS.join('|')) : undefined,
     testIgnore: DEEP ? [] : ['deep_delete.spec.js'].concat(ENGINE ? [] : ['engine_session.spec.js', 'engine_migration.spec.js']),
     // An experiment takes minutes: it provisions a course, questions and
     // people, then plays five sittings through a real browser.

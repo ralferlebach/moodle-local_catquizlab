@@ -206,7 +206,8 @@ test('the one main action follows the phase; a running experiment shows its prog
     await expect(line.locator('[data-region="catquizlab-library-main"]')).toHaveText('View progress');
     await expect(line.locator('[data-region="catquizlab-library-main"]'))
         .toHaveAttribute('href', new RegExp('/local/catquizlab/runs\\.php\\?experimentid=' + running + '$'));
-    await expect(line.locator('td').first().locator('.small')).toContainText(/\d+\s*\/\s*\d+|\d+ of \d+/);
+    // By its region: with the batch start (#195) the row's first cell is the selection box.
+    await expect(line.locator('[data-region="catquizlab-library-progress"]')).toContainText(/\d+\s*\/\s*\d+|\d+ of \d+/);
     // One main action, not two.
     await expect(line.locator('.btn-primary')).toHaveCount(1);
     await line.locator('[data-region="catquizlab-library-main"]').click();

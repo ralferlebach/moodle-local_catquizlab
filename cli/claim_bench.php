@@ -85,7 +85,7 @@ if (!empty($options['child'])) {
 }
 
 $tag = 'claim-bench-' . time();
-$created = ['experiments' => [], 'runs' => []];
+$created = ['experiments' => [], 'runs' => [], 'activity' => []];
 $fail = [];
 $step = static function (string $text): void {
     cli_writeln($text);
@@ -105,6 +105,9 @@ register_shutdown_function(static function () use (&$created, $options): void {
     claim_bench_restore_config($created);
 });
 
+// The runs are played in a stand-in adaptive quiz: a claim hands out only sittings of a run bound to an activity (#187).
+$created['activity'] = claim_bench_activity();
+
 $old = max(1, (int) $options['old']);
 $per = max(4, (int) $options['per']);
 $day = time() - DAYSECS;
@@ -116,7 +119,7 @@ for ($e = 0; $e < $old; $e++) {
     $experimentid = claim_bench_experiment($tag . '-old-' . $e, $day);
     $created['experiments'][] = $experimentid;
     for ($r = 0; $r < 4; $r++) {
-        $runid = claim_bench_run($experimentid, registry::STATUS_RUNNING, $day + $e * 60 + $r);
+        $runid = claim_bench_run($experimentid, registry::STATUS_RUNNING, $day + $e * 60 + $r, $created['activity']);
         $created['runs'][] = $runid;
         $rows = [];
         $n = intdiv($per, 4);
@@ -135,7 +138,7 @@ $holder = claim_bench_experiment($tag . '-holder', time() - HOURSECS);
 $created['experiments'][] = $holder;
 $holdersittings = [];
 for ($r = 0; $r < (int) $options['holderruns']; $r++) {
-    $runid = claim_bench_run($holder, registry::STATUS_READY, time() - HOURSECS + $r);
+    $runid = claim_bench_run($holder, registry::STATUS_READY, time() - HOURSECS + $r, $created['activity']);
     $created['runs'][] = $runid;
     $rows = [];
     for ($i = 0; $i < (int) $options['holdersittings']; $i++) {
@@ -201,6 +204,11 @@ for ($slot = 1; $slot <= 1000; $slot++) {
 }
 $created['config'] = ['worker_concurrency' => get_config('local_catquizlab', 'worker_concurrency'),
     'loadguard' => get_config('local_catquizlab', 'loadguard')];
+// The engine's population minimum is switched off for the measurement and put back afterwards: since #187 its runs
+// are bound to an activity, and the population guard would hold them (the stand-in quiz has no CAT context to read).
+// What is measured is the order of the claims, not the guard, which has its own tests.
+$created['engineconfig'] = ['population_minimum' => get_config('local_catquiz', 'population_minimum')];
+set_config('population_minimum', 0, 'local_catquiz');
 $room = max((int) $created['config']['worker_concurrency'], $busy + 1 + array_sum($rounds));
 set_config('worker_concurrency', $room, 'local_catquizlab');
 set_config('loadguard', json_encode(['checked' => time(), 'throttled' => false]), 'local_catquizlab');
@@ -218,7 +226,9 @@ for ($i = 0; $i < $n; $i++) {
     );
     $times[] = 1000 * (microtime(true) - $t);
     if (empty($claim['hasjob']) || (int) $claim['experimentid'] !== $holder) {
-        $fail[] = 'claim ' . ($i + 1) . ' did not hand out a sitting of the holder';
+        $fail[] = 'claim ' . ($i + 1) . ' did not hand out a sitting of the holder ('
+            . json_encode(array_intersect_key($claim, array_flip(['hasjob', 'experimentid', 'reason', 'refusal', 'wait'])))
+            . ')';
         break;
     }
     $handed[] = (int) $claim['attemptid'];
@@ -397,19 +407,46 @@ function claim_bench_experiment(string $name, int $created): int {
 }
 
 /**
+ * A stand-in adaptive quiz on the front page the measurement's runs are bound to (#187): a course module of the module
+ * adaptivequiz and an instance row of its own, removed again afterwards. Nothing is played in it.
+ *
+ * @return int[] cmid, instance id and course id.
+ */
+function claim_bench_activity(): array {
+    global $DB;
+
+    $record = ['course' => SITEID, 'name' => 'claim-bench'];
+    foreach ($DB->get_columns('adaptivequiz') as $name => $column) {
+        if ($name !== 'id' && !array_key_exists($name, $record) && $column->not_null && !$column->has_default) {
+            $record[$name] = in_array($column->meta_type, ['I', 'N', 'R'], true) ? 0 : '';
+        }
+    }
+    $instance = (int) $DB->insert_record('adaptivequiz', (object) $record);
+    $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => SITEID,
+        'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz'], MUST_EXIST),
+        'instance' => $instance, 'section' => 0, 'added' => time(), 'visible' => 0]);
+
+    return ['cmid' => $cmid, 'instance' => $instance, 'course' => SITEID];
+}
+
+/**
  * A run of this measurement.
  *
  * @param int $experimentid The experiment.
  * @param int $status Its status.
  * @param int $created When.
+ * @param int[] $activity claim_bench_activity().
  * @return int
  */
-function claim_bench_run(int $experimentid, int $status, int $created): int {
+function claim_bench_run(int $experimentid, int $status, int $created, array $activity): int {
     global $DB;
 
-    return (int) $DB->insert_record('local_catquizlab_run', (object) ['experimentid' => $experimentid,
+    $runid = (int) $DB->insert_record('local_catquizlab_run', (object) ['experimentid' => $experimentid,
         'cellkey' => 'bench-' . $experimentid . '-' . $created, 'status' => $status, 'usermodified' => 2,
+        'testcmid' => $activity['cmid'], 'courseid' => $activity['course'],
         'timecreated' => $created, 'timemodified' => $created]);
+
+    return $runid;
 }
 
 /**
@@ -463,15 +500,27 @@ function claim_bench_cleanup(array $created): void {
         $DB->delete_records_select('local_catquizlab_experiment', "id {$in}", $params);
     }
     $DB->delete_records_select('local_catquizlab_worker', $DB->sql_like('workerid', '?'), ['claim-bench-%']);
+    if (!empty($created['activity'])) {
+        $DB->delete_records('course_modules', ['id' => $created['activity']['cmid']]);
+        $DB->delete_records('adaptivequiz', ['id' => $created['activity']['instance']]);
+    }
 }
 
 /**
- * Put back the limit and the load guard as they were before the measurement (with --keep too).
+ * Put back the limit, the load guard and the engine's population minimum as they were before the measurement (with
+ * --keep too).
  *
  * @param mixed[] $created What was created, with the settings as they were.
  * @return void
  */
 function claim_bench_restore_config(array $created): void {
+    foreach ($created['engineconfig'] ?? [] as $name => $value) {
+        if ($value === false) {
+            unset_config($name, 'local_catquiz');
+        } else {
+            set_config($name, $value, 'local_catquiz');
+        }
+    }
     foreach ($created['config'] ?? [] as $name => $value) {
         if ($value === false) {
             unset_config($name, 'local_catquizlab');
