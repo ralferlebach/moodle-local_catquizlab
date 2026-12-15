@@ -228,13 +228,53 @@ final class purger_test extends \advanced_testcase {
         $this->assertSame('', \local_catquizlab\local\global_control::maintenance_allowed());
 
         $result = purger::kill_workers();
-        $this->assertSame(2, $result['workers']);
+        // Only the confirmed-gone row is removed; the running idle worker is asked to end and keeps its row until it
+        // reports that it did (re-audit 11.12.2026, #194): no slot is freed under a live process.
+        $this->assertSame(1, $result['workers']);
+        $this->assertSame(1, $result['alive']);
         $this->assertSame(0, $result['attempts'], 'the stop gave the sitting back already; nothing of another');
         $this->assertSame(
             attempt_scheduler::STATUS_QUEUED,
             (int) $DB->get_field_sql('SELECT status FROM {local_catquizlab_attempt} WHERE runid = ?', [$runid])
         );
+        $left = $DB->get_records('local_catquizlab_worker');
+        $this->assertCount(1, $left);
+        $this->assertSame('alive', reset($left)->workerid);
+        $this->assertGreaterThan(0, (int) reset($left)->stoprequested);
+
+        // It ends and says so: the next clearing removes it.
+        $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_STOPPED, ['workerid' => 'alive']);
+        $this->assertSame(1, purger::kill_workers()['workers']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_worker'));
+    }
+
+    /**
+     * Clearing the task queue is one boundary with the global check (re-audit 11.12.2026, #194): refused while not quiet,
+     * nothing deleted then.
+     *
+     * @return void
+     */
+    public function test_clearing_tasks_is_refused_until_quiet(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $task = new \local_catquizlab\task\kick_pipeline();
+        $task->set_custom_data(['reason' => 'test']);
+        \core\task\manager::queue_adhoc_task($task);
+        $before = $DB->count_records_select('task_adhoc', $DB->sql_like('classname', ':c'), ['c' => '%local_catquizlab%']);
+        $this->assertGreaterThan(0, $before);
+
+        // Running: maintenance is refused outright.
+        $this->assertSame(-1, purger::kill_tasks(null));
+        $this->assertSame(
+            $before,
+            $DB->count_records_select('task_adhoc', $DB->sql_like('classname', ':c'), ['c' => '%local_catquizlab%'])
+        );
+
+        // Stopped and quiet: allowed.
+        \local_catquizlab\local\global_control::stop(2);
+        $this->assertGreaterThanOrEqual(0, purger::kill_tasks(null));
     }
 
     /**

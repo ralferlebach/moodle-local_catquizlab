@@ -43,6 +43,9 @@
 ##############################################################################
 
 name: Acceptance measurements
+# The campaign and the line in the run's name (#188): the pre-dispatch check of a later dispatch reads them from it, to
+# find the same measurement queued or running.
+run-name: "Acceptance — campaign=${{ inputs.campaign }} line=${{ inputs.line }}"
 
 # By hand only (#188, operator decision 05.12.2026): no push, no pull request, no schedule, and nothing else starts it.
 # One campaign per dispatch, chosen from the list — no "all"; the default is the release report alone, which measures
@@ -123,10 +126,111 @@ env:
   PHP_MEMORY_LIMIT: 512M
 
 jobs:
+  # The pre-dispatch contract (#188 AK02/DoD02), before anything is measured or reported: every gate workflow of this
+  # commit (Release CI, Worker CI, Interface end-to-end — not a subset) finished green, with its identity read; the
+  # release pins complete; no run of the same measurement queued or running; and no green one with a verified PASS
+  # report of these pins already (then it is referenced, not measured again). Judged by release_policy.py
+  # --dispatch-check. Blocked: this job fails and nothing else runs; a duplicate or existing evidence: nothing else runs
+  # and the run says why. It dispatches and polls nothing: every call is bounded and read once.
+  precheck:
+    name: "Pre-dispatch check"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dispatch: ${{ steps.check.outputs.dispatch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: plugin
+      - name: The gate runs and the acceptance runs of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo, sha = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA']
+          named = dict(item.split('=', 1) for item in os.environ.get('RELEASE_RUNS', '').split() if '=' in item)
+
+          def api(path, jq):
+              out = subprocess.run(['timeout', '120', 'gh', 'api', path, '--jq', jq], capture_output=True, text=True)
+              if out.returncode != 0:
+                  raise RuntimeError(f'gh api {path}: exit {out.returncode} {out.stderr.strip()[:200]}')
+              return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+
+          gate = {}
+          for wf in ('moodle-release.yml', 'worker-e2e.yml', 'ui-e2e.yml'):
+              # The run named for the report, or the latest run of the workflow on this commit, whatever its state:
+              # a running one is premature, not absent.
+              rid = named.get(wf) or next(iter(api(f'repos/{repo}/actions/workflows/{wf}/runs?head_sha={sha}&per_page=1',
+                                                   '.workflow_runs[] | .id')), None)
+              if rid is None:
+                  gate[wf] = None
+                  continue
+              run = api(f'repos/{repo}/actions/runs/{rid}',
+                        '{id, name, path, head_sha, run_attempt, status, conclusion, event}')[0]
+              jobs = api(f'repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100',
+                         '.jobs[] | {name, status, conclusion, run_attempt}')
+              gate[wf] = dict(run, run=rid, jobs=jobs)
+          json.dump(gate, open('gate-runs.json', 'w'), indent=2)
+
+          runs = []
+          for run in api(f'repos/{repo}/actions/workflows/acceptance.yml/runs?head_sha={sha}&per_page=50',
+                         '.workflow_runs[] | {id, status, conclusion, head_sha, display_title}'):
+              title = re.search(r'campaign=(\S+) line=(\S+)', run.get('display_title') or '')
+              entry = {'run': run['id'], 'head_sha': run['head_sha'], 'status': run['status'],
+                       'conclusion': run['conclusion'],
+                       'inputs': {'campaign': title.group(1), 'line': title.group(2)} if title else {}}
+              if run['status'] == 'completed' and run['conclusion'] == 'success' and title:
+                  # Its evidence, as it left it: the release report of that run (none read: not verified).
+                  target = f"evidence/{run['id']}"
+                  got = subprocess.run(['timeout', '120', 'gh', 'run', 'download', str(run['id']), '-R', repo,
+                                        '-n', 'release-manifest', '-D', target], capture_output=True, text=True)
+                  path = os.path.join(target, 'release-report.json')
+                  if got.returncode == 0 and os.path.exists(path):
+                      try:
+                          entry['report'] = json.load(open(path))
+                      except ValueError:
+                          pass
+              runs.append(entry)
+          json.dump(runs, open('acceptance-runs.json', 'w'), indent=2)
+          PY
+      - name: Dispatch or not, said
+        id: check
+        shell: bash
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+        run: |
+          set -o pipefail
+          python3 plugin/.github/scripts/release_policy.py --dispatch-check gate-runs.json acceptance-runs.json \
+              "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" "$GITHUB_RUN_ID" "line=$LINE" | tee precheck.txt
+          status=("${PIPESTATUS[@]}")
+          grep -q '^dispatch=true$' precheck.txt && echo "dispatch=true" >> "$GITHUB_OUTPUT" \
+              || echo "dispatch=false" >> "$GITHUB_OUTPUT"
+          { echo '### Pre-dispatch check'; echo '```'; cat precheck.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: pre-dispatch-check
+          path: |
+            gate-runs.json
+            acceptance-runs.json
+            precheck.txt
+          retention-days: 90
+
   # The selection, checked (#188): a known campaign and line, said in the summary; the engine lines the campaigns that
-  # run on both lines are run on.
+  # run on both lines are run on. Only after the pre-dispatch check said dispatch.
   select:
     name: "Selection"
+    needs: [precheck]
+    if: ${{ needs.precheck.outputs.dispatch == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       lines: ${{ steps.lines.outputs.lines }}

@@ -24,7 +24,8 @@
 # the order pg16 #1, pg17 #1, pg16 #2, pg17 #2, pg16 #3, pg17 #3 (alternating, so a drift of the host does not fall on
 # one server). Each run: its raw log, JUnit report, exit status, start, end and load before and after; resources.log
 # samples load, memory and PHP/PostgreSQL processes every 30 s throughout. summary.txt and SHA256SUMS at the end.
-# Exit 0 when all six runs ended with status 0, 1 when one did not, 3 when the preflight refused.
+# Exit 0 when all six runs ended with status 0, 1 when one did not, 3 when the preflight refused, 4 when a PHPUnit
+# environment could not be initialised (no run started).
 set -u
 PREFLIGHT_ONLY=0
 [ "${1:-}" = "--preflight-only" ] && PREFLIGHT_ONLY=1
@@ -139,11 +140,22 @@ SAMPLER=$!
 trap 'kill "$SAMPLER" 2>/dev/null' EXIT
 
 cd "$MOODLE_ROOT" || exit 3
+# Core's admin/ is under public/ on Moodle 5.1+ (the 5.3 tree C runs on); found where it is (15.12.2026: the run in the
+# development environment stopped here with "Could not open input file").
+INIT=admin/tool/phpunit/cli/init.php
+[ -f "$INIT" ] || INIT=public/admin/tool/phpunit/cli/init.php
 for t in PG16 PG17; do
     target_env "$t"
     start=$(date +%s)
-    php admin/tool/phpunit/cli/init.php > "$OUT/init-$t.log" 2>&1
-    echo "init $t rc=$? $(( $(date +%s) - start ))s" | tee -a "$OUT/order.txt"
+    php "$INIT" > "$OUT/init-$t.log" 2>&1
+    rc=$?
+    echo "init $t rc=$rc $(( $(date +%s) - start ))s" | tee -a "$OUT/order.txt"
+    # Not initialised is no measurement: stop before any run, said with its log.
+    if [ "$rc" != 0 ]; then
+        tail -5 "$OUT/init-$t.log"
+        echo "init $t failed: no run started" | tee -a "$OUT/summary.txt"
+        exit 4
+    fi
 done
 rcall=0
 n=0

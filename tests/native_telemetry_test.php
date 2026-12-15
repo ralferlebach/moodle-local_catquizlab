@@ -204,4 +204,58 @@ final class native_telemetry_test extends \advanced_testcase {
         $this->assertSame([0, -1, native_telemetry::UNKNOWN, native_telemetry::UNKNOWN], [$none['measured'],
             $none['age'], $none['source'], $none['db']['status']]);
     }
+
+    /**
+     * The age is checked again under the lock, from the committed row (re-audit 11.12.2026, #189): a reader that found
+     * the reading stale, and another process measured before this one got the lock, takes that reading — no second
+     * measurement within the TTL.
+     *
+     * @return void
+     */
+    public function test_the_age_is_checked_again_under_the_lock(): void {
+        global $CFG, $DB;
+        $this->resetAfterTest();
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $now = time();
+        native_telemetry::probe('sys_getloadavg', static fn(): array => [1.0, 1.0, 1.0]);
+        native_telemetry::snapshot($now - native_telemetry::TTL - 10, true);
+        $taken = native_telemetry::$measurements;
+
+        // Another process measures and commits; this request's config cache still has the stale reading.
+        $fresh = ['measured' => $now - 2, 'source' => 'php+moodle-dml', 'load' => ['status' => native_telemetry::OK,
+            'one' => 3.0, 'five' => 3.0, 'fifteen' => 3.0, 'scope' => 'host'], 'db' => ['status' => native_telemetry::OK],
+            'error' => ''];
+        $DB->set_field('config_plugins', 'value', json_encode($fresh), ['plugin' => 'local_catquizlab',
+            'name' => 'nativetelemetry']);
+        native_telemetry::probe('sys_getloadavg', static fn(): array => [9.0, 9.0, 9.0]);
+
+        $read = native_telemetry::snapshot($now);
+        $this->assertSame($taken, native_telemetry::$measurements, 'not measured twice');
+        $this->assertSame([$now - 2, 2, 3.0], [$read['measured'], $read['age'], $read['load']['one']]);
+    }
+
+    /**
+     * The DB status is OK only for a reading that has its values (re-audit 11.12.2026, #189): no connection count, or no
+     * time, is UNKNOWN — with the error of a failing check apart.
+     *
+     * @return void
+     */
+    public function test_an_incomplete_db_reading_is_unknown_not_ok(): void {
+        global $CFG;
+        $this->resetAfterTest();
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        native_telemetry::probe('sys_getloadavg', static fn(): array => [1.0, 1.0, 1.0]);
+
+        set_config('dbreadiness_facts', json_encode(['time' => time(), 'family' => 'postgres', 'status' => [],
+            'variables' => []]), 'local_catquizlab');
+        $none = native_telemetry::snapshot(null, true);
+        $this->assertSame(native_telemetry::UNKNOWN, $none['db']['status'], 'no connection count');
+        $this->assertNull($none['db']['connections']);
+
+        set_config('dbreadiness_facts', json_encode(['time' => time(), 'family' => 'postgres',
+            'status' => ['connections' => 7], 'variables' => ['max_connections' => 100]]), 'local_catquizlab');
+        $full = native_telemetry::snapshot(null, true);
+        $this->assertSame(native_telemetry::OK, $full['db']['status']);
+        $this->assertSame(7, $full['db']['connections']);
+    }
 }

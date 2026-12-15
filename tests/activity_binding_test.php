@@ -116,10 +116,31 @@ final class activity_binding_test extends \advanced_testcase {
             return (int) $generator->create_run(['testcmid' => $cmid, 'courseid' => $courseid])->id;
         };
 
+        $context = \context_module::instance((int) $quiz->cmid);
         $this->assertSame(
-            ['ok' => true, 'cmid' => (int) $quiz->cmid, 'courseid' => (int) $course->id, 'why' => ''],
+            ['ok' => true, 'why' => '', 'cmid' => (int) $quiz->cmid, 'courseid' => (int) $course->id,
+                'instance' => (int) $quiz->id, 'contextid' => (int) $context->id],
             job_claim::activity_binding($run((int) $quiz->cmid, (int) $course->id))
         );
+        // No course is no identity (re-audit 11.12.2026): courseid 0 does not mean "any course".
+        $this->assertSame('no-course', job_claim::activity_binding($run((int) $quiz->cmid, 0))['why']);
+        $this->assertSame('no-run', job_claim::activity_binding(987654321)['why']);
+        // The instance recorded with the run is the one bound: another instance behind the same course module (an
+        // activity replaced under it) or none recorded is no binding.
+        $replaced = (int) $generator->create_run(['testcmid' => (int) $quiz->cmid, 'courseid' => (int) $course->id,
+            'testinstance' => (int) $quiz->id + 1000])->id;
+        $this->assertSame('other-instance', job_claim::activity_binding($replaced)['why']);
+        $unrecorded = (int) $generator->create_run(['testcmid' => (int) $quiz->cmid, 'courseid' => (int) $course->id,
+            'testinstance' => null])->id;
+        $this->assertSame('no-instance-recorded', job_claim::activity_binding($unrecorded)['why']);
+        // A module context not made yet is made when asked for, as Moodle does: bound, with its new context.
+        $DB->delete_records('context', ['id' => $context->id]);
+        \context_helper::reset_caches();
+        $healed = job_claim::activity_binding($run((int) $quiz->cmid, (int) $course->id));
+        $this->assertTrue($healed['ok']);
+        $this->assertSame((int) \context_module::instance((int) $quiz->cmid)->id, $healed['contextid']);
+        $DB->delete_records('course', ['id' => $other->id]);
+        $this->assertSame('no-course-module', job_claim::activity_binding($run(999998, (int) $course->id))['why']);
         $this->assertSame('no-activity', job_claim::activity_binding($run(0, (int) $course->id))['why']);
         $this->assertSame('no-course-module', job_claim::activity_binding($run(999999, (int) $course->id))['why']);
         $this->assertSame(
@@ -164,5 +185,39 @@ final class activity_binding_test extends \advanced_testcase {
         $this->assertCount(1, $DB->get_records('local_catquizlab_runlog', ['runid' => $line['run'],
             'event' => run_log::WORKER_REFUSED]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $line['sitting']]));
+    }
+
+    /**
+     * The binding handed out is the one validated (re-audit 11.12.2026, #187): the claim's answer and the execution's
+     * STARTED row name the same course module, course, instance and context; a binding changed after the commit (a reset,
+     * a new setup) does not change what this execution was given.
+     *
+     * @return void
+     */
+    public function test_the_binding_handed_out_is_the_validated_one(): void {
+        global $DB;
+
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('adaptivequiz', ['course' => $course->id]);
+        $line = $this->line((int) $quiz->cmid, (int) $course->id);
+        // The stand-in test's scale context, which the population guard reads (#174 AK04).
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_root_scale($line['run']);
+        $claim = $this->claim();
+        $this->assertTrue($claim['hasjob'], json_encode($claim));
+        $this->assertSame((int) $quiz->cmid, (int) $claim['quizcmid']);
+        $started = $DB->get_record('local_catquizlab_attemptlog', ['id' => (int) $claim['executionid']]);
+        $binding = json_decode((string) $started->diagnosis, true)['binding'] ?? null;
+        $this->assertSame(['cmid' => (int) $quiz->cmid, 'courseid' => (int) $course->id, 'instance' => (int) $quiz->id,
+            'contextid' => (int) \context_module::instance((int) $quiz->cmid)->id], $binding);
+        $this->assertSame($line['sitting'], (int) $claim['attemptid']);
+
+        // Reset after the commit: the execution keeps the binding it was given; a new claim of the run finds none.
+        $DB->set_field('local_catquizlab_run', 'testcmid', 0, ['id' => $line['run']]);
+        $this->assertSame($binding['cmid'], json_decode((string) $DB->get_field(
+            'local_catquizlab_attemptlog',
+            'diagnosis',
+            ['id' => (int) $claim['executionid']]
+        ), true)['binding']['cmid']);
+        $this->assertSame('no-activity', job_claim::activity_binding($line['run'])['why']);
     }
 }

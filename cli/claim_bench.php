@@ -443,7 +443,7 @@ function claim_bench_run(int $experimentid, int $status, int $created, array $ac
 
     $runid = (int) $DB->insert_record('local_catquizlab_run', (object) ['experimentid' => $experimentid,
         'cellkey' => 'bench-' . $experimentid . '-' . $created, 'status' => $status, 'usermodified' => 2,
-        'testcmid' => $activity['cmid'], 'courseid' => $activity['course'],
+        'testcmid' => $activity['cmid'], 'courseid' => $activity['course'], 'testinstance' => $activity['instance'],
         'timecreated' => $created, 'timemodified' => $created]);
 
     return $runid;

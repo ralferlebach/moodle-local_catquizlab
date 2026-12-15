@@ -37,6 +37,20 @@ use local_catquizlab\local\worker_registry;
  * @covers     \local_catquizlab\task\global_operation
  */
 final class global_control_test extends \advanced_testcase {
+    /**
+     * The worker's process is found gone after the stop (what the registry's reaper records): the confirmation an
+     * unanswered execution needs (re-audit 11.12.2026, #194).
+     *
+     * @param string $workerid The worker.
+     * @return void
+     */
+    protected function worker_gone(string $workerid): void {
+        global $DB;
+
+        $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => $workerid]);
+        $DB->set_field('local_catquizlab_worker', 'timemodified', time(), ['workerid' => $workerid]);
+    }
+
     /** @var \local_catquizlab_generator The plugin's generator. */
     protected $generator;
 
@@ -176,6 +190,62 @@ final class global_control_test extends \advanced_testcase {
     }
 
     /**
+     * A missing fence row on an installed site, or a held mode whose operation is missing or of another sequence, is an
+     * inconsistent state: blocked, not running (re-audit 11.12.2026, #194).
+     *
+     * @return void
+     */
+    public function test_a_missing_or_inconsistent_fence_row_fails_closed(): void {
+        global $DB;
+
+        $this->line(1);
+        unset_config(global_control::CONFIG, 'local_catquizlab');
+        $this->assertGreaterThanOrEqual(global_control::INTRODUCED, (int) get_config('local_catquizlab', 'version'));
+        $this->assertSame(global_control::BLOCKED, global_control::mode());
+        $this->assertSame('global-blocked', $this->claim('w1')['refusal']);
+
+        // A pause names its operation; the operation gone, or of another sequence: blocked.
+        global_control::stop(2);
+        $this->assertTrue(global_control::resume(2)['changed']);
+        global_control::pause(2);
+        $state = global_control::state();
+        $this->assertSame(global_control::PAUSED, $state['mode']);
+        $DB->set_field('local_catquizlab_globalop', 'seq', $state['seq'] + 7, ['id' => $state['opid']]);
+        $this->assertSame(global_control::BLOCKED, global_control::mode());
+        $DB->delete_records('local_catquizlab_globalop', ['id' => $state['opid']]);
+        $this->assertSame(global_control::BLOCKED, global_control::mode());
+        set_config(global_control::CONFIG, json_encode(['mode' => 'paused', 'seq' => -1, 'opid' => 0]), 'local_catquizlab');
+        $this->assertSame(global_control::BLOCKED, global_control::mode());
+    }
+
+    /**
+     * An execution that was interrupted and has not confirmed its end gets nothing over the claim either, whatever the
+     * mode says (re-audit 11.12.2026, #194).
+     *
+     * @return void
+     */
+    public function test_an_unsettled_sitting_is_not_handed_out(): void {
+        global $DB;
+
+        $this->line(1);
+        $first = $this->claim('w1');
+        global_control::stop(2);
+        $DB->execute(
+            'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b WHERE outcome = :o',
+            ['b' => global_control::REQUEST_BOUND + 1, 'o' => attempt_history::INTERRUPTED]
+        );
+        $this->assertFalse(global_control::settled((int) $first['attemptid']));
+        // Forced back to running behind the control's back (a restored backup, a manual edit): still not handed out.
+        set_config(global_control::CONFIG, json_encode(['mode' => 'running', 'seq' => global_control::state()['seq'],
+            'opid' => 0]), 'local_catquizlab');
+        $again = $this->claim('w2', 2);
+        $this->assertFalse($again['hasjob']);
+        $this->assertSame('unsettled', $again['refusal']);
+        $this->worker_gone('w1');
+        $this->assertTrue($this->claim('w2', 2)['hasjob']);
+    }
+
+    /**
      * Stop: nothing new is admitted from its first commit; every sitting being played is interrupted — by exactly the
      * execution that held it — and goes back to the line; no run is cancelled, no line entry closed, no task deleted;
      * the interruption's history names the execution; a sitting whose execution changed meanwhile is not touched.
@@ -270,6 +340,17 @@ final class global_control_test extends \advanced_testcase {
             'a' => $two['attemptid']]);
         $quiet = global_control::quiet($seq);
         $this->assertSame(['interrupted' => 2, 'requested' => 0, 'confirmed' => 1, 'unsettled' => 1], $quiet);
+        // Unsettled is not quiet (re-audit 11.12.2026, #194): no timeout releases it; the resume waits.
+        $this->assertSame('unsettled', global_control::resume(2)['reason']);
+        $this->assertSame(global_control::STOPPED, global_control::mode());
+        $this->assertFalse(global_control::settled((int) $two['attemptid']));
+        $this->assertSame(global_control::STOPPING, global_control::overview()['phase'], 'not shown as quiet');
+
+        // Its process is found gone: now the end is confirmed and the resume may go.
+        $this->worker_gone('w2');
+        $this->assertTrue(global_control::settled((int) $two['attemptid']));
+        $quiet = global_control::quiet($seq);
+        $this->assertSame(0, $quiet['unsettled']);
 
         $resume = global_control::resume(2);
         $this->assertTrue($resume['changed']);
@@ -293,7 +374,8 @@ final class global_control_test extends \advanced_testcase {
             'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b WHERE outcome = :o',
             ['b' => global_control::REQUEST_BOUND + 1, 'o' => attempt_history::INTERRUPTED]
         );
-        global_control::resume(2);
+        $this->worker_gone('w1');
+        $this->assertTrue(global_control::resume(2)['changed']);
 
         \local_catquizlab\local\host_reconciliation::simulate('assess', static function (): void {
             throw new \dml_read_exception('host unreadable');
@@ -334,6 +416,11 @@ final class global_control_test extends \advanced_testcase {
         $this->assertCount(1, $parked);
         $this->assertSame(global_control::PARKED, (int) reset($parked)->nextruntime);
         $this->assertSame(0, (int) reset($parked)->faildelay, 'not a failure, not a retry');
+        // The same task run again (a crash after its park, before its end): the same stable token, no second copy.
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+        $this->assertCount(1, $DB->get_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\orchestrate_run']));
 
         $resume = global_control::resume(2);
         $this->assertSame('done', $resume['result']['state']);
@@ -408,6 +495,7 @@ final class global_control_test extends \advanced_testcase {
             'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b',
             ['b' => global_control::REQUEST_BOUND + 1]
         );
+        $this->worker_gone('w1');
         global_control::$afterfirstcommit = static function (): void {
             throw new \moodle_exception('crash');
         };
@@ -480,6 +568,8 @@ final class global_control_test extends \advanced_testcase {
         $this->assertSame('already-queued', $batch['accepted'][$a]['reason']);
         $this->assertSame(['being-deleted'], array_values($batch['refused']));
         $this->assertSame('global-paused', $batch['held']);
+        // Paused: no move asked for by the acceptance; the resume's own kick does it.
+        $this->assertSame(0, $this->kicks('batch-accepted'));
 
         global_control::stop(2);
         $c = (int) $this->generator->create_experiment()->id;
@@ -592,5 +682,165 @@ final class global_control_test extends \advanced_testcase {
         $this->assertTrue(has_capability('local/catquizlab:execute', $system, $operator));
         $this->assertFalse(has_capability('local/catquizlab:operateglobal', $system, $operator), 'running experiments is '
             . 'not holding everybody\'s');
+    }
+
+    /**
+     * Queued kicks of the line with this reason.
+     *
+     * @param string $why The reason.
+     * @return int
+     */
+    protected function kicks(string $why): int {
+        global $DB;
+
+        return $DB->count_records_select(
+            'task_adhoc',
+            'classname = :c AND ' . $DB->sql_like('customdata', ':w'),
+            ['c' => '\\local_catquizlab\\task\\kick_pipeline', 'w' => '%' . $why . '%']
+        );
+    }
+
+    /**
+     * The batch's handoff is durable in the acceptance's own commit (re-audit 11.12.2026, #195): the line's move is a
+     * queued task written with the orders — a process dying after the commit leaves it, not an order waiting for the
+     * periodic tick; a double click accepts nothing twice and queues no second kick; a stop refuses them all and queues
+     * nothing; a rolled-back acceptance leaves neither orders nor kick.
+     *
+     * @return void
+     */
+    public function test_the_batch_handoff_is_durable_and_once(): void {
+        global $DB;
+        // Real commits and rollbacks, not nested in the test's own reset transaction.
+        $this->preventResetByRollback();
+
+        $a = (int) $this->generator->create_experiment()->id;
+        $b = (int) $this->generator->create_experiment()->id;
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\kick_pipeline']);
+
+        $first = execution_queue::accept_batch([$a, $b]);
+        $this->assertTrue($first['ok']);
+        $this->assertSame('', $first['held']);
+        // The process "dies" here: no advance_now(). What it committed carries the move.
+        $this->assertSame(1, $this->kicks('batch-accepted'));
+        $this->assertNotNull(execution_queue::entry_of($a));
+        $this->assertNotNull(execution_queue::entry_of($b));
+
+        // Double click: the same orders, nothing twice.
+        $again = execution_queue::accept_batch([$a, $b]);
+        $this->assertSame('already-queued', $again['accepted'][$a]['reason']);
+        $this->assertSame(1, $this->kicks('batch-accepted'));
+        $this->assertSame(1, $DB->count_records('local_catquizlab_execqueue', ['experimentid' => $a]));
+
+        // The queued kick moves the line, without the periodic tick.
+        $task = \core\task\manager::get_next_adhoc_task(time() + 1);
+        $this->assertInstanceOf(\local_catquizlab\task\kick_pipeline::class, $task);
+        \core\task\manager::adhoc_task_complete($task);
+
+        // A rolled-back acceptance leaves nothing: neither the order nor its kick.
+        $c = (int) $this->generator->create_experiment()->id;
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\kick_pipeline']);
+        $outer = $DB->start_delegated_transaction();
+        execution_queue::accept_batch([$c]);
+        try {
+            $outer->rollback(new \moodle_exception('crash'));
+        } catch (\moodle_exception $e) {
+            $this->assertSame('crash', $e->errorcode);
+        }
+        $this->assertNull(execution_queue::entry_of($c));
+        $this->assertSame(0, $this->kicks('batch-accepted'));
+
+        // A stop: every order refused, nothing queued.
+        global_control::stop(2);
+        $d = (int) $this->generator->create_experiment()->id;
+        $refused = execution_queue::accept_batch([$d]);
+        $this->assertFalse($refused['ok']);
+        $this->assertSame(0, $this->kicks('batch-accepted'));
+    }
+
+    /**
+     * A definition with an order in the line is not replaced by an import (re-audit 11.12.2026, #195): checked under the
+     * line's and the experiment's locks in the replacement's own commit; the preview says so too. Once the order is
+     * over, it may be replaced.
+     *
+     * @return void
+     */
+    public function test_an_import_does_not_replace_a_definition_in_the_line(): void {
+        global $DB;
+        // Real commits and rollbacks, not nested in the test's own reset transaction.
+        $this->preventResetByRollback();
+
+        $definition = \local_catquizlab\local\experiment_definition::example_baseline();
+        $id = (int) \local_catquizlab\local\experiment_service::save($definition)['id'];
+        $this->assertTrue(\local_catquizlab\local\experiment_runner::start($id)['ok']);
+        $this->assertTrue(execution_queue::in_line($id));
+        $before = $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $id]);
+
+        $inspected = \local_catquizlab\local\experiment_io::inspect(json_encode($definition));
+        $this->assertFalse($inspected['conflict']['canreplace']);
+        $this->assertTrue($inspected['conflict']['inline']);
+        $changed = $definition;
+        $changed['description'] = 'replaced';
+        try {
+            \local_catquizlab\local\experiment_io::store($changed, \local_catquizlab\local\experiment_io::CONFLICT_REPLACE, $id);
+            $this->fail('replaced under its order');
+        } catch (\moodle_exception $e) {
+            $this->assertContains($e->errorcode, ['experiment:inline', 'experiment:hasruns']);
+        }
+        $this->assertSame($before, $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $id]));
+        $this->assertFalse($DB->is_transaction_started(), 'nothing left open for the next entry of the import');
+
+        // The order over (cancelled) and no runs: replaced.
+        $DB->set_field('local_catquizlab_execqueue', 'state', execution_queue::CANCELLED, ['experimentid' => $id]);
+        $DB->delete_records('local_catquizlab_run', ['experimentid' => $id]);
+        $stored = \local_catquizlab\local\experiment_io::store(
+            $changed,
+            \local_catquizlab\local\experiment_io::CONFLICT_REPLACE,
+            $id
+        );
+        $this->assertFalse($stored['created']);
+        $this->assertStringContainsString('replaced', (string) $DB->get_field(
+            'local_catquizlab_experiment',
+            'configjson',
+            ['id' => $id]
+        ));
+    }
+
+    /**
+     * No path plans runs past the admission (re-audit 11.12.2026, #194): the page's "create the runs", the task and the
+     * command line all go through experiment_service; stopped, nothing is planned; paused, the plan is kept and nothing
+     * of it is set up.
+     *
+     * @return void
+     */
+    public function test_planning_runs_goes_through_the_admission(): void {
+        global $DB;
+
+        $definition = \local_catquizlab\local\experiment_definition::example_baseline();
+        $id = (int) \local_catquizlab\local\experiment_service::save($definition)['id'];
+
+        global_control::stop(2);
+        try {
+            \local_catquizlab\local\experiment_service::create_sweep($id);
+            $this->fail('planned while stopped');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('global:refused_global-stopped', $e->errorcode);
+        }
+        $this->assertSame(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]));
+        $this->assertSame(
+            'global-stopped',
+            \local_catquizlab\local\experiment_service::create_missing_runs($id)['reason']
+        );
+
+        $this->assertTrue(global_control::resume(2)['changed']);
+        global_control::pause(2);
+        $planned = \local_catquizlab\local\experiment_service::create_sweep($id);
+        $this->assertGreaterThan(0, $planned['created'], 'a plan is kept while paused');
+        $this->assertSame(0, $DB->count_records_select(
+            'local_catquizlab_run',
+            'experimentid = :e AND status <> :d',
+            ['e' => $id, 'd' => registry::STATUS_DRAFT]
+        ), 'nothing of it is set up');
+        $started = \local_catquizlab\local\run_lifecycle::start_drafts($id);
+        $this->assertSame(0, (int) $started['started']);
     }
 }

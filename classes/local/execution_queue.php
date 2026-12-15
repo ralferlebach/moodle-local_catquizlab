@@ -605,6 +605,12 @@ class execution_queue {
                     }
                     $out['accepted'][$id] = self::enqueue_once($id, $warning, null, self::INTENT_PREPARE, 0);
                 }
+                if ($out['accepted'] !== [] && $hold === '') {
+                    // The durable handoff in the acceptance's own commit (re-audit 11.12.2026, #195): the line's move as
+                    // a queued task with the orders, so that a crash after this commit and before advance_now() is
+                    // recovered by the event, not by the periodic tick. Queued once (a double click adds no second).
+                    \local_catquizlab\task\kick_pipeline::queue_workers('batch-accepted');
+                }
                 $transaction->allow_commit();
             } catch (\Throwable $e) {
                 $transaction->rollback($e);
@@ -1414,6 +1420,27 @@ class execution_queue {
         );
 
         return $rows ? reset($rows) : null;
+    }
+
+    /**
+     * Whether this experiment has an order in the line that is not over (re-audit 11.12.2026, #195): waiting, being
+     * prepared, running, adopted or preempted — anything but finished or cancelled. Its definition is what that order
+     * will carry out; it is not replaced under it.
+     *
+     * @param int $experimentid The experiment.
+     * @return bool
+     */
+    public static function in_line(int $experimentid): bool {
+        global $DB;
+
+        [$notsql, $params] = $DB->get_in_or_equal([self::FINISHED, self::CANCELLED], SQL_PARAMS_NAMED, 'over', false);
+        $params['experimentid'] = $experimentid;
+
+        return $DB->record_exists_select(
+            'local_catquizlab_execqueue',
+            'experimentid = :experimentid AND state ' . $notsql,
+            $params
+        );
     }
 
     /**

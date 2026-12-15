@@ -104,7 +104,9 @@ class runtime_generation {
             return true;
         }
 
-        return $bound !== '' && $bound === self::released();
+        // Bound to the released runtime, and that runtime is the one this plugin code requires (re-audit 11.12.2026,
+        // #196): while a switch is pending, the released runtime is the one being replaced — no new work for it.
+        return $bound !== '' && $bound === self::released() && !self::switch_pending();
     }
 
     /**

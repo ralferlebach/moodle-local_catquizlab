@@ -280,12 +280,26 @@ JS-Coverage; das ist offen dokumentiert.
 Artefakt. Der Job „Scorecard publication“ ist rot, wenn nicht veröffentlicht wurde. Der Score entscheidet nie über
 das Gate.
 
-## Vor einem Mess-Dispatch (#188, seit 0.8.1)
+## Vor einem Mess-Dispatch (#188, seit 0.8.0 / 2026121500)
 
-`release_policy.dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs)` entscheidet, ob eine Messung
-jetzt beauftragt werden darf — es beauftragt selbst nichts und fragt nichts ab: blockiert (gemeldet, nichts beauftragt),
-solange ein Gate-Lauf des Commits fehlt, läuft oder nicht grün ist; ein Duplikat, solange ein Lauf mit demselben
-Commit, denselben Pins, derselben Kampagne und denselben Parametern wartet oder läuft; nicht nötig, wenn ein solcher
-Lauf schon grün abgeschlossen ist (die vorhandene Evidenz wird referenziert). Läufe anderer Commits oder Pins zählen
-nicht. Synthetische Tests: `.github/scripts/test_release_policy.py` (`DispatchCheck`). Ein PR-Lauf prüft den
-Merge-Ref, nicht den Kopf von `development`: verbindlich ist der SHA, auf dem das Gate grün war.
+Jeder manuelle Lauf von `acceptance.yml` beginnt mit dem Job „Pre-dispatch check“ (`precheck`); `select` und damit jede
+Messung und der Release-Report laufen nur, wenn er `dispatch=true` meldet. Er liest einmal (begrenzt, ohne Polling) die
+Läufe der drei Gate-Workflows (`moodle-release.yml`, `worker-e2e.yml`, `ui-e2e.yml`) dieses Commits und die
+`acceptance.yml`-Läufe desselben Commits (Kampagne und Linie aus dem Laufnamen, bei grünen Läufen deren
+`release-report.json` aus dem Artefakt `release-manifest`) und entscheidet mit
+`release_policy.py --dispatch-check` (`dispatch_check()`):
+
+- **blockiert** (Job rot, nichts läuft): ein Gate-Workflow fehlt (keine Teilmenge), ist von anderem Commit oder
+  Workflow-Pfad, ohne Run-Attempt oder ohne gelesene Jobs, läuft noch oder ist nicht grün; die Release-Pins fehlen, sind
+  unvollständig oder keine Commits; ein grüner Lauf derselben Messung hat keinen verifizierbaren Report (kein Report,
+  anderer Commit, andere Kampagne/Parameter, andere oder fehlende Pins, nicht PASS);
+- **Duplikat** (grün, nichts läuft): dieselbe Messung wartet oder läuft;
+- **Evidenz vorhanden** (grün, nichts läuft): dieselbe Messung ist grün mit verifiziertem PASS-Report derselben Pins —
+  sie wird referenziert, nicht wiederholt.
+
+Der Release-Report entsteht damit nur nach vollständig grünem Pflichtgate des konkreten Release-SHA (Lauf
+131618611503 vom 11.12. war vor Ende der Gate-Läufe beauftragt und fiel zu Recht fail-closed). Der Check beauftragt
+und pollt nichts; Auto-Dispatch gibt es nicht. Tests: `.github/scripts/test_release_policy.py` (`DispatchCheck`,
+einschließlich Teilgate, fehlender/partieller Pins, nicht verifizierter Artefakte, Exit-Codes der Kommandozeile und
+der Einbindung in `acceptance.yml`). Ein PR-Lauf prüft den Merge-Ref, nicht den Kopf von `development`: verbindlich
+ist der SHA, auf dem das Gate grün war.

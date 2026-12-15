@@ -6,15 +6,54 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-10 — Version 2026120902. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-15 — Version 2026121500. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of four builds, newest first: 2026120902 (this one), 2026120901, 2026120900 and
-2026120802. Build
+The release is 0.8.0. It is made of five builds, newest first: 2026121500 (this one), 2026120902, 2026120901,
+2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121500 — 2026-12-15 (follow-up order of 11.12.2026, E2E re-audit: 21 open issues)
+
+#### Changed
+
+- **#194 — quiet is confirmed, not timed out.** A missing fence row on a site that has the control, a held mode whose
+  operation is missing or of another sequence, and negative numbers are BLOCKED (fail closed). An interrupted execution
+  whose end is not confirmed (its fenced report, or its process found gone) stays unsettled: the phase stays STOPPING,
+  a resume is refused (`unsettled`), and the claim does not hand its sitting out even if the mode were forced back.
+  A parked task's key is stable (class, order, sequence): run again after a crash, it parks no second copy. Clearing
+  tasks and clearing workers are one boundary with the global check (the fence row held exclusively); only workers
+  confirmed gone are removed (their confirmations kept as history first) — a running idle worker is asked to end and
+  keeps its row. Planning runs (`create_sweep`, `create_missing_runs`, from page, task or command line) goes through
+  the admission in its own commit.
+- **#196 — a released runtime is checked on disk.** "Unchanged" only if the released runtime is the required one and is
+  intact (directory, lockfile, pinned Puppeteer, browser in the workers' cache); checked again under the installer's
+  lock; no runtime matches while a switch is pending; a runtime directory a live worker uses is not replaced under it.
+- **#184 — generations, not time.** The heartbeat reaper reads the exact lease set under the claim lock and marks a row
+  crashed only by id, heartbeat, start and generation; it releases exactly that set. A launch spawns only into the slot
+  its plan took, under the plan's generation.
+- **#186 — section and assignment in one commit.** The experiment's course section and its assignment are written in one
+  transaction: a crash leaves neither, and the next setup creates exactly one.
+- **#187 — full binding identity.** A sitting is handed out only for its run's course module, of the run's course (0 is
+  no course), with the instance recorded at binding and its module context, read under a shared lock on the run row;
+  the claim's answer and the STARTED history carry that validated binding.
+- **#195 — replacement and batch handoff.** An import replaces a definition only under the line's and the experiment's
+  locks, re-checked in its own commit, and never one with an order in the line; the batch start queues the line's move
+  in its acceptance commit (no reliance on the periodic tick), once.
+- **#189 — single flight with a fresh look.** The telemetry's age is checked again under its lock from the committed
+  row; the DB indicator is OK only with its values, UNKNOWN otherwise.
+- **#188 — pre-dispatch contract in the dispatch itself.** `acceptance.yml` starts with "Pre-dispatch check"
+  (`release_policy.py --dispatch-check`): every gate workflow green on the commit, pins complete, no duplicate, evidence
+  only with a verified PASS report of the same pins; otherwise nothing is measured or reported.
+  `test_release_policy.py` now runs all its classes when started as a script.
+- **#185 — C runner on Moodle 5.1+.** `cli/oneshot_c_suite.sh` finds core's `init.php` under `public/` and stops
+  before any run when a PHPUnit environment cannot be initialised (it went on to six empty runs). Moodle 5.3 itself
+  refuses PostgreSQL 16 ("version 17 is required"): C's PG16 leg cannot run on 5.3.
+- **#191/#192 — editor parity.** The browser applies a cell's own budgets as the server does; cell placeholders in the
+  language's decimal mark; a decimal with a space inside, or one beyond the float range, is not a number (PHP and JS).
 
 ### Build 2026120902 — 2026-12-10 (follow-up order Rev. 5: 25 issues)
 

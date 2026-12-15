@@ -177,7 +177,9 @@ class runtime_installer {
         if ($fingerprint !== $required) {
             return ['state' => 'superseded', 'reason' => '', 'detail' => '', 'retry' => false];
         }
-        if (!runtime_generation::switch_pending()) {
+        // Unchanged only if the released runtime is the required one and is intact on disk (re-audit 11.12.2026,
+        // #196): a released fingerprint is no proof that its directory, its pinned package or its browser are there.
+        if (!runtime_generation::switch_pending() && self::intact($fingerprint) === '') {
             // Unchanged: nothing to install, nothing downloaded.
             return ['state' => self::RELEASED, 'reason' => 'unchanged', 'detail' => '', 'retry' => false];
         }
@@ -187,6 +189,14 @@ class runtime_installer {
             return ['state' => 'busy', 'reason' => 'busy', 'detail' => '', 'retry' => true];
         }
         try {
+            // Asked again under the lock: another process may have finished the same preparation meanwhile.
+            runtime_generation::reset_memo();
+            if (runtime_generation::required() !== $fingerprint) {
+                return ['state' => 'superseded', 'reason' => '', 'detail' => '', 'retry' => false];
+            }
+            if (!runtime_generation::switch_pending() && self::intact($fingerprint) === '') {
+                return ['state' => self::RELEASED, 'reason' => 'unchanged', 'detail' => '', 'retry' => false];
+            }
             $state = self::state();
             $attempts = ($state['fingerprint'] === $fingerprint ? (int) $state['attempts'] : 0) + 1;
             self::write(['fingerprint' => $fingerprint, 'state' => self::PREPARING, 'reason' => '', 'detail' => '',
@@ -321,8 +331,15 @@ class runtime_installer {
             return $fail('selftest', $selftest['output']);
         }
 
-        // Activation: the directory into place (rename is atomic), then the release under the claim lock.
+        // Activation: the directory into place (rename is atomic), then the release under the claim lock. A directory
+        // of the same generation that a registered live process still uses is not removed under it (re-audit
+        // 11.12.2026): the preparation waits until that process has ended (retried, bounded).
         if (is_dir($target)) {
+            if (self::in_use_by_live($fingerprint)) {
+                remove_dir($work);
+
+                return $fail('busy', 'runtime in use by a live worker');
+            }
             remove_dir($target);
         }
         if (!@rename($work, $target)) {
@@ -336,6 +353,61 @@ class runtime_installer {
         self::remove_unused($fingerprint);
 
         return ['ok' => true, 'reason' => '', 'detail' => '', 'versions' => $versions];
+    }
+
+    /**
+     * Whether a registered live worker process (starting or running) is bound to this runtime generation.
+     *
+     * @param string $fingerprint The generation.
+     * @return bool
+     */
+    protected static function in_use_by_live(string $fingerprint): bool {
+        global $DB;
+
+        [$insql, $params] = $DB->get_in_or_equal(
+            [worker_registry::STATUS_STARTING, worker_registry::STATUS_RUNNING],
+            SQL_PARAMS_NAMED,
+            'st'
+        );
+        $params['fp'] = $fingerprint;
+
+        return $DB->record_exists_select('local_catquizlab_worker', 'runtimefp = :fp AND status ' . $insql, $params);
+    }
+
+    /**
+     * Whether a prepared runtime is intact on disk: its directory, the pinned Puppeteer package at the pinned version,
+     * the lockfile it was installed from and the browser Puppeteer installed. File checks only, no process started —
+     * asked at setup and at a switch, never per claim. '' when intact; else what is missing.
+     *
+     * @param string $fingerprint The generation.
+     * @return string
+     */
+    public static function intact(string $fingerprint): string {
+        if (defined('PHPUNIT_TEST') && PHPUNIT_TEST && self::$source === null && self::$runner === null) {
+            // A PHPUnit site has no runtime of its own (runtime_generation::released()).
+            return '';
+        }
+        $dir = self::dir_for($fingerprint);
+        if (!is_dir($dir)) {
+            return 'missing:' . $dir;
+        }
+        if (!is_readable($dir . '/package-lock.json')) {
+            return 'lockfile';
+        }
+        $package = json_decode((string) @file_get_contents($dir . '/node_modules/puppeteer/package.json'), true);
+        if (!is_array($package) || ($package['version'] ?? '') !== runtime_generation::PUPPETEER) {
+            return 'puppeteer';
+        }
+        // The browser in the cache the workers are started with (worker_launcher::runtime_environment()).
+        global $CFG;
+        $home = trim((string) get_config('local_catquizlab', 'worker_home')) ?: $CFG->dataroot . '/local_catquizlab/worker-home';
+        $cache = trim((string) get_config('local_catquizlab', 'worker_cache_dir')) ?: $home . '/.cache/puppeteer';
+        $browsers = glob($cache . '/chrome/*', GLOB_ONLYDIR);
+        if ($browsers === false || $browsers === []) {
+            return 'browser';
+        }
+
+        return '';
     }
 
     /**

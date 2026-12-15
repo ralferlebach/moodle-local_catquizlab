@@ -83,7 +83,10 @@ $instance = 900000000 + $runid;
 $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
     'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']), 'instance' => $instance, 'section' => 0,
     'visible' => 0, 'added' => time()]);
+// The full binding the claim checks (#187): course module, its course and the instance recorded with the run.
 $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'courseid', (int) $course->id, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
 // Complete, twelve answered — and no question usage behind it: the trace is gone.
 $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) [
     'instance' => $instance, 'userid' => $user->id, 'uniqueid' => 0, 'attemptstate' => 'complete',

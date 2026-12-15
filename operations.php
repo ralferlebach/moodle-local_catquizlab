@@ -294,6 +294,13 @@ if ($action !== '') {
         }
         if ($action === 'killtasks') {
             $count = \local_catquizlab\local\purger::kill_tasks();
+            if ($count < 0) {
+                // A resume or a new sitting came between the look above and the action's own check.
+                redirect($pageurl, get_string('purge:maintenancerefused', $component, get_string(
+                    'global:maint_' . (\local_catquizlab\local\global_control::maintenance_allowed() ?: 'not-stopped'),
+                    $component
+                )), null, \core\output\notification::NOTIFY_WARNING);
+            }
             redirect($pageurl, $count > 0
                 ? get_string('purge:done', $component, get_string('purge:killedtasks', $component, $count))
                 : get_string('purge:nothing', $component));
@@ -302,7 +309,7 @@ if ($action !== '') {
         redirect($pageurl, isset($result['refused'])
             ? get_string('purge:maintenancerefused', $component, get_string('global:maint_' . $result['refused'], $component))
             : get_string('purge:done', $component, get_string('purge:killedworkers', $component, (object) [
-                'workers' => $result['workers'], 'attempts' => $result['attempts'],
+                'workers' => $result['workers'], 'attempts' => $result['attempts'], 'alive' => $result['alive'] ?? 0,
             ])));
     }
 

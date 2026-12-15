@@ -570,10 +570,11 @@ class worker_registry {
                     'generation' => (string) ($row->generation ?? ''),
                     'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
             );
-            $after = $DB->get_record('local_catquizlab_worker', ['id' => $row->id], 'id, status, pid, timestarted');
+            $after = $DB->get_record('local_catquizlab_worker', ['id' => $row->id], 'id, status, pid, timestarted, generation');
             if (
                 !$after || (int) $after->status !== self::STATUS_CRASHED || (int) $after->pid !== (int) $row->pid
                 || (int) $after->timestarted !== (int) ($row->timestarted ?? 0)
+                || (string) ($after->generation ?? '') !== (string) ($row->generation ?? '')
             ) {
                 continue;
             }
@@ -868,35 +869,50 @@ class worker_registry {
         );
 
         $attempts = 0;
+        $factory = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim');
         foreach ($dead as $worker) {
             if (isset(self::$faults['afterread'])) {
                 (self::$faults['afterread'])($worker);
             }
-            // Only the row as it was read (order of 01.12.2026 §2.2, 0.7.93): a process that registered again under
-            // the same worker id since, with a fresh heartbeat, is not marked crashed, and nothing of it is released.
-            $DB->execute(
-                "UPDATE {local_catquizlab_worker}
-                    SET status = :crashed, lasterror = :error, currentattempt = 0, timemodified = :now
-                  WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started AND status IN (:starting, :running)",
-                ['crashed' => self::STATUS_CRASHED, 'error' => get_string('history:workerstopped', 'local_catquizlab'),
-                    'now' => $now, 'id' => $worker->id, 'heartbeat' => (int) $worker->heartbeat,
-                    'started' => (int) $worker->timestarted,
-                    'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
-            );
-            $row = $DB->get_record('local_catquizlab_worker', ['id' => $worker->id], 'id, status, heartbeat, timestarted');
+            // Under the claim lock (re-audit 11.12.2026, #184): the executions this process holds, read as an exact set,
+            // and its row marked crashed in the same section — only the row as read, of the same generation. A
+            // registration or claim cannot come between the two; a process that registered again under the same worker
+            // id since is not marked, and nothing of it is released. Busy lock: the next tick tries again.
+            $lock = $factory->get_lock('claim', 5);
+            if (!$lock) {
+                continue;
+            }
+            try {
+                $held = attempt_scheduler::held_leases((string) $worker->workerid);
+                $DB->execute(
+                    "UPDATE {local_catquizlab_worker}
+                        SET status = :crashed, lasterror = :error, currentattempt = 0, timemodified = :now
+                      WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started
+                            AND COALESCE(generation, '') = :generation AND status IN (:starting, :running)",
+                    ['crashed' => self::STATUS_CRASHED, 'error' => get_string('history:workerstopped', 'local_catquizlab'),
+                        'now' => $now, 'id' => $worker->id, 'heartbeat' => (int) $worker->heartbeat,
+                        'started' => (int) $worker->timestarted, 'generation' => (string) ($worker->generation ?? ''),
+                        'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]
+                );
+                $row = $DB->get_record(
+                    'local_catquizlab_worker',
+                    ['id' => $worker->id],
+                    'id, status, heartbeat, timestarted, generation'
+                );
+            } finally {
+                $lock->release();
+            }
             if (
                 !$row || (int) $row->status !== self::STATUS_CRASHED || (int) $row->heartbeat !== (int) $worker->heartbeat
                 || (int) $row->timestarted !== (int) $worker->timestarted
+                || (string) ($row->generation ?? '') !== (string) ($worker->generation ?? '')
             ) {
                 continue;
             }
 
-            // Whatever it was holding goes back into the queue. A claim whose
-            // holder is gone is not in progress, and leaving it as running is
-            // how a queue stops draining with nobody able to say why. Only the
-            // executions it started: one started after its last heartbeat is a
-            // new process's under the same worker id.
-            $released = attempt_scheduler::release_lease((string) $worker->workerid, (int) $worker->heartbeat);
+            // Whatever it was holding goes back into the queue: exactly the executions read under the lock, each only
+            // while the same execution of this worker id still holds it (no time heuristic).
+            $released = attempt_scheduler::release_held((string) $worker->workerid, $held);
             $attempts += $released;
             run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $worker->workerid, 'slot' => (int) $worker->slot,
                 'process' => (int) $worker->timestarted, 'generation' => self::fingerprint((string) ($worker->generation ?? '')),

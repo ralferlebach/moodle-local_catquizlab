@@ -74,6 +74,8 @@ class global_control {
     public const HISTORY = 500;
     /** @var int When a parked task is due: far beyond any run; a resume brings it forward (park()). */
     public const PARKED = 2000000000;
+    /** @var int The version whose install and upgrade write the fence row: from it on, a missing row is damage. */
+    public const INTRODUCED = 2026120902;
     /** @var string[] The modes a stored value may have. */
     protected const MODES = [self::RUNNING, self::PAUSED, self::STOPPED, self::RESUMING];
 
@@ -102,15 +104,33 @@ class global_control {
      * @return array{mode: string, seq: int, opid: int}
      */
     protected static function parse($raw): array {
+        global $DB;
+
         if ($raw === false || $raw === null) {
-            // No row: a site installed before this control, before its upgrade step ran. Nothing was ever held.
+            // No row. Only a site whose upgrade step has not run yet has none — nothing was ever held there. Once the
+            // installed version includes the control (install and upgrade write the row), a missing row is a damaged
+            // configuration: fail closed (re-audit 11.12.2026, #194).
+            if ((int) get_config('local_catquizlab', 'version') >= self::INTRODUCED) {
+                return ['mode' => self::BLOCKED, 'seq' => 0, 'opid' => 0];
+            }
+
             return ['mode' => self::RUNNING, 'seq' => 0, 'opid' => 0];
         }
         $state = json_decode((string) $raw, true);
         $valid = is_array($state) && in_array($state['mode'] ?? null, self::MODES, true)
-            && is_int($state['seq'] ?? null) && is_int($state['opid'] ?? null);
+            && is_int($state['seq'] ?? null) && is_int($state['opid'] ?? null) && $state['seq'] >= 0 && $state['opid'] >= 0;
         if (!$valid) {
             return ['mode' => self::BLOCKED, 'seq' => is_array($state) ? (int) ($state['seq'] ?? 0) : 0, 'opid' => 0];
+        }
+        // A held mode names the operation that set it, of the same sequence number. One that is missing or of another
+        // sequence is an inconsistent history: fail closed. Read only while something is held — the running site's
+        // admission (every claim) costs no second query.
+        if ($state['mode'] !== self::RUNNING) {
+            $opseq = $state['opid'] > 0
+                ? $DB->get_field('local_catquizlab_globalop', 'seq', ['id' => $state['opid']]) : false;
+            if ($opseq === false || (int) $opseq !== $state['seq']) {
+                return ['mode' => self::BLOCKED, 'seq' => $state['seq'], 'opid' => 0];
+            }
         }
 
         return ['mode' => $state['mode'], 'seq' => $state['seq'], 'opid' => $state['opid']];
@@ -237,13 +257,18 @@ class global_control {
             return false;
         }
         $data = (array) ($task->get_custom_data() ?? []);
-        $data['globalparked'] = random_string(16);
+        unset($data['globalparked']);
+        // A stable key (re-audit 11.12.2026): the task's class, its order and the sequence number of the hold. The same
+        // task run again — after a crash between this commit and its end — parks the same copy, which Moodle's own
+        // check for an existing task finds: never a second one.
+        $state = self::state();
+        $data['globalparked'] = hash('sha256', get_class($task) . "\0" . json_encode($data) . "\0" . $state['seq']);
         $copy = clone $task;
         $copy->set_id(null);
         $copy->set_custom_data($data);
         $copy->set_next_run_time(self::PARKED);
         $copy->set_fail_delay(0);
-        \core\task\manager::queue_adhoc_task($copy, false);
+        \core\task\manager::queue_adhoc_task($copy, true);
         $transaction->allow_commit();
         mtrace('local_catquizlab: ' . get_class($task) . ' parked (' . $hold . '); a resume carries it out.');
 
@@ -268,9 +293,43 @@ class global_control {
      * @return string
      */
     public static function maintenance_allowed(): string {
+        return self::maintenance_check(self::state());
+    }
+
+    /**
+     * Carry out a destructive maintenance action in one boundary with its admission (re-audit 11.12.2026): the fence
+     * row held exclusively for the whole action, so a resume — which takes the same row exclusively — cannot commit
+     * between the check and the change. The caller takes any Moodle lock it needs before (lock order: claim lock, then
+     * the fence row, as a claim does).
+     *
+     * @param \Closure $action What to do; returns its result array.
+     * @return array<string, mixed> The action's result, or ['refused' => why].
+     */
+    public static function maintenance(\Closure $action): array {
         global $DB;
 
-        $state = self::state();
+        $transaction = $DB->start_delegated_transaction();
+        $why = self::maintenance_check(self::locked(true));
+        if ($why !== '') {
+            $transaction->allow_commit();
+
+            return ['refused' => $why];
+        }
+        $result = $action();
+        $transaction->allow_commit();
+
+        return $result;
+    }
+
+    /**
+     * maintenance_allowed() for a state already read.
+     *
+     * @param mixed[] $state The fence row as state() reads it: mode, seq, opid.
+     * @return string '' or why not.
+     */
+    protected static function maintenance_check(array $state): string {
+        global $DB;
+
         if ($state['mode'] !== self::STOPPED) {
             return 'not-stopped';
         }
@@ -305,15 +364,21 @@ class global_control {
         $playing = $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING]);
         $queued = $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_QUEUED]);
         $phase = $state['mode'];
+        $interrupted = $state['mode'] === self::STOPPED || $state['mode'] === self::RESUMING ? self::quiet($state['seq']) : [];
         if ($state['mode'] === self::PAUSED && $playing > 0) {
             $phase = self::PAUSING;
-        } else if ($state['mode'] === self::STOPPED && ($op === null || $op->state === 'open')) {
+        } else if (
+            $state['mode'] === self::STOPPED
+            && ($op === null || $op->state === 'open' || ($interrupted['requested'] ?? 0) > 0
+                || ($interrupted['unsettled'] ?? 0) > 0)
+        ) {
+            // Stopped means confirmed quiet (re-audit 11.12.2026): while an interrupted execution's end is not confirmed
+            // — its own fenced report or its process found gone — the stop is still under way, whatever the time.
             $phase = self::STOPPING;
         }
 
         return ['mode' => $state['mode'], 'phase' => $phase, 'seq' => $state['seq'], 'op' => $op, 'playing' => $playing,
-            'queued' => $queued, 'interrupted' => $state['mode'] === self::STOPPED || $state['mode'] === self::RESUMING
-                ? self::quiet($state['seq']) : [],
+            'queued' => $queued, 'interrupted' => $interrupted,
             'recent' => array_values($DB->get_records('local_catquizlab_globalop', null, 'id DESC', '*', 0, 5))];
     }
 
@@ -461,6 +526,12 @@ class global_control {
                     $quiet = self::quiet($state['seq']);
                     if ($quiet['requested'] > 0) {
                         return $refuse('not-quiet');
+                    }
+                    if ($quiet['unsettled'] > 0) {
+                        // Past the request bound without evidence of its end: time is no proof that an older request
+                        // has finished (re-audit 11.12.2026). Blocked until the process is found gone — the
+                        // maintenance action "stop the workers" settles it — or its report arrives.
+                        return $refuse('unsettled');
                     }
                 }
                 $to = self::RESUMING;
@@ -672,6 +743,83 @@ class global_control {
         return $worker && worker_registry::fingerprint((string) $worker->generation) === $generation
             && in_array((int) $worker->status, [worker_registry::STATUS_STOPPED, worker_registry::STATUS_CRASHED], true)
             && (int) $worker->timemodified >= (int) $row->timecreated;
+    }
+
+    /**
+     * Keep the confirmation a gone worker's row carries before the row goes (re-audit 11.12.2026, #194): for every
+     * execution of this worker a stop interrupted and nobody confirmed yet, a history row that says it ended (its
+     * process found gone). Without it, removing the row would turn a confirmed end back into an unanswered one.
+     * Called only for a row whose process is confirmed gone (stopped or crashed, of the generation the stop named).
+     *
+     * @param string $workerid The worker whose row is about to be removed.
+     * @return int Confirmations written.
+     */
+    public static function keep_confirmations(string $workerid): int {
+        global $DB;
+
+        $rows = $DB->get_records_select(
+            'local_catquizlab_attemptlog',
+            'workerid = :w AND outcome = :i AND reasoncode = :r',
+            ['w' => $workerid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON],
+            'id',
+            'id, attemptid, executionid, workerid, diagnosis, timecreated'
+        );
+        $written = 0;
+        foreach ($rows as $row) {
+            $diag = json_decode((string) $row->diagnosis, true) ?: [];
+            $generation = (string) ($diag['global']['generation'] ?? '');
+            $later = ['a' => $row->attemptid, 'e' => $row->executionid, 'o' => attempt_history::STALE, 'id' => $row->id];
+            if (
+                $DB->record_exists_select(
+                    'local_catquizlab_attemptlog',
+                    'attemptid = :a AND executionid = :e AND outcome = :o AND id > :id',
+                    $later
+                )
+            ) {
+                continue;
+            }
+            if (!self::confirmed($row, $generation)) {
+                continue;
+            }
+            attempt_history::record((int) $row->attemptid, attempt_history::STALE, [
+                'executionid' => (int) $row->executionid,
+                'workerid'    => $workerid,
+                'reasoncode'  => 'worker_gone',
+                'detail'      => 'process found gone; its row removed by maintenance',
+            ]);
+            $written++;
+        }
+
+        return $written;
+    }
+
+    /**
+     * Whether the end of the execution a stop interrupted for this sitting is confirmed (its fenced report, or its
+     * process found gone): only then may the sitting be handed out again (re-audit 11.12.2026, #194).
+     *
+     * @param int $attemptid The sitting.
+     * @return bool True also when it was not interrupted.
+     */
+    public static function settled(int $attemptid): bool {
+        global $DB;
+
+        $params = ['a' => $attemptid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON];
+        $rows = $DB->get_records_select(
+            'local_catquizlab_attemptlog',
+            'attemptid = :a AND outcome = :i AND reasoncode = :r',
+            $params,
+            'id DESC',
+            'id, attemptid, executionid, workerid, diagnosis, timecreated',
+            0,
+            1
+        );
+        if ($rows === []) {
+            return true;
+        }
+        $row = reset($rows);
+        $diag = json_decode((string) $row->diagnosis, true) ?: [];
+
+        return self::confirmed($row, (string) ($diag['global']['generation'] ?? ''));
     }
 
     /**

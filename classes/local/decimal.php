@@ -38,16 +38,26 @@ class decimal {
      * @return float|false|null
      */
     public static function parse($raw) {
-        $text = str_replace(["\u{00A0}", ' '], '', trim((string) $raw));
-        if ($text === '') {
+        // Spaces around it go (also non-breaking ones); a space inside is no number (re-audit 11.12.2026, #192):
+        // "1 5" could be a thousands group or two numbers — a guess either way.
+        $text = preg_replace('/^[\s\x{00A0}]+|[\s\x{00A0}]+$/u', '', (string) $raw);
+        if ($text === null || $text === '') {
             return null;
+        }
+        if (preg_match('/[\s\x{00A0}]/u', $text)) {
+            return false;
         }
         if (substr_count($text, '.') + substr_count($text, ',') > 1) {
             return false;
         }
         $text = str_replace(',', '.', $text);
+        if (!preg_match(self::NUMBER, $text)) {
+            return false;
+        }
+        $value = (float) $text;
 
-        return preg_match(self::NUMBER, $text) ? (float) $text : false;
+        // An exponent beyond the float range is no number: not infinity, and not 0 either.
+        return is_finite($value) ? $value : false;
     }
 
     /**

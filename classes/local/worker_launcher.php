@@ -698,8 +698,17 @@ class worker_launcher {
         $plan = [];
         $pending = $planned;
         foreach ($planned as ['workerid' => $workerid, 'startsat' => $startsat]) {
-            // The generation its slot was taken with (#184): the process is that generation, nothing before it.
-            $generation = worker_registry::generation_of($workerid);
+            // The generation its slot was taken with, from the authorised plan itself (re-audit 11.12.2026, #184): read
+            // again from the registry it could already be another holder's (a registration or adoption since), and the
+            // process, its handshake and any release would then name that holder. Plan, spawn, handshake and failure
+            // name one and the same generation.
+            $generation = (string) ($pending[0]['generation'] ?? '');
+            if (!self::still_planned($workerid, $generation)) {
+                // The slot is no longer this plan's: not spawned, nothing of the new holder touched.
+                array_shift($pending);
+                $failures[] = ['workerid' => $workerid, 'reason' => 'slot-taken-since-plan', 'output' => ''];
+                continue;
+            }
             try {
                 $command = self::command_with_environment(
                     $config,
@@ -774,6 +783,19 @@ class worker_launcher {
             'exitcode' => 0,
             'output'   => $failures === [] ? '' : $failures[0]['output'],
         ];
+    }
+
+    /**
+     * Whether the slot a launch plan reserved is still the plan's: held under the generation the plan took it with
+     * (re-audit 11.12.2026, #184). A slot registered or adopted under another generation since is another holder's: it
+     * is not spawned into, and nothing of it is released.
+     *
+     * @param string $workerid The planned worker id.
+     * @param string $generation The generation the plan took the slot with.
+     * @return bool
+     */
+    public static function still_planned(string $workerid, string $generation): bool {
+        return $generation !== '' && worker_registry::generation_of($workerid) === $generation;
     }
 
     /**

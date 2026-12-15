@@ -109,12 +109,18 @@ export const solve = (given) => {
  * @returns {number}
  */
 export const parse = (text) => {
-    const t = String(text).replace(/[\s\u00a0]/g, '');
-    if (t === '' || (t.match(/[.,]/g) || []).length > 1) {
+    // Spaces around it go; a space inside is no number (#192): "1 5" would be a guess.
+    const t = String(text).replace(/^[\s\u00a0]+|[\s\u00a0]+$/g, '');
+    if (t === '' || /[\s\u00a0]/.test(t) || (t.match(/[.,]/g) || []).length > 1) {
         return NaN;
     }
     const n = t.replace(',', '.');
-    return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(n) ? Number(n) : NaN;
+    if (!/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(n)) {
+        return NaN;
+    }
+    const value = Number(n);
+    // An exponent beyond the float range is no number: not Infinity.
+    return Number.isFinite(value) ? value : NaN;
 };
 
 /**

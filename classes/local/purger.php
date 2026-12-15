@@ -512,15 +512,17 @@ class purger {
 
         global $DB;
 
-        if (global_control::maintenance_allowed() !== '') {
-            return -1;
-        }
-        [$insql, $params] = $DB->get_in_or_equal(experiment_stop::TASKS, SQL_PARAMS_NAMED, 'cls');
-        $select = 'classname ' . $insql . ' AND timestarted IS NULL AND faildelay > 0';
-        $count = $DB->count_records_select('task_adhoc', $select, $params);
-        $DB->delete_records_select('task_adhoc', $select, $params);
+        // Checked and done in one boundary with the fence row held: a resume cannot commit in between.
+        $result = global_control::maintenance(static function () use ($DB): array {
+            [$insql, $params] = $DB->get_in_or_equal(experiment_stop::TASKS, SQL_PARAMS_NAMED, 'cls');
+            $select = 'classname ' . $insql . ' AND timestarted IS NULL AND faildelay > 0';
+            $count = $DB->count_records_select('task_adhoc', $select, $params);
+            $DB->delete_records_select('task_adhoc', $select, $params);
 
-        return $count;
+            return ['removed' => $count];
+        });
+
+        return isset($result['refused']) ? -1 : (int) $result['removed'];
     }
 
     /**
@@ -529,7 +531,7 @@ class purger {
      * holds the generation read (a process registered since keeps its row), and only the executions that generation held,
      * read under the lock, given back — never another's or a newer lease.
      *
-     * @return array{workers: int, attempts: int, refused?: string}
+     * @return array{workers: int, attempts: int, alive?: int, refused?: string}
      */
     public static function kill_workers(): array {
         global $DB;
@@ -538,30 +540,55 @@ class purger {
         if ($why !== '') {
             return ['workers' => 0, 'attempts' => 0, 'refused' => $why];
         }
+        // Processes found gone are marked first (pid gone on this host, heartbeat past its limit); only those rows go.
+        // A registered process that is alive — also an idle one — keeps its row (re-audit 11.12.2026): its being idle
+        // is no proof that it has ended.
+        worker_registry::reap();
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
         if (!$lock) {
             return ['workers' => 0, 'attempts' => 0, 'refused' => 'busy'];
         }
         $released = [];
-        $workers = 0;
         try {
-            foreach ($DB->get_records('local_catquizlab_worker', null, 'id', 'id, workerid, generation') as $worker) {
-                $held = attempt_scheduler::held_leases((string) $worker->workerid);
-                $generation = $worker->generation === null ? 'generation IS NULL' : 'generation = :generation';
-                $DB->delete_records_select(
-                    'local_catquizlab_worker',
-                    'id = :id AND ' . $generation,
-                    ['id' => $worker->id] + ($worker->generation === null ? [] : ['generation' => $worker->generation])
-                );
-                if (!$DB->record_exists('local_catquizlab_worker', ['id' => $worker->id])) {
-                    $workers++;
-                    // A list of pairs, not a map: a numeric worker id would become an integer key.
-                    $released[] = [(string) $worker->workerid, $held];
+            $result = global_control::maintenance(static function () use ($DB, &$released): array {
+                $workers = 0;
+                $alive = 0;
+                $rows = $DB->get_records('local_catquizlab_worker', null, 'id', 'id, workerid, generation, status');
+                $gone = [worker_registry::STATUS_STOPPED, worker_registry::STATUS_CRASHED];
+                foreach ($rows as $worker) {
+                    if (!in_array((int) $worker->status, $gone, true)) {
+                        // Alive: asked to end at its next look (its own stop report confirms the end of what it held);
+                        // its row stays until then.
+                        worker_registry::request_stop((string) $worker->workerid);
+                        $alive++;
+                        continue;
+                    }
+                    $held = attempt_scheduler::held_leases((string) $worker->workerid);
+                    // Its confirmed end outlives the row (#194): written before the row goes, in the same commit.
+                    global_control::keep_confirmations((string) $worker->workerid);
+                    $generation = $worker->generation === null ? 'generation IS NULL' : 'generation = :generation';
+                    $DB->delete_records_select(
+                        'local_catquizlab_worker',
+                        'id = :id AND status = :status AND ' . $generation,
+                        ['id' => $worker->id, 'status' => (int) $worker->status]
+                            + ($worker->generation === null ? [] : ['generation' => $worker->generation])
+                    );
+                    if (!$DB->record_exists('local_catquizlab_worker', ['id' => $worker->id])) {
+                        $workers++;
+                        // A list of pairs, not a map: a numeric worker id would become an integer key.
+                        $released[] = [(string) $worker->workerid, $held];
+                    }
                 }
-            }
+
+                return ['workers' => $workers, 'alive' => $alive];
+            });
         } finally {
             $lock->release();
         }
+        if (isset($result['refused'])) {
+            return ['workers' => 0, 'attempts' => 0, 'refused' => $result['refused']];
+        }
+        $workers = (int) $result['workers'];
         // After the claim lock (no sitting lock under it): each execution read above, only while it still holds it.
         $attempts = 0;
         foreach ($released as [$workerid, $held]) {
@@ -570,7 +597,7 @@ class purger {
             }
         }
 
-        return ['workers' => $workers, 'attempts' => $attempts];
+        return ['workers' => $workers, 'attempts' => $attempts, 'alive' => (int) $result['alive']];
     }
 
     /**

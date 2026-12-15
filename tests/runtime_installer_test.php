@@ -25,6 +25,7 @@ use local_catquizlab\local\global_control;
 use local_catquizlab\local\runtime_generation;
 use local_catquizlab\local\runtime_installer;
 use local_catquizlab\local\worker_launcher;
+use local_catquizlab\local\worker_registry;
 
 /**
  * The worker runtime switch (#196): Node checked semantically, the lockfile installed exactly, Puppeteer's pin and its
@@ -84,10 +85,25 @@ final class runtime_installer_test extends \advanced_testcase {
                     'version' => $this->installs, 'bin' => './lib/puppeteer/node/cli.js']));
                 file_put_contents($package . '/lib/puppeteer/node/cli.js', '');
             }
+            if ($step === 'browser' && ($this->answers['browser']['exitcode'] ?? 0) === 0) {
+                // What the browser install leaves: the browser in the workers' cache.
+                make_writable_directory($this->browserdir());
+            }
 
             return $this->answers[$step] ?? ['exitcode' => 0,
                 'output' => $step === 'selftest' ? "ok   browser starts (Chrome/159.0.8154.59)\nWorker self test passed" : 'ok'];
         };
+    }
+
+    /**
+     * Where the fake browser install puts the browser: the workers' cache (runtime_installer::intact()).
+     *
+     * @return string
+     */
+    protected function browserdir(): string {
+        global $CFG;
+
+        return $CFG->dataroot . '/local_catquizlab/worker-home/.cache/puppeteer/chrome/linux-159.0.8154.59';
     }
 
     /**
@@ -357,5 +373,96 @@ final class runtime_installer_test extends \advanced_testcase {
         runtime_installer::remove_unused(runtime_generation::required());
         $this->assertDirectoryDoesNotExist(runtime_installer::dir_for($old));
         $this->assertDirectoryExists(runtime_installer::dir_for(runtime_generation::required()));
+    }
+
+    /**
+     * A released fingerprint is no proof (re-audit 11.12.2026, #196): a runtime damaged on disk — its pinned package gone,
+     * its browser gone, its directory gone — is not "unchanged"; the next preparation installs it again, and nothing is
+     * released while it is not intact.
+     *
+     * @return void
+     */
+    public function test_a_damaged_runtime_is_not_unchanged(): void {
+        $required = runtime_generation::required();
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertSame('', runtime_installer::intact($required));
+        $dir = runtime_installer::dir_for($required);
+
+        foreach (
+            [
+            'puppeteer' => static function () use ($dir): void {
+                unlink($dir . '/node_modules/puppeteer/package.json');
+            },
+            'browser' => function (): void {
+                remove_dir($this->browserdir());
+            },
+            'missing' => static function () use ($dir): void {
+                remove_dir($dir);
+            },
+            ] as $what => $damage
+        ) {
+            $damage();
+            $this->assertStringStartsWith($what, runtime_installer::intact($required), $what);
+            $this->ran = [];
+            $again = runtime_installer::prepare($required);
+            $this->assertSame(runtime_installer::RELEASED, $again['state'], $what);
+            $this->assertNotSame('unchanged', $again['reason'], $what);
+            $this->assertContains('npm', $this->steps(), $what . ': installed again');
+            $this->assertSame('', runtime_installer::intact($required), $what . ': intact again');
+        }
+    }
+
+    /**
+     * The worker's claim does not admit the old runtime while a switch is pending (#196): matches() is false for every
+     * fingerprint until the required one is released.
+     *
+     * @return void
+     */
+    public function test_no_runtime_matches_while_a_switch_is_pending(): void {
+        $old = runtime_generation::released();
+        $this->assertTrue(runtime_generation::switch_pending());
+        $this->assertFalse(runtime_generation::matches($old), 'the old runtime is not admitted during the switch');
+        $this->assertFalse(runtime_generation::matches(runtime_generation::required()));
+        runtime_generation::$strict = true;
+        try {
+            $this->assertFalse(runtime_generation::matches(''), 'unbound is no runtime');
+        } finally {
+            runtime_generation::$strict = false;
+        }
+
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare(runtime_generation::required())['state']);
+        $this->assertTrue(runtime_generation::matches(runtime_generation::required()));
+        $this->assertFalse(runtime_generation::matches($old));
+    }
+
+    /**
+     * A runtime directory a live worker uses is not replaced under it (#196): the preparation waits (retried), nothing
+     * is released, the directory stays as it was; once the worker has ended, the replacement goes through.
+     *
+     * @return void
+     */
+    public function test_a_runtime_in_use_is_not_replaced_under_a_live_worker(): void {
+        global $DB;
+
+        $required = runtime_generation::required();
+        $dir = runtime_installer::dir_for($required);
+        make_writable_directory($dir . '/node_modules');
+        file_put_contents($dir . '/marker', 'in use');
+        $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w-live', 'slot' => 1, 'pid' => 1,
+            'status' => worker_registry::STATUS_RUNNING, 'heartbeat' => time(), 'jobsdone' => 0, 'runtimefp' => $required,
+            'timecreated' => time(), 'timemodified' => time()]);
+
+        $busy = runtime_installer::prepare($required);
+        $this->assertSame(runtime_installer::FAILED, $busy['state']);
+        $this->assertSame('busy', $busy['reason']);
+        $this->assertTrue($busy['retry']);
+        $this->assertFileExists($dir . '/marker', 'not removed under the live worker');
+        $this->assertTrue(runtime_generation::switch_pending(), 'nothing released');
+        $this->assertSame([], glob(runtime_installer::base() . '/gen-*.tmp-*'), 'no half-prepared directory left');
+
+        $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_STOPPED, ['workerid' => 'w-live']);
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertFileDoesNotExist($dir . '/marker');
+        $this->assertFalse(runtime_generation::switch_pending());
     }
 }

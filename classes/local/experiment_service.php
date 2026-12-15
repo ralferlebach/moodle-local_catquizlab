@@ -645,6 +645,16 @@ class experiment_service {
             $master = (int) ($normalised['seed'] ?? 42);
             $now = time();
             $created = [];
+            // One commit with the admission (re-audit 11.12.2026, #194): stopped, resuming or blocked, no run is
+            // planned from any path — page, task or command line; paused, the plan is kept (as an order in the line is)
+            // and nothing of it is set up until a resume (run_lifecycle::start_drafts() admits each setup).
+            $transaction = $DB->start_delegated_transaction();
+            $hold = global_control::admit();
+            if ($hold !== '' && $hold !== global_control::hold_reason(global_control::PAUSED)) {
+                $transaction->allow_commit();
+
+                return ['ok' => false, 'created' => [], 'reason' => $hold];
+            }
             foreach (sweep::expand(self::sweep_spec($normalised))['runs'] ?? [] as $run) {
                 $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
                 if (!isset($missing[$key])) {
@@ -662,6 +672,7 @@ class experiment_service {
             if ($created !== []) {
                 run_lifecycle::refresh_experiment_by_id($experimentid);
             }
+            $transaction->allow_commit();
 
             return ['ok' => true, 'created' => $created, 'reason' => ''];
         } finally {
@@ -718,6 +729,13 @@ class experiment_service {
             $runids = [];
             $created = 0;
             $transaction = $DB->start_delegated_transaction();
+            // The admission in the same commit (re-audit 11.12.2026, #194): no path — page, task, command line — plans
+            // runs while all execution is stopped, resuming or blocked. Paused: kept as a plan, set up after a resume.
+            $hold = global_control::admit();
+            if ($hold !== '' && $hold !== global_control::hold_reason(global_control::PAUSED)) {
+                $transaction->allow_commit();
+                throw new \moodle_exception('global:refused_' . $hold, 'local_catquizlab');
+            }
             foreach ($expansion['runs'] ?? [] as $run) {
                 $key = (string) ($run['cellkey'] ?? '') . '|' . (int) ($run['replication'] ?? 1);
                 if (isset($existing[$key])) {

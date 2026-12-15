@@ -40,6 +40,9 @@ namespace local_catquizlab\local;
  * through exactly the same validation as a definition typed into the form.
  */
 class experiment_io {
+    /** @var array<string, \Closure> Test hooks: 'beforereplace' runs under the fences, before the replacement is written. */
+    public static array $faults = [];
+
     /** @var string Export variant: the definition as the author wrote it. */
     public const VARIANT_DECLARATIVE = 'declarative';
 
@@ -225,11 +228,45 @@ class experiment_io {
             throw new \moodle_exception('import:unknownmode', 'local_catquizlab', '', $conflict);
         }
 
-        $existing = $DB->get_record('local_catquizlab_experiment', ['id' => $targetid], '*', MUST_EXIST);
-        if (experiment_service::run_count($targetid) > 0) {
-            throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', $existing->name);
+        // The replacement under the fences a start and a sweep take (re-audit 11.12.2026, #195): the line's lock (an
+        // order cannot be accepted for it meanwhile) and the experiment's runs lock (no sweep expands it meanwhile),
+        // in this order as everywhere; checked again under them and written in one commit. A definition with runs, or
+        // one with an order in the line (waiting, being prepared, running), is not replaced behind anybody's back.
+        $queuelock = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('advance', 10);
+        if (!$queuelock) {
+            throw new \moodle_exception('experiment:runsbusy', 'local_catquizlab');
         }
-        $result = experiment_service::save($definition, $targetid);
+        try {
+            $runslock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $targetid, 10);
+            if (!$runslock) {
+                throw new \moodle_exception('experiment:runsbusy', 'local_catquizlab');
+            }
+            try {
+                $transaction = $DB->start_delegated_transaction();
+                try {
+                    $existing = $DB->get_record('local_catquizlab_experiment', ['id' => $targetid], '*', MUST_EXIST);
+                    if (experiment_service::run_count($targetid) > 0) {
+                        throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', $existing->name);
+                    }
+                    if (execution_queue::in_line($targetid)) {
+                        throw new \moodle_exception('experiment:inline', 'local_catquizlab', '', $existing->name);
+                    }
+                    if (isset(self::$faults['beforereplace'])) {
+                        (self::$faults['beforereplace'])($targetid);
+                    }
+                    $result = experiment_service::save($definition, $targetid);
+                    $transaction->allow_commit();
+                } catch (\Throwable $e) {
+                    // Nothing written; rollback() rethrows, said here for the reader.
+                    $transaction->rollback($e);
+                    throw $e;
+                }
+            } finally {
+                $runslock->release();
+            }
+        } finally {
+            $queuelock->release();
+        }
 
         return ['id' => (int) $result['id'], 'created' => false];
     }
@@ -329,8 +366,10 @@ class experiment_io {
             'matchedon'  => $matchedon,
             'runs'       => $runs,
             // With runs present, replacing would rewrite history, so only the
-            // non-destructive modes remain open.
-            'canreplace' => $runs === 0,
+            // non-destructive modes remain open; with an order in the line, it would change what that order carries
+            // out (#195). The preview's answer; store() decides again under the fences.
+            'inline'     => execution_queue::in_line((int) $match->id),
+            'canreplace' => $runs === 0 && !execution_queue::in_line((int) $match->id),
         ];
     }
 

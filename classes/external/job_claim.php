@@ -276,39 +276,76 @@ class job_claim extends external_api {
     public static bool $strictactivity = false;
 
     /**
-     * Whether a run's sittings have an activity to be played in (#187): one indexed read, no modinfo, no cache.
+     * Whether a run's sittings have an activity to be played in (#187), by its full identity: the run's course module,
+     * an adaptive quiz of the run's course (a course that exists; 0 is no course), whose instance is the one recorded
+     * with the run when the activity was bound, whose module context exists, not being deleted. Inside a claim the run's
+     * row is read with a shared locking read (re-audit 11.12.2026): a reset, a purge or a new setup writing the run's
+     * binding waits for the claim's commit, so the binding handed out is the one validated here. Indexed reads only, no
+     * modinfo, no cache.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, cmid: int, courseid: int, why: string}
+     * @param bool $locked Read the run's row with a shared locking read (inside the claim's transaction).
+     * @return array{ok: bool, cmid: int, courseid: int, instance: int, contextid: int, why: string}
      */
-    public static function activity_binding(int $runid): array {
+    public static function activity_binding(int $runid, bool $locked = false): array {
         global $DB;
 
-        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, testcmid, courseid');
+        $sql = 'SELECT id, testcmid, courseid, testinstance FROM {local_catquizlab_run} WHERE id = :id';
+        if ($locked && $DB->is_transaction_started()) {
+            $family = $DB->get_dbfamily();
+            $sql .= $family === 'postgres' ? ' FOR SHARE' : ($family === 'mysql' ? ' LOCK IN SHARE MODE' : '');
+        }
+        $run = $DB->get_record_sql($sql, ['id' => $runid]);
         $cmid = $run ? (int) $run->testcmid : 0;
         $courseid = $run ? (int) $run->courseid : 0;
+        $recorded = $run ? (int) $run->testinstance : 0;
+        $out = ['ok' => false, 'cmid' => $cmid, 'courseid' => $courseid, 'instance' => $recorded, 'contextid' => 0,
+            'why' => ''];
+        if (!$run) {
+            return ['why' => 'no-run'] + $out;
+        }
         if ($cmid <= 0 && !self::$strictactivity && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
             // A PHPUnit fixture of the claim that has no activity at all; a test of the binding sets $strictactivity.
-            return ['ok' => true, 'cmid' => 0, 'courseid' => $courseid, 'why' => ''];
+            return ['ok' => true] + $out;
         }
         if ($cmid <= 0) {
-            return ['ok' => false, 'cmid' => $cmid, 'courseid' => $courseid, 'why' => 'no-activity'];
+            return ['why' => 'no-activity'] + $out;
+        }
+        if ($courseid <= 0) {
+            // No course recorded is no identity: never "any course" (re-audit 11.12.2026).
+            return ['why' => 'no-course'] + $out;
         }
         $cm = $DB->get_record_sql(
-            'SELECT cm.id, cm.course, cm.deletioninprogress, a.id AS instance
+            'SELECT cm.id, cm.course, cm.instance AS cminstance, cm.deletioninprogress, a.id AS instance, a.course AS acourse,
+                    c.id AS courseexists, ctx.id AS contextid
                FROM {course_modules} cm
                JOIN {modules} m ON m.id = cm.module AND m.name = :modname
           LEFT JOIN {adaptivequiz} a ON a.id = cm.instance
+          LEFT JOIN {course} c ON c.id = cm.course
+          LEFT JOIN {context} ctx ON ctx.instanceid = cm.id AND ctx.contextlevel = :level
               WHERE cm.id = :cmid',
-            ['modname' => 'adaptivequiz', 'cmid' => $cmid]
+            ['modname' => 'adaptivequiz', 'cmid' => $cmid, 'level' => CONTEXT_MODULE]
         );
-        $row = $cm ? (array) $cm : null;
-        $why = $row === null ? 'no-course-module'
-            : ((int) $row['deletioninprogress'] !== 0 ? 'being-deleted'
+        if (!$cm) {
+            return ['why' => 'no-course-module'] + $out;
+        }
+        $row = (array) $cm;
+        $out['contextid'] = (int) $row['contextid'];
+        if ($out['contextid'] <= 0 && (int) $row['deletioninprogress'] === 0 && !empty($row['instance'])) {
+            // Moodle makes a module's context when it is first asked for (context_module::instance()): a course module
+            // without its row yet is not broken. Asked for here once; none to be had is no binding.
+            $context = \context_module::instance($cmid, IGNORE_MISSING);
+            $out['contextid'] = $context ? (int) $context->id : 0;
+        }
+        $why = (int) $row['deletioninprogress'] !== 0 ? 'being-deleted'
             : (empty($row['instance']) ? 'no-instance'
-            : ($courseid > 0 && (int) $row['course'] !== $courseid ? 'other-course' : '')));
+            : (empty($row['courseexists']) ? 'no-course'
+            : ((int) $row['course'] !== $courseid || (int) $row['acourse'] !== $courseid ? 'other-course'
+            : ($recorded <= 0 ? 'no-instance-recorded'
+            : ((int) $row['instance'] !== $recorded ? 'other-instance'
+            : ($out['contextid'] <= 0 ? 'no-context' : ''))))));
 
-        return ['ok' => $why === '', 'cmid' => $cmid, 'courseid' => $courseid, 'why' => $why];
+        return ['ok' => $why === '', 'why' => $why] + $out;
     }
 
     /**
@@ -371,6 +408,11 @@ class job_claim extends external_api {
         // way: the new execution starts from the server's own count (#173), and an answer out of sequence is refused
         // by the question engine and reconciled by the worker (#134).
         if ($attempt !== null && \local_catquizlab\local\global_control::interrupted((int) $attempt->id)) {
+            // Not before the interrupted execution's end is confirmed (re-audit 11.12.2026): a request it began may still
+            // commit; the host's state read now says nothing about it. The sitting waits, with its reason.
+            if (!\local_catquizlab\local\global_control::settled((int) $attempt->id)) {
+                return ['nextdue' => 15, 'refusal' => 'unsettled', 'retry' => true] + $none;
+            }
             [$had, $settled] = \local_catquizlab\local\sitting_lock::run(
                 (int) $attempt->id,
                 0,
@@ -422,7 +464,7 @@ class job_claim extends external_api {
         // course module, in the run's course, an adaptive quiz whose instance exists and that is not being deleted. A
         // run without one hands out nothing: it is paused with that cause (a concrete blocker, not a retry), its sittings
         // stay queued and nothing of them is changed; the operator resumes it once the activity is set up again.
-        $binding = self::activity_binding((int) $attempt->runid);
+        $binding = self::activity_binding((int) $attempt->runid, true);
         if ($binding['ok'] === false) {
             self::pause_unbound((int) $attempt->runid, $binding);
             $transaction->allow_commit();
@@ -452,7 +494,8 @@ class job_claim extends external_api {
             // The activity handed out with it (#187): which course module this execution was bound to, so that a later
             // error names the binding it was given, not one read afterwards.
             ['workerid' => $params['workerid'], 'tryno' => (int) $attempt->tries + 1, 'executionid' => 0,
-                'extra' => ['binding' => ['cmid' => $binding['cmid'], 'courseid' => $binding['courseid']]]]
+                'extra' => ['binding' => ['cmid' => $binding['cmid'], 'courseid' => $binding['courseid'],
+                    'instance' => $binding['instance'], 'contextid' => $binding['contextid']]]]
         );
         $DB->set_field('local_catquizlab_attempt', 'executionid', $executionid, ['id' => $attempt->id]);
         $DB->set_field('local_catquizlab_attemptlog', 'executionid', $executionid, ['id' => $executionid]);
@@ -488,7 +531,8 @@ class job_claim extends external_api {
             'hasjob'    => true,
             'runid'     => (int) $attempt->runid,
             'attemptid' => (int) $attempt->id,
-            'quizcmid'  => $run ? (int) $run->testcmid : 0,
+            // The binding validated above under the run row's shared lock, not one read again (re-audit 11.12.2026).
+            'quizcmid'  => $binding['cmid'],
             'userid'    => $userid,
             'username'  => $username,
             // Where this execution's artefacts belong (#107): experiment, run,

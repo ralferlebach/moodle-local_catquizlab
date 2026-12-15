@@ -1245,23 +1245,41 @@ var update = function() {
     };
     var glevels = levelsof('id_sweepglobalbudgets');
     var slevels = levelsof('id_sweepsubscalebudgets');
+    // The saved cells with their own budgets (#96), found by strategy and swept levels (re-audit 11.12.2026, #191): a
+    // cell's own budget over the strategy's, over the swept level, over the shared field — as sweep::apply_factors()
+    // resolves it on the server. A combination without a saved cell has no own budgets.
+    var levelkey = function(level) {
+        return level ? (num(level.min) === null ? String(level.min).trim() : num(level.min)) + '/'
+            + (num(level.max) === null ? String(level.max).trim() : num(level.max)) : '';
+    };
+    var cells = Array.prototype.map.call(document.querySelectorAll('[data-catquizlab-cell]'), function(el) {
+        return {prefix: el.getAttribute('data-catquizlab-cell'), strategy: el.getAttribute('data-strategy'),
+            global: el.getAttribute('data-global') || '', subscale: el.getAttribute('data-subscale') || ''};
+    });
     var problems = [];
     keys.forEach(function(key) {
         glevels.forEach(function(gl) {
             slevels.forEach(function(sl) {
-                var b = {};
-                ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
-                    var own = byid('id_perstrategy_' + key + '_' + field);
-                    var base = byid('id_' + field);
-                    var level = field.indexOf('global') === 0 ? gl : sl;
-                    var value = own && !own.disabled && String(own.value).trim() !== '' ? own.value
-                        : (level ? level[field.slice(-3)] : (base && !base.disabled ? base.value : ''));
-                    b[field] = num(value);
+                var matching = cells.filter(function(c) {
+                    return c.strategy === key && c.global === levelkey(gl) && c.subscale === levelkey(sl);
                 });
-                check(key, b, leaves, items).forEach(function(text) {
-                    if (problems.indexOf(text) < 0) {
-                        problems.push(text);
-                    }
+                (matching.length ? matching : [null]).forEach(function(cell) {
+                    var b = {};
+                    ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
+                        var mine = cell ? byid('id_' + cell.prefix + field) : null;
+                        var own = byid('id_perstrategy_' + key + '_' + field);
+                        var base = byid('id_' + field);
+                        var level = field.indexOf('global') === 0 ? gl : sl;
+                        var value = mine && !mine.disabled && String(mine.value).trim() !== '' ? mine.value
+                            : own && !own.disabled && String(own.value).trim() !== '' ? own.value
+                            : (level ? level[field.slice(-3)] : (base && !base.disabled ? base.value : ''));
+                        b[field] = num(value);
+                    });
+                    check(key, b, leaves, items).forEach(function(text) {
+                        if (problems.indexOf(text) < 0) {
+                            problems.push(text);
+                        }
+                    });
                 });
             });
         });
@@ -1364,7 +1382,14 @@ JS;
         foreach ($cells as $cellkey => $applied) {
             $prefix = self::cell_prefix($cellkey);
             $strategy = (string) ($applied['strategy'] ?? '');
-            $mform->addElement('hidden', $prefix . 'key', $cellkey);
+            // What the browser needs to apply this cell's own budgets as the server does (re-audit 11.12.2026, #191):
+            // the cell's strategy and its swept budget levels, by which it finds the cell among the combinations.
+            $level = static function (mixed $pair): string {
+                return is_array($pair) ? ((string) ($pair['minitems'] ?? '') . '/' . (string) ($pair['maxitems'] ?? '')) : '';
+            };
+            $mform->addElement('hidden', $prefix . 'key', $cellkey, ['data-catquizlab-cell' => $prefix,
+                'data-strategy' => $strategy, 'data-global' => $level($factors[$cellkey]['globalbudget'] ?? null),
+                'data-subscale' => $level($factors[$cellkey]['subscalebudget'] ?? null)]);
             $mform->setType($prefix . 'key', PARAM_RAW);
             $group = [];
             foreach (self::CELL_FIELDS as $field => [$level, $key]) {
@@ -1375,7 +1400,10 @@ JS;
                 $attributes = ['size' => 5, 'title' => get_string('form:cell_' . $field, $component),
                     'placeholder' => $applies
                         ? ($current === null ? '' : (\local_catquizlab\local\experiment_definition::is_unlimited($current)
-                            ? get_string('budget:unlimited', $component) : (string) $current))
+                            ? get_string('budget:unlimited', $component)
+                            // In the person's language (#192): an SE bound 0.35 reads 0,35 in German, as typed there.
+                            : (is_numeric($current) ? \local_catquizlab\local\decimal::localise(0 + $current)
+                                : (string) $current)))
                         : ($level === 'global' ? get_string('form:allitems_short', $component) : $na)];
                 if (!$applies) {
                     $attributes['disabled'] = 'disabled';

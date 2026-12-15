@@ -955,7 +955,9 @@ def started(workflow, event, inputs=None, ref='refs/heads/main', base='main'):
             if any(n not in ran for n in needs):
                 continue
             context = {'github': {'event_name': event, 'ref': ref, 'base_ref': base}, 'inputs': values,
-                       'needs': {n: {'result': 'success' if ran[n] else 'skipped'} for n in needs}}
+                       # A pre-dispatch check that ran said dispatch (#188): its blocking is tested in DispatchCheck.
+                       'needs': {n: {'result': 'success' if ran[n] else 'skipped',
+                                     'outputs': {'dispatch': 'true' if ran[n] else ''}} for n in needs}}
             condition = job.get('if', True)
             # Without a status function in its `if`, a job whose needs did not all succeed is skipped.
             gate = all(ran[n] for n in needs) or 'cancelled()' in str(condition) or 'always()' in str(condition)
@@ -972,18 +974,19 @@ class Triggers(unittest.TestCase):
         self.assertEqual(list(triggers('acceptance.yml')), ['workflow_dispatch'])
 
     def test_a_plain_dispatch_reports_and_measures_nothing(self):
-        self.assertEqual(started('acceptance.yml', 'workflow_dispatch'), ['manifest', 'select'])
+        self.assertEqual(started('acceptance.yml', 'workflow_dispatch'), ['manifest', 'precheck', 'select'])
         inputs = triggers('acceptance.yml')['workflow_dispatch']['inputs']
         self.assertEqual(inputs['campaign']['default'], 'release-report')
         self.assertNotIn('all', inputs['campaign']['options'])
 
     def test_a_dispatch_runs_the_campaign_asked_for_and_nothing_beside_it(self):
         self.assertEqual(started('acceptance.yml', 'workflow_dispatch', {'campaign': 'long-run-twenty'}),
-                         ['long-run-twenty-1', 'long-run-twenty-2', 'long-run-twenty-3', 'manifest', 'select'])
+                         ['long-run-twenty-1', 'long-run-twenty-2', 'long-run-twenty-3', 'manifest', 'precheck',
+                          'select'])
         self.assertEqual(started('acceptance.yml', 'workflow_dispatch', {'campaign': 'worker-admission'}),
-                         ['manifest', 'select', 'worker-admission'])
+                         ['manifest', 'precheck', 'select', 'worker-admission'])
         self.assertEqual(started('acceptance.yml', 'workflow_dispatch', {'campaign': 'clara-bench'}),
-                         ['clara-bench', 'clara-report', 'manifest', 'select'])
+                         ['clara-bench', 'clara-report', 'manifest', 'precheck', 'select'])
 
     def test_every_campaign_of_the_policy_is_a_choice_and_starts_exactly_its_jobs(self):
         options = triggers('acceptance.yml')['workflow_dispatch']['inputs']['campaign']['options']
@@ -991,8 +994,8 @@ class Triggers(unittest.TestCase):
         self.assertEqual(sorted(options), sorted(['release-report'] + list(families)))
         for campaign, jobs in families.items():
             got = started('acceptance.yml', 'workflow_dispatch', {'campaign': campaign})
-            self.assertEqual(sorted(set(got) - {'manifest', 'select'}), sorted(jobs), campaign)
-        measured = set(load('acceptance.yml')['jobs']) - {'manifest', 'select'}
+            self.assertEqual(sorted(set(got) - {'manifest', 'select', 'precheck'}), sorted(jobs), campaign)
+        measured = set(load('acceptance.yml')['jobs']) - {'manifest', 'select', 'precheck'}
         self.assertEqual(measured, {j for jobs in families.values() for j in jobs}, 'every job belongs to a campaign')
 
     def test_manual_campaigns_are_never_cancelled_in_progress(self):
@@ -1002,7 +1005,7 @@ class Triggers(unittest.TestCase):
 
     def test_the_report_needs_every_measurement_and_waits_for_nothing(self):
         report = load('acceptance.yml')['jobs']['manifest']
-        self.assertEqual(set(report['needs']), set(load('acceptance.yml')['jobs']) - {'manifest'})
+        self.assertEqual(set(report['needs']), set(load('acceptance.yml')['jobs']) - {'manifest', 'precheck'})
         script = '\n'.join(str(step.get('run', '')) for step in report['steps'])
         self.assertNotIn('sleep', script)
         self.assertNotIn('--event', script, 'push and pull request runs count as well')
@@ -1104,34 +1107,41 @@ class EngineSets(unittest.TestCase):
         self.assertIn(('legacy', 'candidate'), self.legs(self.heads(TABLE=None)))
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
 
 
 class DispatchCheck(unittest.TestCase):
-    """#188 DoD02: before a measurement is dispatched — premature, missing, running, wrong commit, failed gate, duplicate,
-    and evidence that exists already. Synthetic runs; nothing is dispatched or polled."""
+    """#188 AK02/DoD02: the pre-dispatch contract — every gate workflow (no subset), the runs' identity, the release pins,
+    duplicates, and evidence only with a verified PASS report of the same commit, campaign, inputs and pins. Synthetic
+    runs; nothing is dispatched or polled."""
 
     SHA = 'a' * 40
-    PINS = 'legacy=1;m5=2'
+    PINS = {k: 'b' * 40 for k in rp.REQUIRED_PINS}
 
     def gate(self, **over):
-        runs = {wf: {'run': n, 'head_sha': self.SHA, 'status': 'completed', 'conclusion': 'success'}
-                for n, wf in enumerate(('moodle-release.yml', 'worker-e2e.yml', 'ui-e2e.yml'), start=1)}
+        runs = {wf: {'run': n, 'id': n, 'path': f'.github/workflows/{wf}', 'head_sha': self.SHA, 'run_attempt': 1,
+                     'status': 'completed', 'conclusion': 'success',
+                     'jobs': [{'name': 'cell', 'conclusion': 'success', 'run_attempt': 1}]}
+                for n, wf in enumerate(rp.GATE_WORKFLOWS, start=1)}
         for wf, change in over.items():
             wf = wf.replace('_', '-') + '.yml'
             runs[wf] = None if change is None else {**runs[wf], **change}
         return runs
 
+    def report(self, **over):
+        report = {'commit': self.SHA, 'campaign': 'setup-recovery', 'inputs': {'line': 'both'}, 'pins': dict(self.PINS),
+                  'verdict': rp.PASS}
+        report.update(over)
+        return report
+
     def acceptance(self, status='completed', conclusion='success', **over):
         run = {'run': 99, 'head_sha': self.SHA, 'status': status, 'conclusion': conclusion,
-               'inputs': {'campaign': 'setup-recovery', 'line': 'both'}, 'pins': self.PINS}
+               'inputs': {'campaign': 'setup-recovery', 'line': 'both'}, 'report': self.report()}
         run.update(over)
         return run
 
-    def check(self, gate, runs, inputs=None):
-        return rp.dispatch_check(gate, runs, self.SHA, self.PINS, 'setup-recovery',
-                                 inputs if inputs is not None else {'line': 'both'})
+    def check(self, gate, runs, inputs=None, pins=None, self_run=None):
+        return rp.dispatch_check(gate, runs, self.SHA, self.PINS if pins is None else pins, 'setup-recovery',
+                                 inputs if inputs is not None else {'line': 'both'}, self_run=self_run)
 
     def test_a_green_gate_and_no_earlier_measurement_dispatches(self):
         out = self.check(self.gate(), [])
@@ -1147,25 +1157,97 @@ class DispatchCheck(unittest.TestCase):
             self.assertTrue(any(text in b for b in out['blockers']), (over, out))
         self.assertFalse(self.check({}, [])['dispatch'])
 
+    def test_a_partial_gate_is_no_gate(self):
+        gate = self.gate()
+        del gate['ui-e2e.yml']
+        out = self.check(gate, [])
+        self.assertFalse(out['dispatch'])
+        self.assertIn('ui-e2e.yml: no run on ' + self.SHA, out['blockers'])
+        # A run of another workflow file, without its attempt, or without its jobs read: not the gate run.
+        for over, text in [({'ui_e2e': {'path': '.github/workflows/other.yml'}}, 'other.yml'),
+                           ({'ui_e2e': {'run_attempt': None}}, 'no run attempt'),
+                           ({'ui_e2e': {'jobs': []}}, 'jobs were not read')]:
+            out = self.check(self.gate(**over), [])
+            self.assertFalse(out['dispatch'], over)
+            self.assertTrue(any(text in b for b in out['blockers']), (over, out))
+
+    def test_missing_partial_or_malformed_pins_block(self):
+        for pins, text in [({}, 'none'), ({rp.REQUIRED_PINS[0]: 'b' * 40}, 'partial'),
+                           ({**self.PINS, rp.REQUIRED_PINS[0]: 'main'}, 'not a commit')]:
+            out = self.check(self.gate(), [], pins=pins)
+            self.assertFalse(out['dispatch'], pins)
+            self.assertTrue(any(text in b for b in out['blockers']), (pins, out))
+
     def test_a_queued_or_running_duplicate_is_not_dispatched_again(self):
         for status in ('queued', 'in_progress'):
-            out = self.check(self.gate(), [self.acceptance(status=status, conclusion=None)])
+            out = self.check(self.gate(), [self.acceptance(status=status, conclusion=None, report=None)])
             self.assertFalse(out['dispatch'])
             self.assertEqual(['acceptance.yml run 99: ' + status], out['duplicates'])
+        # Its own run is no duplicate of itself.
+        out = self.check(self.gate(), [self.acceptance(status='in_progress', conclusion=None)], self_run=99)
+        self.assertTrue(out['dispatch'], out)
 
     def test_existing_green_evidence_is_referenced_not_measured_again(self):
         out = self.check(self.gate(), [self.acceptance()])
         self.assertFalse(out['dispatch'])
         self.assertEqual(['acceptance.yml run 99'], out['evidence'])
 
-    def test_runs_of_another_commit_pins_campaign_or_parameters_count_for_nothing(self):
-        for other in [self.acceptance(head_sha='c' * 40), self.acceptance(pins='legacy=9;m5=9'),
+    def test_a_green_run_without_a_verified_report_is_no_evidence(self):
+        for report, text in [(None, 'no release report'), (self.report(verdict=rp.FAIL), 'report FAIL'),
+                             (self.report(pins=None), 'without pins'),
+                             (self.report(pins={**self.PINS, rp.REQUIRED_PINS[0]: 'c' * 40}), 'other pins'),
+                             (self.report(commit='c' * 40), 'report of'),
+                             (self.report(inputs={'line': 'legacy'}), 'other inputs')]:
+            out = self.check(self.gate(), [self.acceptance(report=report)])
+            self.assertFalse(out['dispatch'], report)
+            self.assertEqual([], out['evidence'], report)
+            self.assertTrue(any(text in b for b in out['blockers']), (report, out))
+
+    def test_runs_of_another_commit_campaign_or_parameters_count_for_nothing(self):
+        for other in [self.acceptance(head_sha='c' * 40),
                       self.acceptance(inputs={'campaign': 'release-report', 'line': 'both'}),
                       self.acceptance(inputs={'campaign': 'setup-recovery', 'line': 'legacy'}),
                       self.acceptance(conclusion='failure')]:
             out = self.check(self.gate(), [other])
             self.assertTrue(out['dispatch'], (other, out))
 
+    def test_the_manual_dispatch_runs_the_check_before_anything(self):
+        spec = yaml.safe_load(open(os.path.join(os.path.dirname(__file__), '..', 'workflows', 'acceptance.yml')))
+        jobs = spec['jobs']
+        self.assertIn('precheck', jobs)
+        self.assertEqual(['precheck'], jobs['select'].get('needs') if isinstance(jobs['select'].get('needs'), list)
+                         else [jobs['select'].get('needs')])
+        self.assertIn("needs.precheck.outputs.dispatch == 'true'", jobs['select'].get('if', ''))
+        steps = ' '.join(str(step.get('run', '')) for step in jobs['precheck']['steps'])
+        self.assertIn('release_policy.py --dispatch-check', steps)
+        # Nothing dispatched or polled from it.
+        self.assertNotIn('gh workflow run', steps)
+        self.assertNotIn('gh run watch', steps)
+        # Every other job waits for the selection (directly or through another job).
+        for key, job in jobs.items():
+            if key in ('precheck', 'select'):
+                continue
+            needs = job.get('needs') or []
+            needs = needs if isinstance(needs, list) else [needs]
+            self.assertIn('select', needs, key)
+
+    def test_the_cli_says_its_decision_by_exit_status(self):
+        import subprocess
+        import tempfile
+        script = os.path.join(os.path.dirname(__file__), 'release_policy.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            gate, acc, pins = (os.path.join(tmp, n) for n in ('gate.json', 'acc.json', 'pins.env'))
+            with open(pins, 'w') as handle:
+                handle.write(''.join(f'{k}={v}\n' for k, v in self.PINS.items()))
+            for runs, gate_runs, code, said in [([], self.gate(), 0, 'dispatch=true'),
+                                                ([self.acceptance()], self.gate(), 0, 'dispatch=false'),
+                                                ([], self.gate(ui_e2e=None), 1, 'dispatch=false')]:
+                json.dump(gate_runs, open(gate, 'w'))
+                json.dump(runs, open(acc, 'w'))
+                done = subprocess.run([sys.executable, script, '--dispatch-check', gate, acc, self.SHA, pins,
+                                       'setup-recovery', '1000', 'line=both'], capture_output=True, text=True)
+                self.assertEqual(code, done.returncode, done.stdout + done.stderr)
+                self.assertIn(said, done.stdout)
 
 
 class PinnedActions(unittest.TestCase):
@@ -1197,3 +1279,7 @@ class PinnedActions(unittest.TestCase):
         self.assertIn('.repo.commit', steps)
         triggers_of = spec.get(True, spec.get('on'))
         self.assertEqual({'push', 'schedule', 'branch_protection_rule'}, set(triggers_of))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

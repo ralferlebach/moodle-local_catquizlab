@@ -91,7 +91,10 @@ if ($state === 'rows') {
             // A 2500-item form, an activity to count the engine's answers in (the host attempts below).
             $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => SITEID, 'module' => $module,
                 'instance' => $instance, 'section' => 0, 'added' => $now]);
+            // The full binding the claim checks (#187): course module, its course and the instance recorded with the run.
             $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+            $DB->set_field('local_catquizlab_run', 'courseid', SITEID, ['id' => $runid]);
+            $DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
             $items = [];
             for ($q = 1; $q <= 2500; $q++) {
                 $items[] = (object) ['runid' => $runid, 'itemkey' => 'i' . $q, 'questionid' => 800000 + $q,

@@ -44,6 +44,9 @@ namespace local_catquizlab\local;
  * a person has to resolve, not a reason to invent one.
  */
 class experiment_container {
+    /** @var array<string, \Closure> Test hooks: 'aftersection' runs after the section and its assignment, before their commit. */
+    public static array $faults = [];
+
     /** @var string The plugin setting holding the shared course id. */
     public const SETTING_COURSE = 'experimentcourseid';
 
@@ -248,17 +251,32 @@ class experiment_container {
 
             require_once($CFG->dirroot . '/course/lib.php');
 
-            $section = self::create_section($course, self::section_name($experiment));
-            if ($section === null) {
-                return $failure(self::REASON_NO_SECTION);
-            }
+            // The section and its assignment to the experiment in one commit (re-audit 11.12.2026, #186): a crash between
+            // the two left a section nobody owned, and the next setup created another. Now either both are there or
+            // neither; the next setup finds the assignment or creates the one section.
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $section = self::create_section($course, self::section_name($experiment));
+                if ($section === null) {
+                    $transaction->allow_commit();
 
-            $DB->update_record('local_catquizlab_experiment', (object) [
-                'id'           => $experimentid,
-                'courseid'     => $courseid,
-                'sectionid'    => (int) $section->id,
-                'timemodified' => time(),
-            ]);
+                    return $failure(self::REASON_NO_SECTION);
+                }
+                $DB->update_record('local_catquizlab_experiment', (object) [
+                    'id'           => $experimentid,
+                    'courseid'     => $courseid,
+                    'sectionid'    => (int) $section->id,
+                    'timemodified' => time(),
+                ]);
+                if (isset(self::$faults['aftersection'])) {
+                    (self::$faults['aftersection'])((int) $section->id);
+                }
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                // Neither the section nor its assignment stays; rollback() rethrows, said here for the reader.
+                $transaction->rollback($e);
+                throw $e;
+            }
         } finally {
             $lock->release();
         }

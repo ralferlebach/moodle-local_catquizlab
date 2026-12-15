@@ -251,8 +251,18 @@ class native_telemetry {
             $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_telemetry')->get_lock('snapshot', 0);
             if ($lock) {
                 try {
-                    $kept = self::take($now);
-                    set_config('nativetelemetry', json_encode($kept), 'local_catquizlab');
+                    // Read again under the lock, from the table and not the request's config cache (re-audit 11.12.2026,
+                    // #189): a process that held the lock just before may have measured meanwhile — then its reading
+                    // is the current one, and nothing is measured twice. A refresh asked for measures anyway.
+                    $fresh = self::kept_now();
+                    $freshat = (int) ($fresh['measured'] ?? 0);
+                    if (!$refresh && $freshat > $now - self::TTL && $freshat <= $now) {
+                        $kept = $fresh;
+                    } else {
+                        $kept = self::take($now);
+                        set_config('nativetelemetry', json_encode($kept), 'local_catquizlab');
+                        self::$measurements++;
+                    }
                 } finally {
                     $lock->release();
                 }
@@ -268,6 +278,23 @@ class native_telemetry {
             'db' => (array) ($kept['db'] ?? ['status' => self::UNKNOWN]),
             'error' => (string) ($kept['error'] ?? ''),
         ];
+    }
+
+    /** @var int Measurements taken by this process (tests of the single flight). */
+    public static int $measurements = 0;
+
+    /**
+     * The kept indicators as committed now, past the request's config cache.
+     *
+     * @return array<mixed>
+     */
+    protected static function kept_now(): array {
+        global $DB;
+
+        $raw = $DB->get_field('config_plugins', 'value', ['plugin' => 'local_catquizlab', 'name' => 'nativetelemetry']);
+        $kept = json_decode((string) $raw, true);
+
+        return is_array($kept) ? $kept : [];
     }
 
     /**
@@ -302,8 +329,11 @@ class native_telemetry {
             $variables = (array) ($facts['variables'] ?? []);
             $connections = $status['connections'] ?? $status['threads_connected'] ?? null;
             $host = strtolower(trim((string) ($CFG->dbhost ?? '')));
+            // OK only for a reading that has its values (re-audit 11.12.2026, #189): no connection count, or no time of
+            // the DB check's reading, is UNKNOWN — never a status that claims a measurement it does not have.
+            $complete = is_numeric($connections) && (int) ($facts['time'] ?? 0) > 0;
             $db = [
-                'status' => self::OK,
+                'status' => $complete ? self::OK : self::UNKNOWN,
                 'family' => (string) ($facts['family'] ?? ''),
                 // Open connections as the server counts them now — of every client, not only this site's.
                 'connections' => is_numeric($connections) ? (int) $connections : null,

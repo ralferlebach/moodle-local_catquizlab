@@ -99,6 +99,17 @@ class local_catquizlab_generator extends component_generator_base {
             'timecreated'  => time(),
             'timemodified' => time(),
         ];
+        // A run bound to an activity carries its instance and its course, as run_registry::bind_activity() and the
+        // provisioner write them (#187: the claim checks the full identity). Given explicitly, kept as given.
+        if (!empty($record['testcmid'])) {
+            $cm = $DB->get_record('course_modules', ['id' => (int) $record['testcmid']], 'id, course, instance');
+            if ($cm && !array_key_exists('testinstance', $record)) {
+                $record['testinstance'] = (int) $cm->instance;
+            }
+            if ($cm && !array_key_exists('courseid', $record)) {
+                $record['courseid'] = (int) $cm->course;
+            }
+        }
         $run = (object) array_merge($defaults, $record);
         $run->id = $DB->insert_record('local_catquizlab_run', $run);
 

@@ -76,6 +76,9 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
             'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']),
             'instance' => 4712, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // The full binding (#187): its course and the instance recorded with the run.
+        $DB->set_field('local_catquizlab_run', 'courseid', (int) $course->id, ['id' => $run->id]);
+        $DB->set_field('local_catquizlab_run', 'testinstance', 4712, ['id' => $run->id]);
         // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context
         // the population guard could read, and a context it cannot establish is held (#174 AK04).
         $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id, 'catscaleid' => 1,

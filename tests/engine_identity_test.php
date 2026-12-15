@@ -86,7 +86,9 @@ final class engine_identity_test extends \advanced_testcase {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
             'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']),
             'instance' => self::INSTANCE, 'section' => 0, 'added' => time()]);
-        $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // The full binding (#187): course module, its course and the instance recorded with the run.
+        $DB->update_record('local_catquizlab_run', (object) ['id' => $run->id, 'testcmid' => $cmid,
+            'courseid' => (int) $course->id, 'testinstance' => self::INSTANCE]);
         $this->cmid = $cmid;
         // Its root scale's context: the stand-in activity is no CAT test whose context the population guard could read
         // (#174 AK04).

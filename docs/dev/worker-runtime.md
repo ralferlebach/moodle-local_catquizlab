@@ -47,6 +47,23 @@ liegen. Der Zustand (Soll/Ist, Grund, gekürzte Ausgabe ohne Proxy-Zugangsdaten,
 Browser) steht im Setup unter „Worker-Laufzeitumgebung dieser Version“ und im Debug-Trace. Kein Root, kein apt, kein
 `chown`/`chmod`/`sudo`, kein Beenden von Prozessen; die Verzeichnisse bleiben 0700 unter dem Datenverzeichnis des Plugins.
 
+## Unverändert heißt intakt; Wechsel nur mit Drain (Re-Audit 11.12.2026, seit 0.8.0 / 2026121500)
+
+- „Unverändert“ (nichts installiert, nichts geladen) gilt nur, wenn die freigegebene Laufzeit die geforderte ist **und**
+  auf der Platte intakt: Verzeichnis, `package-lock.json`, `node_modules/puppeteer` in der gepinnten Version und ein
+  Browser im Cache der Worker (`runtime_installer::intact()`, reine Dateiprüfungen, nur bei Setup und Wechsel, nie pro
+  Claim). Eine beschädigte Laufzeit wird neu vorbereitet; bis dahin ist nichts freigegeben.
+- Unter der Installer-Sperre wird erneut gelesen (Soll, Wechselzustand, Intaktheit): ein paralleler Auftrag, der
+  dieselbe Vorbereitung inzwischen abgeschlossen hat, führt zu „unverändert“, nicht zu einer zweiten Installation.
+- Während eines Wechsels (`switch_pending`) passt **keine** Laufzeit: der Claim gibt auch Workern der bisher
+  freigegebenen Laufzeit nichts Neues (`runtime_generation::matches()`), bis die geforderte freigegeben ist.
+- Ein Zielverzeichnis derselben Generation, das ein registrierter lebender Worker (STARTING/RUNNING) nutzt, wird nicht
+  unter ihm ersetzt: die Vorbereitung endet `busy` und wird mit Backoff wiederholt, bis der Worker beendet ist. Alte
+  Generationen entfernt `remove_unused()` erst, wenn kein registrierter Worker sie mehr nutzt.
+- Tests: `tests/runtime_installer_test.php` (beschädigte Laufzeit, kein Match während des Wechsels, keine Ersetzung
+  unter lebendem Worker, parallele Anforderung, Rechte), `tests/worker_registry_test.php` (Generation in Reaper und
+  Spawn, #184).
+
 ## Sandbox: Sicherheitsentscheidung
 
 Chrome läuft standardmäßig mit `--no-sandbox`. Der Worker läuft unter dem unprivilegierten Konto des Webservers; dort
