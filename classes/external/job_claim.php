@@ -249,7 +249,11 @@ class job_claim extends external_api {
         $generation = ['generation' => in_array($admission['state'], ['stale', 'unknown'], true) ? '' : $generation];
         switch ($admission['state']) {
             case 'unknown':
-                return ['message' => get_string('job:unknownworker', 'local_catquizlab'), 'refusal' => 'unknown']
+                // Not registered because no runtime is released for this worker code yet (#196, E2E of 16.12.2026: the
+                // message said "no slot is free" while every slot was free): said as such.
+                $unknown = \local_catquizlab\local\runtime_generation::switch_pending() ? 'job:unknownworker_runtime'
+                    : 'job:unknownworker';
+                return ['message' => get_string($unknown, 'local_catquizlab'), 'refusal' => 'unknown']
                     + $generation + $none;
             case 'stale':
                 return ['message' => get_string('job:staleworker', 'local_catquizlab'), 'refusal' => 'stale']

@@ -1,6 +1,6 @@
 # #190: Restaufgaben, die nur der Betreiber erledigen kann
 
-Stand: 08.12.2026, 22:10, 0.8.0. Hier steht nur, was Rechte am Repository oder Konten bei externen Diensten braucht.
+Stand: 08.12.2026, 22:10, 0.8.0; Blocker-Nachweis 16.12.2026. Hier steht nur, was Rechte am Repository oder Konten bei externen Diensten braucht.
 Alles Technische ist in der Entwicklung erledigt: Workflows, Skripte, Pins, Doku, SECURITY.md und die vorbereitete
 Selbstauskunft.
 
@@ -10,6 +10,18 @@ Selbstauskunft.
   Das Badge im README trägt die echte ID und zeigt diesen Stand.
 - Für `main` ist Ruleset 29006012 aktiv (#188); die Pflicht-Checks werden nach dem ersten tatsächlichen PR-Lauf
   benannt (`analyse/pflichtchecks.md`).
+
+**Nachweisbarer externer Blocker für AK05/AK06 (Re-Audit 16.12.2026, read-only geprüft, Nachweis
+`190/coveralls-scorecard-blocker.txt`):** Beide Veröffentlichungen laufen nur im vertrauenswürdigen Kontext von `main`
+— `coverage-publish.yml` per `workflow_run` nach einer grünen „Moodle Plugin Release CI“ auf `main`, `scorecard.yml` bei
+Push auf `main` und wöchentlich auf dem Standardzweig (`HEAD → main`). `main` steht auf `955014a` (2026120503, Release
+0.7.98) und enthält **keinen der beiden Workflows** (eingeführt mit `7351aca`, 2026120801, nur auf `development`, Kopf
+`53a9df9`). Deshalb gibt es weder einen Coveralls-Build („This repo has not received any jobs yet“, 16.12.2026) noch
+veröffentlichte Scorecard-Ergebnisse (API ohne Projektdaten). Die Entwicklung kann das nicht herbeiführen: kein Push,
+kein Merge, kein Workflow-Start durch die Entwicklung; ein Lauf auf `development` oder aus einem Fork wäre kein
+vertrauenswürdiger Kontext und kein Ersatz (keine Schein-Evidenz). Aufgelöst wird der Blocker durch den regulären
+Release-Merge nach `main` (Release-Entscheidung des Betreibers, keine zusätzliche Aufgabe): danach erst Coveralls-Build
+und Scorecard-SARIF, dann ggf. Punkt 2 und 6 unten.
 
 **Offen:**
 

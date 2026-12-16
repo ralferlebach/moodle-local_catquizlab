@@ -310,6 +310,7 @@ if ($action !== '') {
             ? get_string('purge:maintenancerefused', $component, get_string('global:maint_' . $result['refused'], $component))
             : get_string('purge:done', $component, get_string('purge:killedworkers', $component, (object) [
                 'workers' => $result['workers'], 'attempts' => $result['attempts'], 'alive' => $result['alive'] ?? 0,
+                'unconfirmed' => $result['unconfirmed'] ?? 0,
             ])));
     }
 

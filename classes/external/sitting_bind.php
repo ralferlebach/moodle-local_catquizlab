@@ -121,6 +121,8 @@ class sitting_bind extends external_api {
             $history::record((int) $params['attemptid'], $history::STALE, [
                 'workerid' => (string) $params['workerid'] !== '' ? (string) $params['workerid'] : null,
                 'executionid' => (int) $params['executionid'],
+                // Not an end of the execution (#194 AK01): it was starting something.
+                'reasoncode' => 'bind_fenced',
                 'detail' => sprintf(
                     'bind of usage %d by %s, execution #%d, fenced (%s): nothing bound',
                     (int) $params['qubaid'],

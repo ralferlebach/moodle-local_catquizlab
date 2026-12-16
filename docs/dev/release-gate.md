@@ -297,6 +297,26 @@ Läufe der drei Gate-Workflows (`moodle-release.yml`, `worker-e2e.yml`, `ui-e2e.
 - **Evidenz vorhanden** (grün, nichts läuft): dieselbe Messung ist grün mit verifiziertem PASS-Report derselben Pins —
   sie wird referenziert, nicht wiederholt.
 
+**Seit 2026121600 (Re-Audit 16.12.2026, #188 AK02/DoD02):**
+
+- **Gate-Art** (Eingabe `gate`): `release` (Standard) beurteilt die drei Gate-Workflows mit der Release-Policy selbst —
+  `evaluate()` Zelle für Zelle: jede Pflichtzelle vorhanden und grün, ihr Manifest dieses Laufs und Attempts, die
+  Release-Pins, die Laufidentität. Ein insgesamt grüner Lauf mit fehlender Zelle, fehlendem oder falschem Manifest
+  blockiert; ohne gelesene Policy, Workflow-Dateien oder Manifeste blockiert er ebenfalls (fail closed). `development`
+  liest nur die Abschlüsse der Gate-Läufe und sagt ausdrücklich, dass diese Messung **keine Release-Evidenz** ist.
+- **Dieselbe Messung** bestimmen alle Eingaben: `campaign`, `line`, `gate`, `load_workers`, `release_runs`,
+  `screenreader`, `reader_stack`. Alle stehen im Laufnamen (`run-name`, Werte mit Leerzeichen in Anführungszeichen)
+  und werden mit `run_name_inputs()` zurückgelesen; ein Lauf mit anderen Worker-Stufen ist eine andere Messung. Der
+  Release-Report hält alle Eingaben fest, damit seine Evidenz später verifizierbar ist.
+- **Kein Schein-Nachweis:** der Check schreibt `decision=dispatch|duplicate|evidence|blocked` in sein Artefakt
+  `pre-dispatch-check`. Ein grüner Lauf, dessen eigener Check `duplicate` oder `evidence` ergab, hat nichts gemessen: er
+  zählt weder als Evidenz noch als Blocker („measured nothing“).
+- **Gleichzeitige Starts** derselben Kampagne serialisiert die Concurrency-Gruppe `acceptance-<campaign>-<ref>` (nie
+  abgebrochen): der zweite Lauf prüft erst nach dem Ende des ersten und findet dessen Evidenz oder Duplikat.
+- Tests: `DispatchInputsAndGates` (Release-Gate grün nach Policy; grüner Lauf ohne Zelle/Manifest/Pins blockiert;
+  ohne Policy fail closed; Entwicklungs-Gate; jede Eingabe unterscheidet; No-op weder Evidenz noch Blocker; Laufname
+  mit allen Eingaben; Serialisierung).
+
 Der Release-Report entsteht damit nur nach vollständig grünem Pflichtgate des konkreten Release-SHA (Lauf
 131618611503 vom 11.12. war vor Ende der Gate-Läufe beauftragt und fiel zu Recht fail-closed). Der Check beauftragt
 und pollt nichts; Auto-Dispatch gibt es nicht. Tests: `.github/scripts/test_release_policy.py` (`DispatchCheck`,

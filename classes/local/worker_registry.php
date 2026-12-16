@@ -89,6 +89,13 @@ class worker_registry {
     public const STATUS_CRASHED = 30;
 
     /**
+     * @var string The state of a row the heartbeat reaper marked crashed (re-audit 16.12.2026, #194 AK01): its process
+     *     stopped reporting, nobody saw it end — it may still be running and still commit. Not an end (ended()) until
+     *     its own stop report or a process check on its host (reap_dead_processes()) says so.
+     */
+    public const STATE_LOST = 'lost:heartbeat';
+
+    /**
      * Whether this worker has reported since it was started.
      *
      * The slot is taken the moment a launch is attempted, so its existence
@@ -97,18 +104,23 @@ class worker_registry {
      * command that returned.
      *
      * @param string $workerid The worker.
+     * @param string|null $generation The generation the launcher's plan gave the process; null for any.
      * @return bool
      */
-    public static function has_reported(string $workerid): bool {
+    public static function has_reported(string $workerid, ?string $generation = null): bool {
         global $DB;
 
-        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, status');
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, status, generation');
 
         // Not the heartbeat: acquiring the slot writes one, so its presence
         // only proves that a launch was attempted. The status leaving STARTING
         // is the worker itself saying it is up, which is the thing a shell
         // command returning cannot fake.
-        return $row && (int) $row->status !== self::STATUS_STARTING;
+        // And only the process the launcher started (re-audit 16.12.2026, #184 AK04): with the generation of its plan,
+        // a report under the same worker id by another process — one adopted into the slot, one of an earlier plan —
+        // is not this process's handshake.
+        return $row && (int) $row->status !== self::STATUS_STARTING
+            && ($generation === null || (string) ($row->generation ?? '') === $generation);
     }
 
     /**
@@ -506,6 +518,24 @@ class worker_registry {
     }
 
     /**
+     * Whether a registry row says its process has ended (re-audit 16.12.2026, #194 AK01): stopped (its own report, or
+     * the launcher's for a process that never reported), or crashed with an end someone saw — its own fatal-error
+     * report, or its pid found gone on its host. A row the heartbeat reaper marked (STATE_LOST) is no end: the process
+     * may still run. global_control (confirmed()) and the purger (kill_workers()) read the same answer.
+     *
+     * @param \stdClass $worker The row: status, workerstate.
+     * @return bool
+     */
+    public static function ended(\stdClass $worker): bool {
+        $state = (string) ($worker->workerstate ?? '');
+        if ((int) $worker->status === self::STATUS_STOPPED) {
+            return $state !== self::STATE_LOST;
+        }
+
+        return (int) $worker->status === self::STATUS_CRASHED && ($state === 'stopped' || str_starts_with($state, 'stopped:'));
+    }
+
+    /**
      * Release slots whose process no longer exists on this host.
      *
      * Only this host, and only where a pid was recorded: a pid from another
@@ -584,8 +614,47 @@ class worker_registry {
                 'why' => 'process-gone', 'pid' => (int) $row->pid,
                 'heartbeatage' => time() - (int) $row->heartbeat, 'leases' => 0]);
         }
+        self::confirm_lost($host);
 
         return $released;
+    }
+
+    /**
+     * The rows the heartbeat reaper marked (STATE_LOST) of this host whose process is gone: their end confirmed
+     * (re-audit 16.12.2026, #194 AK01). Only the row as read — same pid, process start and generation, still lost; a
+     * pid alive, or another user's, stays lost.
+     *
+     * @param string $host This host.
+     * @return int Rows confirmed.
+     */
+    protected static function confirm_lost(string $host): int {
+        global $DB;
+
+        $rows = $DB->get_records_select(
+            'local_catquizlab_worker',
+            'status = :crashed AND workerstate = :lost AND hostname = :host AND pid IS NOT NULL AND pid > 0',
+            ['crashed' => self::STATUS_CRASHED, 'lost' => self::STATE_LOST, 'host' => $host],
+            '',
+            'id, workerid, pid, timestarted, generation'
+        );
+        $confirmed = 0;
+        foreach ($rows as $row) {
+            if (@posix_kill((int) $row->pid, 0) || posix_get_last_error() === 1) {
+                continue;
+            }
+            $DB->execute(
+                "UPDATE {local_catquizlab_worker}
+                    SET workerstate = :state, timemodified = :now
+                  WHERE id = :id AND pid = :pid AND timestarted = :started AND COALESCE(generation, '') = :generation
+                        AND status = :crashed AND workerstate = :lost",
+                ['state' => 'stopped:process-gone', 'now' => time(), 'id' => $row->id, 'pid' => (int) $row->pid,
+                    'started' => (int) ($row->timestarted ?? 0), 'generation' => (string) ($row->generation ?? ''),
+                    'crashed' => self::STATUS_CRASHED, 'lost' => self::STATE_LOST]
+            );
+            $confirmed++;
+        }
+
+        return $confirmed;
     }
 
     /**
@@ -826,6 +895,8 @@ class worker_registry {
             $DB->update_record('local_catquizlab_worker', (object) [
                 'id'           => $worker->id,
                 'status'       => $error !== '' ? self::STATUS_CRASHED : self::STATUS_STOPPED,
+                // Its own end, or the launcher's for a process that never reported: an end (ended()).
+                'workerstate'  => 'stopped:released',
                 'lasterror'    => $error !== '' ? $error : null,
                 'currentattempt' => 0,
                 'heartbeat'    => $now,
@@ -886,10 +957,12 @@ class worker_registry {
                 $held = attempt_scheduler::held_leases((string) $worker->workerid);
                 $DB->execute(
                     "UPDATE {local_catquizlab_worker}
-                        SET status = :crashed, lasterror = :error, currentattempt = 0, timemodified = :now
+                        SET status = :crashed, workerstate = :lost, lasterror = :error, currentattempt = 0,
+                        timemodified = :now
                       WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started
                             AND COALESCE(generation, '') = :generation AND status IN (:starting, :running)",
-                    ['crashed' => self::STATUS_CRASHED, 'error' => get_string('history:workerstopped', 'local_catquizlab'),
+                    ['crashed' => self::STATUS_CRASHED, 'lost' => self::STATE_LOST,
+                        'error' => get_string('worker:heartbeatlost', 'local_catquizlab', self::HEARTBEAT_TIMEOUT),
                         'now' => $now, 'id' => $worker->id, 'heartbeat' => (int) $worker->heartbeat,
                         'started' => (int) $worker->timestarted, 'generation' => (string) ($worker->generation ?? ''),
                         'starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING]

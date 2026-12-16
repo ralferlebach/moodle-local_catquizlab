@@ -93,11 +93,12 @@ final class db_health {
      *
      * @param mixed[] $before snapshot() before the step.
      * @param mixed[] $after snapshot() after it.
-     * @param mixed[][] $lines The step's request lines.
+     * @param iterable $lines The step's request lines (each mixed[]), read one by one (a generator: a long step's lines are
+     *     not held in memory at once — 290 minutes of 20 workers ended the command line with a fatal, CI 134224899386).
      * @return array{family: string, limits: array<mixed>, connections: array{before: mixed, after: mixed},
      *     delta: array<mixed>, deadlocks: int|null, dmlerrors: array<mixed>, failedwrites: int, readable: bool}
      */
-    public static function step(array $before, array $after, array $lines): array {
+    public static function step(array $before, array $after, iterable $lines): array {
         $delta = [];
         foreach ($after['counters'] ?? [] as $key => $value) {
             if (isset($before['counters'][$key])) {

@@ -142,3 +142,41 @@ Feature: Importing several definitions from an archive and starting several expe
     Then I should see "Behat existing"
     And "Start selected …" "button" should not exist
     And "Select Behat existing" "checkbox" should not exist
+
+  @javascript
+  Scenario: A forged batch start or import changes nothing (#195 AK05)
+    Given the following "local_catquizlab > experiment" exists:
+      | name | Behat forged |
+    And I am on site homepage
+    When I send the batch start of "Behat forged" without the sesskey
+    Then the last direct request should have been refused for the session key
+    And the experiment "Behat forged" should not be in the line
+    When I send the batch start of "Behat forged" with a wrong sesskey
+    Then the last direct request should have been refused for the session key
+    And the experiment "Behat forged" should not be in the line
+    When I send an archive import without the sesskey
+    Then the last direct request should have been refused for the session key
+    When I send an archive import with a wrong sesskey
+    Then the last direct request should have been refused for the session key
+    And there should be 0 experiments named "Archive alpha"
+    # With the session key but without the right to start: refused for the capability, nothing in the line.
+    Given the following "users" exist:
+      | username | firstname | lastname | email            |
+      | author   | Ada       | Author   | ada@example.com  |
+    And the following "roles" exist:
+      | shortname | name   | archetype |
+      | labauthor | Author |           |
+    And the following "permission overrides" exist:
+      | capability                  | permission | role      | contextlevel | reference |
+      | local/catquizlab:manage     | Allow      | labauthor | System       |           |
+      | local/catquizlab:view       | Allow      | labauthor | System       |           |
+      | local/catquizlab:edit       | Allow      | labauthor | System       |           |
+    And the following "role assigns" exist:
+      | user   | role      | contextlevel | reference |
+      | author | labauthor | System       |           |
+    And I log out
+    And I log in as "author"
+    And I am on site homepage
+    When I send the batch start of "Behat forged" with the sesskey
+    Then the last direct request should have been refused for the missing capability
+    And the experiment "Behat forged" should not be in the line

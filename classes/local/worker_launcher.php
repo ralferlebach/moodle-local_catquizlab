@@ -247,7 +247,11 @@ class worker_launcher {
         // anyone.
         self::export_token($config);
 
-        return 'env ' . implode(' ', $env);
+        // The browser Puppeteer pins, from PUPPETEER_CACHE_DIR, and no other (re-audit 16.12.2026, #196 AK02): a
+        // PUPPETEER_EXECUTABLE_PATH inherited from the web server's or cron's environment would start another browser
+        // than the one runtime_installer::intact() checked (on the dev host the self-test found Chrome 158 from
+        // /usr/bin/google-chrome beside the pinned 159).
+        return 'env -u PUPPETEER_EXECUTABLE_PATH -u PUPPETEER_BROWSER_REVISION ' . implode(' ', $env);
     }
 
     /**
@@ -606,6 +610,13 @@ class worker_launcher {
             return ['launched' => 0, 'skipped' => 0, 'reason' => 'runtime-switch-pending', 'failures' => [],
                 'exitcode' => 0, 'output' => ''];
         }
+        // Released, but is it still there as released (re-audit 16.12.2026, #196 AK02)? A damaged one is revoked and
+        // asked for again; no worker starts on it.
+        $defect = runtime_installer::verify_released('start');
+        if ($defect !== '') {
+            return ['launched' => 0, 'skipped' => 0, 'reason' => 'runtime-defect: ' . $defect, 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
         $missing = self::missing($config);
         if ($missing !== []) {
             return [
@@ -749,7 +760,7 @@ class worker_launcher {
             //
             // So the worker has to say so itself. It registers a heartbeat as
             // soon as it is up; until that arrives, nothing was started.
-            $handshake = self::await_handshake($workerid);
+            $handshake = self::await_handshake($workerid, $generation);
             if ($handshake['ok']) {
                 $launched++;
                 $plan[] = ['workerid' => $workerid, 'startsat' => $startsat];
@@ -1326,10 +1337,11 @@ class worker_launcher {
      * diagnose.
      *
      * @param string $workerid The worker.
+     * @param string $generation The generation of its plan: only that process's report is its handshake (#184 AK04).
      * @param float $seconds How long to wait.
      * @return array{ok: bool, reason: string, waited: float}
      */
-    protected static function await_handshake(string $workerid, float $seconds = 8.0): array {
+    protected static function await_handshake(string $workerid, string $generation, float $seconds = 8.0): array {
         $started = microtime(true);
         $deadline = $started + $seconds;
 
@@ -1338,7 +1350,7 @@ class worker_launcher {
             // enough that this is not a busy loop against the database.
             usleep(200000);
 
-            if (worker_registry::has_reported($workerid)) {
+            if (worker_registry::has_reported($workerid, $generation)) {
                 return ['ok' => true, 'reason' => '', 'waited' => microtime(true) - $started];
             }
         }

@@ -199,4 +199,48 @@ final class effective_budget_test extends \advanced_testcase {
             $prefix . 'globalmin' => '27', $prefix . 'globalmax' => '34'], $custom);
         $this->assertFalse($this->budget_refused($errors), json_encode($errors));
     }
+    /**
+     * The causing cell is named, with where its value came from (re-audit 16.12.2026, #191 AK03): two swept levels of
+     * one strategy, one impossible — the problem names that level's cell, not the other; two impossible levels — two
+     * problems, one per cell, not one merged text; a classical test added beside them changes nothing (it has no item
+     * limit), removed again neither; a single cell is not named (nothing to tell apart).
+     *
+     * @return void
+     */
+    public function test_the_causing_cell_is_named_and_not_merged(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $one = $this->errors(['strategy' => 'allsubs', 'sweepglobalbudgets' => "27/34\n300/400"]);
+        $text = $one['sweepglobalbudgets'] ?? '';
+        $this->assertStringContainsString('Cell Infer all subscales, test budget 300/400 —', $text, $text);
+        $this->assertStringNotContainsString('27/34', $text, 'the possible cell is not named');
+        $this->assertStringContainsString('(value of the swept level)', $text);
+
+        $two = $this->errors(['strategy' => 'allsubs', 'sweepglobalbudgets' => "300/400\n250/400"]);
+        $text = $two['sweepglobalbudgets'] ?? '';
+        $this->assertStringContainsString('test budget 300/400 —', $text, $text);
+        $this->assertStringContainsString('test budget 250/400 —', $text, $text);
+        $this->assertSame(2, substr_count($text, 'Cell '), 'one problem per cell, not merged');
+
+        $withclassic = $this->errors(['sweepstrategies' => ['classic', 'allsubs'],
+            'sweepglobalbudgets' => "27/34\n300/400"]);
+        $this->assertSame(
+            $text = $one['sweepglobalbudgets'],
+            $withclassic['sweepglobalbudgets'] ?? '',
+            'the classical test added changes nothing about the allsubs cell'
+        );
+        $without = $this->errors(['sweepstrategies' => ['allsubs'], 'sweepglobalbudgets' => "27/34\n300/400"]);
+        $this->assertSame($text, $without['sweepglobalbudgets'] ?? '');
+
+        // One cell: the problem, with where its value came from, and no cell name.
+        $single = $this->errors(['strategy' => 'allsubs', 'globalmin' => 300, 'globalmax' => 400]);
+        $this->assertStringStartsWith('Infer all subscales:', $single['globalmin'] ?? '', json_encode($single));
+        $this->assertStringContainsString('(shared value)', $single['globalmin']);
+        // The strategy's own value, named as such, the cell too beside another strategy's cell.
+        $own = $this->errors(['sweepstrategies' => ['fastest', 'allsubs'], 'perstrategy_allsubs_globalmin' => 300,
+            'perstrategy_allsubs_globalmax' => 400]);
+        $this->assertStringContainsString('Cell Infer all subscales —', $own['perstrategygroup_allsubs'] ?? '', json_encode($own));
+        $this->assertStringContainsString('(value of the strategy)', $own['perstrategygroup_allsubs']);
+    }
 }

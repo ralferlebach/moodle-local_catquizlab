@@ -57,7 +57,16 @@ class decimal {
         $value = (float) $text;
 
         // An exponent beyond the float range is no number: not infinity, and not 0 either.
-        return is_finite($value) ? $value : false;
+        if (!is_finite($value)) {
+            return false;
+        }
+        // Nor one below it (re-audit 16.12.2026, #192 AK01): "1e-999" is no zero — a non-zero number read as 0 would
+        // change what was typed without a word.
+        if ($value == 0.0 && preg_match('/[1-9]/', explode('e', strtolower($text))[0])) {
+            return false;
+        }
+
+        return $value;
     }
 
     /**

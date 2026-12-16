@@ -267,6 +267,12 @@
         },
         {
             "rule": "unlink-use",
+            "file": "cli/identity_race.php",
+            "match": "@unlink(identity_race_genfile('race-h'))",
+            "reason": "Removes the plan file this development CLI wrote itself for its handshake case under the site's tempdir (identity_race_genfile(): a fixed prefix and the case's own worker id, every other character replaced); no path from a request."
+        },
+        {
+            "rule": "unlink-use",
             "file": "classes/local/request_trace.php",
             "match": "@unlink($file)",
             "reason": "Deletes a file the code itself created or owns under its own directory (temporary file, rotated trace, probe file, finished package); the path is built from fixed names and the site's dataroot, not from a request."

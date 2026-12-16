@@ -215,6 +215,28 @@ jobs:
               --adminpass="$CATLAB_ADMIN_PASSWORD" --adminemail=admin@example.com \
               --fullname="CATLab E2E" --shortname="CATLabE2E"
 
+      - name: German language pack for the German cases
+        # The specs that run the site in German (cell_budgets.spec.js "de, 375px", #191/#192) need the pack de:
+        # Moodle uses the plugin's lang/de only when it is installed, and ?lang=de falls back to English otherwise
+        # (CI run 134225051027: "0.4" where "0,4" was expected). Installed where Moodle looks by default, the site's
+        # dataroot/lang. No download: the step fails, said, instead of a German test that runs in English.
+        working-directory: ${{ matrix.coreroot }}
+        run: |
+          set -euo pipefail
+          case "${{ matrix.moodle }}" in
+            MOODLE_405_STABLE) ver=4.5 ;;
+            MOODLE_502_STABLE) ver=5.2 ;;
+            MOODLE_503_STABLE) ver=5.3 ;;
+          esac
+          dir="$HOME/moodledata/lang"
+          mkdir -p "$dir"
+          curl -fsSL --retry 4 -o /tmp/de.zip "https://download.moodle.org/download.php/direct/langpack/$ver/de.zip"
+          unzip -q -o /tmp/de.zip -d "$dir"
+          test -f "$dir/de/langconfig.php"
+          php -r 'define("CLI_SCRIPT", true); require "config.php"; get_string_manager()->reset_caches();
+            echo implode(",", array_keys(get_string_manager()->get_list_of_translations())), "\n";' | tee /tmp/langs.txt
+          grep -q 'de' /tmp/langs.txt
+
       - name: Run the installation's question-bank migration tasks
         working-directory: ${{ matrix.coreroot }}
         run: php admin/cli/adhoc_task.php --execute

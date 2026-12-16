@@ -231,6 +231,8 @@ class job_complete extends external_api {
             \local_catquizlab\local\attempt_history::record($attemptid, \local_catquizlab\local\attempt_history::STALE, [
                 'workerid' => $reporter !== '' ? $reporter : null,
                 'executionid' => $execution,
+                // The execution's own end, reported (#194 AK01: global_control::ENDING_STALE).
+                'reasoncode' => 'report_fenced',
                 'detail' => sprintf(
                     'report of %s, execution #%d (%s), fenced (%s), not applied: %s',
                     $reporter !== '' ? $reporter : '?',

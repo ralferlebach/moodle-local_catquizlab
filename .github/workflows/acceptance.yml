@@ -43,9 +43,13 @@
 ##############################################################################
 
 name: Acceptance measurements
-# The campaign and the line in the run's name (#188): the pre-dispatch check of a later dispatch reads them from it, to
-# find the same measurement queued or running.
-run-name: "Acceptance — campaign=${{ inputs.campaign }} line=${{ inputs.line }}"
+# Every input in the run's name (#188, re-audit 16.12.2026): the pre-dispatch check of a later dispatch reads them from
+# it (release_policy.run_name_inputs()) to find the same measurement queued, running or done — a dispatch with other
+# worker steps, gate runs or screen readers is another measurement.
+run-name: >-
+  Acceptance — campaign=${{ inputs.campaign }} line=${{ inputs.line }} gate=${{ inputs.gate }}
+  load_workers="${{ inputs.load_workers }}" release_runs="${{ inputs.release_runs }}"
+  screenreader=${{ inputs.screenreader }} reader_stack=${{ inputs.reader_stack }}
 
 # By hand only (#188, operator decision 05.12.2026): no push, no pull request, no schedule, and nothing else starts it.
 # One campaign per dispatch, chosen from the list — no "all"; the default is the release report alone, which measures
@@ -85,6 +89,14 @@ on:
           - both
           - legacy
           - moodle53
+      gate:
+        description: 'Gate before measuring (#188): release — the gate workflows judged cell by cell by the release policy (manifests, pins); development — their conclusions only, no release evidence'
+        type: choice
+        required: true
+        default: release
+        options:
+          - release
+          - development
       load_workers:
         description: 'Worker steps of the load matrix (#110)'
         required: false
@@ -178,14 +190,41 @@ jobs:
               gate[wf] = dict(run, run=rid, jobs=jobs)
           json.dump(gate, open('gate-runs.json', 'w'), indent=2)
 
+          # The gate runs' manifests, for the release gate's cell-by-cell judgement (as the release report reads them).
+          os.makedirs('gate-manifests', exist_ok=True)
+          for wf, run in gate.items():
+              if run:
+                  subprocess.run(['timeout', '300', 'gh', 'run', 'download', str(run['run']), '-R', repo, '--pattern',
+                                  'manifest-*', '-D', f'gate-manifests/{wf}'], capture_output=True, text=True)
+          manifests = []
+          import glob
+          for path in sorted(glob.glob('gate-manifests/**/manifest-*.json', recursive=True)):
+              try:
+                  manifests.append(json.load(open(path)))
+              except ValueError as error:
+                  manifests.append({'job': path, 'githubjob': None, 'runid': None, 'unreadable': str(error)})
+          json.dump(manifests, open('gate-manifests.json', 'w'), indent=2)
+
+          import sys
+          sys.path.insert(0, 'plugin/.github/scripts')
+          from release_policy import run_name_inputs
           runs = []
           for run in api(f'repos/{repo}/actions/workflows/acceptance.yml/runs?head_sha={sha}&per_page=50',
                          '.workflow_runs[] | {id, status, conclusion, head_sha, display_title}'):
-              title = re.search(r'campaign=(\S+) line=(\S+)', run.get('display_title') or '')
+              given = run_name_inputs(run.get('display_title') or '')
+              title = 'campaign' in given
               entry = {'run': run['id'], 'head_sha': run['head_sha'], 'status': run['status'],
-                       'conclusion': run['conclusion'],
-                       'inputs': {'campaign': title.group(1), 'line': title.group(2)} if title else {}}
+                       'conclusion': run['conclusion'], 'inputs': given}
               if run['status'] == 'completed' and run['conclusion'] == 'success' and title:
+                  # What its own pre-dispatch check decided (a duplicate or existing evidence measured nothing).
+                  target = f"decision/{run['id']}"
+                  got = subprocess.run(['timeout', '120', 'gh', 'run', 'download', str(run['id']), '-R', repo,
+                                        '-n', 'pre-dispatch-check', '-D', target], capture_output=True, text=True)
+                  said = os.path.join(target, 'precheck.txt')
+                  if got.returncode == 0 and os.path.exists(said):
+                      found = re.search(r'^decision=(\w+)$', open(said).read(), re.M)
+                      if found:
+                          entry['decision'] = found.group(1)
                   # Its evidence, as it left it: the release report of that run (none read: not verified).
                   target = f"evidence/{run['id']}"
                   got = subprocess.run(['timeout', '120', 'gh', 'run', 'download', str(run['id']), '-R', repo,
@@ -205,10 +244,20 @@ jobs:
         env:
           CAMPAIGN: ${{ inputs.campaign }}
           LINE: ${{ inputs.line }}
+          GATE: ${{ inputs.gate }}
+          LOAD_WORKERS: ${{ inputs.load_workers }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
+          SCREENREADER: ${{ inputs.screenreader }}
+          READER_STACK: ${{ inputs.reader_stack }}
         run: |
           set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || timeout 300 python3 -m pip install --quiet --user --break-system-packages pyyaml
+          # Every input decides what "the same measurement" is (#188); the release gate by the release policy itself.
           python3 plugin/.github/scripts/release_policy.py --dispatch-check gate-runs.json acceptance-runs.json \
-              "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" "$GITHUB_RUN_ID" "line=$LINE" | tee precheck.txt
+              "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" "$GITHUB_RUN_ID" \
+              --policy=plugin/.github/release-policy.json --workflows=plugin/.github/workflows \
+              --manifests=gate-manifests.json "line=$LINE" "gate=$GATE" "load_workers=$LOAD_WORKERS" \
+              "release_runs=$RELEASE_RUNS" "screenreader=$SCREENREADER" "reader_stack=$READER_STACK" | tee precheck.txt
           status=("${PIPESTATUS[@]}")
           grep -q '^dispatch=true$' precheck.txt && echo "dispatch=true" >> "$GITHUB_OUTPUT" \
               || echo "dispatch=false" >> "$GITHUB_OUTPUT"
@@ -221,6 +270,7 @@ jobs:
           name: pre-dispatch-check
           path: |
             gate-runs.json
+            gate-manifests.json
             acceptance-runs.json
             precheck.txt
           retention-days: 90
@@ -2186,12 +2236,16 @@ jobs:
           LINE: ${{ inputs.line }}
           SCREENREADER: ${{ inputs.screenreader }}
           READER_STACK: ${{ inputs.reader_stack }}
+          GATE: ${{ inputs.gate }}
+          LOAD_WORKERS: ${{ inputs.load_workers }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
         run: |
           set -o pipefail
           python3 -c 'import yaml' 2>/dev/null || timeout 300 python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 plugin/.github/scripts/release_policy.py plugin/.github/release-policy.json plugin/.github/workflows \
               runs.json manifests.json "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" release-report.json \
               "line=$LINE" "screenreader=${SCREENREADER:-none}" "reader_stack=${READER_STACK:-legacy}" \
+              "gate=$GATE" "load_workers=$LOAD_WORKERS" "release_runs=$RELEASE_RUNS" \
               | tee release-report.txt
           status=("${PIPESTATUS[@]}")
           echo "release report exit ${status[0]}, tee ${status[1]}"

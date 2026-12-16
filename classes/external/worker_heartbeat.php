@@ -88,7 +88,8 @@ class worker_heartbeat extends external_api {
      * @param string $workerid The worker instance.
      * @param int $attemptid The attempt being played, or 0.
      * @param string $state What the worker is doing.
-     * @param string $reason Why it is stopping, when it is: queue-empty, max-jobs, stop-requested or fatal-error.
+     * @param string $reason Why it is stopping, when it is: queue-empty, max-jobs, stop-requested, fatal-error or refused-<refusal>
+     *     (not admitted by the claim: contract, unknown, stale, draining, runtime).
      * @param int $execution The execution's identity it was handed the sitting with.
      * @param string $generation The process's generation (#184); '' for a process that has none yet.
      * @return array<mixed>

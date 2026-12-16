@@ -12,8 +12,9 @@ A cell is DB:VARIANT:ANSWERS:WORKERS —
   WORKERS  1 | 5 | 20 | 30 (above 30 only with the operator's approval: not accepted here)
 
 The original matrix of #183 DoD03 is {pgsql, mariadb} x {labbase, release} x {25, 100, 625, 2500} x {1, 5, 20, 30}:
-64 cells, before (labbase) and after (release) paired cell by cell. No cell of it has a valid measurement yet
-(analyse/d1-zellen.md): COVERED is empty, and a cell is only ever moved there with the evidence that carries it.
+64 cells, before (labbase) and after (release) paired cell by cell. COVERED holds the cells measured validly, each with
+the evidence that carries it (re-audit 16.12.2026: the 20 MariaDB cells of run 134224899386 whose step passed in a green
+job, both legs of each pair); "missing" plays only the others.
 
 Selection (the dispatch's `cells` input): "missing" (the original matrix without COVERED), "all", or a list of cells,
 each part may be "*" (pgsql:*:2500:30). Unknown values end the plan red, nothing is guessed.
@@ -38,7 +39,17 @@ ORIGINAL_VARIANTS = ('labbase', 'release')
 # Cells already measured validly (same campaign design: paired, Apache + PHP-FPM, both legs on the same commit and
 # engine set, full telemetry). None so far; see analyse/d1-zellen.md for every existing measurement and why it does
 # not carry a D1 cell. An entry: 'db:variant:answers:workers': 'evidence (run/job/artefact)'.
-COVERED = {}
+# The D1 dispatch of 16.12.2026 (workflow run 134224899386, commit 53a9df9): a cell counts when its step passed (every
+# sitting collected, no 5xx, no fatal, telemetry complete: d1_telemetry_check) in a job that ended green. The four
+# MariaDB 625 jobs passed their steps but ended red (classic-w30 without traces): not counted, w1–w20 included, since
+# their reports come from the same job. PostgreSQL: no cell (the extension was enabled in the wrong order).
+COVERED = {
+    'mariadb:%s:%d:%d' % (variant, answers, workers):
+        'D1 run 134224899386 (commit 53a9df9), job measure, artefact d1-mariadb-%s-%d' % (variant, answers)
+    for variant in ORIGINAL_VARIANTS
+    for answers, workers in ((25, 1), (25, 5), (25, 20), (25, 30), (100, 1), (100, 5), (100, 20), (100, 30),
+                             (2500, 1), (2500, 5))
+}
 
 # Seconds per answer of one sitting at answer position p, by workers on the CI runner (4 CPUs, Apache + PHP-FPM 64):
 # a + b * p. From the evidence (analyse/d1-zellen.md, section "Laufzeit"): W1 from the single sittings of 2502 answers
@@ -197,8 +208,13 @@ def self_test():
             failed += 1
         print(('ok   ' if ok else 'FAIL ') + label)
 
-    cells = select('missing')
-    check('the original matrix has 64 cells, all missing', len(cells) == 64 and len(select('all')) == 64)
+    cells = select('all')
+    check('the original matrix has 64 cells', len(cells) == 64)
+    check('"missing" is the matrix without the covered cells, each covered cell part of it',
+          len(select('missing')) == 64 - len(COVERED) and all(k in {key(c) for c in cells} for k in COVERED))
+    check('the covered cells are paired (both legs of each)',
+          all(k.replace(':labbase:', ':release:') in COVERED and k.replace(':release:', ':labbase:') in COVERED
+              for k in COVERED))
     p = plan(cells)
     check('2500 answers at 20 and 30 workers are chains: 8', len(p['chains']) == 8)
     check('every chain fits 4 segments', all(c['segments'] <= SEGMENTS for c in p['chains']))
@@ -220,9 +236,10 @@ def self_test():
             ok = True
         check(f'refused: {bad!r}', ok)
     check('duplicates are played once', len(select('pgsql:release:25:1 pgsql:release:25:1')) == 1)
+    before = len(select('missing'))
     COVERED['pgsql:release:25:1'] = 'test'
     try:
-        check('a covered cell leaves "missing"', len(select('missing')) == 63
+        check('a covered cell leaves "missing"', len(select('missing')) == before - 1
               and ('pgsql', 'release', 25, 1) not in select('missing'))
         check('an explicit list still plays a covered cell', select('pgsql:release:25:1') == [('pgsql', 'release', 25, 1)])
     finally:

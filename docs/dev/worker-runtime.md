@@ -57,22 +57,52 @@ Browser) steht im Setup unter „Worker-Laufzeitumgebung dieser Version“ und i
   dieselbe Vorbereitung inzwischen abgeschlossen hat, führt zu „unverändert“, nicht zu einer zweiten Installation.
 - Während eines Wechsels (`switch_pending`) passt **keine** Laufzeit: der Claim gibt auch Workern der bisher
   freigegebenen Laufzeit nichts Neues (`runtime_generation::matches()`), bis die geforderte freigegeben ist.
-- Ein Zielverzeichnis derselben Generation, das ein registrierter lebender Worker (STARTING/RUNNING) nutzt, wird nicht
+- Ein Zielverzeichnis derselben Generation, das ein registrierter Worker ohne gesehenes Ende (STARTING/RUNNING oder `lost:heartbeat`) nutzt, wird nicht
   unter ihm ersetzt: die Vorbereitung endet `busy` und wird mit Backoff wiederholt, bis der Worker beendet ist. Alte
   Generationen entfernt `remove_unused()` erst, wenn kein registrierter Worker sie mehr nutzt.
 - Tests: `tests/runtime_installer_test.php` (beschädigte Laufzeit, kein Match während des Wechsels, keine Ersetzung
   unter lebendem Worker, parallele Anforderung, Rechte), `tests/worker_registry_test.php` (Generation in Reaper und
   Spawn, #184).
 
-## Sandbox: Sicherheitsentscheidung
+## Sandbox: Sicherheitsentscheidung (geprüft 16.12.2026, #196 AK05)
 
-Chrome läuft standardmäßig mit `--no-sandbox`. Der Worker läuft unter dem unprivilegierten Konto des Webservers; dort
-kann Chromes eigene Sandbox in der Regel nicht starten (keine User-Namespaces, kein setuid-Helfer), und ein Worker, der
-nicht startet, bringt keine Sicherheit, sondern einen Stillstand. **Restrisiko:** Eine Lücke im Renderer wäre nicht
-durch Chromes Sandbox, sondern nur durch die Rechte des Webserver-Kontos begrenzt. Gemindert wird es dadurch, dass der
-Browser ausschließlich die eigene Moodle-Instanz unter `worker_base_url` aufruft (keine fremden Inhalte), mit eigenem
-Profil und eigenem Cache (0700). Wo das Konto die Sandbox ausführen kann, schaltet `CATQUIZLAB_CHROME_SANDBOX=1` im
-Prozessumfeld des Workers sie ein; der Selbsttest meldet `sandbox=on|off`.
+**Geprüft, nicht angenommen.** Auf dem Entwicklungshost (Kernel 6.18, `max_user_namespaces` 32005, `unshare -U` als
+`www-data` möglich) startet der gepinnte Chrome 159.0.8154.59 als unprivilegiertes Konto `www-data` **mit** seiner
+Sandbox: die Renderer laufen in einem eigenen User-Namespace (`uid_map 33 33 1`, Namespace ≠ dem des Kontos) mit
+seccomp-Filter (`Seccomp: 2`). Als `root` verweigert Chrome die Sandbox („Running as root without --no-sandbox is not
+supported“) — so laufen Container-CI und dieser Entwicklungshost selbst. Rohprotokoll: Nachweispaket
+`196/04-sandbox-probe.txt`.
+
+**Entscheidung.** Der Standard bleibt `--no-sandbox` (Betrieb ohne Sandbox), weil (1) die Ausführbarkeit der Sandbox
+vom Host abhängt — Kernel-Schalter, AppArmor-Profil für User-Namespaces (Ubuntu ≥ 23.10 sperrt sie standardmäßig), Root-
+oder Container-Betrieb — und ein Worker, der dort nicht startet, keine Sicherheit, sondern einen Stillstand bringt, und
+(2) das Plugin keine systemweite Einstellung ändert (kein setuid-Helfer, kein sysctl, kein AppArmor-Profil). **Wo sie
+läuft, wird sie empfohlen:** der Selbsttest (Einrichtung und jede Runtime-Vorbereitung) probiert bei abgeschalteter
+Sandbox einen Start mit Sandbox und meldet `sandbox available=yes|no (Grund)`; bei `yes` schaltet
+`CATQUIZLAB_CHROME_SANDBOX=1` im Prozessumfeld des Workers sie ein, der Selbsttest meldet dann `sandbox=on`.
+
+**Restrisiko** ohne Sandbox: Eine Lücke im Renderer wäre nicht durch Chromes Sandbox, sondern nur durch die Rechte des
+Webserver-Kontos begrenzt. Gemindert, nicht beseitigt, dadurch, dass der Browser ausschließlich die eigene
+Moodle-Instanz unter `worker_base_url` aufruft (keine fremden Inhalte), mit eigenem Profil und Cache (0700), und dass
+ein Update des Pins das Risiko nicht behebt. Der Browser ist der von Puppeteer gepinnte Build aus `PUPPETEER_CACHE_DIR`;
+ein geerbtes `PUPPETEER_EXECUTABLE_PATH` wird für Worker und Selbsttest entfernt (auf dem Entwicklungshost startete der
+Selbsttest sonst Chrome 158 aus `/usr/bin/google-chrome`).
+
+## Intakt heißt: Lockfile, Pakete, Baum, gepinnter Browser (Re-Audit 16.12.2026, #196 AK02/AK03)
+
+- `runtime_installer::intact()` prüft: Manifest und Lockfile der Laufzeit byte-gleich mit denen des Release; jedes vom
+  Lockfile aufgelöste Paket vorhanden und in seiner Version (fehlende optionale anderer Plattformen ausgenommen); den
+  Baum `node_modules` Datei für Datei gegen den bei der Installation geschriebenen Hash (`.catquizlab-tree.sha256`);
+  den von `puppeteer-core` gepinnten Chrome-Build als ausführbare Datei im Worker-Cache (ein leeres Verzeichnis oder ein
+  anderer Build genügt nicht).
+- `runtime_installer::verify_released()` (Start, Einrichtung, Statusprüfung — nie je Claim): eine beschädigte
+  freigegebene Laufzeit wird **zurückgezogen** (`runtime_generation::revoke()`): nichts passt mehr zu ihr, ein Wechsel
+  ist offen, kein Worker startet, die Vorbereitung wird einmal angefordert; Zustand „defect“ mit Befund.
+- **Einmalige Folge beim Upgrade auf 2026121600:** Laufzeiten, die vor diesem Build vorbereitet wurden, haben noch keinen
+  Baum-Hash; sie gelten als nicht intakt und werden einmal neu vorbereitet (npm ci, der vorhandene Browser bleibt im
+  Cache). Auf dem Entwicklungshost: 3 s, danach „unchanged“ ohne Installation (`196/02-prepare-twice.txt`).
+- In Gebrauch ist eine Laufzeit, solange ein registrierter Prozess auf ihr kein gesehenes Ende hat
+  (`worker_registry::ended()`): auch ein vom Heartbeat-Reaper als abgestürzt markierter (`lost:heartbeat`) hält sie.
 
 ## Prüfung in jeder Iteration
 

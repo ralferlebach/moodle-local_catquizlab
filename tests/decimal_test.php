@@ -145,4 +145,47 @@ final class decimal_test extends \advanced_testcase {
         $json = json_encode($parsed['levels']);
         $this->assertStringNotContainsString(',3', $json, 'JSON is locale neutral');
     }
+    /**
+     * A cell's own SE budget (re-audit 16.12.2026, #192 DoD01): typed with either mark, stored locale neutral, shown again
+     * unchanged; a value below the float range ("1e-999") is refused on the cell's row and in a swept SE level — never
+     * stored as 0.
+     *
+     * @return void
+     */
+    public function test_a_cell_se_budget_round_trips_and_an_underflow_is_refused(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $values = ['name' => 'SE cells', 'strategy' => 'fastest', 'poolcategories' => 1, 'poolsubcategories' => 9,
+            'poolitems' => 25, 'globalmin' => 27, 'globalmax' => 34, 'semin' => '0.35', 'semax' => '0.75',
+            'sweepglobalbudgets' => "27/34\n30/34"];
+        $normalised = (new \local_catquizlab\local\experiment_definition(experiment_form::to_definition($values)))
+            ->get_normalised();
+        $expansion = \local_catquizlab\local\sweep::expand(\local_catquizlab\local\experiment_service::sweep_spec($normalised));
+        $cellkey = (string) $expansion['runs'][0]['cellkey'];
+        $prefix = experiment_form::cell_prefix($cellkey);
+
+        $definition = experiment_form::to_definition($values + [$prefix . 'key' => $cellkey, $prefix . 'semin' => '0,3',
+            $prefix . 'semax' => '0.6']);
+        $this->assertSame(['min' => 0.3, 'max' => 0.6], $definition['budgetsbycell'][$cellkey]['se']);
+        $this->assertStringNotContainsString('0,3', json_encode($definition), 'JSON is locale neutral');
+        $saved = (new \local_catquizlab\local\experiment_definition($definition))->get_normalised();
+        $data = experiment_form::to_form_data($saved, 0);
+        $this->assertSame('0.3', $data[$prefix . 'semin']);
+        $this->assertSame('0.6', $data[$prefix . 'semax']);
+        $this->assertSame(['min' => 0.3, 'max' => 0.6], experiment_form::to_definition($values + $data
+            + [$prefix . 'key' => $cellkey])['budgetsbycell'][$cellkey]['se'], 'unchanged a second time');
+
+        // Below the float range: no number, on the cell's row and in a swept level.
+        $this->assertFalse(decimal::parse('1e-999'));
+        $this->assertNotSame([], experiment_form::parse_levels("1e-999/0,5", 'se')['errors']);
+        experiment_form::mock_submit($values + [$prefix . 'key' => $cellkey, $prefix . 'semin' => '1e-999',
+            $prefix . 'semax' => '0,6']);
+        $form = new experiment_form(null, ['existing' => (object) ['id' => 1, 'configjson' => json_encode($normalised)]]);
+        $this->assertNull($form->get_data());
+        $errors = (array) (new \ReflectionProperty(\moodleform::class, '_form'))->getValue($form)->_errors;
+        $this->assertNotEmpty(
+            array_filter(array_keys($errors), static fn($k): bool => str_starts_with((string) $k, $prefix)),
+            json_encode($errors)
+        );
+    }
 }

@@ -78,16 +78,33 @@ final class runtime_installer_test extends \advanced_testcase {
                 $step === 'npm' && ($this->answers['npm']['exitcode'] ?? 0) === 0
                     && preg_match("/^cd '([^']+)'/", $command, $m)
             ) {
-                // What npm ci leaves: the pinned package with its declared command line.
+                // What npm ci leaves: every package the lockfile resolves, at its version; the pinned package with its
+                // declared command line; puppeteer-core's pinned browser build.
+                $lock = json_decode((string) file_get_contents($m[1] . '/package-lock.json'), true);
+                foreach ((array) ($lock['packages'] ?? []) as $path => $meta) {
+                    if ($path === '' || !isset($meta['version'])) {
+                        continue;
+                    }
+                    make_writable_directory($m[1] . '/' . $path);
+                    file_put_contents($m[1] . '/' . $path . '/package.json', json_encode(['name' => basename($path),
+                        'version' => $meta['version']]));
+                }
                 $package = $m[1] . '/node_modules/puppeteer';
                 make_writable_directory($package . '/lib/puppeteer/node');
                 file_put_contents($package . '/package.json', json_encode(['name' => 'puppeteer',
                     'version' => $this->installs, 'bin' => './lib/puppeteer/node/cli.js']));
                 file_put_contents($package . '/lib/puppeteer/node/cli.js', '');
+                make_writable_directory($m[1] . '/node_modules/puppeteer-core/lib/puppeteer');
+                file_put_contents(
+                    $m[1] . '/node_modules/puppeteer-core/lib/puppeteer/revisions.js',
+                    "exports.PUPPETEER_REVISIONS = Object.freeze({\n    chrome: '159.0.8154.59',\n});\n"
+                );
             }
             if ($step === 'browser' && ($this->answers['browser']['exitcode'] ?? 0) === 0) {
-                // What the browser install leaves: the browser in the workers' cache.
-                make_writable_directory($this->browserdir());
+                // What the browser install leaves: the browser in the workers' cache, executable.
+                make_writable_directory($this->browserdir() . '/chrome-linux64');
+                file_put_contents($this->browserdir() . '/chrome-linux64/chrome', "#!/bin/sh\n");
+                chmod($this->browserdir() . '/chrome-linux64/chrome', 0755);
             }
 
             return $this->answers[$step] ?? ['exitcode' => 0,
@@ -410,6 +427,153 @@ final class runtime_installer_test extends \advanced_testcase {
             $this->assertContains('npm', $this->steps(), $what . ': installed again');
             $this->assertSame('', runtime_installer::intact($required), $what . ': intact again');
         }
+    }
+
+    /**
+     * What intact() checks is the installation itself (re-audit 16.12.2026, #196 AK02): a lockfile changed in the
+     * release, a package at another version, a file changed in the tree, an empty browser directory, another browser
+     * build, a browser that is not executable — each a defect, none "unchanged"; repaired, intact again.
+     *
+     * @return void
+     */
+    public function test_intact_checks_the_lockfile_the_packages_the_tree_and_the_pinned_browser(): void {
+        global $CFG;
+
+        $source = make_request_directory();
+        foreach (['package.json', 'package-lock.json'] as $file) {
+            copy($CFG->dirroot . '/local/catquizlab/worker/' . $file, $source . '/' . $file);
+        }
+        runtime_installer::$source = $source;
+        $required = runtime_generation::required();
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertSame('', runtime_installer::intact($required));
+        $dir = runtime_installer::dir_for($required);
+        $this->assertFileExists($dir . '/' . runtime_installer::TREE);
+        $exe = $this->browserdir() . '/chrome-linux64/chrome';
+        $other = dirname($this->browserdir()) . '/linux-150.0.1.1';
+
+        $cases = [
+            'lockfile-changed' => [
+                static function () use ($source): void {
+                    file_put_contents($source . '/package-lock.json', "\n", FILE_APPEND);
+                },
+                static function () use ($source, $CFG): void {
+                    copy($CFG->dirroot . '/local/catquizlab/worker/package-lock.json', $source . '/package-lock.json');
+                },
+            ],
+            'package:node_modules/ws' => [
+                static function () use ($dir): void {
+                    file_put_contents($dir . '/node_modules/ws/package.json', json_encode(['name' => 'ws',
+                        'version' => '0.0.1']));
+                },
+                null,
+            ],
+            'tree' => [
+                static function () use ($dir): void {
+                    file_put_contents($dir . '/node_modules/puppeteer/lib/puppeteer/node/cli.js', '/* changed */');
+                },
+                null,
+            ],
+            'browser:159.0.8154.59' => [
+                function () use ($exe, $other): void {
+                    // An empty cache directory of the right name, and another build beside it.
+                    unlink($exe);
+                    make_writable_directory($other . '/chrome-linux64');
+                    file_put_contents($other . '/chrome-linux64/chrome', '');
+                    chmod($other . '/chrome-linux64/chrome', 0755);
+                },
+                null,
+            ],
+            'browser:' => [
+                static function () use ($exe): void {
+                    file_put_contents($exe, '');
+                    chmod($exe, 0644);
+                },
+                null,
+            ],
+        ];
+        foreach ($cases as $what => [$damage, $undo]) {
+            if ($what === 'package:node_modules/ws') {
+                $lock = json_decode((string) file_get_contents($dir . '/package-lock.json'), true);
+                $this->assertArrayHasKey('node_modules/ws', $lock['packages'], 'the lockfile resolves ws');
+            }
+            $damage();
+            $this->assertStringStartsWith($what, runtime_installer::intact($required), $what);
+            $this->ran = [];
+            if ($undo !== null) {
+                $undo();
+                $this->assertSame('', runtime_installer::intact($required), $what . ': undone');
+                continue;
+            }
+            $again = runtime_installer::prepare($required);
+            $this->assertSame(runtime_installer::RELEASED, $again['state'], $what);
+            $this->assertNotSame('unchanged', $again['reason'], $what);
+            $this->assertContains('npm', $this->steps(), $what . ': installed again');
+            $this->assertSame('', runtime_installer::intact($required), $what . ': intact again');
+        }
+        // Unchanged: nothing installed, nothing downloaded.
+        $this->ran = [];
+        $this->assertSame('unchanged', runtime_installer::prepare($required)['reason']);
+        $this->assertSame([], $this->steps());
+    }
+
+    /**
+     * A released runtime found damaged is released no more (re-audit 16.12.2026, #196 AK02): verify_released() revokes
+     * it — nothing matches it, a switch is pending, no worker starts, the preparation is asked for once — until it is
+     * prepared again. An intact one is left alone.
+     *
+     * @return void
+     */
+    public function test_a_damaged_released_runtime_is_revoked_until_prepared_again(): void {
+        global $DB;
+
+        $required = runtime_generation::required();
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertSame('', runtime_installer::verify_released('test'));
+        $this->assertTrue(runtime_generation::matches($required));
+
+        unlink($this->browserdir() . '/chrome-linux64/chrome');
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\runtime_upgrade']);
+        $this->assertStringStartsWith('browser:', runtime_installer::verify_released('test'));
+        $this->assertFalse(runtime_generation::matches($required), 'no work on a damaged runtime');
+        $this->assertTrue(runtime_generation::switch_pending());
+        $status = runtime_installer::status();
+        $this->assertSame('defect', $status['reason']);
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\runtime_upgrade']));
+        $launch = worker_launcher::launch_pool(['concurrency' => 1, 'enabled' => 1]);
+        $this->assertSame(0, $launch['launched']);
+        $this->assertSame('runtime-switch-pending', $launch['reason']);
+
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertTrue(runtime_generation::matches($required));
+        $this->assertSame('', runtime_installer::verify_released('test'));
+    }
+
+    /**
+     * A runtime whose worker the heartbeat reaper marked crashed is still in use (re-audit 16.12.2026, #196 AK03, #194
+     * AK01): the process may still run; only an end the registry saw frees the directory.
+     *
+     * @return void
+     */
+    public function test_a_lost_worker_still_holds_its_runtime(): void {
+        global $DB;
+
+        $required = runtime_generation::required();
+        $dir = runtime_installer::dir_for($required);
+        make_writable_directory($dir . '/node_modules');
+        file_put_contents($dir . '/marker', 'in use');
+        $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'w-lost', 'slot' => 1, 'pid' => 1,
+            'status' => worker_registry::STATUS_CRASHED, 'workerstate' => worker_registry::STATE_LOST,
+            'heartbeat' => time() - 900, 'jobsdone' => 0, 'runtimefp' => $required,
+            'timecreated' => time(), 'timemodified' => time()]);
+
+        $busy = runtime_installer::prepare($required);
+        $this->assertSame('busy', $busy['reason']);
+        $this->assertFileExists($dir . '/marker');
+
+        $DB->set_field('local_catquizlab_worker', 'workerstate', 'stopped:process-gone', ['workerid' => 'w-lost']);
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $this->assertFileDoesNotExist($dir . '/marker');
     }
 
     /**

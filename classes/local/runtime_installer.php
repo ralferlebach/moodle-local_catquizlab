@@ -330,6 +330,12 @@ class runtime_installer {
 
             return $fail('selftest', $selftest['output']);
         }
+        // The tree as installed and checked, for intact() (#196 AK02): what changes in it afterwards is a defect.
+        if (@file_put_contents($work . '/' . self::TREE, self::tree_hash($work . '/node_modules') . "\n") === false) {
+            remove_dir($work);
+
+            return $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $work));
+        }
 
         // Activation: the directory into place (rename is atomic), then the release under the claim lock. A directory
         // of the same generation that a registered live process still uses is not removed under it (re-audit
@@ -356,7 +362,8 @@ class runtime_installer {
     }
 
     /**
-     * Whether a registered live worker process (starting or running) is bound to this runtime generation.
+     * Whether a registered worker process without a seen end (worker_registry::ended()) is bound to this runtime
+     * generation.
      *
      * @param string $fingerprint The generation.
      * @return bool
@@ -364,25 +371,30 @@ class runtime_installer {
     protected static function in_use_by_live(string $fingerprint): bool {
         global $DB;
 
-        [$insql, $params] = $DB->get_in_or_equal(
-            [worker_registry::STATUS_STARTING, worker_registry::STATUS_RUNNING],
-            SQL_PARAMS_NAMED,
-            'st'
-        );
-        $params['fp'] = $fingerprint;
+        // Every registered process of it whose end nobody saw (re-audit 16.12.2026, #196 AK03, #194 AK01): starting,
+        // running — and crashed by the heartbeat reaper, which may still run. Only an end the registry saw frees it.
+        $rows = $DB->get_records('local_catquizlab_worker', ['runtimefp' => $fingerprint], '', 'id, status, workerstate');
+        foreach ($rows as $row) {
+            if (!worker_registry::ended($row)) {
+                return true;
+            }
+        }
 
-        return $DB->record_exists_select('local_catquizlab_worker', 'runtimefp = :fp AND status ' . $insql, $params);
+        return false;
     }
 
     /**
-     * Whether a prepared runtime is intact on disk: its directory, the pinned Puppeteer package at the pinned version,
-     * the lockfile it was installed from and the browser Puppeteer installed. File checks only, no process started —
-     * asked at setup and at a switch, never per claim. '' when intact; else what is missing.
+     * Whether the runtime is prepared and intact: the directory, the release's manifest and lockfile byte for byte, the
+     * pinned Puppeteer, every package the lockfile resolves at its version, the tree as installed (TREE), and the
+     * browser build Puppeteer pins, executable. File checks only, no process started — asked at setup, at a start and
+     * at a switch, never per claim. '' when intact; else what is missing (re-audit 16.12.2026, #196 AK02).
      *
      * @param string $fingerprint The generation.
      * @return string
      */
     public static function intact(string $fingerprint): string {
+        global $CFG;
+
         if (defined('PHPUNIT_TEST') && PHPUNIT_TEST && self::$source === null && self::$runner === null) {
             // A PHPUnit site has no runtime of its own (runtime_generation::released()).
             return '';
@@ -391,23 +403,180 @@ class runtime_installer {
         if (!is_dir($dir)) {
             return 'missing:' . $dir;
         }
-        if (!is_readable($dir . '/package-lock.json')) {
-            return 'lockfile';
+        // The manifest and lockfile it was installed from are the release's, byte for byte (re-audit 16.12.2026, #196
+        // AK02): a lockfile changed since — by hand, by a deployment without a version bump — is another runtime.
+        $source = self::$source ?? $CFG->dirroot . '/local/catquizlab/worker';
+        foreach (['package.json', 'package-lock.json'] as $file) {
+            if (!is_readable($dir . '/' . $file)) {
+                return 'lockfile';
+            }
+            if (
+                !is_readable($source . '/' . $file)
+                    || hash_file('sha256', $dir . '/' . $file) !== hash_file('sha256', $source . '/' . $file)
+            ) {
+                return 'lockfile-changed:' . $file;
+            }
         }
         $package = json_decode((string) @file_get_contents($dir . '/node_modules/puppeteer/package.json'), true);
         if (!is_array($package) || ($package['version'] ?? '') !== runtime_generation::PUPPETEER) {
             return 'puppeteer';
         }
-        // The browser in the cache the workers are started with (worker_launcher::runtime_environment()).
-        global $CFG;
-        $home = trim((string) get_config('local_catquizlab', 'worker_home')) ?: $CFG->dataroot . '/local_catquizlab/worker-home';
-        $cache = trim((string) get_config('local_catquizlab', 'worker_cache_dir')) ?: $home . '/.cache/puppeteer';
-        $browsers = glob($cache . '/chrome/*', GLOB_ONLYDIR);
-        if ($browsers === false || $browsers === []) {
-            return 'browser';
+        // Every package the lockfile resolves, there and at its version (an optional one of another platform may be
+        // absent); then the tree as it was installed, file by file (TREE, written at the installation).
+        $lock = json_decode((string) file_get_contents($dir . '/package-lock.json'), true);
+        if (!is_array($lock) || !is_array($lock['packages'] ?? null)) {
+            return 'lockfile';
+        }
+        foreach ($lock['packages'] as $path => $meta) {
+            if ($path === '' || !is_array($meta) || !isset($meta['version']) || !empty($meta['link'])) {
+                continue;
+            }
+            $installed = json_decode((string) @file_get_contents($dir . '/' . $path . '/package.json'), true);
+            if (!is_array($installed)) {
+                if (!empty($meta['optional'])) {
+                    continue;
+                }
+
+                return 'package:' . $path;
+            }
+            if (($installed['version'] ?? '') !== $meta['version']) {
+                return 'package:' . $path;
+            }
+        }
+        $tree = @file_get_contents($dir . '/' . self::TREE);
+        if ($tree === false || trim($tree) !== self::tree_hash($dir . '/node_modules')) {
+            return 'tree';
+        }
+        // The browser Puppeteer pins, executable, in the cache the workers are started with
+        // (worker_launcher::runtime_environment()): an empty cache directory or another browser build is no browser.
+        $revision = self::pinned_browser($dir);
+        if ($revision === null) {
+            return 'browser:unpinned';
+        }
+        if (self::browser_executable($revision) === null) {
+            return 'browser:' . $revision;
         }
 
         return '';
+    }
+
+    /** @var string The file in a runtime directory with the hash of its node_modules tree as installed (#196 AK02). */
+    public const TREE = '.catquizlab-tree.sha256';
+
+    /**
+     * The hash of a directory tree: every file's relative path and content hash, every link's target, sorted. Links are
+     * not followed.
+     *
+     * @param string $root The directory.
+     * @return string '' when it is not a directory.
+     */
+    public static function tree_hash(string $root): string {
+        if (!is_dir($root)) {
+            return '';
+        }
+        $entries = [];
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST
+        );
+        foreach ($files as $path => $info) {
+            $relative = substr((string) $path, strlen($root) + 1);
+            if ($info->isLink()) {
+                $entries[$relative] = 'l:' . (string) readlink((string) $path);
+            } else if ($info->isFile()) {
+                $entries[$relative] = 'f:' . hash_file('sha256', (string) $path);
+            }
+        }
+        ksort($entries, SORT_STRING);
+        $hash = hash_init('sha256');
+        foreach ($entries as $relative => $entry) {
+            hash_update($hash, $relative . "\0" . $entry . "\n");
+        }
+
+        return hash_final($hash);
+    }
+
+    /**
+     * The Chrome build the installed Puppeteer pins (puppeteer-core's revisions).
+     *
+     * @param string $dir The runtime directory.
+     * @return string|null
+     */
+    public static function pinned_browser(string $dir): ?string {
+        foreach (['lib/puppeteer', 'lib/cjs/puppeteer', 'lib/esm/puppeteer'] as $lib) {
+            $text = @file_get_contents($dir . '/node_modules/puppeteer-core/' . $lib . '/revisions.js');
+            if ($text !== false && preg_match('/\bchrome:\s*[\'"]([0-9][0-9.]*)[\'"]/', $text, $m)) {
+                return $m[1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The executable of a Chrome build in the workers' cache, null when it is not there or not executable.
+     *
+     * @param string $revision The build.
+     * @return string|null
+     */
+    public static function browser_executable(string $revision): ?string {
+        global $CFG;
+
+        $home = trim((string) get_config('local_catquizlab', 'worker_home')) ?: $CFG->dataroot . '/local_catquizlab/worker-home';
+        $cache = trim((string) get_config('local_catquizlab', 'worker_cache_dir')) ?: $home . '/.cache/puppeteer';
+        $builds = glob($cache . '/chrome/*-' . $revision, GLOB_ONLYDIR);
+        foreach ($builds === false ? [] : $builds as $build) {
+            foreach (
+                ['chrome-linux64/chrome', 'chrome-linux/chrome',
+                'chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+                'chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'] as $binary
+            ) {
+                if (is_file($build . '/' . $binary) && is_executable($build . '/' . $binary)) {
+                    return $build . '/' . $binary;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Whether the released runtime is still intact; if not, it is released no more (re-audit 16.12.2026, #196 AK02): no
+     * new work and no new worker on it (runtime_generation::matches(), switch_pending()) until it is prepared again,
+     * which is asked for once. Asked at a start, at the setup and by the status — never per claim.
+     *
+     * @param string $why Who asks (for the trace).
+     * @return string '' when intact (or a switch is pending anyway); else what is wrong.
+     */
+    public static function verify_released(string $why): string {
+        if (runtime_generation::switch_pending()) {
+            return '';
+        }
+        $released = runtime_generation::released();
+        $defect = self::intact($released);
+        if ($defect === '') {
+            return '';
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
+        if ($lock) {
+            try {
+                runtime_generation::revoke($released);
+            } finally {
+                $lock->release();
+            }
+        } else {
+            runtime_generation::revoke($released);
+        }
+        debug_trace::record('runtime', 'runtime_revoked', ['why' => $why, 'fingerprint' => $released, 'defect' => $defect]);
+        // Its state no longer "released" (request() asks nothing for a released one), then asked for once; the state
+        // says why.
+        self::write(['fingerprint' => runtime_generation::required(), 'state' => '', 'reason' => 'defect',
+            'detail' => $defect, 'attempts' => 0, 'versions' => []]);
+        self::request('defect:' . $why);
+        self::write(['fingerprint' => runtime_generation::required(), 'state' => self::QUEUED, 'reason' => 'defect',
+            'detail' => $defect, 'attempts' => 0, 'versions' => []]);
+
+        return $defect;
     }
 
     /**

@@ -61,6 +61,19 @@ else
 fi
 test "${experiment:-0}" -gt 0
 
+# A report's output to its file, its errors beside it (FILE.err): a report that fails shows why in the log and ends
+# the segment red. Run 134224899386 lost segment 1 to a db_health.php fatal that went into the evidence file unseen.
+report() {
+    local file="$1" rc=0
+    shift
+    php "$@" > "$file" 2> "$file.err" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "::error::$(basename "$1") exit $rc (output $(basename "$file"))"
+        tail -n 20 "$file.err" "$file" >&2 || true
+        return "$rc"
+    fi
+}
+
 bash "$SCRIPTS/d1-db.sh" "$DB" begin "$name" "$OUT"
 php "$CLI/db_health.php" --snapshot > "$OUT/$name-db-before.json"
 from=$(date +%s)
@@ -75,11 +88,11 @@ stopworkers
 kill "$sampler" 2>/dev/null || true
 wait "$sampler" 2>/dev/null || true
 bash "$SCRIPTS/d1-db.sh" "$DB" end "$name" "$OUT"
-php "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until" > "$OUT/$name-db.json"
-php "$CLI/request_report.php" --from="$from" --until="$until" --json --raw="$OUT/$name-requests.csv" \
-    > "$OUT/$name-requests.json"
-php "$CLI/trace_report.php" --from="$from" --until="$until" --json --spans-ndjson="$OUT/$name-spans.ndjson" \
-    > "$OUT/$name-traces.json"
+report "$OUT/$name-db.json" "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until"
+report "$OUT/$name-requests.json" "$CLI/request_report.php" --from="$from" --until="$until" --json \
+    --raw="$OUT/$name-requests.csv"
+report "$OUT/$name-traces.json" "$CLI/trace_report.php" --from="$from" --until="$until" --json \
+    --spans-ndjson="$OUT/$name-spans.ndjson"
 done="$(python3 - "$OUT/segment-$SEG.json" "$OUT/matrix.jsonl" "$name" "$WORKERS" "$from" "$until" "$rc" \
     "$OUT/$name-samples.jsonl" "$OUT/$name-requests.json" "$OUT/$name-traces.json" "${WEBLIMIT:-}" <<'PY'
 import json, sys

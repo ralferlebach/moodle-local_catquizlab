@@ -336,7 +336,10 @@ class experiment_definition {
                     if ($field === 'maxitems' && self::is_unlimited($value)) {
                         continue;
                     }
-                    if (!is_numeric($value) || (float) $value < 0) {
+                    // A numeric string below the float range ("1e-999") is no 0 (#192 AK01): refused like any non-number.
+                    $underflow = is_string($value) && is_numeric($value) && (float) $value == 0.0
+                        && preg_match('/[1-9]/', explode('e', strtolower($value))[0]);
+                    if (!is_numeric($value) || (float) $value < 0 || $underflow) {
                         $errors[] = self::msg('def:negative', $path . '.' . $field);
                     }
                 }

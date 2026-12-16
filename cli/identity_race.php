@@ -53,13 +53,20 @@
  *               and the dead-process reaper against a new registration of the same id: neither touches a process it did
  *               not read (#184 AK01/AK02/DoD02, re-audit 08.12.2026); five rounds of adoptions at once of a free id: at
  *               most one adopted, with the generation the registry holds (2026120900, #184 AK04).
+ *   entrypoints the tick through Moodle's own entry points at once — the scheduled pipeline tick (admin/cli/scheduled_task.php)
+ *               and two ad hoc kicks (admin/cli/adhoc_task.php) — while the host finishes one start and rolls another
+ *               back: starts in progress kept, the lab's own idle failed start removed once, a foreign activity's
+ *               unchanged, the aborted one leaves nothing; exit codes and task log (#178 DoD02, re-audit 16.12.2026).
+ *   handshake   the launcher waiting for the process it planned (generation G1) while a second process registers the same
+ *               worker id and reports it is up: no handshake for G1, its cleanup leaves the other row as it is; a control
+ *               round where the planned process reports (#184 AK04/DoD02, re-audit 16.12.2026).
  * Around all cases a fingerprint of everything outside the cases' own sittings (other sittings, activity attempts,
  * usages, histories): unchanged.
  *
  * Writes a JSON report (--report) with every call's answer and the fingerprints; exit 0 only when every invariant held.
  *
- * Options: --runid=N (a provisioned run with at least 16 queued sittings and person accounts, e.g. from e2e_prepare.php
- * --persons=16), --processes=6, --report=FILE. Internal: --child, --case, --sitting, --qubaid, --workerid, --execution,
+ * Options: --runid=N (a provisioned run with at least 22 queued sittings and person accounts, e.g. from e2e_prepare.php
+ * --persons=22), --processes=6, --report=FILE. Internal: --child, --case, --sitting, --qubaid, --workerid, --execution,
  * --action, --start.
  *
  * @package    local_catquizlab
@@ -199,6 +206,50 @@ if (!empty($options['child'])) {
                     $answer = ['rolledback' => $host];
                 }
                 break;
+            case 'handshake':
+                // The launcher's wait for the process it started (#184 AK04, re-audit 16.12.2026): the generation of its
+                // plan (written by the parent before the callers start), its handshake, its cleanup when none came.
+                $plan = trim((string) file_get_contents(identity_race_genfile($worker)));
+                $wait = new \ReflectionMethod(\local_catquizlab\local\worker_launcher::class, 'await_handshake');
+                $handshake = $wait->invoke(null, $worker, $plan, 3.0);
+                if (!$handshake['ok']) {
+                    \local_catquizlab\local\worker_registry::release($worker, '', $plan);
+                }
+                $answer = ['ok' => $handshake['ok'], 'reason' => $handshake['reason'],
+                    'plan' => \local_catquizlab\local\worker_registry::fingerprint($plan)];
+                break;
+            case 'takeover':
+                // Another process under the same worker id: registered as a new generation, reporting it is up.
+                \local_catquizlab\local\worker_registry::acquire_slot(0, $worker);
+                $mine = \local_catquizlab\local\worker_registry::generation_of($worker);
+                $answer = ['reported' => \local_catquizlab\local\worker_registry::report($worker, 0, 'working', $mine),
+                    'generation' => \local_catquizlab\local\worker_registry::fingerprint($mine)];
+                break;
+            case 'planned':
+                // The planned process itself reporting it is up, with the generation of its plan.
+                $plan = trim((string) file_get_contents(identity_race_genfile($worker)));
+                $answer = ['reported' => \local_catquizlab\local\worker_registry::report($worker, 0, 'working', $plan)];
+                break;
+            case 'entry':
+                // The tick through its real entry points (#178 DoD02, re-audit 16.12.2026): Moodle's own command lines
+                // for a scheduled task (--sitting=0: pipeline_tick, with its task lock) and for the ad hoc tasks of a
+                // class (--sitting=1: kick_pipeline, which runs the same tick without the scheduled task's lock).
+                $cli = is_dir($CFG->dirroot . '/admin/cli') ? $CFG->dirroot . '/admin/cli' : dirname($CFG->dirroot) . '/admin/cli';
+                $command = $sitting === 0
+                    ? [PHP_BINARY, $cli . '/scheduled_task.php', '--execute=\\local_catquizlab\\task\\pipeline_tick', '--force']
+                    : [PHP_BINARY, $cli . '/adhoc_task.php', '--execute', '--force',
+                        '--classname=\\local_catquizlab\\task\\kick_pipeline'];
+                $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+                if ($process === false) {
+                    $answer = ['entry' => $sitting === 0 ? 'scheduled' : 'adhoc', 'exit' => -1, 'tail' => ['proc_open failed']];
+                    break;
+                }
+                $out = trim((string) stream_get_contents($pipes[1]) . "\n" . (string) stream_get_contents($pipes[2]));
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                $answer = ['entry' => $sitting === 0 ? 'scheduled' : 'adhoc', 'exit' => proc_close($process),
+                    'tail' => array_slice(preg_split('/\R/', $out) ?: [], -12)];
+                break;
             case 'initdone':
                 // The host finishing a start: its usage saved and linked (cat_session), sitting = the host attempt.
                 $DB->set_field('adaptivequiz_attempt', 'uniqueid', (int) $options['qubaid'], ['id' => $sitting]);
@@ -231,13 +282,13 @@ $sittings = array_values($DB->get_records_select(
     'id ASC',
     'id, personid',
     0,
-    16
+    22
 ));
-if (count($sittings) < 16) {
-    cli_error('The run needs at least 16 queued sittings.');
+if (count($sittings) < 22) {
+    cli_error('The run needs at least 22 queued sittings (e2e_prepare.php --persons=22).');
 }
 $own = array_map(static fn(\stdClass $s): int => (int) $s->id, $sittings);
-// A sitting of the run by its place: the run has at least 16, checked above.
+// A sitting of the run by its place: the run has at least 22, checked above.
 $pick = static fn(int $i): int => $own[$i] ?? throw new coding_exception('No sitting ' . $i);
 
 /**
@@ -322,10 +373,22 @@ function identity_race_lease(int $sitting, string $worker, int $started = 0): in
 }
 
 /**
- * Run calls in separate processes from the same instant.
+ * The file the parent writes a planned generation to, for the callers of the handshake case.
+ *
+ * @param string $worker The worker id.
+ * @return string
+ */
+function identity_race_genfile(string $worker): string {
+    global $CFG;
+
+    return $CFG->tempdir . '/identity_race_plan_' . preg_replace('/[^A-Za-z0-9_-]/', '_', $worker) . '.txt';
+}
+
+/**
+ * Start each call in its own PHP process at the same instant and collect the answers.
  *
  * @param mixed[] $calls Each: [action, sitting, qubaid, workerid, execution, delay in seconds after the common start].
- * @return array<mixed> The answers, in the order of the calls.
+ * @return mixed[] The answers, in the order of the calls.
  */
 function identity_race_at_once(array $calls): array {
     $start = microtime(true) + 1.5;
@@ -967,6 +1030,129 @@ cli_writeln(sprintf(
     $decided
 ));
 
+// 10. entry points (#178 DoD02, re-audit 16.12.2026): not ticks called directly, but Moodle's own entry points at once
+// — the scheduled pipeline tick through admin/cli/scheduled_task.php and two ad hoc kicks through admin/cli/adhoc_task.php
+// (the kick runs the same tick without the scheduled task's lock) — while the host finishes one start (a real
+// initialisation) and rolls another back (an aborted one). In the same window: a start in progress (kept), the lab's own
+// idle failed start (handed to the host, removed once), a foreign activity's failed start (unchanged). The tasks' exit
+// codes and Moodle's task log say how each entry ended. Starting workers is switched off for the case (no worker is the
+// case's), and put back.
+$entry = [];
+$settings = ['enabled' => get_config('local_catquizlab', 'enabled'),
+    'worker_exec_enabled' => get_config('local_catquizlab', 'worker_exec_enabled')];
+set_config('enabled', 1, 'local_catquizlab');
+set_config('worker_exec_enabled', 0, 'local_catquizlab');
+foreach (['open' => 16, 'finished' => 17] as $k => $index) {
+    $s = $pick($index);
+    identity_race_lease($s, 'entry-holder-' . $k);
+    $u = identity_race_usage($context);
+    $host = identity_race_host((int) $cm->instance, $userof($s), 0);
+    $ownhosts[] = $host;
+    $ownusages[] = $u;
+    $entry[$k] = ['sitting' => $s, 'host' => $host, 'usage' => $u];
+}
+$entry['owned'] = ['sitting' => $pick(18), 'host' => identity_race_host((int) $cm->instance, $userof($pick(18)), 0)];
+$mark($entry['owned']['host']);
+$DB->set_field('local_catquizlab_attempt', 'tries', 1, ['id' => $pick(18)]);
+$entry['foreign'] = ['sitting' => 0, 'host' => identity_race_host($foreigninstance + 1, $userof($pick(19)), 0)];
+$mark($entry['foreign']['host']);
+$ownhosts[] = $entry['owned']['host'];
+$ownhosts[] = $entry['foreign']['host'];
+$foreignbefore = json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $entry['foreign']['host']]));
+$aborteduser = $userof($pick(20));
+$abortedbefore = $DB->get_fieldset_select('adaptivequiz_attempt', 'id', 'userid = ?', [$aborteduser]);
+for ($i = 0; $i < 2; $i++) {
+    \core\task\manager::queue_adhoc_task(new \local_catquizlab\task\kick_pipeline());
+}
+$tasklogsince = time() - 1;
+$answers = identity_race_at_once([
+    ['entry', 0, 0, 'scheduled', 0, 0],
+    ['entry', 1, 0, 'adhoc-1', 0, 0.01],
+    ['entry', 1, 0, 'adhoc-2', 0, 0.02],
+    ['initdone', $entry['finished']['host'], $entry['finished']['usage'], 'host', 0, 0.3],
+    ['rollbackstart', $aborteduser, (int) $cm->instance, 'host', 0, 0],
+]);
+foreach ($settings as $name => $value) {
+    set_config($name, $value === false ? null : $value, 'local_catquizlab');
+}
+$entry['answers'] = $answers;
+foreach (array_slice($answers, 0, 3) as $a) {
+    if ((int) ($a['answer']['exit'] ?? -1) !== 0) {
+        $fail('entry points', ($a['answer']['entry'] ?? $a['workerid']) . ' exited ' . json_encode($a['answer']));
+    }
+}
+// Whether each start in progress is still there, kept apart from $entry (one type per key for the reader).
+$stillthere = [];
+foreach (['open', 'finished'] as $k) {
+    $there = $DB->record_exists('adaptivequiz_attempt', ['id' => $entry[$k]['host']]);
+    $kept = $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $entry[$k]['sitting'],
+        'outcome' => attempt_history::HYGIENE_KEPT, 'engineattemptid' => $entry[$k]['host']]);
+    $stillthere[$k] = $there;
+    $entry[$k] += ['keptrows' => $kept];
+    if (!$there || $kept > 1) {
+        $fail('entry points', "start in progress ({$k}): " . ($there ? "{$kept} kept rows" : 'its activity attempt was deleted'));
+    }
+}
+$finisheduniqueid = (int) $DB->get_field('adaptivequiz_attempt', 'uniqueid', ['id' => $entry['finished']['host']]);
+if ($finisheduniqueid !== $entry['finished']['usage']) {
+    $fail('entry points', 'the start the host finished meanwhile lost its usage');
+}
+$entry['owned']['there'] = $DB->record_exists('adaptivequiz_attempt', ['id' => $entry['owned']['host']]);
+$entry['owned']['handed'] = $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $entry['owned']['sitting'],
+    'outcome' => attempt_history::HYGIENE_HANDED, 'engineattemptid' => $entry['owned']['host'],
+    'reasoncode' => 'hygiene_aborted']);
+if ($entry['owned']['there'] || $entry['owned']['handed'] !== 1) {
+    $fail('entry points', "the lab's own idle failed start: " . ($entry['owned']['there'] ? 'still there' : 'removed')
+        . ", {$entry['owned']['handed']} hand-over row(s)");
+}
+$entry['foreign']['unchanged'] = json_encode($DB->get_record('adaptivequiz_attempt', ['id' => $entry['foreign']['host']]))
+    === $foreignbefore;
+if (!$entry['foreign']['unchanged']) {
+    $fail('entry points', "the foreign activity's failed start changed or was removed");
+}
+$rolledback = (int) ($answers[4]['answer']['rolledback'] ?? 0);
+$entry['aborted'] = ['host' => $rolledback,
+    'left' => array_values(array_diff(
+        $DB->get_fieldset_select('adaptivequiz_attempt', 'id', 'userid = ?', [$aborteduser]),
+        $abortedbefore
+    )),
+    'decisions' => $rolledback > 0 ? $DB->count_records('local_catquizlab_attemptlog', ['engineattemptid' => $rolledback]) : -1];
+if ($rolledback <= 0 || $entry['aborted']['left'] !== [] || $entry['aborted']['decisions'] !== 0) {
+    $fail('entry points', 'the aborted start left something or was decided about: ' . json_encode($entry['aborted']));
+}
+// Moodle's own record of the entries: the task log of the window (result 0: the task returned normally).
+$entry['tasklog'] = $DB->get_manager()->table_exists('task_log') ? array_values(array_map(
+    static fn(\stdClass $r): array => ['classname' => (string) $r->classname, 'type' => (int) $r->type,
+        'result' => (int) $r->result, 'pid' => (int) $r->pid],
+    $DB->get_records_select(
+        'task_log',
+        'timestart >= ? AND classname IN (?, ?)',
+        [$tasklogsince, 'local_catquizlab\\task\\pipeline_tick', 'local_catquizlab\\task\\kick_pipeline'],
+        'id ASC',
+        'id, classname, type, result, pid'
+    )
+)) : [];
+foreach ($entry['tasklog'] as $row) {
+    if ($row['result'] !== 0) {
+        $fail('entry points', 'task log: ' . json_encode($row));
+    }
+}
+$report['cases']['entrypoints'] = $entry + ['stillthere' => $stillthere];
+cli_writeln(sprintf(
+    'entry points: scheduled exit %s, ad hoc exits %s/%s, %d task log row(s); in progress %s/%s; own idle failed start %s '
+        . '(%d row); foreign %s; aborted start %d left.',
+    $answers[0]['answer']['exit'] ?? '?',
+    $answers[1]['answer']['exit'] ?? '?',
+    $answers[2]['answer']['exit'] ?? '?',
+    count($entry['tasklog']),
+    ($stillthere['open'] ?? false) === true ? 'kept' : 'DELETED',
+    ($stillthere['finished'] ?? false) === true ? 'kept' : 'DELETED',
+    $entry['owned']['there'] ? 'KEPT' : 'removed',
+    $entry['owned']['handed'],
+    $entry['foreign']['unchanged'] ? 'unchanged' : 'CHANGED',
+    count($entry['aborted']['left'])
+));
+
 // Nothing outside the cases' own sittings, attempts and usages changed.
 $outsideafter = identity_race_outside($own, $ownhosts, $ownusages);
 foreach (['local_catquizlab_attempt', 'local_catquizlab_attemptlog', 'question_usages', 'question_attempts'] as $table) {
@@ -1014,10 +1200,18 @@ if (
 ) {
     $fail('registry', 'calls without a generation took over the live process, its lease or its sitting');
 }
+// The identities of the cases checked above give their slots back (16.12.2026): with the site's limit reached by them,
+// the registrations below were refused and these rounds ran on nothing (a missing row read as "not asked", "not
+// crashed"). A refused registration is now a failure of the case, not a pass.
+$DB->delete_records_list('local_catquizlab_worker', 'workerid', array_merge(['race-a', 'race-g', 'race-r0', 'race-r1',
+    'race-r2', 'race-l'], array_keys($claimers)));
 for ($round = 0; $round < 5; $round++) {
-    // The drain against a new registration.
-    $DB->delete_records('local_catquizlab_worker', ['workerid' => 'race-d']);
-    \local_catquizlab\local\worker_registry::acquire_slot(0, 'race-d');
+    // The drain against a new registration (the reaper round's identity of the round before gone first).
+    $DB->delete_records_list('local_catquizlab_worker', 'workerid', ['race-d', 'race-p']);
+    if (\local_catquizlab\local\worker_registry::acquire_slot(0, 'race-d') === null) {
+        $fail('registry', 'the drain round\'s registration was refused (round ' . $round . '): not exercised');
+        continue;
+    }
     $DB->set_field('local_catquizlab_worker', 'timestarted', time() - 30, ['workerid' => 'race-d']);
     $calls = [['reregister', 0, 0, 'race-d', 0]];
     for ($i = 1; $i < $processes; $i++) {
@@ -1025,6 +1219,10 @@ for ($round = 0; $round < 5; $round++) {
     }
     $answers = identity_race_at_once($calls);
     $final = $DB->get_record('local_catquizlab_worker', ['workerid' => 'race-d']);
+    if (!$final) {
+        $fail('registry', 'no row of race-d after the drain round ' . $round . ': not exercised');
+        continue;
+    }
     $finalgen = \local_catquizlab\local\worker_registry::fingerprint((string) $final->generation);
     $askedfinal = count(array_filter($answers, static fn($a) => $a['action'] === 'askstop'
         && !empty($a['answer']['asked']) && ($a['answer']['generationread'] ?? '') === $finalgen));
@@ -1033,9 +1231,13 @@ for ($round = 0; $round < 5; $round++) {
     if ((int) $final->stoprequested > 0 && $askedfinal === 0) {
         $fail('registry', 'a drain asked a process it had not read (round ' . $round . ')');
     }
-    // The reaper of dead processes against a new registration.
-    $DB->delete_records('local_catquizlab_worker', ['workerid' => 'race-p']);
-    \local_catquizlab\local\worker_registry::acquire_slot(0, 'race-p');
+    // The reaper of dead processes against a new registration (the drain round's identity gone first: a process asked
+    // to stop still holds its slot until it reports, and the registration below would be refused for it).
+    $DB->delete_records_list('local_catquizlab_worker', 'workerid', ['race-p', 'race-d']);
+    if (\local_catquizlab\local\worker_registry::acquire_slot(0, 'race-p') === null) {
+        $fail('registry', 'the reaper round\'s registration was refused (round ' . $round . '): not exercised');
+        continue;
+    }
     $DB->set_field('local_catquizlab_worker', 'pid', 4194999, ['workerid' => 'race-p']);
     $DB->set_field('local_catquizlab_worker', 'hostname', gethostname() === false ? null : gethostname(), ['workerid' => 'race-p']);
     $DB->set_field('local_catquizlab_worker', 'timestarted', time() - 30, ['workerid' => 'race-p']);
@@ -1043,6 +1245,10 @@ for ($round = 0; $round < 5; $round++) {
     $answers = identity_race_at_once([['reregister', 0, 0, 'race-p', 0], ['reapdead', 0, 0, 'race-p', 0],
         ['reapdead', 0, 0, 'race-p', 0]]);
     $final = $DB->get_record('local_catquizlab_worker', ['workerid' => 'race-p']);
+    if (!$final) {
+        $fail('registry', 'no row of race-p after the reaper round ' . $round . ': not exercised');
+        continue;
+    }
     $crashed = (int) $final->status === \local_catquizlab\local\worker_registry::STATUS_CRASHED;
     $registry['dead'][] = ['round' => $round, 'answers' => $answers, 'crashed' => $crashed,
         'replaced' => (string) $final->generation !== $original];
@@ -1090,12 +1296,69 @@ cli_writeln(sprintf(
     implode('/', array_map(static fn($r) => (string) $r['adopted'], $registry['adopt']))
 ));
 
+// The launcher's handshake against a second process of the same worker id (#184 AK04/DoD02, re-audit 16.12.2026): the
+// slot planned with generation G1 (STARTING), and at once the launcher waiting for G1's report while another process
+// registers the same id as G2 and reports it is up. Until 2026121600 the wait asked only whether the row had left
+// STARTING — G2's report counted as G1's handshake. Now: no handshake for G1, its cleanup leaves G2 untouched. A
+// control round: the planned process itself reports — the handshake holds.
+$handshake = [];
+// The registry case's identities are done with (checked above): their slots back, so that the planned slot is within
+// the limit (otherwise the reservation itself is refused and nothing is exercised).
+$DB->delete_records_list('local_catquizlab_worker', 'workerid', ['race-l', 'race-d', 'race-p', 'race-n']);
+for ($round = 0; $round < 6; $round++) {
+    $control = $round === 5;
+    $DB->delete_records('local_catquizlab_worker', ['workerid' => 'race-h']);
+    if (\local_catquizlab\local\worker_registry::acquire_slot(0, 'race-h') === null) {
+        $fail('handshake', 'the planned slot was refused (round ' . $round . '): case not exercised');
+        continue;
+    }
+    $planned = \local_catquizlab\local\worker_registry::generation_of('race-h');
+    file_put_contents(identity_race_genfile('race-h'), $planned);
+    $answers = identity_race_at_once([['handshake', 0, 0, 'race-h', 0], [$control ? 'planned' : 'takeover', 0, 0, 'race-h', 0,
+        0.4]]);
+    $final = $DB->get_record('local_catquizlab_worker', ['workerid' => 'race-h']);
+    $wait = $answers[0]['answer'] ?? [];
+    $other = $answers[1]['answer'] ?? [];
+    $entry = ['round' => $round, 'control' => $control, 'answers' => $answers,
+        'final' => ['generation' => \local_catquizlab\local\worker_registry::fingerprint((string) ($final->generation ?? '')),
+            'status' => (int) ($final->status ?? 0)]];
+    $handshake[] = $entry;
+    if ($control) {
+        if (
+            empty($wait['ok']) || (string) ($final->generation ?? '') !== $planned
+                || (int) $final->status !== \local_catquizlab\local\worker_registry::STATUS_RUNNING
+        ) {
+            $fail('handshake', 'the planned process\'s own report was not its handshake');
+        }
+        continue;
+    }
+    $taken = !empty($other['reported']) && (string) ($final->generation ?? '') !== $planned;
+    if (!$taken) {
+        $fail('handshake', 'the second process did not register (round ' . $round . '): case not exercised');
+    } else if (!empty($wait['ok'])) {
+        $fail('handshake', 'another process\'s report counted as the planned process\'s handshake (round ' . $round . ')');
+    } else if ((int) $final->status !== \local_catquizlab\local\worker_registry::STATUS_RUNNING) {
+        $fail('handshake', 'the planned process\'s cleanup changed the other process\'s row (round ' . $round . ')');
+    }
+}
+@unlink(identity_race_genfile('race-h'));
+$report['cases']['handshake'] = $handshake;
+cli_writeln(sprintf(
+    'handshake: 5 rounds of a second process under the planned worker id: handshake taken %d time(s), other row changed '
+        . '%d time(s); control (the planned process reports): %s.',
+    count(array_filter($handshake, static fn($r) => $r['control'] !== true
+        && ($r['answers'][0]['answer']['ok'] ?? false) === true)),
+    count(array_filter($handshake, static fn($r) => $r['control'] !== true
+        && $r['final']['status'] !== \local_catquizlab\local\worker_registry::STATUS_RUNNING)),
+    ((end($handshake) ?: [])['answers'][0]['answer']['ok'] ?? false) === true ? 'handshake' : 'NO handshake'
+));
+
 // What the cases took is not for a real worker to play.
 attempt_scheduler::abort($runid);
 // Nor are the cases' worker identities a real worker's (Worker CI moodle5, 07.12.2026): a heartbeat of "race-g"
 // registered it as a live process, which held the site's only slot until its heartbeat ran out, five minutes in which
 // no worker was started for the next step's sitting. Removed like the claimers' above, and checked.
-$caseworkers = ['race-a', 'race-g', 'race-r0', 'race-r1', 'race-r2', 'race-l', 'race-d', 'race-p', 'race-n'];
+$caseworkers = ['race-a', 'race-g', 'race-r0', 'race-r1', 'race-r2', 'race-l', 'race-d', 'race-p', 'race-n', 'race-h'];
 $DB->delete_records_list('local_catquizlab_worker', 'workerid', $caseworkers);
 [$insql, $inparams] = $DB->get_in_or_equal(array_merge($caseworkers, array_keys($claimers)));
 $leftworkers = $DB->get_fieldset_select('local_catquizlab_worker', 'workerid', 'workerid ' . $insql, $inparams);

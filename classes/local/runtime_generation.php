@@ -129,6 +129,19 @@ class runtime_generation {
     }
 
     /**
+     * Revoke a released runtime found damaged (runtime_installer::verify_released(), #196 AK02): from now on nothing
+     * matches it and a switch is pending, until it is prepared again. Only that one: a release of another since stays.
+     *
+     * @param string $fingerprint The runtime found damaged.
+     * @return void
+     */
+    public static function revoke(string $fingerprint): void {
+        if ($fingerprint !== '' && (string) get_config('local_catquizlab', self::RELEASED) === $fingerprint) {
+            set_config(self::RELEASED, 'revoked:' . $fingerprint, 'local_catquizlab');
+        }
+    }
+
+    /**
      * Forget the memo (tests).
      *
      * @return void

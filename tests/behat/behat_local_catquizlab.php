@@ -498,4 +498,219 @@ class behat_local_catquizlab extends behat_base {
         file_put_contents($dir . '/langconfig.php', $config);
         get_string_manager()->reset_caches();
     }
+    /** @var string What the last direct request answered: its status and the start of its page. */
+    protected static $lastdirect = '';
+
+    /**
+     * Send a global control action straight to the page, as a script or a forged form would (#194 DoD03): a POST from
+     * the logged-in browser, with or without its session key — not through the page's buttons.
+     *
+     * @When /^I send the global control action "(pause|stop|resume)" (with the|without the|with a wrong) sesskey$/
+     * @param string $action pause, stop or resume.
+     * @param string $with "with the", "without the" or "with a wrong".
+     * @return void
+     */
+    public function i_send_the_global_control_action(string $action, string $with): void {
+        $body = 'action=global' . $action . '&confirm=1&reason=behat-direct';
+        $script = 'return (function() {'
+            . 'var x = new XMLHttpRequest();'
+            . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/runs.php", false);'
+            . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
+            . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
+            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . '})();';
+        self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
+    }
+
+    /**
+     * The session key part of a direct request's body: the browser's, none, or a forged one.
+     *
+     * @param string $with "with the", "without the" or "with a wrong".
+     * @return string JavaScript to append to the body.
+     */
+    protected static function sesskey_part(string $with): string {
+        if ($with === 'with the') {
+            return ' + "&sesskey=" + M.cfg.sesskey';
+        }
+
+        return $with === 'with a wrong' ? ' + "&sesskey=forged0000"' : '';
+    }
+
+    /**
+     * The last direct request was refused, and why: the session key or the capability (#194 DoD03).
+     *
+     * @Then /^the last direct request should have been refused for (?P<why_string>the session key|the missing capability)$/
+     * @param string $why What refused it.
+     * @return void
+     * @throws \coding_exception If it was not refused so.
+     */
+    public function the_last_direct_request_should_have_been_refused(string $why): void {
+        // Without the key Moodle says the parameter is missing; with a wrong one, that the session timed out.
+        $expected = $why === 'the session key'
+            ? [get_string('invalidsesskey', 'error'), get_string('missingparam', 'error', 'sesskey')]
+            : [get_string('nopermissions', 'error', '')];
+        $text = preg_replace('/\s+/', ' ', html_entity_decode(strip_tags(self::$lastdirect), ENT_QUOTES));
+        $found = false;
+        foreach ($expected as $message) {
+            $found = $found || strpos($text, trim(preg_replace('/\s+/', ' ', substr($message, 0, 40)))) !== false;
+        }
+        if (!$found) {
+            $at = strpos($text, 'Log o');
+            throw new \coding_exception('Not refused for ' . $why . ': ' . substr($text, $at === false ? 0 : $at, 900));
+        }
+    }
+
+    /**
+     * The global control's state, read from the server (#194).
+     *
+     * @Then /^all execution should be (?P<mode_string>running|paused|stopped)$/
+     * @param string $mode running, paused or stopped.
+     * @return void
+     * @throws \coding_exception If it is another.
+     */
+    public function all_execution_should_be(string $mode): void {
+        $modes = ['running' => \local_catquizlab\local\global_control::RUNNING,
+            'paused' => \local_catquizlab\local\global_control::PAUSED,
+            'stopped' => \local_catquizlab\local\global_control::STOPPED];
+        $actual = \local_catquizlab\local\global_control::mode();
+        if ($actual !== $modes[$mode]) {
+            throw new \coding_exception('All execution is ' . $actual . ', not ' . $mode . '.');
+        }
+    }
+
+    /**
+     * Open the Continue of an experiment through its button on the experiment's progress page (#182, #186): the page's
+     * own POST with the browser's session key.
+     *
+     * @When /^I open the continue of "(?P<name_string>(?:[^"]|\\")*)"$/
+     * @param string $name The experiment.
+     * @return void
+     */
+    public function i_open_the_continue_of(string $name): void {
+        global $DB;
+
+        $id = (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        $this->execute('behat_general::i_visit', [(new \moodle_url('/local/catquizlab/runs.php', [
+            'experimentid' => $id,
+        ]))->out_as_local_url(false)]);
+        $this->execute('behat_general::i_click_on', ["[data-action='catquizlab-continueexperiment']", 'css_element']);
+    }
+
+    /**
+     * Send the Continue of an experiment straight to the page (#186 DoD04): a POST from the logged-in browser, with or
+     * without its session key, confirmed — as a forged form would, not through the page's button.
+     *
+     * @When /^I send the continue of "(?P<name_string>(?:[^"]|\\")*)" (with the|without the|with a wrong) sesskey$/
+     * @param string $name The experiment.
+     * @param string $with "with the", "without the" or "with a wrong".
+     * @return void
+     */
+    public function i_send_the_continue_of(string $name, string $with): void {
+        global $DB;
+
+        $id = (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        $body = 'action=continueexperiment&confirm=1&experimentid=' . $id;
+        $script = 'return (function() {'
+            . 'var x = new XMLHttpRequest();'
+            . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/runs.php", false);'
+            . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
+            . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
+            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . '})();';
+        self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
+    }
+
+    /**
+     * A batch start of experiments sent directly — the confirmation's POST, not through its form — with the session key,
+     * without it or with a wrong one (#195 AK05/DoD01: a forged start changes nothing).
+     *
+     * @When /^I send the batch start of "(?P<names_string>(?:[^"]|\\")*)" (with the|without the|with a wrong) sesskey$/
+     * @param string $names The experiments, comma-separated, in order.
+     * @param string $with "with the", "without the" or "with a wrong".
+     * @return void
+     */
+    public function i_send_the_batch_start_of(string $names, string $with): void {
+        global $DB;
+
+        $body = 'confirm=1';
+        foreach (array_map('trim', explode(',', $names)) as $name) {
+            $body .= '&ids%5B%5D=' . (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        }
+        $script = 'return (function() {'
+            . 'var x = new XMLHttpRequest();'
+            . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/batch.php", false);'
+            . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
+            . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
+            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . '})();';
+        self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
+    }
+
+    /**
+     * How many experiments have this name (#195: a forged import stores nothing).
+     *
+     * @Then /^there should be (?P<count_number>\d+) experiments? named "(?P<name_string>(?:[^"]|\\")*)"$/
+     * @param int $count The count.
+     * @param string $name The name.
+     * @return void
+     * @throws \coding_exception If another.
+     */
+    public function there_should_be_experiments_named(int $count, string $name): void {
+        global $DB;
+
+        $actual = $DB->count_records('local_catquizlab_experiment', ['name' => $name]);
+        if ($actual !== $count) {
+            throw new \coding_exception($actual . ' experiment(s) named "' . $name . '", not ' . $count . '.');
+        }
+    }
+
+    /**
+     * An archive import sent directly — the store step's POST — with the session key, without it or with a wrong one
+     * (#195 AK05/DoD01). Nothing is uploaded: a request that passes the session key fails on its missing draft area.
+     *
+     * @When /^I send an archive import (with the|without the|with a wrong) sesskey$/
+     * @param string $with "with the", "without the" or "with a wrong".
+     * @return void
+     */
+    public function i_send_an_archive_import(string $with): void {
+        $body = 'action=storearchive&draftitemid=1&token=forged&entry%5Bstudy%2Falpha.json%5D=new';
+        $script = 'return (function() {'
+            . 'var x = new XMLHttpRequest();'
+            . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/import.php", false);'
+            . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
+            . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
+            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . '})();';
+        self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
+    }
+
+    /**
+     * What the page answered to the last direct request says this (#186 DoD04).
+     *
+     * @Then /^the last direct request should say "(?P<text_string>(?:[^"]|\\")*)"$/
+     * @param string $text The text.
+     * @return void
+     * @throws \coding_exception If it does not.
+     */
+    public function the_last_direct_request_should_say(string $text): void {
+        $page = preg_replace('/\s+/', ' ', html_entity_decode(strip_tags(self::$lastdirect), ENT_QUOTES));
+        if (strpos($page, $text) === false) {
+            throw new \coding_exception('The answer does not say "' . $text . '": ' . substr($page, 0, 400));
+        }
+    }
+    /**
+     * Pause the first run of an experiment on its own (a person's pause), so that a Continue has something to take back
+     * (#186 AK01: a run paused by a person goes on with the Continue).
+     *
+     * @Given /^the first run of "(?P<name_string>(?:[^"]|\\")*)" is paused on its own$/
+     * @param string $name The experiment.
+     * @return void
+     */
+    public function the_first_run_is_paused_on_its_own(string $name): void {
+        global $DB;
+
+        $id = (int) $DB->get_field('local_catquizlab_experiment', 'id', ['name' => $name], MUST_EXIST);
+        $runid = (int) $DB->get_field_sql('SELECT MIN(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$id]);
+        \local_catquizlab\local\run_lifecycle::set_paused($runid, true, 'behat');
+    }
 }

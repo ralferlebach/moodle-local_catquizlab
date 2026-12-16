@@ -1127,21 +1127,24 @@ class DispatchCheck(unittest.TestCase):
             runs[wf] = None if change is None else {**runs[wf], **change}
         return runs
 
+    # The development gate (the runs' conclusions); the release gate is judged by the policy (ReleaseGate below).
+    INPUTS = {'line': 'both', 'gate': 'development'}
+
     def report(self, **over):
-        report = {'commit': self.SHA, 'campaign': 'setup-recovery', 'inputs': {'line': 'both'}, 'pins': dict(self.PINS),
+        report = {'commit': self.SHA, 'campaign': 'setup-recovery', 'inputs': dict(self.INPUTS), 'pins': dict(self.PINS),
                   'verdict': rp.PASS}
         report.update(over)
         return report
 
     def acceptance(self, status='completed', conclusion='success', **over):
         run = {'run': 99, 'head_sha': self.SHA, 'status': status, 'conclusion': conclusion,
-               'inputs': {'campaign': 'setup-recovery', 'line': 'both'}, 'report': self.report()}
+               'inputs': {'campaign': 'setup-recovery', **self.INPUTS}, 'report': self.report()}
         run.update(over)
         return run
 
     def check(self, gate, runs, inputs=None, pins=None, self_run=None):
         return rp.dispatch_check(gate, runs, self.SHA, self.PINS if pins is None else pins, 'setup-recovery',
-                                 inputs if inputs is not None else {'line': 'both'}, self_run=self_run)
+                                 inputs if inputs is not None else dict(self.INPUTS), self_run=self_run)
 
     def test_a_green_gate_and_no_earlier_measurement_dispatches(self):
         out = self.check(self.gate(), [])
@@ -1197,7 +1200,7 @@ class DispatchCheck(unittest.TestCase):
                              (self.report(pins=None), 'without pins'),
                              (self.report(pins={**self.PINS, rp.REQUIRED_PINS[0]: 'c' * 40}), 'other pins'),
                              (self.report(commit='c' * 40), 'report of'),
-                             (self.report(inputs={'line': 'legacy'}), 'other inputs')]:
+                             (self.report(inputs={**self.INPUTS, 'line': 'legacy'}), 'other inputs')]:
             out = self.check(self.gate(), [self.acceptance(report=report)])
             self.assertFalse(out['dispatch'], report)
             self.assertEqual([], out['evidence'], report)
@@ -1205,8 +1208,8 @@ class DispatchCheck(unittest.TestCase):
 
     def test_runs_of_another_commit_campaign_or_parameters_count_for_nothing(self):
         for other in [self.acceptance(head_sha='c' * 40),
-                      self.acceptance(inputs={'campaign': 'release-report', 'line': 'both'}),
-                      self.acceptance(inputs={'campaign': 'setup-recovery', 'line': 'legacy'}),
+                      self.acceptance(inputs={'campaign': 'release-report', **self.INPUTS}),
+                      self.acceptance(inputs={'campaign': 'setup-recovery', **self.INPUTS, 'line': 'legacy'}),
                       self.acceptance(conclusion='failure')]:
             out = self.check(self.gate(), [other])
             self.assertTrue(out['dispatch'], (other, out))
@@ -1245,9 +1248,123 @@ class DispatchCheck(unittest.TestCase):
                 json.dump(gate_runs, open(gate, 'w'))
                 json.dump(runs, open(acc, 'w'))
                 done = subprocess.run([sys.executable, script, '--dispatch-check', gate, acc, self.SHA, pins,
-                                       'setup-recovery', '1000', 'line=both'], capture_output=True, text=True)
+                                       'setup-recovery', '1000', 'line=both', 'gate=development'],
+                                      capture_output=True, text=True)
                 self.assertEqual(code, done.returncode, done.stdout + done.stderr)
                 self.assertIn(said, done.stdout)
+
+
+class DispatchInputsAndGates(unittest.TestCase):
+    """#188 AK02/DoD02, re-audit 16.12.2026: every input decides what "the same measurement" is and travels in the run's
+    name; the release gate judges the gate workflows by the release policy (cells, manifests, pins), the development gate
+    by conclusions only; a run that measured nothing (its own check found a duplicate or evidence) is neither evidence
+    nor a blocker; an unknown gate blocks."""
+
+    INPUTS = {'line': 'both', 'gate': 'release', 'load_workers': '1 5 12 25 50', 'release_runs': '',
+              'screenreader': 'none', 'reader_stack': 'legacy'}
+
+    def gate_and_manifests(self):
+        runs, manifests = green()
+        return {wf: runs[wf] for wf in rp.GATE_WORKFLOWS}, [m for m in manifests if m['workflow'] != 'Acceptance measurements']
+
+    def check(self, gate_runs, manifests, acceptance=(), inputs=None, self_run=None, with_policy=True):
+        return rp.dispatch_check(gate_runs, list(acceptance), SHA, PINS, 'load', dict(inputs or self.INPUTS),
+                                 self_run=self_run, policy=policy() if with_policy else None,
+                                 specs=specs() if with_policy else None, manifests=manifests if with_policy else None)
+
+    def acceptance(self, **over):
+        report = {'commit': SHA, 'campaign': 'load', 'inputs': dict(self.INPUTS), 'pins': dict(PINS), 'verdict': rp.PASS}
+        run = {'run': 77, 'head_sha': SHA, 'status': 'completed', 'conclusion': 'success',
+               'inputs': {'campaign': 'load', **self.INPUTS}, 'report': report, 'decision': 'dispatch'}
+        run.update(over)
+        return run
+
+    def test_the_release_gate_passes_a_gate_green_by_the_policy(self):
+        gate, manifests = self.gate_and_manifests()
+        out = self.check(gate, manifests)
+        self.assertTrue(out['dispatch'], out)
+        self.assertEqual('dispatch', out['decision'])
+        self.assertTrue(any('PASS by the release policy' in n for n in out['notes']), out)
+
+    def test_the_release_gate_blocks_a_green_run_without_its_cells_manifests_or_pins(self):
+        gate, manifests = self.gate_and_manifests()
+        # The run concluded success, but a mandatory cell's manifest is missing: green is not enough.
+        missing = [m for m in manifests if m['githubjob'] != 'e2e']
+        out = self.check(gate, missing)
+        self.assertFalse(out['dispatch'])
+        self.assertEqual('blocked', out['decision'])
+        self.assertTrue(any(b.startswith('release gate: worker-e2e.yml') for b in out['blockers']), out['blockers'])
+        # A manifest of other pins.
+        wrong = [dict(m, engine={**m['engine'], 'local_catquiz': 'ref ' + 'e' * 40 + ' 1'}) if m['githubjob'] == 'e2e'
+                 else m for m in manifests]
+        self.assertFalse(self.check(gate, wrong)['dispatch'])
+        # A mandatory cell missing from a green run.
+        gate['ui-e2e.yml'] = dict(gate['ui-e2e.yml'], jobs=gate['ui-e2e.yml']['jobs'][1:])
+        self.assertFalse(self.check(gate, manifests)['dispatch'])
+
+    def test_the_release_gate_without_the_policy_fails_closed(self):
+        gate, manifests = self.gate_and_manifests()
+        out = self.check(gate, manifests, with_policy=False)
+        self.assertFalse(out['dispatch'])
+        self.assertTrue(any('were not all read' in b for b in out['blockers']), out)
+
+    def test_the_development_gate_reads_conclusions_and_says_it_is_no_release_evidence(self):
+        gate, manifests = self.gate_and_manifests()
+        missing = [m for m in manifests if m['githubjob'] != 'e2e']
+        out = self.check(gate, missing, inputs={**self.INPUTS, 'gate': 'development'}, with_policy=False)
+        self.assertTrue(out['dispatch'], out)
+        self.assertTrue(any('no release evidence' in n for n in out['notes']))
+        # An unknown gate blocks.
+        self.assertFalse(self.check(gate, manifests, inputs={**self.INPUTS, 'gate': 'none'})['dispatch'])
+
+    def test_every_input_decides_the_same_measurement(self):
+        gate, manifests = self.gate_and_manifests()
+        self.assertEqual('evidence', self.check(gate, manifests, [self.acceptance()])['decision'])
+        for key, value in (('load_workers', '1 5'), ('gate', 'development'), ('line', 'legacy'),
+                           ('screenreader', 'nvda'), ('release_runs', 'ui-e2e.yml=5')):
+            other = self.acceptance(inputs={'campaign': 'load', **self.INPUTS, key: value})
+            out = self.check(gate, manifests, [other])
+            self.assertTrue(out['dispatch'], (key, out))
+        # Running with the same inputs: a duplicate.
+        out = self.check(gate, manifests, [self.acceptance(status='in_progress', conclusion=None, report=None)])
+        self.assertEqual('duplicate', out['decision'])
+
+    def test_a_run_that_measured_nothing_is_neither_evidence_nor_blocker(self):
+        gate, manifests = self.gate_and_manifests()
+        for decision in rp.NO_OP:
+            noop = self.acceptance(report=None, decision=decision)
+            out = self.check(gate, manifests, [noop])
+            self.assertTrue(out['dispatch'], (decision, out))
+            self.assertEqual([], out['evidence'])
+            self.assertTrue(any('measured nothing' in n for n in out['notes']))
+        # Without its decision read (an older run) a green run without a report still blocks (not verified).
+        out = self.check(gate, manifests, [self.acceptance(report=None, decision=None)])
+        self.assertEqual('blocked', out['decision'])
+
+    def test_the_run_name_carries_every_input_and_is_read_back(self):
+        spec = load('acceptance.yml')
+        title = str(spec.get('run-name'))
+        for key in ('campaign', 'line', 'gate', 'load_workers', 'release_runs', 'screenreader', 'reader_stack'):
+            self.assertIn(key + '=', title, key)
+        self.assertIn('gate', spec[True]['workflow_dispatch']['inputs'] if True in spec else spec['on']['workflow_dispatch']['inputs'])
+        rendered = ('Acceptance — campaign=load line=both gate=release load_workers="1 5 12 25 50" release_runs="" '
+                    'screenreader=none reader_stack=legacy')
+        self.assertEqual({'campaign': 'load', **self.INPUTS}, rp.run_name_inputs(rendered))
+        # The precheck passes every input and the policy, and the report records every input.
+        steps = ' '.join(str(step.get('run', '')) for step in spec['jobs']['precheck']['steps'])
+        for arg in ('--policy=', '--manifests=', 'gate=$GATE', 'load_workers=$LOAD_WORKERS', 'release_runs=$RELEASE_RUNS',
+                    'screenreader=$SCREENREADER', 'reader_stack=$READER_STACK'):
+            self.assertIn(arg, steps)
+        report = ' '.join(str(step.get('run', '')) for job in spec['jobs'].values() for step in job.get('steps', [])
+                          if 'release-report.json' in str(step.get('run', '')))
+        for arg in ('gate=$GATE', 'load_workers=$LOAD_WORKERS', 'release_runs=$RELEASE_RUNS'):
+            self.assertIn(arg, report)
+
+    def test_concurrent_dispatches_of_one_campaign_are_serialised(self):
+        spec = load('acceptance.yml')
+        concurrency = spec.get('concurrency') or {}
+        self.assertIn('inputs.campaign', str(concurrency.get('group')))
+        self.assertFalse(concurrency.get('cancel-in-progress'))
 
 
 class PinnedActions(unittest.TestCase):

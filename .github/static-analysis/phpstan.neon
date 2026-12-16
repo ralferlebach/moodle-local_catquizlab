@@ -66,6 +66,11 @@ parameters:
             identifier: missingType.iterableValue
             path: %env.PLUGIN_DIR%/classes/local/results_export.php
             count: 1
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$lines with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/db_health.php
+            count: 1
         # settings.php is included by Moodle's admin tree (admin_get_root()) inside a function that defines it.
         -
             message: '#^Variable \$hassiteconfig might not be defined\.$#'

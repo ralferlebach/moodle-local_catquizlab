@@ -49,11 +49,20 @@ case "$cmd" in
         if [ "$db" = pgsql ]; then
             docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
                 "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'" > /dev/null
-            docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
-                "ALTER SYSTEM SET pg_stat_statements.track = 'all'" > /dev/null
             docker restart "$cid" > /dev/null
             waitready
+            # The module's own setting only once the module is loaded: before, PostgreSQL 15+ refuses it as an
+            # unrecognised parameter (CI run 134224899386: every PostgreSQL cell stopped here). It is reloadable.
+            docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c \
+                "ALTER SYSTEM SET pg_stat_statements.track = 'all'" > /dev/null
+            docker exec "$cid" psql -U postgres -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()' > /dev/null
             pg -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements' > /dev/null
+            # The reload is a signal: read back from a new session until it shows (at most 20 s).
+            for _ in $(seq 1 10); do
+                [ "$(pg -c 'SHOW pg_stat_statements.track')" = all ] && break
+                sleep 2
+            done
+            test "$(pg -c 'SHOW pg_stat_statements.track')" = all
             test "$(pg -c "SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements'")" = 1
             pg -c 'SELECT count(*) FROM pg_stat_statements' > /dev/null
         else

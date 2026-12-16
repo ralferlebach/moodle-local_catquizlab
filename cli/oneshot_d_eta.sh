@@ -93,7 +93,16 @@ awk -v l="$load" -v c="$cpus" 'BEGIN {exit !(l < c)}' || fail "load $load is not
     php -v | head -1
     "$node" --version | sed 's/^/node: /'
     echo "versions: lab $vlab, catquiz $vcat, adaptivequiz $vaq"
-    git -C "$PLUGIN" rev-parse HEAD 2>/dev/null | sed 's/^/local_catquizlab commit: /'
+    # The code that ran, by its content (re-audit 16.12.2026, #181 DoD06): a plugin copy is not a checkout, and a stale
+    # .git left in it named commit 5cabd8f for code that was 7fa7f96. The same hash as "git write-tree" of the export
+    # (tools: repo_export.py) is not claimed; this is the hash of the files as they were run.
+    printf 'local_catquizlab files (excluding .git, node_modules): sha256 %s over %s files\n' \
+        "$(cd "$PLUGIN" && find . \( -name .git -o -name node_modules \) -prune -o -type f -print0 | LC_ALL=C sort -z \
+            | xargs -0 sha256sum | sha256sum | cut -c1-64)" \
+        "$(cd "$PLUGIN" && find . \( -name .git -o -name node_modules \) -prune -o -type f -print | wc -l)"
+    if [ -d "$PLUGIN/.git" ]; then
+        echo "note: $PLUGIN/.git exists (HEAD $(git -C "$PLUGIN" rev-parse --short HEAD 2>/dev/null)) — not the code that ran"
+    fi
     sha256sum "$PLUGIN/version.php" "$PLUGIN/cli/eta_load_compare.sh" "$PLUGIN/cli/smoke.php" "$0"
 } > "$OUT/versions.txt" 2>&1
 note "host: $cpus CPUs, $mem GB available, load $load; versions: $OUT/versions.txt"

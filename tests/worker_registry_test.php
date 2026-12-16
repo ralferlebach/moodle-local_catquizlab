@@ -1587,6 +1587,39 @@ final class worker_registry_test extends \advanced_testcase {
     }
 
     /**
+     * The launcher's handshake is the planned process's own report (re-audit 16.12.2026, #184 AK04): a report under the
+     * same worker id with another generation is no handshake, and the cleanup by the plan's generation leaves that other
+     * process's row alone.
+     *
+     * @return void
+     */
+    public function test_the_handshake_is_the_planned_generations_own(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        worker_registry::acquire_slot(1, 'w-h');
+        $planned = worker_registry::generation_of('w-h');
+        $this->assertFalse(worker_registry::has_reported('w-h', $planned), 'still starting');
+        // Another process takes the worker id and reports it is up.
+        $DB->delete_records('local_catquizlab_worker', ['workerid' => 'w-h']);
+        worker_registry::acquire_slot(1, 'w-h');
+        $other = worker_registry::generation_of('w-h');
+        $this->assertNotSame($planned, $other);
+        $this->assertTrue(worker_registry::report('w-h', 0, 'working', $other));
+        $this->assertTrue(worker_registry::has_reported('w-h'), 'some process reported');
+        $this->assertFalse(worker_registry::has_reported('w-h', $planned), 'not the planned one');
+        $wait = new \ReflectionMethod(\local_catquizlab\local\worker_launcher::class, 'await_handshake');
+        $this->assertFalse($wait->invoke(null, 'w-h', $planned, 0.3)['ok']);
+        $this->assertTrue($wait->invoke(null, 'w-h', $other, 0.3)['ok']);
+        // The cleanup of the planned process: by its generation, nothing of the other changed.
+        worker_registry::release('w-h', '', $planned);
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w-h']);
+        $this->assertSame(worker_registry::STATUS_RUNNING, (int) $row->status);
+        $this->assertSame($other, $row->generation);
+    }
+
+    /**
      * A replacement is launched only for a rotation, never for a requested stop.
      *
      * @return void

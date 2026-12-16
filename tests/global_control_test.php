@@ -48,7 +48,141 @@ final class global_control_test extends \advanced_testcase {
         global $DB;
 
         $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => $workerid]);
+        $DB->set_field('local_catquizlab_worker', 'workerstate', 'stopped:process-gone', ['workerid' => $workerid]);
         $DB->set_field('local_catquizlab_worker', 'timemodified', time(), ['workerid' => $workerid]);
+    }
+
+    /**
+     * A pid of this host that no longer exists: a child started and waited for.
+     *
+     * @return int
+     */
+    protected function dead_pid(): int {
+        $process = proc_open(['true'], [], $pipes);
+        $this->assertIsResource($process);
+        $pid = (int) proc_get_status($process)['pid'];
+        proc_close($process);
+        $this->assertFalse(@posix_kill($pid, 0));
+
+        return $pid;
+    }
+
+    /**
+     * An execution whose process ended before the stop — its fatal error seen, the same generation — is confirmed ended
+     * by the stop (E2E of 16.12.2026): it stayed "unsettled" for good, and no resume was possible, because the end had
+     * to be later than the interruption. A lost row of the same history stays no end.
+     *
+     * @return void
+     */
+    public function test_an_end_seen_before_the_stop_confirms_it(): void {
+        global $DB;
+
+        $this->line(1);
+        $first = $this->claim('w1');
+        $attemptid = (int) $first['attemptid'];
+        // The worker dies of a fatal error and says so; its sitting still counts as being played (its lease runs).
+        worker_registry::record_stop('w1', 'fatal-error', worker_registry::generation_of('w1'));
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w1']);
+        $this->assertTrue(worker_registry::ended($row));
+        // Its end was seen a while before the operator stops all.
+        $DB->set_field('local_catquizlab_worker', 'timemodified', time() - 600, ['workerid' => 'w1']);
+        global_control::stop(2);
+        $seq = global_control::state()['seq'];
+        $DB->execute(
+            'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b WHERE outcome = :o',
+            ['b' => global_control::REQUEST_BOUND + 1, 'o' => attempt_history::INTERRUPTED]
+        );
+
+        $this->assertTrue(global_control::settled($attemptid));
+        $quiet = global_control::quiet($seq);
+        $this->assertSame(1, $quiet['confirmed']);
+        $this->assertSame(0, $quiet['unsettled']);
+        $this->assertNotSame('unsettled', global_control::resume(2)['reason']);
+
+        // A lost row (no end seen) of the same situation stays unconfirmed.
+        $DB->set_field('local_catquizlab_worker', 'workerstate', worker_registry::STATE_LOST, ['workerid' => 'w1']);
+        $this->assertFalse(global_control::settled($attemptid));
+    }
+
+    /**
+     * Re-audit 16.12.2026, #194 AK01: the heartbeat reaper's "crashed" is no end — the process may still run and commit.
+     * Neither a fenced bind nor a stale row without a reason confirms an end; the reaped row stays unconfirmed (resume
+     * refused, overview STOPPING, sitting not handed out) while its pid lives; its own report revives it; only its
+     * pid found gone on its host (or its own stop report) confirms the end.
+     *
+     * @return void
+     */
+    public function test_a_heartbeat_reaped_worker_is_no_confirmed_end(): void {
+        global $DB;
+
+        $this->line(1);
+        $first = $this->claim('w1');
+        $attemptid = (int) $first['attemptid'];
+        global_control::stop(2);
+        $seq = global_control::state()['seq'];
+        $DB->execute(
+            'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b WHERE outcome = :o',
+            ['b' => global_control::REQUEST_BOUND + 1, 'o' => attempt_history::INTERRUPTED]
+        );
+        foreach (['bind_fenced', null] as $code) {
+            attempt_history::record($attemptid, attempt_history::STALE, ['workerid' => 'w1',
+                'executionid' => (int) $first['executionid'], 'reasoncode' => $code, 'detail' => 'not an end']);
+        }
+        $this->assertFalse(global_control::settled($attemptid), 'a fenced bind or a reasonless stale row is no end');
+
+        // No heartbeat past the limit: the reaper marks it crashed — lost, its pid (this process) alive.
+        $DB->set_field(
+            'local_catquizlab_worker',
+            'heartbeat',
+            time() - worker_registry::HEARTBEAT_TIMEOUT - 5,
+            ['workerid' => 'w1']
+        );
+        worker_registry::reap();
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w1']);
+        $this->assertSame(worker_registry::STATUS_CRASHED, (int) $row->status);
+        $this->assertSame(worker_registry::STATE_LOST, $row->workerstate);
+        $this->assertFalse(worker_registry::ended($row));
+        $this->assertFalse(global_control::settled($attemptid));
+        $this->assertSame(1, global_control::quiet($seq)['unsettled']);
+        $this->assertSame('unsettled', global_control::resume(2)['reason']);
+        $this->assertSame(global_control::STOPPING, global_control::overview()['phase']);
+        set_config(global_control::CONFIG, json_encode(['mode' => 'running', 'seq' => $seq, 'opid' => 0]), 'local_catquizlab');
+        $this->assertSame('unsettled', $this->claim('w2', 2)['refusal'], 'not handed out on a lost row');
+        set_config(global_control::CONFIG, json_encode(['mode' => 'stopped', 'seq' => $seq, 'opid' => 0]), 'local_catquizlab');
+
+        // The process check of this host: the pid lives — still lost, nothing confirmed.
+        worker_registry::reap_dead_processes();
+        $this->assertSame(worker_registry::STATE_LOST, $DB->get_field(
+            'local_catquizlab_worker',
+            'workerstate',
+            ['workerid' => 'w1']
+        ));
+        $this->assertFalse(global_control::settled($attemptid));
+
+        // It was alive: its report brings it back as running — no end.
+        $this->assertTrue(worker_registry::report('w1', 0, 'working', worker_registry::generation_of('w1')));
+        $this->assertFalse(global_control::settled($attemptid));
+
+        // Lost again; then its pid is gone on this host: the end is seen and confirmed.
+        $DB->set_field(
+            'local_catquizlab_worker',
+            'heartbeat',
+            time() - worker_registry::HEARTBEAT_TIMEOUT - 5,
+            ['workerid' => 'w1']
+        );
+        worker_registry::reap();
+        $this->assertSame(worker_registry::STATE_LOST, $DB->get_field(
+            'local_catquizlab_worker',
+            'workerstate',
+            ['workerid' => 'w1']
+        ));
+        $DB->set_field('local_catquizlab_worker', 'pid', $this->dead_pid(), ['workerid' => 'w1']);
+        worker_registry::reap_dead_processes();
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w1']);
+        $this->assertSame('stopped:process-gone', $row->workerstate);
+        $this->assertTrue(worker_registry::ended($row));
+        $this->assertTrue(global_control::settled($attemptid));
+        $this->assertSame(0, global_control::quiet($seq)['unsettled']);
     }
 
     /** @var \local_catquizlab_generator The plugin's generator. */

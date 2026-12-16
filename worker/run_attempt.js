@@ -286,7 +286,14 @@ async function claimJob() {
     for (let round = 1; ; round++) {
         const job = await callWs('local_catquizlab_job_claim', {workerid: WORKER_ID, contract: WORKER_CONTRACT});
         if (job && job.hasjob) {
+            lastRefusal = '';
             return job;
+        }
+        if (claimEndReason(job) !== 'queue-empty') {
+            // Not admitted by the server: no waiting for due sittings, and not reported as an empty queue.
+            lastRefusal = claimEndReason(job);
+            console.log(`Worker ${WORKER_ID}: the server refuses it (${job.refusal}): ${job.message || ''}`);
+            return null;
         }
         if (job && job.retry && round < 6) {
             await new Promise((resolve) => setTimeout(resolve, 500 * round));
@@ -1778,6 +1785,26 @@ function normaliseBaseUrl(value) {
 /** @type {object} The trace headers of the sitting being played, sent with every web service call too. */
 let currentTrace = {};
 
+// Why the last claim handed nothing out, when the server refused this worker (not registered, stale, draining, another
+// runtime: job_claim's "refusal"). A refused worker is not one that found the queue empty, and its log says so.
+let lastRefusal = '';
+
+// The claim refusals that end a worker at once: the server does not admit this process (job_claim). The others —
+// busy, not yet, guard, held, empty, unsettled — are waited for as before.
+const FINAL_REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'runtime'];
+
+/**
+ * The reason a worker gives for ending after a claim that handed nothing out (#184 AK06, 16.12.2026).
+ *
+ * @param {Object|null} job The last answer of local_catquizlab_job_claim.
+ * @returns {string} 'queue-empty', or 'refused-<refusal>' (a reason the heartbeat takes) when the server does not
+ *     admit this worker.
+ */
+function claimEndReason(job) {
+    const refusal = job && typeof job.refusal === 'string' ? job.refusal : '';
+    return FINAL_REFUSALS.includes(refusal) ? `refused-${refusal}` : 'queue-empty';
+}
+
 /**
  * The headers that tie a request to its sitting on the server (#107, #110).
  *
@@ -2324,6 +2351,17 @@ async function selfTest() {
         } catch (error) {
             check(`browser starts (${error.message})`, false);
         }
+        // Whether Chrome's own sandbox could run here (re-audit 16.12.2026, #196 AK05): a probe, not a failure — the
+        // operator decides with CATQUIZLAB_CHROME_SANDBOX=1 (docs/dev/worker-runtime.md, "Sandbox").
+        if (chromeArgs().includes('--no-sandbox')) {
+            try {
+                const probe = await puppeteer.launch({headless: true, args: []});
+                await probe.close();
+                console.log('info sandbox available=yes (set CATQUIZLAB_CHROME_SANDBOX=1 to use it)');
+            } catch (error) {
+                console.log(`info sandbox available=no (${String(error.message).split('\n')[0].slice(0, 160)})`);
+            }
+        }
     }
 
     if (failures.length > 0) {
@@ -2409,7 +2447,7 @@ async function main() {
             }
             const job = await claimJob();
             if (!job) {
-                reason = 'queue-empty';
+                reason = lastRefusal || 'queue-empty';
                 break;
             }
 
@@ -2656,6 +2694,7 @@ module.exports = {
     chromeArgs,
     puppeteerVersions,
     beginWork,
+    claimEndReason,
     globalHold,
     login,
     loginFormReady,

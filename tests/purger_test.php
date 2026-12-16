@@ -218,13 +218,18 @@ final class purger_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_attempt', 'executionid', 77, ['runid' => $runid]);
         worker_registry::acquire_slot(1, 'gone');
         worker_registry::acquire_slot(2, 'alive');
+        worker_registry::acquire_slot(3, 'lost');
+        // Marked crashed by the heartbeat reaper (re-audit 16.12.2026, #194 AK01): nobody saw it end — no end.
+        $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => 'lost']);
+        $DB->set_field('local_catquizlab_worker', 'workerstate', worker_registry::STATE_LOST, ['workerid' => 'lost']);
 
         $stop = \local_catquizlab\local\global_control::stop(2);
         $this->assertSame(1, $stop['result']['interrupted']);
         // The interrupted execution is not confirmed ended: no maintenance yet.
         $this->assertSame('not-quiet', purger::kill_workers()['refused']);
-        // Its process is found gone (the same generation, crashed): confirmed.
+        // Its process is found gone (the same generation, crashed, its pid gone on its host): confirmed.
         $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_CRASHED, ['workerid' => 'gone']);
+        $DB->set_field('local_catquizlab_worker', 'workerstate', 'stopped:process-gone', ['workerid' => 'gone']);
         $this->assertSame('', \local_catquizlab\local\global_control::maintenance_allowed());
 
         $result = purger::kill_workers();
@@ -232,18 +237,23 @@ final class purger_test extends \advanced_testcase {
         // reports that it did (re-audit 11.12.2026, #194): no slot is freed under a live process.
         $this->assertSame(1, $result['workers']);
         $this->assertSame(1, $result['alive']);
+        $this->assertSame(1, $result['unconfirmed'], 'a crashed row without a seen end is kept, not cleared');
         $this->assertSame(0, $result['attempts'], 'the stop gave the sitting back already; nothing of another');
         $this->assertSame(
             attempt_scheduler::STATUS_QUEUED,
             (int) $DB->get_field_sql('SELECT status FROM {local_catquizlab_attempt} WHERE runid = ?', [$runid])
         );
-        $left = $DB->get_records('local_catquizlab_worker');
-        $this->assertCount(1, $left);
-        $this->assertSame('alive', reset($left)->workerid);
-        $this->assertGreaterThan(0, (int) reset($left)->stoprequested);
+        $left = $DB->get_records_menu('local_catquizlab_worker', null, 'workerid', 'workerid, stoprequested');
+        $this->assertSame(['alive', 'lost'], array_keys($left));
+        $this->assertGreaterThan(0, (int) $left['alive']);
+        $this->assertGreaterThan(0, (int) $left['lost'], 'asked to end, in case it still runs');
 
-        // It ends and says so: the next clearing removes it.
+        // It ends and says so: the next clearing removes it. The lost one stays until its end is seen.
         $DB->set_field('local_catquizlab_worker', 'status', worker_registry::STATUS_STOPPED, ['workerid' => 'alive']);
+        $this->assertSame(1, purger::kill_workers()['workers']);
+        $this->assertSame(['lost'], $DB->get_fieldset_select('local_catquizlab_worker', 'workerid', '1 = 1'));
+        // Its own stop report arrives (it was alive after all): now it goes.
+        worker_registry::record_stop('lost', 'stop-requested');
         $this->assertSame(1, purger::kill_workers()['workers']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_worker'));
     }

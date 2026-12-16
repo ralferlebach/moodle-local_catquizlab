@@ -716,6 +716,9 @@ class global_control {
         return $out;
     }
 
+    /** @var string[] The reason codes of a stale history row that confirm an execution ended (#194 AK01). */
+    public const ENDING_STALE = ['report_fenced', 'worker_gone'];
+
     /** @var int Seconds an answer request begun before an interruption can take, as the worker bounds it (2 × NAV_TIMEOUT + 5 s, worker/run_attempt.js), with a margin. */
     public const REQUEST_BOUND = 120;
 
@@ -730,19 +733,32 @@ class global_control {
     protected static function confirmed(\stdClass $row, string $generation): bool {
         global $DB;
 
-        $later = ['a' => $row->attemptid, 'e' => $row->executionid, 'o' => attempt_history::STALE, 'id' => $row->id];
-        $select = 'attemptid = :a AND executionid = :e AND outcome = :o AND id > :id';
+        // Only a stale row that says the execution ended (re-audit 16.12.2026, #194 AK01): its own completion report,
+        // fenced (report_fenced), or an end kept by the purger (worker_gone). A fenced bind (bind_fenced) is the
+        // execution starting something, and a stale row without a reason says nothing about its end.
+        [$rsql, $rparams] = $DB->get_in_or_equal(self::ENDING_STALE, SQL_PARAMS_NAMED, 'rc');
+        $later = ['a' => $row->attemptid, 'e' => $row->executionid, 'o' => attempt_history::STALE, 'id' => $row->id]
+            + $rparams;
+        $select = "attemptid = :a AND executionid = :e AND outcome = :o AND id > :id AND reasoncode {$rsql}";
         if ($DB->record_exists_select('local_catquizlab_attemptlog', $select, $later)) {
             return true;
         }
         if ((string) $row->workerid === '' || $generation === '') {
             return false;
         }
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $row->workerid], 'status, generation, timemodified');
+        $worker = $DB->get_record(
+            'local_catquizlab_worker',
+            ['workerid' => $row->workerid],
+            'status, workerstate, generation, timemodified'
+        );
 
+        // The registry's end, as the purger reads it (worker_registry::ended()): a row the heartbeat reaper marked
+        // crashed is no end — the process may still run. An end seen of this very generation is final, also one seen
+        // before the stop (E2E of 16.12.2026: a worker ended by its fatal error before the stop left its sitting playing
+        // until the lease ran out, and the stop counted it unsettled for good — no resume). A generation is never
+        // given again, so its seen end cannot be undone by a later process.
         return $worker && worker_registry::fingerprint((string) $worker->generation) === $generation
-            && in_array((int) $worker->status, [worker_registry::STATUS_STOPPED, worker_registry::STATUS_CRASHED], true)
-            && (int) $worker->timemodified >= (int) $row->timecreated;
+            && worker_registry::ended($worker);
     }
 
     /**

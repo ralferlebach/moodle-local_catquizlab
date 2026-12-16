@@ -92,7 +92,27 @@ final class worker_admission_test extends \advanced_testcase {
 
         $this->assertFalse($claim['hasjob']);
         $this->assertSame('unknown', $claim['refusal']);
+        $this->assertSame(get_string('job:unknownworker', 'local_catquizlab'), $claim['message']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING]));
+    }
+
+    /**
+     * An unknown worker while no runtime is released for the worker code (#196, E2E of 16.12.2026): refused as before,
+     * and told why — every slot was free, and the message said none was.
+     *
+     * @return void
+     */
+    public function test_an_unknown_worker_is_told_the_runtime_is_not_released(): void {
+        $this->work();
+        set_config('worker_concurrency', 2, 'local_catquizlab');
+        \local_catquizlab\local\runtime_generation::release('another-runtime');
+        $this->assertTrue(\local_catquizlab\local\runtime_generation::switch_pending());
+
+        $claim = job_claim::execute('w-stranger', job_claim::WORKER_CONTRACT, '');
+
+        $this->assertFalse($claim['hasjob']);
+        $this->assertSame('unknown', $claim['refusal']);
+        $this->assertSame(get_string('job:unknownworker_runtime', 'local_catquizlab'), $claim['message']);
     }
 
     /**

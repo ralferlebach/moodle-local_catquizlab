@@ -531,7 +531,7 @@ class purger {
      * holds the generation read (a process registered since keeps its row), and only the executions that generation held,
      * read under the lock, given back — never another's or a newer lease.
      *
-     * @return array{workers: int, attempts: int, alive?: int, refused?: string}
+     * @return array{workers: int, attempts: int, alive?: int, unconfirmed?: int, refused?: string}
      */
     public static function kill_workers(): array {
         global $DB;
@@ -553,14 +553,20 @@ class purger {
             $result = global_control::maintenance(static function () use ($DB, &$released): array {
                 $workers = 0;
                 $alive = 0;
-                $rows = $DB->get_records('local_catquizlab_worker', null, 'id', 'id, workerid, generation, status');
-                $gone = [worker_registry::STATUS_STOPPED, worker_registry::STATUS_CRASHED];
+                $unconfirmed = 0;
+                $rows = $DB->get_records('local_catquizlab_worker', null, 'id', 'id, workerid, generation, status, workerstate');
                 foreach ($rows as $worker) {
-                    if (!in_array((int) $worker->status, $gone, true)) {
-                        // Alive: asked to end at its next look (its own stop report confirms the end of what it held);
-                        // its row stays until then.
+                    if (!worker_registry::ended($worker)) {
+                        // Alive, or lost without a seen end (re-audit 16.12.2026, #194 AK01: the heartbeat reaper's
+                        // crashed rows): asked to end at its next look (its own stop report confirms the end of what it
+                        // held); its row — and what it held — stays until then or until a process check on its host
+                        // finds it gone. The same truth as global_control::confirmed().
                         worker_registry::request_stop((string) $worker->workerid);
-                        $alive++;
+                        if ((int) $worker->status === worker_registry::STATUS_CRASHED) {
+                            $unconfirmed++;
+                        } else {
+                            $alive++;
+                        }
                         continue;
                     }
                     $held = attempt_scheduler::held_leases((string) $worker->workerid);
@@ -580,7 +586,7 @@ class purger {
                     }
                 }
 
-                return ['workers' => $workers, 'alive' => $alive];
+                return ['workers' => $workers, 'alive' => $alive, 'unconfirmed' => $unconfirmed];
             });
         } finally {
             $lock->release();
@@ -597,7 +603,8 @@ class purger {
             }
         }
 
-        return ['workers' => $workers, 'attempts' => $attempts, 'alive' => (int) $result['alive']];
+        return ['workers' => $workers, 'attempts' => $attempts, 'alive' => (int) $result['alive'],
+            'unconfirmed' => (int) $result['unconfirmed']];
     }
 
     /**

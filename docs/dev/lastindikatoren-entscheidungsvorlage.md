@@ -124,3 +124,12 @@ erhobenen Request-Daten (D1/D2). Voraussetzung ist eine Zählung eindeutiger per
   - 1/1 unter `minfailures`
   - gleitendes Fenster
   - Guard-Entscheidung unverändert
+
+## 6. Oberfläche und Vertrag (Re-Audit 16.12.2026, #189 DoD03)
+
+- Englische Fassung des Vertrags: `load-guard-contract.en.md`.
+- `tests/behat/operations_ui.feature`: der Schutz für eine Person, die ausführen darf — native Indikatoren mit
+  Datenbank, PHP-Kosten und dem Diagnose-Satz — mit den Barrierefreiheitsregeln (axe, WCAG 2.1 AA); für eine Person
+  ohne Ausführungsrecht weder native Angaben noch Freigabeformular; dasselbe auf Deutsch. Der axe-Lauf fand zwei zu
+  kleine Ziele (die Zusammenfassungen „Kapazität“ und „Lastschutz“, 19 px übereinander); sie haben jetzt 24 px
+  (`styles.css`, WCAG 2.5.8).

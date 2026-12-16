@@ -479,7 +479,20 @@ class experiment_form extends \moodleform {
         // And the budgets are checked against the pool as they are typed, by
         // the same rules the server applies on submit (budget_feasibility).
         global $PAGE;
+        $strings = get_string_manager();
         $config = budget_feasibility::client_rules() + [
+            // How a problem names its cell and where the value came from, as the server writes it (#191 AK03).
+            'incell' => $strings->get_string('feasibility:incell', $component, null),
+            'withsource' => $strings->get_string('feasibility:withsource', $component, null),
+            'from' => array_combine(
+                ['cell', 'strategy', 'level', 'shared'],
+                array_map(
+                    static fn(string $k): string => get_string('feasibility:from_' . $k, 'local_catquizlab'),
+                    ['cell', 'strategy', 'level', 'shared']
+                )
+            ),
+            'levelglobal' => $strings->get_string('feasibility:level_global', $component, null),
+            'levelsubscale' => $strings->get_string('feasibility:level_subscale', $component, null),
             'na' => get_string('form:na_short', $component),
             'allitems' => get_string('form:allitems_short', $component),
             'replaced' => get_string('form:strategyreplaced', $component),
@@ -744,6 +757,28 @@ class experiment_form extends \moodleform {
                 $errors[$field] = get_string($solved['error'], 'local_catquizlab');
             }
         }
+        // A cell's own budgets (re-audit 16.12.2026, #192 AK01): item budgets as digits (or unlimited for a maximum),
+        // SE bounds as decimals in either mark — read by decimal::parse(), which refuses what is no number, also a
+        // value below the float range ("1e-999", which PHP's is_numeric() takes and (float) makes 0). Said on the cell's
+        // row, never stored as typed.
+        foreach ((array) $data as $name => $cellkey) {
+            if (!preg_match('/^(cb_[0-9a-f]{10}_)key$/', (string) $name, $m)) {
+                continue;
+            }
+            foreach (self::CELL_FIELDS as $field => [$level, $key]) {
+                $raw = trim((string) ($data[$m[1] . $field] ?? ''));
+                if (
+                    $raw === '' || ($key === 'maxitems' && (experiment_definition::is_unlimited($raw)
+                    || \core_text::strtolower($raw) === \core_text::strtolower(get_string('budget:unlimited', 'local_catquizlab'))))
+                ) {
+                    continue;
+                }
+                $ok = $level === 'se' ? is_float(decimal::parse($raw)) : (bool) preg_match('/^[0-9]+$/', $raw);
+                if (!$ok) {
+                    $errors[$m[1] . 'group'] = get_string('form:notanumber', 'local_catquizlab');
+                }
+            }
+        }
         // Every level of the varied factors read, or refused with its line (#126).
         foreach (self::LEVEL_FIELDS as $field => $kind) {
             $parsed = self::parse_levels((string) ($data[$field] ?? ''), $kind);
@@ -976,7 +1011,19 @@ class experiment_form extends \moodleform {
             'global' => ['globalbudget', 'sweepglobalbudgets'],
             'subscale' => ['subscalebudget', 'sweepsubscalebudgets'],
         ];
-        $many = count($cells) > 1;
+        // Every cell named as the browser names it (re-audit 16.12.2026, #191 AK03): its strategy and swept budget
+        // levels, and for a cell of the saved sweep (it has a row of its own) its other factors too. Named whenever the
+        // experiment has more than one such cell, whichever field the value came from.
+        $saved = self::saved_cells($data);
+        $labels = [];
+        foreach ($cells as $cellkey => $cell) {
+            $labels[$cellkey] = self::budget_cell_label(
+                (array) $cell['factors'],
+                (string) ($cell['definition']['strategy'] ?? ''),
+                isset($saved[$cellkey])
+            );
+        }
+        $many = count(array_unique($labels)) > 1;
         $errors = [];
 
         foreach ($cells as $cellkey => $cell) {
@@ -995,30 +1042,97 @@ class experiment_form extends \moodleform {
                 [$level, $key] = self::CELL_FIELDS[$problem['field']];
                 // Where the effective value came from, in the order the run resolves it (sweep::apply_factors):
                 // the cell's own budget over the strategy's, over the swept level, over the shared field (#191 AK03).
-                $incell = false;
                 if (isset($cellbudgets[$cellkey][$level][$key])) {
                     $field = self::cell_prefix($cellkey) . 'group';
-                    $incell = true;
+                    $source = 'cell';
                 } else if (isset($overrides[$strategy][$level][$key])) {
                     $field = 'perstrategygroup_' . $strategy;
+                    $source = 'strategy';
                 } else if (isset($sweepfield[$level]) && array_key_exists($sweepfield[$level][0], $cell['factors'])) {
                     $field = $sweepfield[$level][1];
-                    $incell = true;
+                    $source = 'level';
                 } else {
                     $field = $problem['field'];
+                    $source = 'shared';
                 }
-                $message = budget_feasibility::message($problem);
-                if ($incell && $many) {
+                $message = get_string('feasibility:withsource', 'local_catquizlab', (object) [
+                    'message' => budget_feasibility::message($problem),
+                    'source' => get_string('feasibility:from_' . $source, 'local_catquizlab'),
+                ]);
+                if ($many) {
                     $message = get_string('feasibility:incell', 'local_catquizlab', (object) [
-                        'cell' => experiment_service::factor_text($cell['factors']),
+                        'cell' => $labels[$cellkey],
                         'message' => $message,
                     ]);
                 }
+                // Equal texts are one problem of one named cell; another cell's is another text.
                 $errors[$field][$message] = $message;
             }
         }
 
         return array_map(static fn(array $messages): string => implode(' ', $messages), $errors);
+    }
+
+    /**
+     * A budget cell's name, the same in the browser (form_script(), data-label) and on the server (re-audit 16.12.2026,
+     * #191 AK03): the strategy, the swept global and subscale budget levels, and — for a cell of the saved sweep — its
+     * other factors.
+     *
+     * @param mixed[] $factors The cell's factors (sweep::expand()).
+     * @param string $strategy The cell's strategy.
+     * @param bool $saved Whether the cell has a row of its own in the form.
+     * @return string
+     */
+    public static function budget_cell_label(array $factors, string $strategy, bool $saved): string {
+        $component = 'local_catquizlab';
+        $parts = [\local_catquizlab\local\strategy_catalog::has($strategy)
+            ? \local_catquizlab\local\strategy_catalog::label($strategy) : $strategy];
+        foreach (['globalbudget' => 'global', 'subscalebudget' => 'subscale'] as $factor => $level) {
+            $pair = $factors[$factor] ?? null;
+            if (is_array($pair)) {
+                $parts[] = get_string('feasibility:level_' . $level, $component, (object) [
+                    'min' => self::level_end($pair['minitems'] ?? ''),
+                    'max' => self::level_end($pair['maxitems'] ?? ''),
+                ]);
+            }
+        }
+        if ($saved) {
+            $rest = array_diff_key($factors, ['strategy' => true, 'globalbudget' => true, 'subscalebudget' => true]);
+            if ($rest !== []) {
+                $parts[] = experiment_service::factor_text($rest);
+            }
+        }
+
+        return implode(', ', $parts);
+    }
+
+    /**
+     * One end of a swept budget level as the browser writes it: a whole number as digits, anything else as it is.
+     *
+     * @param mixed $value The end.
+     * @return string
+     */
+    protected static function level_end(mixed $value): string {
+        $text = trim((string) $value);
+
+        return preg_match('/^[0-9]+$/', $text) ? (string) (int) $text : $text;
+    }
+
+    /**
+     * The cells of the saved sweep the form has a row for.
+     *
+     * @param mixed[] $data The submitted form data.
+     * @return array<string, true> Cell key => true.
+     */
+    protected static function saved_cells(array $data): array {
+        $cells = [];
+        foreach ($data as $name => $cellkey) {
+            if (preg_match('/^cb_[0-9a-f]{10}_key$/', (string) $name)) {
+                $cells[(string) $cellkey] = true;
+            }
+        }
+
+        return $cells;
     }
 
     /**
@@ -1139,7 +1253,13 @@ var check = function(key, b, leaves, items) {
     var s = cfg.strategies[key];
     var out = [];
     if (!s || !s.global) { return out; }
-    var add = function(code, a) { a.strategy = s.label; out.push(fill(cfg.messages[code], a)); };
+    // Each problem with the budget it names (budget_feasibility::check(): the field to change).
+    var fields = {minabovemax: 'globalmin', floorabovemaximum: 'globalmax', floorabovepool: 'subscalemin',
+        ceilingbelowminimum: 'subscalemax', poolbelowminimum: 'globalmin'};
+    var add = function(code, a) {
+        a.strategy = s.label;
+        out.push({field: fields[code], text: fill(cfg.messages[code], a)});
+    };
     var smin = s.subscale ? b.subscalemin : null;
     var smax = s.subscale ? b.subscalemax : null;
     if (b.globalmin !== null && b.globalmax !== null && b.globalmax > 0 && b.globalmin > b.globalmax) {
@@ -1254,9 +1374,22 @@ var update = function() {
     };
     var cells = Array.prototype.map.call(document.querySelectorAll('[data-catquizlab-cell]'), function(el) {
         return {prefix: el.getAttribute('data-catquizlab-cell'), strategy: el.getAttribute('data-strategy'),
-            global: el.getAttribute('data-global') || '', subscale: el.getAttribute('data-subscale') || ''};
+            global: el.getAttribute('data-global') || '', subscale: el.getAttribute('data-subscale') || '',
+            label: el.getAttribute('data-label') || ''};
     });
-    var problems = [];
+    // A cell's name as the server writes it (experiment_form::budget_cell_label()): the strategy, the swept levels.
+    var label = function(key, gl, sl) {
+        var parts = [cfg.strategies[key].label];
+        [[gl, cfg.levelglobal], [sl, cfg.levelsubscale]].forEach(function(pair) {
+            var level = pair[0];
+            if (level) {
+                var end = function(v) { return num(v) === null ? String(v).trim() : String(num(v)); };
+                parts.push(fill(pair[1], {min: end(level.min), max: end(level.max)}));
+            }
+        });
+        return parts.join(', ');
+    };
+    var found = [];
     keys.forEach(function(key) {
         glevels.forEach(function(gl) {
             slevels.forEach(function(sl) {
@@ -1265,24 +1398,60 @@ var update = function() {
                 });
                 (matching.length ? matching : [null]).forEach(function(cell) {
                     var b = {};
+                    var from = {};
                     ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
                         var mine = cell ? byid('id_' + cell.prefix + field) : null;
                         var own = byid('id_perstrategy_' + key + '_' + field);
                         var base = byid('id_' + field);
                         var level = field.indexOf('global') === 0 ? gl : sl;
-                        var value = mine && !mine.disabled && String(mine.value).trim() !== '' ? mine.value
-                            : own && !own.disabled && String(own.value).trim() !== '' ? own.value
-                            : (level ? level[field.slice(-3)] : (base && !base.disabled ? base.value : ''));
+                        var value;
+                        if (mine && !mine.disabled && String(mine.value).trim() !== '') {
+                            value = mine.value;
+                            from[field] = 'cell';
+                        } else if (own && !own.disabled && String(own.value).trim() !== '') {
+                            value = own.value;
+                            from[field] = 'strategy';
+                        } else if (level) {
+                            value = level[field.slice(-3)];
+                            from[field] = 'level';
+                        } else {
+                            value = base && !base.disabled ? base.value : '';
+                            from[field] = 'shared';
+                        }
                         b[field] = num(value);
                     });
-                    check(key, b, leaves, items).forEach(function(text) {
-                        if (problems.indexOf(text) < 0) {
-                            problems.push(text);
-                        }
-                    });
+                    found.push({label: cell && cell.label ? cell.label : label(key, gl, sl), cell: cell,
+                        problems: check(key, b, leaves, items).map(function(p) {
+                            return fill(cfg.withsource, {message: p.text, source: cfg.from[from[p.field]]});
+                        })});
                 });
             });
         });
+    });
+    // Named whenever more than one cell is in play (#191 AK03): one problem of one cell once, another cell's apart —
+    // equal texts of different cells are not merged into one that names none.
+    var names = [];
+    found.forEach(function(f) {
+        if (names.indexOf(f.label) < 0) { names.push(f.label); }
+    });
+    var problems = [];
+    found.forEach(function(f) {
+        f.problems.forEach(function(text) {
+            var named = names.length > 1 ? fill(cfg.incell, {cell: f.label, message: text}) : text;
+            if (problems.indexOf(named) < 0) { problems.push(named); }
+        });
+        // The cell's own row says that it is the one (its fields marked invalid while it has a problem).
+        if (f.cell) {
+            var group = byid('fgroup_id_' + f.cell.prefix + 'group');
+            ['globalmin', 'globalmax', 'subscalemin', 'subscalemax'].forEach(function(field) {
+                var input = byid('id_' + f.cell.prefix + field);
+                if (input) {
+                    if (f.problems.length) { input.setAttribute('aria-invalid', 'true'); }
+                    else { input.removeAttribute('aria-invalid'); }
+                }
+            });
+            if (group) { group.setAttribute('data-catquizlab-cellproblems', String(f.problems.length)); }
+        }
     });
     document.querySelectorAll('[data-catquizlab-feasibility]').forEach(function(box) {
         box.innerHTML = '';
@@ -1389,7 +1558,9 @@ JS;
             };
             $mform->addElement('hidden', $prefix . 'key', $cellkey, ['data-catquizlab-cell' => $prefix,
                 'data-strategy' => $strategy, 'data-global' => $level($factors[$cellkey]['globalbudget'] ?? null),
-                'data-subscale' => $level($factors[$cellkey]['subscalebudget'] ?? null)]);
+                'data-subscale' => $level($factors[$cellkey]['subscalebudget'] ?? null),
+                // Its name in a problem, as the server names it (#191 AK03).
+                'data-label' => self::budget_cell_label($factors[$cellkey] ?? [], $strategy, true)]);
             $mform->setType($prefix . 'key', PARAM_RAW);
             $group = [];
             foreach (self::CELL_FIELDS as $field => [$level, $key]) {

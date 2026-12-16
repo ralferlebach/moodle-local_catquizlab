@@ -71,6 +71,10 @@ if (!empty($options['help']) || (int) $options['from'] <= 0) {
 }
 $from = (int) $options['from'];
 $until = (int) $options['until'] > 0 ? (int) $options['until'] : time();
+/** The traces read with their spans at a time. */
+const TRACE_REPORT_PAGE = 500;
+/** The spans whose times the report gives apart: the selector and the pool lookup. */
+const TRACE_REPORT_SELECTOR_SPANS = ['strategy', 'strategy:select_question', 'pool:cache_lookup'];
 
 $report = [
     'from' => $from, 'until' => $until,
@@ -89,78 +93,26 @@ if ($manager->table_exists('local_catquiz_trace')) {
     // The question position and the request's queries where the engine stores them (#177, 0.7.89).
     $columns = $DB->get_columns('local_catquiz_trace');
     $extra = array_values(array_intersect(['questionnumber', 'dbqueries', 'timecreated'], array_keys($columns)));
+    // Two passes (CI 134224899386, 16.12.2026): the D1 cell classic-w30 at 625 answers wrote about 19,000 traces, and
+    // holding every trace's spans (41 KB each) went past the command line's 1024 MB — an empty report and a PHP fatal
+    // nobody saw. The first pass reads the traces without their spans, for the sittings they belong to; the second
+    // reads the spans in pages of TRACE_REPORT_PAGE and keeps only what the figures are computed from.
     $rs = $DB->get_recordset_select(
         'local_catquiz_trace',
         'timecreated >= ? AND timecreated <= ?',
         [$from, $until],
         'id ASC',
-        implode(', ', array_merge(['id', 'adaptiveattemptid', 'userid', 'kind', 'requestms', 'spans'], $extra))
+        'id, adaptiveattemptid, userid, kind, requestms'
     );
-    $spansof = [];
-    $rows = [];
     foreach ($rs as $trace) {
-        $kind = (string) $trace->kind;
         $report['traces']++;
-        $size = strlen((string) $trace->spans);
-        $bytes[$kind] = ($bytes[$kind] ?? 0) + $size;
-        $report['bytes'] += $size;
-        $named = [];
-        $selections = 0;
-        $decoded = (array) (json_decode((string) $trace->spans, true) ?: []);
-        // Every span by name (#177): the spans of a name summed per request, nothing estimated.
-        $rows[(int) $trace->id] = ['id' => (int) $trace->id, 'time' => (int) ($trace->timecreated ?? 0), 'kind' => $kind,
-            'position' => isset($trace->questionnumber) && is_numeric($trace->questionnumber)
-                ? (int) $trace->questionnumber : null,
-            'requestms' => is_numeric($trace->requestms) ? (float) $trace->requestms : null,
-            'dbqueries' => isset($trace->dbqueries) && is_numeric($trace->dbqueries) ? (int) $trace->dbqueries : null,
-            'spans' => \local_catquizlab\local\trace_spans::per_trace($decoded)];
-        foreach ($decoded as $span) {
-            if (isset($span['name'], $span['ms'])) {
-                $named[(string) $span['name']][] = (float) $span['ms'];
-            }
-            if (($span['name'] ?? '') === 'strategy:select_question') {
-                $selections++;
-            }
-        }
-        $spansof[(int) $trace->id] = $named;
         $traces[(int) $trace->id] = ['userid' => (int) $trace->userid, 'adaptiveattemptid' => (int) $trace->adaptiveattemptid,
-            'kind' => $kind, 'requestms' => $trace->requestms, 'selections' => $selections];
+            'kind' => (string) $trace->kind, 'requestms' => $trace->requestms, 'selections' => 0];
     }
     $rs->close();
     $links = live_correlation::link($traces);
-    // The figures from the traces of lab sittings only (0.7.73): the preparation's dry run asks for its first item in
-    // the command-line process, and the engine counts that request's time from the start of the process — 33 to 64 s
-    // of "first_item" in a window of answers taking 0.1 s. It is listed apart (unlinked), not averaged in.
-    foreach ($links as $id => $link) {
-        $id = (int) $id;
-        if ($link['how'] === live_correlation::NONE) {
-            continue;
-        }
-        $kind = $traces[$id]['kind'];
-        if ($traces[$id]['requestms'] !== null) {
-            $requestms[$kind][] = (float) $traces[$id]['requestms'];
-        }
-        foreach ($spansof[$id] as $name => $values) {
-            $spanms[$name] = array_merge($spanms[$name] ?? [], $values);
-        }
-    }
-    foreach ($requestms as $kind => $values) {
-        $report['kinds'][$kind] = trace_report_stats($values) + ['bytes' => $bytes[$kind] ?? 0];
-    }
-    // The selector's time is the strategy as a whole (span "strategy", the engine's return_next_testitem): newer engines
-    // trace the filters and the Fisher information as spans of their own beside strategy:select_question, which is then
-    // only the final pick (0.015 ms against 54 ms for the strategy, local_catquiz 2026111707); the release engine until
-    // 0.7.72 ran them inside it. strategy:select_question still counts the selections.
-    foreach (['strategy', 'strategy:select_question', 'pool:cache_lookup'] as $name) {
-        if (!empty($spanms[$name])) {
-            $report['spans'][$name] = trace_report_stats($spanms[$name]);
-        }
-    }
-    // All spans, of the traces of lab sittings (#177, 0.7.89): by name, by question position, the queries against the
-    // position, the pool reloads in time.
-    $linked = array_filter($rows, static fn(array $r): bool => ($links[$r['id']]['how'] ?? live_correlation::NONE)
-        !== live_correlation::NONE);
-    $report['allspans'] = \local_catquizlab\local\trace_spans::summary($linked);
+    $summary = new \local_catquizlab\local\trace_span_summary();
+    $out = null;
     if ((string) $options['spans-ndjson'] !== '') {
         // One line per trace of a lab sitting: its spans by name and the sitting it belongs to — lab ids only, no user,
         // token or answer.
@@ -168,18 +120,95 @@ if ($manager->table_exists('local_catquiz_trace')) {
         if ($out === false) {
             cli_error('Cannot write ' . $options['spans-ndjson']);
         }
-        foreach ($linked as $id => $row) {
-            $link = $links[$id];
-            fwrite($out, json_encode(
-                ['trace' => $id, 'time' => $row['time'], 'kind' => $row['kind'],
-                'position' => $row['position'], 'requestms' => $row['requestms'], 'dbqueries' => $row['dbqueries'],
-                'sitting' => (int) $link['labattemptid'], 'run' => (int) $link['runid'],
-                'engineattempt' => $traces[$id]['adaptiveattemptid'], 'spans' => $row['spans']],
-                JSON_UNESCAPED_SLASHES
-            ) . "\n");
+    }
+    $lastid = 0;
+    $maxid = $traces === [] ? 0 : max(array_keys($traces));
+    while ($lastid < $maxid) {
+        $page = $DB->get_records_select(
+            'local_catquiz_trace',
+            'id > ? AND id <= ? AND timecreated >= ? AND timecreated <= ?',
+            [$lastid, $maxid, $from, $until],
+            'id ASC',
+            implode(', ', array_merge(['id', 'kind', 'requestms', 'spans'], $extra)),
+            0,
+            TRACE_REPORT_PAGE
+        );
+        if ($page === []) {
+            break;
         }
+        foreach ($page as $trace) {
+            $id = (int) $trace->id;
+            $lastid = $id;
+            if (!isset($traces[$id])) {
+                continue;
+            }
+            $kind = $traces[$id]['kind'];
+            $size = strlen((string) $trace->spans);
+            $bytes[$kind] = ($bytes[$kind] ?? 0) + $size;
+            $report['bytes'] += $size;
+            $decoded = (array) (json_decode((string) $trace->spans, true) ?: []);
+            $trace->spans = null;
+            foreach ($decoded as $span) {
+                if (($span['name'] ?? '') === 'strategy:select_question') {
+                    $traces[$id]['selections']++;
+                }
+            }
+            // The figures from the traces of lab sittings only (0.7.73): the preparation's dry run asks for its first
+            // item in the command-line process, and the engine counts that request's time from the start of the
+            // process — 33 to 64 s of "first_item" in a window of answers taking 0.1 s. It is listed apart (unlinked),
+            // not averaged in.
+            $link = $links[$id];
+            if ($link['how'] === live_correlation::NONE) {
+                continue;
+            }
+            if ($traces[$id]['requestms'] !== null) {
+                $requestms[$kind][] = (float) $traces[$id]['requestms'];
+            }
+            // The selector's time is the strategy as a whole (span "strategy", the engine's return_next_testitem):
+            // newer engines trace the filters and the Fisher information as spans of their own beside
+            // strategy:select_question, which is then only the final pick (0.015 ms against 54 ms for the strategy,
+            // local_catquiz 2026111707); the release engine until 0.7.72 ran them inside it. strategy:select_question
+            // still counts the selections.
+            foreach ($decoded as $span) {
+                $name = (string) ($span['name'] ?? '');
+                if (isset($span['ms']) && in_array($name, TRACE_REPORT_SELECTOR_SPANS, true)) {
+                    $spanms[$name][] = (float) $span['ms'];
+                }
+            }
+            // Every span by name (#177): the spans of a name summed per request, nothing estimated.
+            $row = ['id' => $id, 'time' => (int) ($trace->timecreated ?? 0), 'kind' => $kind,
+                'position' => isset($trace->questionnumber) && is_numeric($trace->questionnumber)
+                    ? (int) $trace->questionnumber : null,
+                'requestms' => is_numeric($trace->requestms) ? (float) $trace->requestms : null,
+                'dbqueries' => isset($trace->dbqueries) && is_numeric($trace->dbqueries) ? (int) $trace->dbqueries : null,
+                'spans' => \local_catquizlab\local\trace_spans::per_trace($decoded)];
+            $summary->add($row);
+            if ($out !== null) {
+                fwrite($out, json_encode(
+                    ['trace' => $id, 'time' => $row['time'], 'kind' => $row['kind'],
+                    'position' => $row['position'], 'requestms' => $row['requestms'], 'dbqueries' => $row['dbqueries'],
+                    'sitting' => (int) $link['labattemptid'], 'run' => (int) $link['runid'],
+                    'engineattempt' => $traces[$id]['adaptiveattemptid'], 'spans' => $row['spans']],
+                    JSON_UNESCAPED_SLASHES
+                ) . "\n");
+            }
+        }
+        unset($page);
+    }
+    if ($out !== null) {
         fclose($out);
     }
+    foreach ($requestms as $kind => $values) {
+        $report['kinds'][$kind] = trace_report_stats($values) + ['bytes' => $bytes[$kind] ?? 0];
+    }
+    foreach (TRACE_REPORT_SELECTOR_SPANS as $name) {
+        if (!empty($spanms[$name])) {
+            $report['spans'][$name] = trace_report_stats($spanms[$name]);
+        }
+    }
+    // All spans, of the traces of lab sittings (#177, 0.7.89): by name, by question position, the queries against the
+    // position, the pool reloads in time.
+    $report['allspans'] = $summary->result();
     $report['selector'] = $report['spans']['strategy'] ?? $report['spans']['strategy:select_question'] ?? null;
     $report['selectorspan'] = isset($report['spans']['strategy']) ? 'strategy'
         : (isset($report['spans']['strategy:select_question']) ? 'strategy:select_question' : null);

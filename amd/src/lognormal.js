@@ -119,8 +119,11 @@ export const parse = (text) => {
         return NaN;
     }
     const value = Number(n);
-    // An exponent beyond the float range is no number: not Infinity.
-    return Number.isFinite(value) ? value : NaN;
+    // An exponent beyond the float range is no number: not Infinity. Nor one below it (#192 AK01): "1e-999" is no zero.
+    if (!Number.isFinite(value) || (value === 0 && /[1-9]/.test(n.split(/e/i)[0]))) {
+        return NaN;
+    }
+    return value;
 };
 
 /**

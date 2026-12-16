@@ -30,6 +30,7 @@ is .github/scripts/test_release_policy.py.
 
 import itertools
 import json
+import os
 import re
 import sys
 
@@ -553,27 +554,49 @@ def normal_pins(pins):
     return None
 
 
+GATES = ('release', 'development')
+NO_OP = ('duplicate', 'evidence')
+
+
+def gate_policy(policy, required=GATE_WORKFLOWS):
+    """The release policy restricted to the gate workflows: what the release report requires of them, cell by cell."""
+    policy = dict(policy or {})
+    policy['workflows'] = {wf: rule for wf, rule in dict(policy.get('workflows') or {}).items() if wf in required}
+    return policy
+
+
 def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None, required=GATE_WORKFLOWS,
-                   self_run=None):
+                   self_run=None, policy=None, specs=None, manifests=None):
     """Whether one acceptance run may go on to measure now (#188 AK02/DoD02): the pre-dispatch contract, checked by the
     manual dispatch itself (acceptance.yml, job "Pre-dispatch check") before anything is measured or reported. It
     dispatches and polls nothing; the decision is said.
 
     gate_runs: {workflow file: run} — the latest run of each gate workflow on the commit as the API reads it (id, path,
     head_sha, run_attempt, status, conclusion, jobs). acceptance_runs: the runs of acceptance.yml on the commit, each with
-    its campaign and line (from its run name) and, once completed, the release report it left ('report': the
-    release-report.json read from its artifact). pins: engine-pins.env of the commit, as a dict. self_run: this run's
-    own id (not its own duplicate).
+    every input (from its run name), its pre-dispatch decision ('decision': dispatch, duplicate, evidence or blocked,
+    from its pre-dispatch artifact) and, once completed, the release report it left ('report'). pins: engine-pins.env of
+    the commit, as a dict. self_run: this run's own id (not its own duplicate). inputs: every input of this dispatch —
+    gate, line, load_workers, release_runs, screenreader, reader_stack — all of which decide what "the same
+    measurement" is.
 
-    Blocked (fail closed): every required gate workflow, not a subset — one missing, of another commit or workflow file,
-    without its attempt or jobs, not completed or not green; the release pins missing, partial or not commits; a green
-    run of the same measurement whose report cannot be verified (no report, another commit, campaign, inputs or pins,
-    not PASS). A duplicate: the same measurement queued or running. Not needed: the same measurement completed green
-    with a verified PASS report of these pins — referenced as evidence. Runs of another commit, campaign or line count
-    for nothing.
+    The gate (re-audit 16.12.2026, #188 AK02): "release" judges the gate workflows by the release policy itself
+    (evaluate(): every mandatory cell of each, its manifest, the pins, the run's identity — policy, specs and manifests
+    required, fail closed without them); "development" by the runs' conclusions alone, said as such — a development
+    measurement is no release evidence.
+
+    Blocked (fail closed): an unknown gate; every required gate workflow, not a subset — one missing, of another commit
+    or workflow file, without its attempt or jobs, not completed or not green, and in the release gate any blocking
+    cell; the release pins missing, partial or not commits; a green run of the same measurement whose report cannot be
+    verified (no report, another commit, campaign, inputs or pins, not PASS). A duplicate: the same measurement queued
+    or running. Not needed: the same measurement completed green with a verified PASS report of these pins — referenced
+    as evidence. A run whose own check found a duplicate or evidence measured nothing: it counts for nothing (no
+    evidence, no blocker). Runs of another commit, campaign or input count for nothing.
     """
     inputs = {k: str(v) for k, v in dict(inputs or {}).items()}
-    out = {'dispatch': False, 'blockers': [], 'duplicates': [], 'evidence': []}
+    out = {'dispatch': False, 'blockers': [], 'duplicates': [], 'evidence': [], 'notes': []}
+    gate = inputs.get('gate', 'release')
+    if gate not in GATES:
+        out['blockers'].append(f'gate {gate!r}: not one of {", ".join(GATES)}')
     gate_runs = gate_runs or {}
     for wf in required:
         run = gate_runs.get(wf)
@@ -591,6 +614,21 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
         out['blockers'].append(f"not a gate workflow: {', '.join(unknown)}")
     wanted = normal_pins(pins)
     out['blockers'] += pins_problems(wanted or {})
+    if gate == 'release':
+        if not policy or specs is None or manifests is None:
+            out['blockers'].append('release gate: the policy, the workflow files and the gate runs\' manifests were not '
+                                   'all read')
+        else:
+            judged = evaluate(gate_policy(policy, required), {wf: specs.get(wf) for wf in required},
+                              {wf: gate_runs.get(wf) for wf in required}, manifests, sha, wanted or {},
+                              'release-report', {k: v for k, v in inputs.items()
+                                                 if k in ('line', 'screenreader', 'reader_stack')})
+            out['blockers'] += [f'release gate: {p}' for p in judged['problems']]
+            out['notes'].append(f"release gate: {sum(1 for c in judged['cells'] if c['verdict'] == PASS)} cell(s) "
+                                f"PASS by the release policy")
+    elif gate == 'development':
+        out['notes'].append('development gate: the gate runs\' conclusions only — this measurement is no release '
+                            'evidence')
     for run in acceptance_runs or []:
         if self_run is not None and str(run.get('run')) == str(self_run):
             continue
@@ -603,6 +641,10 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
             out['duplicates'].append(f"acceptance.yml run {run.get('run')}: {run.get('status')}")
             continue
         if run.get('status') != 'completed' or run.get('conclusion') != 'success':
+            continue
+        if run.get('decision') in NO_OP:
+            # Its own check measured nothing (a duplicate or existing evidence): green, and no evidence of anything.
+            out['notes'].append(f"acceptance.yml run {run.get('run')}: measured nothing ({run.get('decision')})")
             continue
         report = run.get('report') or {}
         why = ('no release report read' if not report
@@ -618,7 +660,17 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
         else:
             out['evidence'].append(f"acceptance.yml run {run.get('run')}")
     out['dispatch'] = not out['blockers'] and not out['duplicates'] and not out['evidence']
+    out['decision'] = ('blocked' if out['blockers'] else 'duplicate' if out['duplicates']
+                       else 'evidence' if out['evidence'] else 'dispatch')
     return out
+
+
+RUN_NAME = re.compile(r'(\w+)=(?:"([^"]*)"|(\S+))')
+
+
+def run_name_inputs(title):
+    """Every input a run name of acceptance.yml carries (#188 AK02): key=value or key="value with spaces"."""
+    return {m.group(1): m.group(2) if m.group(2) is not None else m.group(3) for m in RUN_NAME.finditer(title or '')}
 
 
 def read_pins(path):
@@ -634,20 +686,29 @@ def read_pins(path):
 
 def dispatch_main(argv):
     """release_policy.py --dispatch-check <gate-runs.json> <acceptance-runs.json> <sha> <pins.env> <campaign> <self run>
-    [key=value ...] (#188): exit 0 and "dispatch=true" when the measurement may go on; exit 0 and "dispatch=false" when
-    it is a duplicate or its evidence exists (nothing to measure); exit 1 when blocked; exit 2 when it cannot be judged.
+    [--policy=FILE --workflows=DIR --manifests=FILE] [key=value ...] (#188): exit 0 and "dispatch=true" when the
+    measurement may go on; exit 0 and "dispatch=false" with "decision=duplicate|evidence" when it measures nothing; exit 1
+    when blocked; exit 2 when it cannot be judged.
     """
     try:
         gate_path, acceptance_path, sha, pins_path, campaign, self_run = argv[2:8]
-        inputs = dict(arg.split('=', 1) for arg in argv[8:])
+        options = dict(arg[2:].split('=', 1) for arg in argv[8:] if arg.startswith('--'))
+        inputs = dict(arg.split('=', 1) for arg in argv[8:] if not arg.startswith('--'))
+        policy = specs = manifests = None
+        if 'policy' in options:
+            import yaml
+            policy = json.load(open(options['policy']))
+            specs = {wf: yaml.safe_load(open(os.path.join(options['workflows'], wf))) or {} for wf in GATE_WORKFLOWS}
+            manifests = json.load(open(options['manifests']))
         out = dispatch_check(json.load(open(gate_path)), json.load(open(acceptance_path)), sha, read_pins(pins_path),
-                             campaign, inputs, self_run=self_run)
+                             campaign, inputs, self_run=self_run, policy=policy, specs=specs, manifests=manifests)
     except Exception as error:  # pylint: disable=broad-except
         print(f'Pre-dispatch check: ERROR — {type(error).__name__}: {error}')
         return 2
-    for kind in ('blockers', 'duplicates', 'evidence'):
+    for kind in ('blockers', 'duplicates', 'evidence', 'notes'):
         for line in out[kind]:
             print(f'{kind[:-1] if kind != "evidence" else kind}: {line}')
+    print(f"decision={out['decision']}")
     print(f"dispatch={'true' if out['dispatch'] else 'false'}")
     return 1 if out['blockers'] else 0
 

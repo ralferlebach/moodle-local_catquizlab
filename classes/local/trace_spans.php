@@ -97,30 +97,13 @@ class trace_spans {
      *     quantile: string}
      */
     public static function summary(array $rows): array {
-        $ms = [];
-        $queries = [];
-        $peaks = [];
+        // One trace at a time (trace_span_summary): the report feeds it while it streams the traces.
+        $summary = new trace_span_summary();
         foreach ($rows as $row) {
-            foreach ($row['spans'] as $name => $span) {
-                $ms[$name][] = $span['ms'];
-                if ($span['queries'] !== null) {
-                    $queries[$name][] = (float) $span['queries'];
-                }
-                if ($span['peakkb'] !== null) {
-                    $peaks[$name][] = $span['peakkb'];
-                }
-            }
-        }
-        $spans = [];
-        ksort($ms);
-        foreach ($ms as $name => $values) {
-            $spans[$name] = ['traces' => count($values), 'ms' => self::stats($values),
-                'queries' => isset($queries[$name]) ? self::stats($queries[$name]) : null,
-                'peakkbmax' => isset($peaks[$name]) ? max($peaks[$name]) : null];
+            $summary->add($row);
         }
 
-        return ['spans' => $spans, 'buckets' => self::buckets($rows), 'regression' => self::regression($rows),
-            'poolwaves' => self::pool_waves($rows), 'quantile' => 'nearest-rank'];
+        return $summary->result();
     }
 
     /**

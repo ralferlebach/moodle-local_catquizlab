@@ -86,6 +86,8 @@ class worker_runtime {
         );
 
         // The runtime this release requires, prepared and released (#196): otherwise no worker is started.
+        // Released and intact on disk (re-audit 16.12.2026, #196 AK02): a damaged one is revoked here and shown pending.
+        runtime_installer::verify_released('check');
         $generation = runtime_installer::status();
         $steps[] = self::step(
             'generation',
@@ -94,7 +96,8 @@ class worker_runtime {
             !$generation['pending']
                 ? get_string('runtime:generationreleased', $component, substr($generation['released'], 0, 12))
                 : get_string('runtime:state_' . ($generation['state'] !== '' ? $generation['state'] : 'pending'), $component)
-                    . ($generation['reason'] !== '' ? ' (' . $generation['reason'] . ')' : '')
+                    . ($generation['reason'] !== '' ? ' (' . $generation['reason']
+                        . ($generation['reason'] === 'defect' ? ': ' . s($generation['detail']) : '') . ')' : '')
         );
 
         $steps[] = self::step(
@@ -470,6 +473,7 @@ class worker_runtime {
             }
         }
 
+        runtime_installer::verify_released('setup');
         if (runtime_generation::switch_pending() && system_health::node_version() !== null) {
             // The same preparation the upgrade's task makes (#196): beside the old runtime, checked, then released.
             $result = runtime_installer::prepare(runtime_generation::required());

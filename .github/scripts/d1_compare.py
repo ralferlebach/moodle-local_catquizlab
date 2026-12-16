@@ -75,6 +75,7 @@ def leg(root, db, variant, answers, workers):
     persisted = 0
     sql = {'calls': 0, 'rows': 0, 'total_ms': 0.0, 'bytes': 0}
     results = []
+    problems = []
     for d, step in parts:
         with open(os.path.join(d, f'{step}-requests.csv'), encoding='utf-8') as f:
             for r in csv.DictReader(f):
@@ -91,14 +92,28 @@ def leg(root, db, variant, answers, workers):
                         pass
                 if r.get('wsfunction') == 'local_catquizlab_oracle_answer':
                     oracle += 1
-        with open(os.path.join(d, 'matrix.jsonl'), encoding='utf-8') as f:
-            for line in f:
-                row = json.loads(line)
-                if row.get('step') == step:
-                    seconds += int(row.get('seconds') or 0)
-                    results.append(row.get('result'))
-                    if row.get('kind') == 'segment':
-                        persisted += int(row.get('answered_after') or 0) - int(row.get('answered_before') or 0)
+        # A step directory without its matrix row (a segment that failed before writing it, run 134224899386) is a
+        # gap the comparison names, not a FileNotFoundError that hides every other cell.
+        rows = 0
+        try:
+            with open(os.path.join(d, 'matrix.jsonl'), encoding='utf-8') as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        problems.append(f'{os.path.basename(os.path.dirname(d))}: unreadable matrix.jsonl line')
+                        continue
+                    if row.get('step') == step:
+                        rows += 1
+                        seconds += int(row.get('seconds') or 0)
+                        results.append(row.get('result'))
+                        if row.get('kind') == 'segment':
+                            persisted += int(row.get('answered_after') or 0) - int(row.get('answered_before') or 0)
+        except OSError:
+            problems.append(f'{os.path.basename(os.path.dirname(d))}: matrix.jsonl missing')
+        else:
+            if rows == 0:
+                problems.append(f'{os.path.basename(os.path.dirname(d))}: no matrix row for {step}')
         try:
             with open(os.path.join(d, f'{step}-sqlstats.json'), encoding='utf-8') as f:
                 st = json.load(f)
@@ -110,7 +125,7 @@ def leg(root, db, variant, answers, workers):
         except (OSError, ValueError):
             sql = None
     return {'pages': pages, 'seconds': seconds, 'oracle': oracle, 'persisted': persisted, 'sql': sql,
-            'results': results}
+            'results': results, 'problems': problems}
 
 
 def fmt(values):
@@ -145,6 +160,10 @@ def compare(root, cells):
             lines.append('   MISSING data: no comparison')
             continue
         lines.append(f"   steps: A {a['results']}, B {b['results']}")
+        for label, x in (('A', a), ('B', b)):
+            for problem in x['problems']:
+                lines.append(f'   {label}: {problem}')
+                missing.append(f'{db}:{answers}:{workers} {label}: {problem}')
         for page in sorted(set(a['pages']) | set(b['pages'])):
             pa = a['pages'].get(page, {'ms': [], 'db': [], 'reads': [], 'peak': [], 'queries': []})
             pb = b['pages'].get(page, {'ms': [], 'db': [], 'reads': [], 'peak': [], 'queries': []})
@@ -214,6 +233,12 @@ def self_test():
         os.remove(os.path.join(root, 'd1-pgsql-release-25', 'd1', 'classic-w1-sqlstats.json'))
         lines, missing = compare(root, 'pgsql:labbase:25:1 pgsql:release:25:1')
         expect('missing SQL statistics are a gap', any('SQL statistics missing' in m for m in missing))
+        os.remove(os.path.join(root, 'd1-pgsql-release-25', 'd1', 'matrix.jsonl'))
+        try:
+            lines, missing = compare(root, 'pgsql:labbase:25:1 pgsql:release:25:1')
+            expect('a step without matrix.jsonl is a named gap', any('matrix.jsonl missing' in m for m in missing))
+        except OSError:
+            expect('a step without matrix.jsonl is a named gap', False)
     print(f'{cases - failed} of {cases} cases as expected.')
     return 0 if failed == 0 else 1
 

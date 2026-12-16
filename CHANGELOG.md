@@ -6,15 +6,106 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-15 — Version 2026121500. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-16 — Version 2026121600. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of five builds, newest first: 2026121500 (this one), 2026120902, 2026120901,
+The release is 0.8.0. It is made of six builds, newest first: 2026121600 (this one), 2026121500, 2026120902, 2026120901,
 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121600 — 2026-12-16 (follow-up order of 16.12.2026, re-audit: 18 open issues)
+
+#### CI
+
+- D1 attribution (run 134224899386): the PostgreSQL cells set `pg_stat_statements.track` before the extension was
+  loaded ("unrecognized configuration parameter"); `d1-db.sh` now loads the library, restarts, sets the parameter and
+  reads it back. MariaDB segment 1 ended with exit 255 in `db_health.php`: it held the whole request trace of a
+  290-minute window in one array; `db_health::step()` now takes the trace as a stream. The classic-w30 cell at 625
+  answers had an empty trace report: `trace_report.php` kept every trace's spans (41 KB per trace, about 19,000
+  traces, peak 1018 MB of 1024 MB on PostgreSQL measured with 19,000 traces); it now reads in two passes and pages of
+  500 and keeps only the values the figures are computed from (`trace_span_summary`; peak 220 MB, same output byte for
+  byte). The reports' stderr no longer goes to /dev/null (`load_matrix.sh`: `<step>-*.err`, their last lines in the
+  verdict; `d1-segment.sh`: a failing report names itself and shows its output). `d1_compare.py` names a step without
+  `matrix.jsonl` as a gap instead of ending in FileNotFoundError.
+- Interface E2E (run 134225051027): the German cases of `cell_budgets.spec.js` saw "0.4" for "0,4" because the CI site
+  had no German language pack; `ui-e2e.yml` installs it for the Moodle line of the cell and checks that it is listed,
+  and the spec asserts the page language before it compares numbers.
+- D1 cells measured validly in run 134224899386 are kept (`d1_cells.py` COVERED): the 20 MariaDB cells whose step
+  passed in a green job, both legs of each pair (25 and 100 answers at 1–30 workers, 2500 at 1 and 5). A dispatch with
+  `cells=missing` plays the other 44 — PostgreSQL entire, MariaDB 625 and 2500 at 20/30 — not all 64 again.
+
+#### Fixed and changed (order of 16.12.2026)
+
+- **#194 AK01 — a reaped heartbeat is no end.** The heartbeat reaper still marks a silent worker crashed, now with the
+  state `lost:heartbeat` and the message that nobody saw the process end. `worker_registry::ended()` is the one answer
+  to "has this process ended": stopped, or crashed with an end someone saw (its own fatal-error report, its pid found
+  gone on its host). `global_control::confirmed()`, the purger (`kill_workers()`, which keeps such rows and counts them
+  as "unconfirmed") and the runtime's `in_use_by_live()` all read it. A stale history row confirms an end only with the
+  reason `report_fenced` (the execution's own completion report) or `worker_gone` (kept by the purger); a fenced bind
+  (`bind_fenced`) or a stale row without a reason does not. The process check of a host (`reap_dead_processes()`) now
+  also looks at lost rows: a pid gone confirms the end (`stopped:process-gone`), a pid alive keeps it unconfirmed.
+- **#194 AK01 — an end seen before the stop counts.** The frozen-worker E2E found a second execution whose worker had
+  ended by its own fatal error minutes before the stop (its sitting still playing until the lease ran out): the stop
+  counted it unsettled for good and no resume was possible, because the end had to be later than the interruption.
+  `global_control::confirmed()` takes the registry's seen end of that same generation whenever it was seen; a
+  generation is never given again. A lost row stays no end (`test_an_end_seen_before_the_stop_confirms_it`).
+- **#184 AK04 — the handshake is the planned generation's own.** `worker_registry::has_reported()` and
+  `worker_launcher::await_handshake()` take the generation of the plan; a report of another process under the same
+  worker id is no handshake, and the cleanup (`release()` by generation) leaves that process alone. `identity_race`
+  has a case "handshake" with two real processes.
+- **#196 AK02/AK03/AK05 — a runtime is intact only as installed.** `runtime_installer::intact()` checks the manifest and
+  lockfile byte for byte against the release, every package the lockfile resolves at its version, the `node_modules`
+  tree against the hash written at the installation (`.catquizlab-tree.sha256`), and the Chrome build Puppeteer pins as
+  an executable in the workers' cache — an empty cache directory or another build is no browser.
+  `verify_released()` (start, setup, status check; never per claim) revokes a damaged released runtime
+  (`runtime_generation::revoke()`): nothing matches it, no worker starts, the preparation is asked for once. Runtimes
+  prepared before this build have no tree hash and are prepared once more (on the development host 3 s, the browser
+  stays in its cache). A worker and the self-test no longer inherit `PUPPETEER_EXECUTABLE_PATH` (the self-test on the
+  development host started Chrome 158 from the system instead of the pinned 159). The self-test probes whether Chrome's
+  own sandbox could run (`sandbox available=yes|no`); the sandbox decision with its tested evidence and residual risk is
+  in `docs/dev/worker-runtime.md`.
+- **#191 AK03 — the causing cell named.** A budget problem names its cell — strategy, swept levels and, for a cell of
+  the saved sweep, its other factors — and where the value came from (this cell, the strategy, the swept level, the
+  shared field), the same sentence in the browser and on the server; two cells' problems are two sentences, not one
+  merged one; the causing cell's fields are marked invalid.
+- **#192 AK01 — no silent zero.** "1e-999" (below the float range) is refused by `decimal::parse()` and the editor's
+  parser alike, by a cell's own budget fields (which before stored it, PHP's `is_numeric()` taking it and `(float)`
+  making it 0) and by the definition's validation of an imported cell budget. Five more shared parser fixtures.
+- **#188 AK02/DoD02 — the dispatch judged by the policy.** `acceptance.yml` has the input `gate`: `release` judges the
+  gate workflows cell by cell by the release policy (`evaluate()`: cells, manifests, pins), fail closed without them;
+  `development` reads conclusions only and says the measurement is no release evidence. Every input is in the run's name
+  and read back (`run_name_inputs()`), so another `load_workers` is another measurement; the release report records every
+  input. A run whose own check found a duplicate or existing evidence measured nothing and counts as neither evidence
+  nor blocker (`decision=` in the pre-dispatch artifact).
+- **#190 AK05/AK06** — the external blocker documented with read-only evidence: both publishing workflows run only in
+  the trusted context of `main`, and `main` (0.7.98) does not contain them yet.
+- **#181 DoD06** — the one-shot runners record the code that ran by its content; the "commit 5cabd8f" of the D run came
+  from a stale `.git` in the development copy (the run's file hashes are those of 7fa7f96).
+- **#178 DoD02** — `identity_race` case "entrypoints": the scheduled tick through `admin/cli/scheduled_task.php` and two
+  ad hoc kicks through `admin/cli/adhoc_task.php` at once, while the host finishes one start and rolls another back;
+  exit codes and Moodle's task log checked. The CI run prepares 22 sittings for it.
+- **Behat** `operations_ui.feature`: forged global control and Continue requests (no session key, no capability) change
+  nothing; stop and resume in German on a phone's width with accessibility checks; the load guard for an operator and a
+  viewer, English and German; the Continue's database readiness, read again, English and German, refused while all is
+  stopped. `import_batch.feature`: a forged batch start or archive import (no or a wrong session key, no right to start)
+  changes nothing (#195 AK05). `db_readiness.feature`: the settings' readiness for the workers meets the accessibility
+  rules, in English and German, and is read again in German (#182 DoD03).
+- **Accessibility** — the target size of the pages' disclosure summaries and of links in tables is at least 24 px (WCAG
+  2.2 SC 2.5.8, found by the new Behat accessibility checks), on the plugin pages and its admin pages.
+- **#178/#184 `identity_race`** — the registry rounds free the identities of the round before and fail when a
+  registration is refused, so a round can no longer pass without having run ("not exercised" is an error, not a
+  warning).
+- **#184 AK06 — a refused worker says so.** A worker the claim does not admit (not registered, stale, draining, another
+  runtime, an older contract) ended with "reason=queue-empty" — found in the frozen-worker E2E, where three manually
+  started workers were refused and logged an empty queue beside twelve ready sittings. It now logs the server's refusal
+  and ends with `refused-<refusal>`; waiting states (busy, not yet, guard, held, empty line) are waited for as before
+  (`claim_end_reason.test.js`). A worker refused because no runtime is released for the plugin's worker code yet is
+  told so (`job:unknownworker_runtime`); the message said that no slot was free while every slot was.
+- **#186** — the load guard's contract in English (`docs/dev/load-guard-contract.en.md`), the German decision template
+  §6 cross-referenced.
 
 ### Build 2026121500 — 2026-12-15 (follow-up order of 11.12.2026, E2E re-audit: 21 open issues)
 

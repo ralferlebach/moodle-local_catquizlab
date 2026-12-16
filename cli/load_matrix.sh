@@ -139,10 +139,10 @@ for step in $steps; do
             # shellcheck disable=SC2086
             $STEP_HOOK begin "$name" "$OUT" > "$OUT/$name-hook.txt" 2>&1 || hook=1
         fi
-        "$PHP" "$CLI/db_health.php" --snapshot > "$OUT/$name-db-before.json" 2>/dev/null
+        "$PHP" "$CLI/db_health.php" --snapshot > "$OUT/$name-db-before.json" 2> "$OUT/$name-db-before.err"
         from=$(date +%s)
         "$PHP" "$CLI/load_sampler.php" --seconds=$(( MINUTES * 60 + 600 )) ${STATUS_URL:+--status-url="$STATUS_URL"} \
-            > "$OUT/$name-samples.jsonl" 2>/dev/null &
+            > "$OUT/$name-samples.jsonl" 2> "$OUT/$name-samples.err" &
         sampler=$!
         rm -f "$OUT/$name-smoke.json"
         if env "${envs[@]}" timeout $(( MINUTES * 60 + 300 )) "$PHP" "$CLI/smoke.php" "${args[@]}" "${extra[@]}" \
@@ -156,7 +156,7 @@ for step in $steps; do
         # The database under the step, and every uncertain submission's life with its side (#110 AK-CLARA-01; the
         # faults step knows what it injected: lost request → not received, lost and held responses → not delivered).
         "$PHP" "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until" \
-            > "$OUT/$name-db.json" 2>/dev/null
+            > "$OUT/$name-db.json" 2> "$OUT/$name-db.err"
         expect=()
         if [ "$kind" = faults ]; then
             expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
@@ -165,17 +165,17 @@ for step in $steps; do
             expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
         fi
         "$PHP" "$CLI/cdp_timeline.php" --from="$from" --until="$until" --json "${expect[@]}" > "$OUT/$name-cdp.json" \
-            2>/dev/null
+            2> "$OUT/$name-cdp.err"
         "$PHP" "$CLI/request_report.php" --from="$from" --until="$until" --json --raw="$OUT/$name-requests.csv" \
-            > "$OUT/$name-requests.json" 2>/dev/null
+            > "$OUT/$name-requests.json" 2> "$OUT/$name-requests.err"
         if [ -n "$STEP_HOOK" ]; then
             # shellcheck disable=SC2086
             $STEP_HOOK end "$name" "$OUT" >> "$OUT/$name-hook.txt" 2>&1 || hook=1
         fi
-        "$PHP" "$CLI/capacity_report.php" --hours=1 --json > "$OUT/$name-capacity.json" 2>/dev/null
+        "$PHP" "$CLI/capacity_report.php" --hours=1 --json > "$OUT/$name-capacity.json" 2> "$OUT/$name-capacity.err"
         # The engine's traces of the step while its sittings still exist: request times by kind, the selector.
         "$PHP" "$CLI/trace_report.php" --from="$from" --until="$until" --json --spans-ndjson="$OUT/$name-spans.ndjson" \
-            > "$OUT/$name-traces.json" 2>/dev/null
+            > "$OUT/$name-traces.json" 2> "$OUT/$name-traces.err"
         experiment=$(python3 -c 'import json,sys
 try: print(int(json.load(open(sys.argv[1])).get("experimentid") or 0))
 except Exception: print(0)' "$OUT/$name-smoke.json")
@@ -190,6 +190,13 @@ except Exception: print(0)' "$OUT/$name-smoke.json")
             sed 's/^/FAIL: /' "$OUT/$name-extras.txt" >> "$OUT/$name-verdict.txt"
             result=FAIL
         fi
+        # What a report wrote to stderr (16.12.2026: they went to /dev/null, and classic-w30's empty trace report showed
+        # no cause): the step keeps the files, the verdict the last lines of any that are not empty.
+        for err in "$OUT/$name"-*.err; do
+            if [ -s "$err" ]; then
+                tail -n 5 "$err" | sed "s|^|NOTE: $(basename "$err"): |" >> "$OUT/$name-verdict.txt"
+            fi
+        done
         if [ "$hook" = 1 ]; then
             sed 's/^/FAIL: step hook: /' "$OUT/$name-hook.txt" >> "$OUT/$name-verdict.txt"
             result=FAIL
