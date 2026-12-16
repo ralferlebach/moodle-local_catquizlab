@@ -66,6 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 plugin/.github/scripts/d1_cells.py self-test
+          python3 plugin/.github/scripts/d1_manifest.py --self-test
           python3 plugin/.github/scripts/d1-lab-baseline.py --self-test
           python3 plugin/.github/scripts/d1_telemetry_check.py --self-test
           python3 plugin/.github/scripts/d1_compare.py --self-test

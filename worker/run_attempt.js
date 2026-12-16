@@ -2264,7 +2264,46 @@ function chromeArgs(env = process.env) {
  *
  * @returns {{pinned: string, installed: string}}
  */
-function puppeteerVersions() {
+/**
+ * Where Puppeteer is loaded from (re-audit rev2 16.12.2026, #196 AK02). With CATQUIZLAB_RUNTIME set — the launcher and
+ * the installer's self-test set it to the node_modules of the runtime the server released — only from there: Node itself
+ * looks beside the script first, and a node_modules next to run_attempt.js (a checkout, a test install, another version)
+ * won over the released runtime while the self-test reported the runtime as intact. Without it (a checkout run by hand,
+ * CI's own npm ci) Node's own lookup.
+ *
+ * @param {Object} env The environment.
+ * @returns {{path: string, package: string, root: string, inRuntime: boolean}}
+ */
+function resolvePuppeteer(env = process.env) {
+    const roots = String(env.CATQUIZLAB_RUNTIME || '').split(path.delimiter).filter(Boolean);
+    const options = roots.length > 0 ? {paths: roots} : undefined;
+    const real = fs.realpathSync(require.resolve('puppeteer', options));
+    const pkg = fs.realpathSync(require.resolve('puppeteer/package.json', options));
+    const inRuntime = roots.length === 0 || roots.some((root) => {
+        try {
+            return real.startsWith(fs.realpathSync(root) + path.sep);
+        } catch (e) {
+            return false;
+        }
+    });
+    return {path: real, package: pkg, root: roots.join(path.delimiter), inRuntime};
+}
+
+/**
+ * Puppeteer from the released runtime, or an error that says where it was found instead — never another copy.
+ *
+ * @param {Object} env The environment.
+ * @returns {Object} The module.
+ */
+function loadPuppeteer(env = process.env) {
+    const resolved = resolvePuppeteer(env);
+    if (!resolved.inRuntime) {
+        throw new Error(`puppeteer resolved outside the runtime: ${resolved.path} (CATQUIZLAB_RUNTIME ${resolved.root})`);
+    }
+    return require(resolved.path);
+}
+
+function puppeteerVersions(env = process.env) {
     let pinned = '';
     let installed = '';
     try {
@@ -2273,7 +2312,7 @@ function puppeteerVersions() {
         pinned = '';
     }
     try {
-        installed = String(require('puppeteer/package.json').version || '');
+        installed = String(JSON.parse(fs.readFileSync(resolvePuppeteer(env).package, 'utf8')).version || '');
     } catch (e) {
         installed = '';
     }
@@ -2336,7 +2375,11 @@ async function selfTest() {
     // Puppeteer resolved and its Chromium download works on this runner.
     let puppeteer;
     try {
-        puppeteer = require('puppeteer');
+        const resolved = resolvePuppeteer();
+        // What the installer compares with the runtime it prepares (runtime_installer::steps(), #196 AK02).
+        console.log(`info puppeteer-resolved=${resolved.path}`);
+        check(`puppeteer resolves inside the runtime (${resolved.root || 'CATQUIZLAB_RUNTIME not set'})`, resolved.inRuntime);
+        puppeteer = loadPuppeteer();
         check('puppeteer loads', typeof puppeteer.launch === 'function');
     } catch (error) {
         check(`puppeteer loads (${error.message})`, false);
@@ -2346,7 +2389,9 @@ async function selfTest() {
         try {
             const browser = await puppeteer.launch({headless: true, args: chromeArgs()});
             const version = await browser.version();
+            const executable = browser.process() ? browser.process().spawnfile : puppeteer.executablePath();
             await browser.close();
+            console.log(`info browser-executable=${executable}`);
             check(`browser starts (${version})`, true);
         } catch (error) {
             check(`browser starts (${error.message})`, false);
@@ -2403,7 +2448,8 @@ async function reportUnplayed(job, message) {
  * @returns {Promise<void>}
  */
 async function main() {
-    const puppeteer = require('puppeteer');
+    // From the released runtime only (#196 AK02): a copy beside the script is refused, not used.
+    const puppeteer = loadPuppeteer();
     // The browser is started when there is a sitting to play, not before (#184, re-audit 05.12.2026): a worker waiting
     // for its planned start, or finding nothing claimable, holds no browser — 250 workers live and 19 sittings in play
     // were 250 browsers. Started once, kept for the following sittings, closed when the worker ends.
@@ -2693,6 +2739,8 @@ module.exports = {
     nodeOk,
     chromeArgs,
     puppeteerVersions,
+    resolvePuppeteer,
+    loadPuppeteer,
     beginWork,
     claimEndReason,
     globalHold,

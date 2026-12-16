@@ -55,7 +55,7 @@
         <ul class="list-inline small mb-2" data-region="catquizlab-overview-states">
             {{#totals.states}}
                 <li class="list-inline-item" data-state="{{state}}">
-                    <span class="badge badge-light">{{label}}: <span data-region="catquizlab-overview-state-{{state}}">{{count}}</span></span>
+                    <span class="badge bg-light text-dark">{{label}}: <span data-region="catquizlab-overview-state-{{state}}">{{count}}</span></span>
                 </li>
             {{/totals.states}}
         </ul>
@@ -91,7 +91,7 @@
             <dd class="col-6 col-md-3" data-region="catquizlab-overview-remaining">{{time.text.remaining}}</dd>
         </dl>
         <p class="small text-muted mb-0">
-            <span class="badge badge-light" data-region="catquizlab-overview-status">{{time.text.status}}</span>
+            <span class="badge bg-light text-dark" data-region="catquizlab-overview-status">{{time.text.status}}</span>
             <span data-region="catquizlab-overview-reason">{{time.text.reason}}</span>
             <span>{{#str}}eta:asof, local_catquizlab, {{computedtext}}{{/str}}</span>
         </p>
@@ -105,9 +105,9 @@
                  data-state="{{state}}" {{#open}}open{{/open}}>
             <summary class="card-header">
                 <span class="h6 mb-0">{{name}}</span>
-                <span class="badge badge-light ml-1" data-region="catquizlab-exp-{{experimentid}}-label">{{label}}</span>
-                <span class="small text-muted ml-1" data-region="catquizlab-exp-{{experimentid}}-count">{{done}} / {{total}}</span>
-                <span class="small text-muted ml-1">{{#str}}overview:runs, local_catquizlab, {{runcount}}{{/str}}</span>
+                <span class="badge bg-light text-dark ms-1" data-region="catquizlab-exp-{{experimentid}}-label">{{label}}</span>
+                <span class="small text-muted ms-1" data-region="catquizlab-exp-{{experimentid}}-count">{{done}} / {{total}}</span>
+                <span class="small text-muted ms-1">{{#str}}overview:runs, local_catquizlab, {{runcount}}{{/str}}</span>
             </summary>
             <div class="card-body">
                 <p class="small mb-2"><a href="{{url}}">{{#str}}overview:openexperiment, local_catquizlab{{/str}}</a></p>

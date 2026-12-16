@@ -784,11 +784,16 @@ class global_control {
         foreach ($rows as $row) {
             $diag = json_decode((string) $row->diagnosis, true) ?: [];
             $generation = (string) ($diag['global']['generation'] ?? '');
-            $later = ['a' => $row->attemptid, 'e' => $row->executionid, 'o' => attempt_history::STALE, 'id' => $row->id];
+            // Kept already only where a later row says the execution ended (re-audit rev2 16.12.2026, #194 AK01): a
+            // fenced bind or a stale row without a reason is no end, and skipping for it lost the only proof with the
+            // worker's row — the resume stayed refused for good after maintenance.
+            [$rsql, $rparams] = $DB->get_in_or_equal(self::ENDING_STALE, SQL_PARAMS_NAMED, 'kc');
+            $later = ['a' => $row->attemptid, 'e' => $row->executionid, 'o' => attempt_history::STALE, 'id' => $row->id]
+                + $rparams;
             if (
                 $DB->record_exists_select(
                     'local_catquizlab_attemptlog',
-                    'attemptid = :a AND executionid = :e AND outcome = :o AND id > :id',
+                    "attemptid = :a AND executionid = :e AND outcome = :o AND id > :id AND reasoncode {$rsql}",
                     $later
                 )
             ) {

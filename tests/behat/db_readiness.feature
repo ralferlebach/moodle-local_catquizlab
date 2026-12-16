@@ -38,7 +38,9 @@ Feature: The database's readiness on the settings page (#182 AK06, DoD03)
 
   @javascript @accessibility
   Scenario: The settings' readiness for the workers meets the accessibility rules, in English and in German
-    Given the following "users" exist:
+    # Before the user: from Moodle 5 on a user's language is cleaned against the installed ones when the user is made.
+    Given the German language is installed
+    And the following "users" exist:
       | username | firstname | lastname | email           | lang |
       | leiterin | Lea       | Leiterin | lea@example.com | de   |
     And the following "role assigns" exist:
@@ -49,7 +51,6 @@ Feature: The database's readiness on the settings page (#182 AK06, DoD03)
     Then I should see "Database readiness" in the "[data-region='catquizlab-dbreadiness']" "css_element"
     And the page should meet accessibility standards
     And I log out
-    Given the German language is installed
     And I log in as "leiterin"
     When I visit "/local/catquizlab/index.php?tab=settings"
     Then I should see "Datenbank-Bereitschaft" in the "[data-region='catquizlab-dbreadiness']" "css_element"

@@ -185,6 +185,62 @@ final class global_control_test extends \advanced_testcase {
         $this->assertSame(0, global_control::quiet($seq)['unsettled']);
     }
 
+    /**
+     * Re-audit rev2 16.12.2026, #194 AK01/AK03: a fenced bind after the stop, then the process found gone, then the
+     * maintenance removes the worker's row. The end must outlive the row: the resume is settled after the purge, also on
+     * a second purge, and a row of another generation or an alive worker is left alone.
+     *
+     * @return void
+     */
+    public function test_a_confirmed_end_outlives_a_fenced_bind_and_the_purge(): void {
+        global $DB;
+
+        $this->line(2);
+        $first = $this->claim('w1');
+        $attemptid = (int) $first['attemptid'];
+        $second = $this->claim('w2', 2);
+        global_control::stop(2);
+        $seq = global_control::state()['seq'];
+        $DB->execute(
+            'UPDATE {local_catquizlab_attemptlog} SET timecreated = timecreated - :b WHERE outcome = :o',
+            ['b' => global_control::REQUEST_BOUND + 1, 'o' => attempt_history::INTERRUPTED]
+        );
+        // The interrupted execution tried to bind after the stop: refused by the fence — a STALE row that is no end.
+        attempt_history::record($attemptid, attempt_history::STALE, ['workerid' => 'w1',
+            'executionid' => (int) $first['executionid'], 'reasoncode' => 'bind_fenced', 'detail' => 'fenced bind']);
+        $this->assertFalse(global_control::settled($attemptid));
+
+        // Its process is found gone (its pid on this host): confirmed by the registry.
+        $DB->set_field('local_catquizlab_worker', 'pid', $this->dead_pid(), ['workerid' => 'w1']);
+        $DB->set_field(
+            'local_catquizlab_worker',
+            'heartbeat',
+            time() - worker_registry::HEARTBEAT_TIMEOUT - 5,
+            ['workerid' => 'w1']
+        );
+        worker_registry::reap();
+        worker_registry::reap_dead_processes();
+        $this->assertTrue(global_control::settled($attemptid));
+
+        // The maintenance removes the row: the end is written first, as an ending STALE row.
+        $this->assertSame(1, global_control::keep_confirmations('w1'));
+        $DB->delete_records('local_catquizlab_worker', ['workerid' => 'w1']);
+        $this->assertTrue(global_control::settled($attemptid), 'the end outlives the worker row');
+        $this->assertSame(1, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid,
+            'outcome' => attempt_history::STALE, 'reasoncode' => 'worker_gone']));
+        $this->assertSame(0, global_control::keep_confirmations('w1'), 'kept once');
+
+        // The other execution's worker is alive: nothing kept for it, its sitting stays unsettled, the resume waits.
+        $this->assertSame(0, global_control::keep_confirmations('w2'));
+        $this->assertFalse(global_control::settled((int) $second['attemptid']));
+        $this->assertSame('unsettled', global_control::resume(2)['reason']);
+        $this->assertSame(1, global_control::quiet($seq)['unsettled']);
+        // Its own stop report ends it; then the resume goes through.
+        worker_registry::record_stop('w2', 'stopped', worker_registry::generation_of('w2'));
+        $this->assertSame(0, global_control::quiet($seq)['unsettled']);
+        $this->assertNotSame('unsettled', global_control::resume(2)['reason']);
+    }
+
     /** @var \local_catquizlab_generator The plugin's generator. */
     protected $generator;
 

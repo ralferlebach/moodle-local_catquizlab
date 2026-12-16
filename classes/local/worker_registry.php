@@ -225,6 +225,18 @@ class worker_registry {
                 // — an earlier process, a pre-0.7.98 worker, a direct API call — would fence the live process out and
                 // void its lease. Refused; the live process goes on. Only a free identity is adopted.
                 $refused = 'live-generation';
+            } else if (
+                $existing && (string) ($existing->generation ?? '') !== '' && !self::ended($existing)
+                && in_array((int) $existing->status, [self::STATUS_CRASHED, self::STATUS_STOPPED], true)
+            ) {
+                // Not over a process presumed lost (re-audit rev2 16.12.2026, #184/#196): the stable slot identity of a
+                // generation the heartbeat reaper marked lost — its end not seen, its Node perhaps still answering — is
+                // given to no new process, by a start or an adoption. Overwriting it voided the old generation's lease
+                // while it could still play, and took its runtime from the runtimes in use (remove_unused()). Given
+                // again once its end is seen: its own stop report, or its pid found gone on its host
+                // (reap_dead_processes()). A restart of an identity the registry has as running stays what it was: the
+                // running process is fenced out by the new generation (#184).
+                $refused = 'previous-generation-unconfirmed';
             }
             if ($refused === '') {
                 // What held this slot before (R2 #184 AK06): another identity, in whatever state the registry has it.
@@ -314,7 +326,7 @@ class worker_registry {
             $claimlock->release();
         }
         if ($refused !== '') {
-            if ($refused === 'live-generation') {
+            if ($refused === 'live-generation' || $refused === 'previous-generation-unconfirmed') {
                 debug_trace::record(debug_trace::WORKER, 'adoption_refused', ['workerid' => $workerid,
                     'why' => $refused], 'refused');
                 run_log::record(0, run_log::WORKER_REFUSED, ['workerid' => $workerid, 'state' => $refused,

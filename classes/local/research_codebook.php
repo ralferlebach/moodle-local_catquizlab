@@ -293,8 +293,10 @@ class research_codebook {
             'nitems' => $c('integer', 'Questions answered in the sitting.', 'In der Testbearbeitung beantwortete Fragen.'),
             'se' => $c(
                 'number',
-                'Standard error (attempts: final; steps: after the step, from the test information).',
-                'Standardfehler (attempts: final; steps: nach dem Schritt, aus der Testinformation).',
+                'Standard error (attempts: final, the engine\'s of the root scale of the same attempt, see sesource; steps: '
+                    . 'after the step, from the test information).',
+                'Standardfehler (attempts: final, der der Engine zur Wurzelskala desselben Versuchs, siehe sesource; steps: '
+                    . 'nach dem Schritt, aus der Testinformation).',
                 $theta
             ),
             'stopreason' => $c('string', 'Stop reason as the engine reported it.', 'Stoppgrund, wie die Engine ihn meldete.'),
@@ -345,6 +347,16 @@ class research_codebook {
             'recoveredevents' => $c('integer', 'Answer submissions reconciled with the server and continued.', 'Mit dem Server '
                 . 'abgeglichene und fortgesetzte Antwortübermittlungen.'),
             'executions' => $c('integer', 'Executions it took.', 'Benötigte Ausführungen.'),
+            // Where the global standard error comes from (#197).
+            'sestored' => $c('number', 'Global standard error as the sitting stored it, unchanged (before rule 2 possibly a '
+                . 'subscale\'s).', 'Globaler Standardfehler, wie die Bearbeitung ihn gespeichert hat, unverändert (vor Regel 2 '
+                . 'womöglich der einer Subskala).'),
+            'sesource' => $c('string', 'Provenance of se: engine-root, verified-root, corrected-root (stored value replaced by the '
+                . 'root scale\'s error of the same attempt), stored-unverified, missing, ambiguous.', 'Herkunft von se: '
+                . 'engine-root, verified-root, corrected-root (gespeicherter Wert durch den Fehler der Wurzelskala desselben '
+                . 'Versuchs ersetzt), stored-unverified, missing, ambiguous.'),
+            'serule' => $c('integer', 'Version of the standard-error rule applied (se_source).', 'Version der angewandten '
+                . 'Standardfehler-Regel (se_source).'),
             // Steps.
             'subscaleid' => $c('integer', 'Engine scale the question was played on.', 'Engine-Skala, auf der die Frage gespielt '
                 . 'wurde.'),

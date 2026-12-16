@@ -517,6 +517,8 @@ class worker_launcher {
             // falls back to NODE_PATH for anything it cannot find beside the
             // script, so the script itself needs no change.
             'NODE_PATH=' . self::runtime_dir() . '/node_modules',
+            // And the one Puppeteer is loaded from, nothing beside the script (re-audit rev2 16.12.2026, #196 AK02).
+            'CATQUIZLAB_RUNTIME=' . self::runtime_dir() . '/node_modules',
             'XDG_CACHE_HOME=' . $home . '/.cache',
             'XDG_CONFIG_HOME=' . $home . '/.config',
             'XDG_DATA_HOME=' . $home . '/.local/share',

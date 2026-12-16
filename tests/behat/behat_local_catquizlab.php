@@ -473,7 +473,7 @@ class behat_local_catquizlab extends behat_base {
      *
      * Moodle uses a plugin's lang/de only when the language pack de is installed. The CI site has none; a minimal
      * langconfig in the language directory installs it (core strings fall back to English, the plugin's are German).
-     * A site that has the pack already is left as it is.
+     * A site that has the pack already is left as it is. Every call empties the string caches, the runner's and the site's.
      *
      * @Given /^the German language is installed$/
      * @return void
@@ -481,10 +481,16 @@ class behat_local_catquizlab extends behat_base {
     public function the_german_language_is_installed(): void {
         global $CFG;
 
-        if (get_string_manager()->translation_exists('de', false)) {
+        // The file itself decides, not translation_exists(): the runner's string manager lives across scenarios and
+        // remembers a German the dataroot reset after the previous scenario has removed again. And the runner's user
+        // field definitions keep the languages of the first user made in it; from Moodle 5 on a new user's language is
+        // cleaned against them, so a German user would become an English one: they are read again too.
+        $dir = $CFG->langotherroot . '/de';
+        if (is_readable($dir . '/langconfig.php')) {
+            get_string_manager()->reset_caches();
+            \core_user::reset_caches();
             return;
         }
-        $dir = $CFG->langotherroot . '/de';
         check_dir_exists($dir);
         $config = "<?php\n"
             . "\$string['thislanguage'] = 'Deutsch';\n"
@@ -497,6 +503,7 @@ class behat_local_catquizlab extends behat_base {
             . "\$string['alphabet'] = 'A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z';\n";
         file_put_contents($dir . '/langconfig.php', $config);
         get_string_manager()->reset_caches();
+        \core_user::reset_caches();
     }
     /** @var string What the last direct request answered: its status and the start of its page. */
     protected static $lastdirect = '';
@@ -517,10 +524,19 @@ class behat_local_catquizlab extends behat_base {
             . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/runs.php", false);'
             . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
             . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
-            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . self::ANSWER_TEXT
             . '})();';
         self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
     }
+
+    /**
+     * The script's last statement for a direct request: its status and the text of the page's main region. Moodle 5
+     * pages carry far more navigation markup than Moodle 4.5; a cut of the raw HTML ended before the error message
+     * (CI 16.12.2026: "Not refused for the session key" on 5.2 and 5.3), so the answer is read as a document.
+     */
+    protected const ANSWER_TEXT = 'var d = new DOMParser().parseFromString(x.responseText, "text/html");'
+        . 'var m = d.querySelector("#region-main") || d.querySelector("[role=main]") || d.body;'
+        . 'return x.status + "|" + (m ? m.textContent : x.responseText);';
 
     /**
      * The session key part of a direct request's body: the browser's, none, or a forged one.
@@ -615,7 +631,7 @@ class behat_local_catquizlab extends behat_base {
             . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/runs.php", false);'
             . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
             . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
-            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . self::ANSWER_TEXT
             . '})();';
         self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
     }
@@ -641,7 +657,7 @@ class behat_local_catquizlab extends behat_base {
             . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/batch.php", false);'
             . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
             . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
-            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . self::ANSWER_TEXT
             . '})();';
         self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
     }
@@ -679,7 +695,7 @@ class behat_local_catquizlab extends behat_base {
             . 'x.open("POST", M.cfg.wwwroot + "/local/catquizlab/import.php", false);'
             . 'x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");'
             . 'x.send(' . json_encode($body) . self::sesskey_part($with) . ');'
-            . 'return x.status + "|" + x.responseText.substring(0, 60000);'
+            . self::ANSWER_TEXT
             . '})();';
         self::$lastdirect = (string) $this->getSession()->evaluateScript($script);
     }

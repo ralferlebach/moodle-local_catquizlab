@@ -64,7 +64,8 @@ class local_analysis {
             (array) ($trace['scaleabilities'] ?? []),
             $scalemapindex
         );
-        $ses = self::map_by_subscale((array) ($trace['scalestandarderrors'] ?? []), $scalemapindex);
+        // The engine's per-scale errors of the same attempt only (#197 AK02): a missing one stays missing.
+        $ses = self::map_by_subscale(se_source::scale_map($trace), $scalemapindex);
         // Validity per scale by the engine's definitions (#112): from the
         // engine's measures where the trace keeps them, from the trace's own
         // responses otherwise.

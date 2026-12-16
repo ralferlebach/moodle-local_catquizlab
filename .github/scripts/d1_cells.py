@@ -23,7 +23,10 @@ Plan: cells of up to 625 answers, and of 2500 answers at 1 or 5 workers, are ste
 answer count (load_matrix.sh plays the steps one after another); a cell of 2500 answers at 20 or 30 workers does not
 fit one job (estimate below) and is played in segments, as the long run of #172 is (d1-segment.sh, up to 4 segments).
 
-    d1_cells.py plan --cells "missing" [--github-output FILE]    the jobs, as JSON for the workflow's matrices
+    d1_cells.py plan --cells "missing" [--manifest d1-manifest.json] [--github-output FILE]
+                                                                 the jobs, as JSON for the workflow's matrices; with
+                                                                 the merged manifest (d1_manifest.py) its covered cells
+                                                                 are not played again
     d1_cells.py estimate --cells "missing"                       minutes per cell and in all
     d1_cells.py self-test
 """
@@ -257,6 +260,13 @@ def main(argv):
         print(__doc__)
         return 2
     args = dict(zip(argv[2::2], argv[3::2]))
+    if args.get('--manifest'):
+        # The merged 64-cell manifest (d1_manifest.py, re-audit rev2 16.12.2026): the cells its validated sources carry
+        # count as covered beside the static list; "missing" is then what neither carries.
+        merged = json.load(open(args['--manifest'], encoding='utf-8'))
+        for name, entry in (merged.get('cells') or {}).items():
+            if entry.get('verdict') == 'COVERED' and name not in COVERED:
+                COVERED[name] = 'd1_manifest.py: ' + ', '.join(str(s.get('name')) for s in entry.get('sources') or [])
     try:
         cells = select(args.get('--cells', 'missing'))
         if argv[1] == 'estimate':

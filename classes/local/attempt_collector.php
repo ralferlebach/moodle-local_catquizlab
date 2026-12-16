@@ -428,16 +428,21 @@ class attempt_collector {
         // The precision the administered items imply, globally and per scale.
         // The engine's own standard errors would be preferred; they are absent,
         // and this is computable from what the lab generated.
+        $progress = self::read_progress((int) $attempt->engineattemptid);
         $precision = precision::for_attempt(
             (int) $attempt->runid,
             (array) ($trace['items'] ?? []),
             (float) ($trace['finaltheta'] ?? 0.0),
-            (array) $trace['scaleabilities']
+            (array) $trace['scaleabilities'],
+            (array) ($trace['responses'] ?? []),
+            is_array($progress['playedquestionsbyscale'] ?? null) ? $progress['playedquestionsbyscale'] : null
         );
         $trace['information'] = $precision['information'];
-        if (($trace['finalse'] ?? null) === null) {
-            $trace['finalse'] = $precision['global'];
-        }
+        // The global standard error is the engine's of the root scale of this attempt, or missing (#197 AK01): the
+        // lab's model value is a control beside it, with its own provenance, never in its place.
+        $trace['finalsesource'] = $engine['finalsesource'] ?? se_source::MISSING;
+        $trace['finalsemodel'] = $precision['global'];
+        $trace['finalsemodelsource'] = $precision['source'];
         $trace['questionsperscale'] = $debug['questionsperscale'] ?? [];
         $trace['abilitypath'] = $debug['abilitypath'] ?? [];
         $trace['steps'] = $debug['steps'] ?? 0;
@@ -450,25 +455,28 @@ class attempt_collector {
         // the computed precision. Empty means "nothing usable", not "no rows":
         // the engine writes person parameters with a null standard error, so
         // the array arrives populated and useless.
-        $engineerrors = array_filter(
+        // The engine's per-scale errors of the same attempt only (#197 AK02); a scale without one is marked missing in
+        // scalesesource, and the lab's model value per scale is kept apart (scalestandarderrorsmodel), never filled in.
+        $trace['scalestandarderrors'] = array_filter(
             (array) ($engine['scalestandarderrors'] ?? []),
-            static fn($value): bool => $value !== null
+            static fn($value): bool => se_source::usable($value) !== null
         );
-        if ($engineerrors === []) {
-            $engineerrors = [];
-            foreach ($precision['scales'] as $scaleid => $scale) {
-                if ($scale['se'] !== null) {
-                    $engineerrors[$scaleid] = $scale['se'];
-                }
+        $trace['scalesesource'] = (array) ($engine['scalesesource'] ?? []);
+        foreach (array_keys((array) $trace['scaleabilities']) as $scaleid) {
+            $trace['scalesesource'][$scaleid] ??= se_source::MISSING;
+        }
+        $trace['scalestandarderrorsmodel'] = [];
+        foreach ($precision['scales'] as $scaleid => $scale) {
+            if ($scale['se'] !== null) {
+                $trace['scalestandarderrorsmodel'][$scaleid] = $scale['se'];
             }
         }
-        $trace['scalestandarderrors'] = $engineerrors;
         // The progress row carries what debug_info does not: which scales were
         // active, dropped or locked, and the item sequence. It survives the
         // attempt today, but only until the activity is deleted, and the engine
         // ships a delete() for it — so the lab keeps its own copy rather than
         // depending on someone else's retention decision.
-        $trace['progress'] = self::read_progress((int) $attempt->engineattemptid);
+        $trace['progress'] = $progress;
 
         // The engine's own per-question summary, where debug_info no longer
         // carries the path. From catquiz 1.2.1 (2026092612) on, debug_info is
@@ -501,8 +509,8 @@ class attempt_collector {
         $trace['consistency'] = [
             // What the host counts beside what was read, kept so the agreement can be measured on real runs.
             'hostattempted' => $engine['questionsattempted'],
-            'answered' => count(array_filter((array) $trace['responses'], static fn($f): bool => $f !== null)),
-            'presented' => count((array) $trace['responses']),
+            'answered' => count(array_filter((array) ($trace['responses'] ?? []), static fn($f): bool => $f !== null)),
+            'presented' => count((array) ($trace['responses'] ?? [])),
         ];
         $defects = self::defects($trace, $engine);
         // How it ended, told apart before anything is stored or removed (P0 "[ENGINE-LIFECYCLE]", re-audit
@@ -1050,7 +1058,9 @@ class attempt_collector {
             IGNORE_MULTIPLE
         );
         $finaltheta = $catquiz ? (float) $catquiz->personability_after_attempt : 0.0;
-        $finalse = self::final_standarderror($catquiz);
+        // The root scale's error of this very attempt, with where it came from (#197 AK01).
+        $rootse = self::final_standarderror($catquiz);
+        $scaleerrors = self::read_scale_standarderrors($catquiz);
 
         return [
             // For the contract (defects()): found, complete, recorded by the engine, and what the host counts.
@@ -1063,7 +1073,8 @@ class attempt_collector {
             'timecreated' => isset($aq->timecreated) ? (int) $aq->timecreated : null,
             'timefinished' => isset($aq->timefinished) && (int) $aq->timefinished > 0 ? (int) $aq->timefinished : null,
             'finaltheta' => $finaltheta,
-            'finalse'    => $finalse,
+            'finalse'    => $rootse['se'],
+            'finalsesource' => $rootse['status'],
             'responses'  => self::read_responses((int) $aq->uniqueid),
             'stopreason' => (string) ($aq->attemptstopcriteria ?? ''),
             // The engine's own end code beside its text (#118): the text is in
@@ -1075,7 +1086,8 @@ class attempt_collector {
                 $catquiz ? (string) ($catquiz->debug_info ?? '') : '',
                 $catquiz ? (int) ($catquiz->contextid ?? 0) : 0
             ),
-            'scalestandarderrors' => self::read_scale_standarderrors($catquiz),
+            'scalestandarderrors' => $scaleerrors['errors'],
+            'scalesesource' => $scaleerrors['sources'],
             // Computed from the items the person actually saw, because the
             // engine leaves the person parameters' standard error empty and a
             // diagnosis without a precision is a number without a claim.
@@ -1320,51 +1332,46 @@ class attempt_collector {
     }
 
     /**
-     * Read the per-scale standard errors of a finished attempt.
+     * The engine's per-scale standard errors of this very CAT attempt (#197 AK02).
      *
-     * local_catquiz_personparams carries one row per scale with the ability and
-     * its standard error. Older engine builds shipped the table without the
-     * standarderror column, so a missing column is reported as no data rather
-     * than as a fatal.
+     * local_catquiz_personparams carries one row per scale with the ability and its standard error, keyed by the
+     * engine's internal CAT attempt id (attempt_finalizer). Until build 2026121700 the lab asked with the host's
+     * attempt id — another id space, which can name another attempt — and, finding nothing, took every row of the
+     * user and context: neither bound to this attempt. Now: the internal id and the attempt's user; nothing else. A
+     * scale without a usable value is reported missing, not filled. Older engine builds shipped the table without the
+     * standarderror column: no data, not a fatal.
      *
      * @param \stdClass|false $catquiz The engine attempt row.
-     * @return array<int, float> Standard error keyed by engine scale id.
+     * @return array{errors: array<int, float>, sources: array<int, string>} By engine scale id.
      */
     protected static function read_scale_standarderrors($catquiz): array {
         global $DB;
 
-        if (!$catquiz || empty($catquiz->attemptid)) {
-            return [];
+        $out = ['errors' => [], 'sources' => []];
+        if (!$catquiz || empty($catquiz->id)) {
+            return $out;
         }
         $columns = $DB->get_columns('local_catquiz_personparams');
         if (!isset($columns['standarderror']) || !isset($columns['attemptid'])) {
-            return [];
+            return $out;
         }
-
-        // Keyed by attempt where the engine records one. It does not always:
-        // a completed attempt left its person parameters with a null attemptid,
-        // so asking by attempt alone found nothing at all. The user and context
-        // of the attempt identify the same rows.
-        $rows = $DB->get_records(
-            'local_catquiz_personparams',
-            ['attemptid' => (int) $catquiz->attemptid],
-            '',
-            'id, catscaleid, standarderror'
-        );
-
-        if (!$rows && !empty($catquiz->userid) && !empty($catquiz->contextid)) {
-            $rows = $DB->get_records(
-                'local_catquiz_personparams',
-                ['userid' => (int) $catquiz->userid, 'contextid' => (int) $catquiz->contextid],
-                '',
-                'id, catscaleid, standarderror'
-            );
+        $where = ['attemptid' => (int) $catquiz->id, 'userid' => (int) $catquiz->userid];
+        if (!empty($catquiz->contextid)) {
+            $where['contextid'] = (int) $catquiz->contextid;
         }
-
-        $out = [];
-        foreach ($rows as $row) {
-            if ($row->standarderror !== null) {
-                $out[(int) $row->catscaleid] = (float) $row->standarderror;
+        $byscale = [];
+        foreach ($DB->get_records('local_catquiz_personparams', $where, 'id', 'id, catscaleid, standarderror') as $row) {
+            $byscale[(int) $row->catscaleid][] = se_source::usable($row->standarderror);
+        }
+        foreach ($byscale as $scaleid => $values) {
+            $distinct = array_unique(array_map(static fn($v): string => $v === null ? 'null' : sprintf('%.6F', $v), $values));
+            if (count($distinct) > 1) {
+                $out['sources'][$scaleid] = se_source::AMBIGUOUS;
+            } else if ($values[0] === null) {
+                $out['sources'][$scaleid] = se_source::MISSING;
+            } else {
+                $out['errors'][$scaleid] = $values[0];
+                $out['sources'][$scaleid] = se_source::ENGINE_SCALE;
             }
         }
 
@@ -1521,28 +1528,43 @@ class attempt_collector {
     }
 
     /**
-     * Read the latest standard error recorded for the engine attempt.
+     * The engine's standard error of the test's root scale, of this very CAT attempt (#197 AK01).
+     *
+     * The person parameters are asked for by the internal CAT attempt id, the attempt's root scale, its user and its
+     * context: the engine writes one row per scale of an attempt with one time stamp, so the newest row of an attempt
+     * (what was read until build 2026121700) is as often a subscale's. No matching row, or more than one with
+     * differing values, is no value: missing or ambiguous, never a value taken from another scale.
      *
      * @param \stdClass|false $catquiz The local_catquiz_attempts row, if any.
-     * @return float|null
+     * @return array{se: ?float, status: string}
      */
-    protected static function final_standarderror($catquiz): ?float {
+    protected static function final_standarderror($catquiz): array {
         global $DB;
 
-        if (!$catquiz) {
-            return null;
+        $missing = ['se' => null, 'status' => se_source::MISSING];
+        if (!$catquiz || empty($catquiz->id) || empty($catquiz->scaleid)) {
+            return $missing;
         }
-        $params = $DB->get_records(
-            'local_catquiz_personparams',
-            ['attemptid' => $catquiz->id],
-            'timemodified DESC, id DESC',
-            'id, standarderror',
-            0,
-            1
-        );
-        $param = reset($params);
+        $columns = $DB->get_columns('local_catquiz_personparams');
+        if (!isset($columns['standarderror']) || !isset($columns['attemptid'])) {
+            return $missing;
+        }
+        $where = ['attemptid' => (int) $catquiz->id, 'catscaleid' => (int) $catquiz->scaleid,
+            'userid' => (int) $catquiz->userid];
+        if (!empty($catquiz->contextid)) {
+            $where['contextid'] = (int) $catquiz->contextid;
+        }
+        $values = [];
+        foreach ($DB->get_records('local_catquiz_personparams', $where, 'id', 'id, standarderror') as $row) {
+            $values[] = se_source::usable($row->standarderror);
+        }
+        $distinct = array_unique(array_map(static fn($v): string => $v === null ? 'null' : sprintf('%.6F', $v), $values));
+        if (count($distinct) > 1) {
+            return ['se' => null, 'status' => se_source::AMBIGUOUS];
+        }
+        $se = $values === [] ? null : $values[0];
 
-        return $param !== false && $param->standarderror !== null ? (float) $param->standarderror : null;
+        return $se === null ? $missing : ['se' => $se, 'status' => se_source::ENGINE_ROOT];
     }
 
     /**

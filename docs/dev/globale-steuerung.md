@@ -31,7 +31,11 @@ Die Phasen `pausing` und `stopping` zeigen ein noch offenes Vorgangsprotokoll an
   Ausführung auf `queued` gesetzt, mit Historie `interrupted` (Sequenz und Laufzeit-Fingerabdruck). Ein Worker erfährt
   den Stopp beim nächsten Claim oder bei der nächsten Antwort.
 - **Tatsächliche Ruhe.** Eine Unterbrechung ist *angefragt*, bis der Bericht genau dieser Ausführung `STALE` meldet oder
-  ihre Worker-Generation beendet ist (*bestätigt*); nach `REQUEST_BOUND` (120 s) ohne Bestätigung gilt sie als
+  ihre Worker-Generation beendet ist (*bestätigt*; ein gezäunter Bind `bind_fenced` oder STALE ohne Grund ist kein
+  Ende). Bevor die Wartung die Zeile eines beendeten Workers entfernt, schreibt `keep_confirmations()` sein Ende als
+  `STALE worker_gone` — seit 2026121700 (Re-Audit rev2) auch dann, wenn schon ein anderes STALE (etwa `bind_fenced`)
+  folgt; übersprungen wird nur bei einem schon vorhandenen beendenden STALE. Sonst nahm der Purge den einzigen Beweis
+  mit und Fortsetzen blieb dauerhaft abgelehnt. Nach `REQUEST_BOUND` (120 s) ohne Bestätigung gilt sie als
   *ungeklärt*. Ein abgelaufener Lease, ein STALE-Bericht oder ein Prozessende beweist nicht, dass die Moodle-Anfrage
   serverseitig beendet ist: eine unterbrochene Bearbeitung wird nur über `host_reconciliation::before_retry()` beim
   Claim wieder ausgegeben. Fortsetzen wird abgelehnt, solange etwas *angefragt* ist.

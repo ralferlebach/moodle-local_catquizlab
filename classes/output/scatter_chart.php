@@ -668,7 +668,7 @@ class scatter_chart {
             // stands for is shown beneath the drawing for those who see it (a screen reader says it already).
             $svg = \html_writer::div(
                 $svg
-                . \html_writer::div('', 'small font-weight-bold mt-1', [
+                . \html_writer::div('', 'small fw-bold mt-1', [
                     'data-region' => 'catquizlab-point-readout', 'aria-hidden' => 'true', 'hidden' => 'hidden',
                 ])
                 . \html_writer::div(get_string('chart:pointkeys', 'local_catquizlab'), 'small text-muted mt-1', [
@@ -1093,7 +1093,7 @@ class scatter_chart {
             \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'key', 'value' => $key])
                 . \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
                 . \html_writer::tag('button', get_string('chart:downloadpdf', 'local_catquizlab'), [
-                    'type' => 'submit', 'class' => 'btn btn-sm btn-link text-left p-1', 'data-download' => 'pdf',
+                    'type' => 'submit', 'class' => 'btn btn-sm btn-link text-start p-1', 'data-download' => 'pdf',
                 ]),
             ['method' => 'post', 'action' => (new \moodle_url('/local/catquizlab/plotpdf.php'))->out(false),
                 'class' => 'd-inline m-0']
@@ -1112,7 +1112,7 @@ class scatter_chart {
         $list = '';
         foreach ($items as $item) {
             // Every entry looks the same, link or button.
-            $item = (string) preg_replace('/^<(a|button) /', '<$1 class="btn btn-sm btn-link text-left p-1" ', $item, 1);
+            $item = (string) preg_replace('/^<(a|button) /', '<$1 class="btn btn-sm btn-link text-start p-1" ', $item, 1);
             $list .= \html_writer::tag('li', $item, ['class' => 'list-unstyled']);
         }
         $menu = \html_writer::tag(
@@ -1123,7 +1123,7 @@ class scatter_chart {
                 'class' => 'border rounded bg-white p-1 mt-1 mb-0',
                 'aria-label' => get_string('chart:downloadmenu', $component),
             ]),
-            ['class' => 'd-inline-block mr-2 align-top', 'data-region' => 'catquizlab-download']
+            ['class' => 'd-inline-block me-2 align-top', 'data-region' => 'catquizlab-download']
         );
 
         return \html_writer::div($menu . $aside, 'mb-3', ['data-region' => 'catquizlab-plot-export']);

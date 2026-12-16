@@ -30,6 +30,16 @@ nie gespeichert; ein Teilimport braucht eine ausdrückliche Bestätigung. Jeder 
 Transaktion gespeichert und in `local_catquizlab_importlog` (Token des Formulars + Pfad und Inhalt) vermerkt: ein
 erneutes Absenden, Doppelklick oder Retry speichert nichts doppelt („bereits importiert“). Ein Import startet nichts.
 
+**Bindung an die bestätigte Vorschau (Re-Audit rev2 16.12.2026, seit 2026121700, #195 AK02/AK05).** Die Vorschau trägt
+eine Signatur (`archive_import::preview_signature()`, HMAC mit dem Sitzungsschlüssel) über Benutzer, Entwurf, Token und je
+Eintrag Pfad, Inhalt (Hash), Konfliktziel, dessen Runs, die angebotenen Modi und Duplikate. Der zweite Schritt liest das
+Archiv neu und speichert nur, wenn die Signatur gleich ist und jeder gewählte Modus angeboten ist
+(`confirmed_selection()`); sonst nichts, Meldung und neue Vorschau zur erneuten Bestätigung (`previewchanged`,
+`modenotoffered`). Angeboten werden nur die jetzt zulässigen Modi: „Entwurf ersetzen“ nur bei `canreplace` (keine Runs
+**und** kein Auftrag in der Warteschlange), nicht schon bei „keine Runs“. Das Importprotokoll gehört dem Importierenden:
+derselbe Token mit demselben Eintrag eines anderen Benutzers ist `foreign-token`, nicht „bereits importiert“, und nennt
+kein Experiment.
+
 ## Sammelstart
 
 In der Bibliothek lassen sich Experimente auswählen („Ausgewählte starten …“), das Importergebnis bietet die importierten

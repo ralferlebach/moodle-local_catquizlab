@@ -406,8 +406,8 @@
         {
             "rule": "lazy-load-module",
             "file": "worker/run_attempt.js",
-            "match": "require('puppeteer')",
-            "reason": "Puppeteer is loaded only when a browser is started: the worker's self-test and unit tests run without it installed. The Node core modules are required at the top."
+            "match": "return require(resolved.path);",
+            "reason": "Puppeteer is loaded only when a browser is started (the self-test and unit tests run without it), and only from the released runtime the server named (CATQUIZLAB_RUNTIME, re-audit rev2 16.12.2026, #196 AK02): the path is the one require.resolve() found there, checked to lie inside that runtime before it is loaded."
         },
         {
             "rule": "puppeteer-goto-injection",
@@ -512,10 +512,10 @@
             "reason": "Read only by the self-test (#196), inside a try so that a missing or broken manifest is reported as a failed check instead of ending the process; a JSON file, no code is loaded."
         },
         {
-            "rule": "lazy-load-module",
+            "rule": "detect-non-literal-require",
             "file": "worker/run_attempt.js",
-            "match": "require('puppeteer/package.json')",
-            "reason": "Read only by the self-test (#196), inside a try so that a missing Puppeteer is reported as a failed check instead of ending the process; a JSON file, no code is loaded."
+            "match": "return require(resolved.path);",
+            "reason": "Not user input: the path is require.resolve('puppeteer') within the released runtime's node_modules (CATQUIZLAB_RUNTIME, set by the launcher and the installer), realpath-checked to lie inside that runtime; anything else is refused before require() (#196 AK02)."
         }
     ],
     "replaced": [

@@ -65,7 +65,7 @@ class archive_ui {
      * @return string HTML.
      */
     public static function render(array $archive, int $draftitemid, string $token, ?array $stored): string {
-        global $OUTPUT;
+        global $OUTPUT, $USER;
 
         $component = 'local_catquizlab';
         $out = $OUTPUT->heading(get_string('import:archiveheading', $component), 3);
@@ -85,7 +85,9 @@ class archive_ui {
         $url = new \moodle_url('/local/catquizlab/import.php');
         $out .= \html_writer::start_tag('form', ['method' => 'post', 'action' => $url->out(false),
             'data-region' => 'catquizlab-archive-form']);
-        $hidden = ['sesskey' => sesskey(), 'action' => 'storearchive', 'draftitemid' => $draftitemid, 'token' => $token];
+        // What this preview shows, signed (#195 AK05): the second step stores only what was seen here.
+        $hidden = ['sesskey' => sesskey(), 'action' => 'storearchive', 'draftitemid' => $draftitemid, 'token' => $token,
+            'preview' => archive_import::preview_signature($archive, (int) $USER->id, $draftitemid, $token)];
         foreach ($hidden as $k => $v) {
             $out .= \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => $k, 'value' => $v]);
         }
@@ -115,23 +117,24 @@ class archive_ui {
                 // Default: not overwriting anything — a new experiment, or a new version where the name is taken.
                 $default = empty($entry['conflict']) && (string) $entry['duplicateof'] === '' ? experiment_io::CONFLICT_NEW
                     : experiment_io::CONFLICT_VERSION;
-                $options = [experiment_io::CONFLICT_NEW => get_string('import:asnew', $component),
-                    experiment_io::CONFLICT_VERSION => get_string('import:asversion', $component)];
-                if (!empty($entry['conflict']) && (int) ($entry['conflict']['runs'] ?? 0) === 0) {
-                    $options[experiment_io::CONFLICT_REPLACE] = get_string('import:replacedraft', $component);
-                }
+                // Only the modes allowed now (#195 AK05): replacing only where the conflict allows it — no runs and no
+                // order in the line (canreplace), not merely no runs.
+                $labels = [experiment_io::CONFLICT_NEW => get_string('import:asnew', $component),
+                    experiment_io::CONFLICT_VERSION => get_string('import:asversion', $component),
+                    experiment_io::CONFLICT_REPLACE => get_string('import:replacedraft', $component)];
+                $options = array_intersect_key($labels, array_flip(archive_import::modes($entry)));
                 $choice = \html_writer::label(
                     get_string('import:choose', $component, s((string) $entry['path'])),
                     $id,
                     false,
-                    ['class' => 'sr-only']
+                    ['class' => 'visually-hidden']
                 )
                     . \html_writer::select(
                         ['' => get_string('import:dontimport', $component)] + $options,
                         'entry[' . $i . ']',
                         $default,
                         false,
-                        ['id' => $id, 'class' => 'custom-select custom-select-sm']
+                        ['id' => $id, 'class' => \local_catquizlab\output\bs::select(true)]
                     );
             } else {
                 $choice = \html_writer::span(get_string('import:notimportable', $component), 'badge bg-danger');

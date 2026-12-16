@@ -120,3 +120,30 @@ in den Logs und im Export auf Ausführungsebene.
 
 Ob die gekennzeichneten Bearbeitungen wiederholt werden, ist eine fachliche Entscheidung und wird nicht automatisch
 getroffen.
+
+## Standardfehler: Wurzel derselben Bearbeitung, Herkunft je Wert (Re-Audit rev2 16.12.2026, seit 2026121700, #197)
+
+**Befund.** `attempt_collector::final_standarderror()` nahm den jüngsten Personenparameter irgendeiner Skala der
+Bearbeitung: Werden Wurzel und lokale Skalen mit demselben Zeitstempel finalisiert, gewann die lokale mit der höchsten
+ID (Beispiel Lauf 275/24: Wurzel 0,6508, gespeichert wäre 2,1329). `read_scale_standarderrors()` las über die
+Host-Attempt-ID statt der internen CAT-ID. Danach ersetzte die Sammlung `finalse` durch die Fisher-Kontrolle des Labs,
+wenn der Engine-Wert fehlte.
+
+**Jetzt.**
+
+- Global: genau die Wurzel (`scaleid` der Engine-Bearbeitung) derselben internen CAT-ID, desselben Benutzers und
+  Kontexts. Keine Zeile → `missing`; mehrere verschiedene Werte → `ambiguous` (keiner gewählt); 0, negativ, nicht
+  endlich → `missing`. Nie der Wert einer lokalen Skala, kein Rückgriff über Benutzer/Kontext.
+- Je Skala: über die interne CAT-ID mit Benutzer (und Kontext); eine Skala ohne brauchbaren Wert ist `missing`, nicht 0.
+- `finalse` ist nur noch der Engine-Wert; `finalsesource` sagt die Herkunft. Die Fisher-Kontrolle des Labs steht getrennt
+  in `finalsemodel`/`scalestandarderrorsmodel` (Quelle `lab-fisher-true-params[-partial]`): produktive Items der Engine
+  (beantwortet und in `playedquestionsbyscale`), die Information einer Elternskala über ihren Teilbaum, wahre Parameter,
+  2PL-Formel; polytome Items ausgelassen und als `-partial` gekennzeichnet.
+- Ältere Traces (`se_source`, Regel `serule` = 2): der gespeicherte Wert wird nicht überschrieben. Gelesen wird er gegen
+  die Engine-Evidenz derselben Bearbeitung (`enginevalidity.scales[root].se`): gleich → `verified-root`, abweichend →
+  `corrected-root` (die Sicht zeigt den Wurzelwert, `sestored` den alten), ohne Evidenz → `stored-unverified`.
+  Ergebnisseiten, CSV/JSON-Export und Forschungsdatenpaket tragen `se`, `sestored`, `sesource`, `serule`; die
+  Ergebnisseite nennt nicht reine Herkünfte als Hinweis.
+- **Prüfwerkzeug** (nur lesend): `php cli/se_audit.php --runid=N | --experimentid=E [--json]` — je Lauf Herkunft,
+  Quantile gespeichert/korrigiert und Differenz, Abdeckung durch 1/2 SE, RMSE, SE-max-Erfüllung. Belege
+  `197/dod03-audit-*.txt`; die Regression mit echtem 2PL-Worker und Fisher-Referenz `197/dod02-2pl-*.txt`.

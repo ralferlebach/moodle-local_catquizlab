@@ -252,6 +252,127 @@ final class archive_import_test extends \advanced_testcase {
     }
 
     /**
+     * The second step stores only what the person confirmed in the preview (#195 AK05): another archive, another target
+     * state, another user, draft or token, or a mode the preview did not offer — nothing stored, a new confirmation.
+     *
+     * @return void
+     */
+    public function test_a_confirmation_is_bound_to_the_preview(): void {
+        global $DB, $USER;
+
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $draft = (int) $generator->create_experiment(['name' => 'Bound draft'])->id;
+        $archive = archive_import::inspect($this->zip(['one.json' => $this->named('Bound draft')]));
+        $this->assertTrue($archive['entries'][0]['conflict']['canreplace']);
+        $this->assertSame(
+            [experiment_io::CONFLICT_NEW, experiment_io::CONFLICT_VERSION, experiment_io::CONFLICT_REPLACE],
+            archive_import::modes($archive['entries'][0])
+        );
+        $userid = (int) $USER->id;
+        $signature = archive_import::preview_signature($archive, $userid, 7, 'tok195');
+        $replace = [0 => experiment_io::CONFLICT_REPLACE];
+
+        // As previewed: the replace goes through.
+        $this->assertSame(
+            ['ok' => true, 'error' => '', 'selected' => ['one.json' => experiment_io::CONFLICT_REPLACE]],
+            archive_import::confirmed_selection($archive, $replace, $signature, $userid, 7, 'tok195')
+        );
+
+        // Another user, another draft, another token, a forged or missing signature.
+        foreach (
+            [[$userid + 1, 7, 'tok195', $signature], [$userid, 8, 'tok195', $signature],
+                [$userid, 7, 'tokOther', $signature], [$userid, 7, 'tok195', str_repeat('0', 64)],
+                [$userid, 7, 'tok195', '']] as [$user, $item, $token, $sig]
+        ) {
+            $this->assertSame('previewchanged', archive_import::confirmed_selection(
+                $archive,
+                $replace,
+                $sig,
+                $user,
+                $item,
+                $token
+            )['error']);
+        }
+
+        // Other bytes under the same path.
+        $changed = archive_import::inspect($this->zip(['one.json' => $this->named('Bound draft') . ' ']));
+        $this->assertSame('previewchanged', archive_import::confirmed_selection(
+            $changed,
+            $replace,
+            $signature,
+            $userid,
+            7,
+            'tok195'
+        )['error']);
+
+        // The target is taken into the line after the preview: replacing it is no longer what was confirmed.
+        $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $draft,
+            'state' => execution_queue::WAITING, 'position' => 1, 'reason' => '', 'userid' => $userid,
+            'timecreated' => time(), 'timestarted' => 0, 'timefinished' => 0]);
+        $inline = archive_import::inspect($this->zip(['one.json' => $this->named('Bound draft')]));
+        $this->assertSame(0, (int) $inline['entries'][0]['conflict']['runs']);
+        $this->assertFalse($inline['entries'][0]['conflict']['canreplace']);
+        $this->assertSame('previewchanged', archive_import::confirmed_selection(
+            $inline,
+            $replace,
+            $signature,
+            $userid,
+            7,
+            'tok195'
+        )['error']);
+
+        // A fresh preview of that state does not offer replacing, and a forged choice of it is refused.
+        $fresh = archive_import::preview_signature($inline, $userid, 7, 'tok195');
+        $this->assertNotContains(experiment_io::CONFLICT_REPLACE, archive_import::modes($inline['entries'][0]));
+        $this->assertSame('modenotoffered', archive_import::confirmed_selection(
+            $inline,
+            $replace,
+            $fresh,
+            $userid,
+            7,
+            'tok195'
+        )['error']);
+        $this->assertTrue(archive_import::confirmed_selection(
+            $inline,
+            [0 => experiment_io::CONFLICT_VERSION],
+            $fresh,
+            $userid,
+            7,
+            'tok195'
+        )['ok']);
+        $html = \local_catquizlab\local\archive_ui::render($inline, 7, 'tok195', null);
+        $this->assertStringNotContainsString('value="' . experiment_io::CONFLICT_REPLACE . '"', $html);
+        $this->assertStringContainsString('name="preview" value="' . $fresh . '"', $html);
+        $this->assertSame(1, $DB->count_records('local_catquizlab_experiment', ['name' => 'Bound draft']), 'nothing stored');
+    }
+
+    /**
+     * An import's token is one person's (#195 AK05): another person sending the same token and entry stores nothing and
+     * is not told what the first person stored.
+     *
+     * @return void
+     */
+    public function test_a_token_is_one_persons(): void {
+        global $DB, $USER;
+
+        $archive = archive_import::inspect($this->zip(['one.json' => $this->named('Token owner')]));
+        $selected = ['one.json' => experiment_io::CONFLICT_NEW];
+        $mine = archive_import::store($archive['entries'], $selected, 'tokOwn', (int) $USER->id);
+        $this->assertSame('stored', $mine['one.json']['status']);
+
+        $other = (int) $this->getDataGenerator()->create_user()->id;
+        $theirs = archive_import::store($archive['entries'], $selected, 'tokOwn', $other);
+        $this->assertSame(['status' => 'failed', 'id' => 0, 'error' => 'foreign-token'], $theirs['one.json']);
+        $this->assertSame(1, $DB->count_records('local_catquizlab_experiment', ['name' => 'Token owner']));
+        $this->assertSame('already', archive_import::store(
+            $archive['entries'],
+            $selected,
+            'tokOwn',
+            (int) $USER->id
+        )['one.json']['status']);
+    }
+
+    /**
      * A failure of one entry leaves the others stored and stores nothing of itself.
      *
      * @return void

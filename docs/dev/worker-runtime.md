@@ -104,6 +104,30 @@ Selbsttest sonst Chrome 158 aus `/usr/bin/google-chrome`).
 - In Gebrauch ist eine Laufzeit, solange ein registrierter Prozess auf ihr kein gesehenes Ende hat
   (`worker_registry::ended()`): auch ein vom Heartbeat-Reaper als abgestürzt markierter (`lost:heartbeat`) hält sie.
 
+## Was läuft, ist das Gepinnte (Re-Audit rev2 16.12.2026, seit 2026121700, #196 AK02–AK04)
+
+- **Auflösung.** Node sucht Module zuerst neben dem Skript; ein `node_modules` neben `run_attempt.js` (Checkout,
+  Testinstallation, andere Version) gewann gegen `NODE_PATH`. Der Launcher und der Selbsttest des Installers setzen
+  deshalb `CATQUIZLAB_RUNTIME=<Laufzeit>/node_modules`; der Worker lädt Puppeteer dann nur von dort
+  (`resolvePuppeteer()/loadPuppeteer()`, realpath innerhalb der Laufzeit) und bricht sonst ab. Ohne die Variable (Checkout
+  von Hand, CI mit eigenem `npm ci`) gilt Nodes eigene Suche.
+- **Vergleich mit dem Pin.** Der Selbsttest meldet `info puppeteer-resolved=…`, `info browser-executable=…` und die
+  Browserversion; `runtime_installer::pin_mismatch()` verlangt: Puppeteer in dieser Laufzeit, der ausführbare Browser des
+  gepinnten Builds im Worker-Cache, dessen Version. Abweichung oder fehlende Meldung: Grund `version`, nichts
+  freigegeben, nichts zurückgelassen (fail closed). Beleg 196/02-prepare-twice (Chrome 158 bei Pin 159, dennoch
+  freigegeben) ist damit ein Negativfall; Fixtures: anderer Build, Puppeteer neben dem Skript, anderer Browser, nichts
+  gemeldet (PHPUnit), dieselben real gegen eine echte Laufzeit (`196/prepare-twice-pin-*.txt`).
+- **Aktivierung unter der Claim-Sperre.** Prüfen „niemand nutzt sie“, Entfernen, Umbenennen an den Platz, Freigabe und
+  Entfernen ungenutzter Laufzeiten geschehen in einem kritischen Abschnitt (`activate()`); Registrierungen nehmen dieselbe
+  Sperre. `verify_released()` widerruft nur unter der Sperre; ist sie belegt, wird nicht widerrufen, der Befund aber
+  zurückgegeben — der Start startet nichts (fail closed), die nächste Prüfung widerruft.
+- **Verlorene Generation behält ihre Identität.** Die stabile Slot-ID einer Generation, die der Heartbeat-Reaper für
+  verloren hält (Ende nicht gesehen), bekommt kein neuer Prozess — weder per Launcher-Start noch per Adoption
+  (`previous-generation-unconfirmed`). So bleibt ihre Zeile mit ihrer Laufzeit sichtbar, `remove_unused()` entfernt die
+  Laufzeit nicht unter ihr. Erst ihr eigener Stoppbericht oder ihre PID auf ihrem Host als beendet gibt die ID frei.
+  Ein als laufend registrierter Prozess derselben ID wird weiterhin durch die neue Generation abgezäunt (#184).
+- **No-Sandbox bleibt ein Befund.** Die Version des Browsers ändert am Restrisiko ohne Sandbox nichts (Abschnitt oben).
+
 ## Prüfung in jeder Iteration
 
 `tools/qs.sh` Schritt `worker-runtime`: Node ≥ 22.12.0, Pin und `engines` = `runtime_generation`, Lockfile vollständig

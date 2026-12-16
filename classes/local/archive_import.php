@@ -288,6 +288,89 @@ class archive_import {
     }
 
     /**
+     * What a confirmation of the preview stands for (#195 AK05): who looked, at which draft and token, at which entries
+     * (path and bytes), with which conflict targets, and which modes each entry offered — signed with the session key.
+     *
+     * A second step whose archive, targets, offered modes, user or session differ from the preview the person saw gets
+     * another signature, so it stores nothing and shows the new preview to be confirmed afresh.
+     *
+     * @param mixed[] $archive inspect().
+     * @param int $userid Who looks at the preview.
+     * @param int $draftitemid The draft item the archive is in.
+     * @param string $token The import's token.
+     * @return string The signature (hex).
+     */
+    public static function preview_signature(array $archive, int $userid, int $draftitemid, string $token): string {
+        $entries = [];
+        foreach ((array) ($archive['entries'] ?? []) as $entry) {
+            $conflict = is_array($entry['conflict'] ?? null) ? $entry['conflict'] : null;
+            $entries[] = [(string) $entry['path'], (string) $entry['hash'], !empty($entry['ok']),
+                $conflict === null ? 0 : (int) $conflict['id'], $conflict === null ? 0 : (int) ($conflict['runs'] ?? 0),
+                self::modes($entry), (string) ($entry['duplicateof'] ?? '')];
+        }
+
+        return hash_hmac('sha256', json_encode([$userid, $draftitemid, $token, $entries], JSON_THROW_ON_ERROR), sesskey());
+    }
+
+    /**
+     * The modes an entry may be stored in now: none for an invalid one; new and version always; replace only where the
+     * conflict allows it (no runs, no order in the line — experiment_io's canreplace), never for a mere absence of runs.
+     *
+     * @param mixed[] $entry An entry of inspect().
+     * @return string[] experiment_io::CONFLICT_*.
+     */
+    public static function modes(array $entry): array {
+        if (empty($entry['ok'])) {
+            return [];
+        }
+        $modes = [experiment_io::CONFLICT_NEW, experiment_io::CONFLICT_VERSION];
+        if (!empty($entry['conflict']['canreplace'])) {
+            $modes[] = experiment_io::CONFLICT_REPLACE;
+        }
+
+        return $modes;
+    }
+
+    /**
+     * The second step's choices checked against the preview the person confirmed (#195 AK05): the same archive, targets,
+     * modes, user and session (the signature), and every chosen mode one the entry offers. Anything else stores nothing.
+     *
+     * @param mixed[] $archive inspect(), read again for the second step.
+     * @param string[] $chosen Entry index => mode, as submitted ('' = not imported).
+     * @param string $signature The preview's signature, as submitted.
+     * @param int $userid Who confirms.
+     * @param int $draftitemid The draft item.
+     * @param string $token The import's token.
+     * @return array{ok: bool, error: string, selected: array<string, string>}
+     *     error: previewchanged or modenotoffered; selected: path => mode.
+     */
+    public static function confirmed_selection(
+        array $archive,
+        array $chosen,
+        string $signature,
+        int $userid,
+        int $draftitemid,
+        string $token
+    ): array {
+        if (!hash_equals(self::preview_signature($archive, $userid, $draftitemid, $token), $signature)) {
+            return ['ok' => false, 'error' => 'previewchanged', 'selected' => []];
+        }
+        $selected = [];
+        foreach ((array) ($archive['entries'] ?? []) as $i => $entry) {
+            $mode = (string) ($chosen[$i] ?? '');
+            if ($mode === '') {
+                continue;
+            }
+            if (!in_array($mode, self::modes($entry), true)) {
+                return ['ok' => false, 'error' => 'modenotoffered', 'selected' => []];
+            }
+            $selected[(string) $entry['path']] = $mode;
+        }
+
+        return ['ok' => true, 'error' => '', 'selected' => $selected];
+    }
+
+    /**
      * Store the selected valid entries of an inspected archive, each once (#195 AK02).
      *
      * @param mixed[][] $entries inspect()'s entries.
@@ -310,7 +393,13 @@ class archive_import {
                 $out[$path] = ['status' => 'failed', 'id' => 0, 'error' => 'invalid'];
                 continue;
             }
+            // The token is the import of one person (#195 AK05): another person's import of the same token and entry is
+            // not "already" theirs, and nothing of it is shown.
             $done = $DB->get_record('local_catquizlab_importlog', ['token' => $token, 'entryhash' => $entry['hash']]);
+            if ($done && (int) $done->userid !== $userid) {
+                $out[$path] = ['status' => 'failed', 'id' => 0, 'error' => 'foreign-token'];
+                continue;
+            }
             if ($done) {
                 $out[$path] = ['status' => 'already', 'id' => (int) $done->experimentid, 'error' => ''];
                 continue;
@@ -334,7 +423,8 @@ class archive_import {
                 }
                 // A second submission of the same import that raced this one stored the entry first (the unique
                 // token+entry key refused this one): that is "already", not a failure.
-                $done = $DB->get_record('local_catquizlab_importlog', ['token' => $token, 'entryhash' => $entry['hash']]);
+                $done = $DB->get_record('local_catquizlab_importlog', ['token' => $token, 'entryhash' => $entry['hash'],
+                    'userid' => $userid]);
                 $out[$path] = $done ? ['status' => 'already', 'id' => (int) $done->experimentid, 'error' => '']
                     : ['status' => 'failed', 'id' => 0, 'error' => $e->getMessage()];
             }

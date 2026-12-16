@@ -42,12 +42,12 @@
         {{#wizard.stages}}
             <div class="mb-2">
                 <strong>
-                    <span class="badge {{#ok}}badge-success{{/ok}}{{#incomplete}}badge-secondary{{/incomplete}}">
+                    <span class="badge {{#ok}}bg-success text-white{{/ok}}{{#incomplete}}bg-secondary text-dark{{/incomplete}}">
                         {{#ok}}{{#str}}wizard:stageok, local_catquizlab{{/str}}{{/ok}}{{#incomplete}}&hellip;{{/incomplete}}
                     </span>
                     {{label}}
                 </strong>
-                <ul class="list-unstyled ml-4 mb-0 small">
+                <ul class="list-unstyled ms-4 mb-0 small">
                     {{#steps}}
                         <li>
                             {{#ok}}&check;{{/ok}}{{#missing}}&times;{{/missing}} {{label}}
@@ -56,9 +56,9 @@
                     {{/steps}}
                 </ul>
                 {{#incomplete}}
-                    {{#hint}}<p class="small text-muted ml-4 mb-1">{{.}}</p>{{/hint}}
+                    {{#hint}}<p class="small text-muted ms-4 mb-1">{{.}}</p>{{/hint}}
                     {{#action}}
-                        <form method="post" action="{{url}}" class="ml-4">
+                        <form method="post" action="{{url}}" class="ms-4">
                             <input type="hidden" name="sesskey" value="{{sesskey}}">
                             <input type="hidden" name="action" value="{{command}}">
                             <button type="submit" class="btn btn-sm btn-primary">{{label}}</button>

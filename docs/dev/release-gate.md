@@ -303,7 +303,10 @@ Läufe der drei Gate-Workflows (`moodle-release.yml`, `worker-e2e.yml`, `ui-e2e.
   `evaluate()` Zelle für Zelle: jede Pflichtzelle vorhanden und grün, ihr Manifest dieses Laufs und Attempts, die
   Release-Pins, die Laufidentität. Ein insgesamt grüner Lauf mit fehlender Zelle, fehlendem oder falschem Manifest
   blockiert; ohne gelesene Policy, Workflow-Dateien oder Manifeste blockiert er ebenfalls (fail closed). `development`
-  liest nur die Abschlüsse der Gate-Läufe und sagt ausdrücklich, dass diese Messung **keine Release-Evidenz** ist.
+  wird seit 2026121700 (Re-Audit rev2) **genauso** beurteilt — ein grüner Abschluss allein genügt nicht: Worker-E2E endet
+  bei einem Push grün mit übersprungenen E2E-Jobs; eine übersprungene oder fehlende Pflichtzelle, ein fehlendes oder
+  fremdes Manifest blockiert, optionale Zellen (Kandidaten-Legs, nicht angeforderte Screenreader) werden genannt, nicht
+  verlangt. Der einzige Unterschied: die Messung ist ausdrücklich **keine Release-Evidenz**.
 - **Dieselbe Messung** bestimmen alle Eingaben: `campaign`, `line`, `gate`, `load_workers`, `release_runs`,
   `screenreader`, `reader_stack`. Alle stehen im Laufnamen (`run-name`, Werte mit Leerzeichen in Anführungszeichen)
   und werden mit `run_name_inputs()` zurückgelesen; ein Lauf mit anderen Worker-Stufen ist eine andere Messung. Der
@@ -312,10 +315,13 @@ Läufe der drei Gate-Workflows (`moodle-release.yml`, `worker-e2e.yml`, `ui-e2e.
   `pre-dispatch-check`. Ein grüner Lauf, dessen eigener Check `duplicate` oder `evidence` ergab, hat nichts gemessen: er
   zählt weder als Evidenz noch als Blocker („measured nothing“).
 - **Gleichzeitige Starts** derselben Kampagne serialisiert die Concurrency-Gruppe `acceptance-<campaign>-<ref>` (nie
-  abgebrochen): der zweite Lauf prüft erst nach dem Ende des ersten und findet dessen Evidenz oder Duplikat.
+  abgebrochen): der zweite Lauf prüft erst nach dem Ende des ersten und findet dessen Evidenz oder Duplikat. Sehen sich
+  zwei Prüfungen dennoch gegenseitig als aktiv (Re-Audit rev2), misst der Lauf mit der kleineren Lauf-ID, der spätere ist
+  sein Duplikat — nie beide No-op.
 - Tests: `DispatchInputsAndGates` (Release-Gate grün nach Policy; grüner Lauf ohne Zelle/Manifest/Pins blockiert;
-  ohne Policy fail closed; Entwicklungs-Gate; jede Eingabe unterscheidet; No-op weder Evidenz noch Blocker; Laufname
-  mit allen Eingaben; Serialisierung).
+  ohne Policy fail closed; Entwicklungs-Gate wie Release-Gate; jede Eingabe unterscheidet; No-op weder Evidenz noch
+  Blocker; Laufname mit allen Eingaben; Serialisierung), `DispatchCheck` (übersprungene Pflichtjobs, fehlender Job,
+  Manifest eines anderen Commits; zwei gleichzeitige Dispatches: genau einer misst).
 
 Der Release-Report entsteht damit nur nach vollständig grünem Pflichtgate des konkreten Release-SHA (Lauf
 131618611503 vom 11.12. war vor Ende der Gate-Läufe beauftragt und fiel zu Recht fail-closed). Der Check beauftragt

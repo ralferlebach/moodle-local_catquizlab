@@ -27,7 +27,8 @@ use html_writer;
  */
 class db_readiness_view {
     /** @var array<string, string> Badge class by status. */
-    protected const BADGES = ['ok' => 'bg-success text-white', 'warn' => 'bg-warning text-dark', 'unknown' => 'bg-secondary',
+    protected const BADGES = ['ok' => 'bg-success text-white', 'warn' => 'bg-warning text-dark',
+        'unknown' => 'bg-secondary text-dark',
         'na' => 'bg-light text-dark'];
 
     /**

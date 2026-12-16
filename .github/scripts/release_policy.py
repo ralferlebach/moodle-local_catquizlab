@@ -579,10 +579,11 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
     gate, line, load_workers, release_runs, screenreader, reader_stack — all of which decide what "the same
     measurement" is.
 
-    The gate (re-audit 16.12.2026, #188 AK02): "release" judges the gate workflows by the release policy itself
-    (evaluate(): every mandatory cell of each, its manifest, the pins, the run's identity — policy, specs and manifests
-    required, fail closed without them); "development" by the runs' conclusions alone, said as such — a development
-    measurement is no release evidence.
+    The gate (re-audit 16.12.2026 and rev2, #188 AK02): both judge the gate workflows by the release policy itself
+    (evaluate(): every mandatory job and cell of each, skipped ones not passed, its manifest, the pins, the run's identity
+    — policy, specs and manifests required, fail closed without them); a conclusion alone is never enough. "development"
+    differs only in what it is: no release evidence, said as such. Concurrent dispatches of one measurement: the one
+    with the lowest run id measures, the others are its duplicates — never all of them no-op.
 
     Blocked (fail closed): an unknown gate; every required gate workflow, not a subset — one missing, of another commit
     or workflow file, without its attempt or jobs, not completed or not green, and in the release gate any blocking
@@ -614,20 +615,27 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
         out['blockers'].append(f"not a gate workflow: {', '.join(unknown)}")
     wanted = normal_pins(pins)
     out['blockers'] += pins_problems(wanted or {})
-    if gate == 'release':
+    if gate in GATES:
+        # Both gates judge the gate runs cell by cell (re-audit rev2 16.12.2026, #188 AK02): a green conclusion is no
+        # proof — Worker-E2E concludes success on a push with its end-to-end jobs skipped. Every mandatory job and cell
+        # of the policy ran on this commit and attempt, exactly once and green (a skipped mandatory one is SKIPPED, not
+        # passed), its manifest of this commit, run, attempt and pins where it writes one; optional ones (candidate
+        # legs, cells not requested) are said, not required. The development gate differs only in what the measurement
+        # is: no release evidence.
         if not policy or specs is None or manifests is None:
-            out['blockers'].append('release gate: the policy, the workflow files and the gate runs\' manifests were not '
+            out['blockers'].append(f'{gate} gate: the policy, the workflow files and the gate runs\' manifests were not '
                                    'all read')
         else:
             judged = evaluate(gate_policy(policy, required), {wf: specs.get(wf) for wf in required},
                               {wf: gate_runs.get(wf) for wf in required}, manifests, sha, wanted or {},
                               'release-report', {k: v for k, v in inputs.items()
                                                  if k in ('line', 'screenreader', 'reader_stack')})
-            out['blockers'] += [f'release gate: {p}' for p in judged['problems']]
-            out['notes'].append(f"release gate: {sum(1 for c in judged['cells'] if c['verdict'] == PASS)} cell(s) "
-                                f"PASS by the release policy")
-    elif gate == 'development':
-        out['notes'].append('development gate: the gate runs\' conclusions only — this measurement is no release '
+            out['blockers'] += [f'{gate} gate: {p}' for p in judged['problems']]
+            optional = sum(1 for c in judged['cells'] if c['verdict'] in (NOT_REQUESTED, WARN))
+            out['notes'].append(f"{gate} gate: {sum(1 for c in judged['cells'] if c['verdict'] == PASS)} mandatory "
+                                f"cell(s) PASS by the release policy, {optional} optional cell(s) not required")
+    if gate == 'development':
+        out['notes'].append('development gate: judged like the release gate — this measurement is no release '
                             'evidence')
     for run in acceptance_runs or []:
         if self_run is not None and str(run.get('run')) == str(self_run):
@@ -638,6 +646,14 @@ def dispatch_check(gate_runs, acceptance_runs, sha, pins, campaign, inputs=None,
         if {k: given.get(k) for k in inputs} != inputs:
             continue
         if run.get('status') in ACTIVE:
+            # Two dispatches of the same measurement started together each see the other active (re-audit rev2
+            # 16.12.2026, #188): both deferring would measure nothing. The earlier run (the lower run id) measures; a
+            # later one is its duplicate. Without its own id a check defers to any active run.
+            if self_run is not None and str(self_run).isdigit() and str(run.get('run')).isdigit() \
+                    and int(run.get('run')) > int(self_run):
+                out['notes'].append(f"acceptance.yml run {run.get('run')}: {run.get('status')}, started after this one "
+                                    f"— it defers to this one")
+                continue
             out['duplicates'].append(f"acceptance.yml run {run.get('run')}: {run.get('status')}")
             continue
         if run.get('status') != 'completed' or run.get('conclusion') != 'success':

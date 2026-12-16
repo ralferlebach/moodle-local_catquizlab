@@ -5,7 +5,9 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
   I need the controls to confirm what they do, to refuse forged requests and to tell me in my language what holds
 
   Background:
-    Given the following "local_catquizlab > experiment" exists:
+    # Before the users: from Moodle 5 on a user's language is cleaned against the installed ones when the user is made.
+    Given the German language is installed
+    And the following "local_catquizlab > experiment" exists:
       | name | Behat operated |
     And the following "users" exist:
       | username | firstname | lastname | email              | lang |
@@ -50,8 +52,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
   # #194 DoD03: confirmation, status, German, a phone's width, accessibility.
   @accessibility
   Scenario: Stop and resume in German on a phone's width, each confirmed, each said
-    Given the German language is installed
-    And I change viewport size to "mobile"
+    Given I change viewport size to "mobile"
     And I log in as "leiterin"
     When I visit "/local/catquizlab/runs.php"
     Then I should see "Ausführungssteuerung (alle Experimente)"
@@ -94,8 +95,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
     And "[data-region='catquizlab-loadguard-release']" "css_element" should not exist
 
   Scenario: The load guard in German
-    Given the German language is installed
-    And I log in as "leiterin"
+    Given I log in as "leiterin"
     When I visit "/local/catquizlab/runs.php"
     And I click on "Lastschutz" "text" in the "[data-region='catquizlab-loadguard']" "css_element"
     Then I should see "Native Lastindikatoren" in the "[data-region='catquizlab-native-load']" "css_element"
@@ -118,8 +118,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
     And "[data-region='catquizlab-dbreadiness']" "css_element" should exist
 
   Scenario: The start's readiness in German
-    Given the German language is installed
-    And I log in as "leiterin"
+    Given I log in as "leiterin"
     When I open the batch start of "Behat operated"
     Then I should see "Mehrere Experimente starten"
     And I should see "Datenbank-Bereitschaft" in the "[data-region='catquizlab-dbreadiness']" "css_element"

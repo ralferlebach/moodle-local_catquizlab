@@ -144,7 +144,9 @@ class test_flow {
                 'droppedscales' => $counts === null ? null : $counts[scale_states::DROPPED],
             ];
         }
-        $metrics = self::information_path($steps, $played, $trace);
+        $runid = (int) ($observation['runid'] ?? 0);
+        $rootscaleid = $runid > 0 ? (int) engine_validity::thresholds($runid)['rootscaleid'] : 0;
+        $metrics = self::information_path($steps, $played, $trace, $rootscaleid);
 
         $scales = [];
         if ($progress !== []) {
@@ -326,7 +328,8 @@ class test_flow {
                 'se' => ($ti !== null && $ti > 0) ? 1.0 / sqrt($ti) : null];
         }
 
-        $engine = $trace['scalestandarderrors'][$scaleid] ?? null;
+        // The engine's own error of this scale, of the same attempt (#197 AK02); a missing one is no comparison.
+        $engine = se_source::scale_map($trace)[$scaleid] ?? null;
         $last = $values === [] ? null : $values[count($values) - 1];
         $consistent = is_numeric($engine) && $last !== null && $last['se'] !== null
             && abs($last['se'] - (float) $engine) / max((float) $engine, 1e-9) < 0.01;
@@ -460,11 +463,12 @@ class test_flow {
      * @param mixed[][] $steps The steps built so far.
      * @param mixed[][] $played The played questions, in order, with their parameters.
      * @param mixed[] $trace The collected trace.
+     * @param int $rootscaleid The root scale of the run's test, for the engine's global standard error (#197).
      * @return array{steps: array<array<mixed>>, final: array<mixed>}
      */
-    public static function information_path(array $steps, array $played, array $trace): array {
+    public static function information_path(array $steps, array $played, array $trace, int $rootscaleid = 0): array {
         $enginetime = isset($trace['information']) && is_numeric($trace['information']) ? (float) $trace['information'] : null;
-        $enginese = isset($trace['finalse']) && is_numeric($trace['finalse']) ? (float) $trace['finalse'] : null;
+        $enginese = se_source::global($trace, $rootscaleid)['se'];
 
         // Each item's parameters read once (#147): the sum below is over every item played so far at every step's
         // ability, six hundred times six hundred for a long sitting, and reading them each time was most of a step

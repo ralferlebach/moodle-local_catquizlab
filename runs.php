@@ -354,7 +354,7 @@ if ($action === 'restartstopped') {
         echo html_writer::tag(
             'button',
             get_string('restart:confirmbutton', $component),
-            ['type' => 'submit', 'class' => 'btn btn-danger mr-2']
+            ['type' => 'submit', 'class' => 'btn btn-danger me-2']
         );
         echo html_writer::link($back, get_string('cancel'), ['class' => 'btn btn-secondary']);
         echo html_writer::end_tag('form');
@@ -1130,8 +1130,9 @@ if ($runid > 0) {
         'allitems' => get_string('form:allitems_short', $component),
     ];
     $statusclass = [
-        'ok' => 'badge-success', 'neutralised' => 'badge-secondary', 'defaulted' => 'badge-info',
-        'replaced' => 'badge-warning', 'drift' => 'badge-danger', 'violated' => 'badge-danger', 'unknown' => 'badge-light',
+        'ok' => 'bg-success text-white', 'neutralised' => 'bg-secondary text-dark', 'defaulted' => 'bg-info text-white',
+        'replaced' => 'bg-warning text-dark', 'drift' => 'bg-danger text-white', 'violated' => 'bg-danger text-white',
+        'unknown' => 'bg-light text-dark',
     ];
     $paramtable = new html_table();
     $paramtable->attributes['class'] = 'generaltable table-sm w-auto';
@@ -1316,7 +1317,7 @@ if ($runid > 0) {
             // answers with "nothing to download" is a broken download (#121).
             if (\local_catquizlab\local\artefact_store::count_in_scope($scope, $runid, $attemptid) === 0) {
                 return html_writer::tag('button', s($label), [
-                    'type' => 'button', 'class' => 'btn btn-secondary mr-1', 'disabled' => 'disabled',
+                    'type' => 'button', 'class' => 'btn btn-secondary me-1', 'disabled' => 'disabled',
                     'title' => get_string('artefacts:none', $component),
                     'data-region' => 'catquizlab-zip-' . $scope . '-empty',
                 ]);
@@ -1471,7 +1472,7 @@ if ($runid > 0) {
                         'when'    => $entry['when'],
                     ]) . ($entry['reasonlabel'] !== ''
                         ? ' ' . html_writer::tag('span', s($entry['reasonlabel']), [
-                            'class' => 'badge badge-secondary', 'data-reason' => $entry['reasoncode'],
+                            'class' => 'badge bg-secondary text-dark', 'data-reason' => $entry['reasoncode'],
                         ])
                         : '') . $link
                     . ($text !== '' ? html_writer::tag('div', $text, ['class' => 'text-muted']) : ''),
@@ -1548,7 +1549,7 @@ if ($runid > 0) {
                 $row->leaseowner ?: '-',
                 userdate((int) $row->timemodified),
                 ($error !== '' ? html_writer::tag('div', s(\core_text::substr($error, 0, 300))) : '')
-                    . ($lines !== '' ? html_writer::tag('ul', $lines, ['class' => 'small mb-0 pl-3']) : ''),
+                    . ($lines !== '' ? html_writer::tag('ul', $lines, ['class' => 'small mb-0 ps-3']) : ''),
                 $action,
             ];
         }
@@ -1866,13 +1867,13 @@ if ($runid > 0) {
 echo $OUTPUT->heading(get_string('heading:runs', $component));
 
 $experimentid = $filters['experimentid'] ?? null;
-$filterform = html_writer::start_tag('form', ['method' => 'get', 'class' => 'form-inline mb-3']);
+$filterform = html_writer::start_tag('form', ['method' => 'get', 'class' => 'd-flex flex-wrap align-items-center mb-3']);
 $filterform .= html_writer::select(
     [0 => get_string('filter:anystatus', $component)] + run_registry::status_menu(),
     'status',
     (string) ($filters['status'] ?? 0),
     false,
-    ['class' => 'custom-select mr-2', 'aria-label' => get_string('run:status', $component)]
+    ['class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('run:status', $component)]
 );
 foreach (['strategy', 'variant', 'stratum', 'severity'] as $factor) {
     $values = run_registry::factor_values($experimentid, $factor);
@@ -1884,7 +1885,7 @@ foreach (['strategy', 'variant', 'stratum', 'severity'] as $factor) {
         $factor,
         $filters[$factor] ?? '',
         false,
-        ['class' => 'custom-select mr-2', 'aria-label' => get_string('form:' . $factor, $component)]
+        ['class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('form:' . $factor, $component)]
     );
 }
 if ($experimentid !== null) {

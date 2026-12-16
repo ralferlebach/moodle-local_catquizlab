@@ -392,6 +392,11 @@ class results_export {
         // of executions that failed and were retried, the answer submissions reconciled and continued, and how
         // many executions it took. Appended: no column moves.
         'terminalreasoncode', 'transportevents', 'recoveredevents', 'executions',
+        // Where the global standard error comes from (#197): se is the engine's of the root scale of the same
+        // attempt — for an older sitting the root's error it kept where the stored value was a subscale's —, sestored
+        // the value the sitting stored, unchanged, sesource the provenance (se_source), serule its version.
+        // Appended: no column moves.
+        'sestored', 'sesource', 'serule',
     ];
 
     /** @var string[] One row per subscale of a sitting. */
@@ -658,6 +663,7 @@ class results_export {
             $row['abilitymin'] = $ability['min'];
             $row['abilitymax'] = $ability['max'];
             $row['contractviolations'] = implode(' ', run_contract::check_observation($observation));
+            $row['serule'] = se_source::VERSION;
             $row['validitystate'] = (string) ($observation['validitystate'] ?? '');
             $row['engineverdict'] = $observation['enginevalid'] === null ? result_validity::UNKNOWN
                 : ($observation['enginevalid'] ? result_validity::VALID : result_validity::INVALID);

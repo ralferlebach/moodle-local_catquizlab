@@ -90,7 +90,7 @@ on:
           - legacy
           - moodle53
       gate:
-        description: 'Gate before measuring (#188): release — the gate workflows judged cell by cell by the release policy (manifests, pins); development — their conclusions only, no release evidence'
+        description: 'Gate before measuring (#188): release — the gate workflows judged cell by cell by the release policy (manifests, pins); development — judged the same way (cell by cell, skipped mandatory jobs block), no release evidence'
         type: choice
         required: true
         default: release

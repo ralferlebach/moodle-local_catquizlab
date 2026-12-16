@@ -157,7 +157,7 @@ if ($action === 'delete' && $id > 0) {
             'type' => 'submit', 'class' => 'btn btn-danger',
             'value' => get_string('purge:deleteexperiment', $component),
         ]);
-        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ml-2']);
+        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ms-2']);
         echo html_writer::end_tag('form');
         echo $OUTPUT->footer();
         exit;

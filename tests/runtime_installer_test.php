@@ -72,8 +72,7 @@ final class runtime_installer_test extends \advanced_testcase {
         runtime_generation::reset_memo();
         runtime_generation::release(str_repeat('0', 40));
         $this->answers = ['node' => ['exitcode' => 0, 'output' => 'v22.12.0']];
-        runtime_installer::$runner = function (string $step, string $command): array {
-            $this->ran[] = [$step, $command];
+        $this->fakes = function (string $step, string $command): array {
             if (
                 $step === 'npm' && ($this->answers['npm']['exitcode'] ?? 0) === 0
                     && preg_match("/^cd '([^']+)'/", $command, $m)
@@ -107,10 +106,25 @@ final class runtime_installer_test extends \advanced_testcase {
                 chmod($this->browserdir() . '/chrome-linux64/chrome', 0755);
             }
 
-            return $this->answers[$step] ?? ['exitcode' => 0,
-                'output' => $step === 'selftest' ? "ok   browser starts (Chrome/159.0.8154.59)\nWorker self test passed" : 'ok'];
+            if ($step === 'selftest' && !isset($this->answers['selftest'])) {
+                // What a self-test with this runtime reports: Puppeteer resolved in it, the pinned build started.
+                preg_match("/CATQUIZLAB_RUNTIME='([^']+)'/", $command, $r);
+                return ['exitcode' => 0, 'output' => 'info puppeteer-resolved=' . ($r[1] ?? '') . "/puppeteer/package.json\n"
+                    . 'info browser-executable=' . $this->browserdir() . "/chrome-linux64/chrome\n"
+                    . "ok   browser starts (Chrome/159.0.8154.59)\nWorker self test passed"];
+            }
+
+            return $this->answers[$step] ?? ['exitcode' => 0, 'output' => 'ok'];
+        };
+        runtime_installer::$runner = function (string $step, string $command): array {
+            $this->ran[] = [$step, $command];
+
+            return ($this->fakes)($step, $command);
         };
     }
+
+    /** @var \Closure The fake npm, browser and self-test of setUp(), for a test that replaces one of them. */
+    protected $fakes;
 
     /**
      * Where the fake browser install puts the browser: the workers' cache (runtime_installer::intact()).
@@ -390,6 +404,157 @@ final class runtime_installer_test extends \advanced_testcase {
         runtime_installer::remove_unused(runtime_generation::required());
         $this->assertDirectoryDoesNotExist(runtime_installer::dir_for($old));
         $this->assertDirectoryExists(runtime_installer::dir_for(runtime_generation::required()));
+    }
+
+    /**
+     * Re-audit rev2 16.12.2026, #196 AK02: the self-test's Puppeteer, browser executable and browser version are compared
+     * with what this runtime pins, fail closed. The evidence 196/02-prepare-twice.txt released a runtime whose self-test
+     * started Chrome 158 while 159 was pinned. Negative fixtures: another build, Puppeteer from a node_modules beside the
+     * script, another executable, nothing reported — each refused as "version", nothing released, nothing left.
+     *
+     * @return void
+     */
+    public function test_the_self_test_must_run_what_is_pinned(): void {
+        global $CFG;
+
+        $required = runtime_generation::required();
+        $before = runtime_generation::released();
+        $exe = $this->browserdir() . '/chrome-linux64/chrome';
+        $adjacent = $CFG->dirroot . '/local/catquizlab/worker/node_modules/puppeteer/package.json';
+        $other = make_request_directory() . '/chrome';
+        file_put_contents($other, "#!/bin/sh\n");
+        chmod($other, 0755);
+        $cases = [
+            'another build' => ['resolved' => null, 'exe' => $exe, 'version' => 'Chrome/158.0.7258.154',
+                'expect' => '158.0.7258.154 started, 159.0.8154.59 pinned'],
+            'beside the script' => ['resolved' => $adjacent, 'exe' => $exe, 'version' => 'Chrome/159.0.8154.59',
+                'expect' => 'resolved outside the runtime'],
+            'another executable' => ['resolved' => null, 'exe' => $other, 'version' => 'Chrome/159.0.8154.59',
+                'expect' => 'browser: started ' . $other],
+            'nothing reported' => ['resolved' => false, 'exe' => $exe, 'version' => 'Chrome/159.0.8154.59',
+                'expect' => 'resolution not reported'],
+        ];
+        foreach ($cases as $label => $case) {
+            $this->ran = [];
+            runtime_installer::$runner = function (string $step, string $command) use ($case): array {
+                $this->ran[] = [$step, $command];
+                if ($step !== 'selftest') {
+                    // The npm and browser fakes of setUp(), through a fresh instance of the recorder.
+                    return ($this->fakes)($step, $command);
+                }
+                preg_match("/CATQUIZLAB_RUNTIME='([^']+)'/", $command, $r);
+                $resolved = $case['resolved'] ?? (($r[1] ?? '') . '/puppeteer/package.json');
+                return ['exitcode' => 0, 'output' => ($case['resolved'] === false ? '' : 'info puppeteer-resolved='
+                    . $resolved . "\n") . 'info browser-executable=' . $case['exe'] . "\nok   browser starts ("
+                    . $case['version'] . ")\nWorker self test passed"];
+            };
+            if ($case['resolved'] === $adjacent && !is_readable($adjacent)) {
+                // A checkout without worker/node_modules: a node_modules of its own beside a script stands in.
+                $fake = make_request_directory() . '/worker/node_modules/puppeteer';
+                make_writable_directory($fake);
+                file_put_contents($fake . '/package.json', '{}');
+                $runner = runtime_installer::$runner;
+                $case['resolved'] = $fake . '/package.json';
+                runtime_installer::$runner = function (string $step, string $command) use ($case, $runner): array {
+                    $answer = $runner($step, $command);
+                    if ($step === 'selftest') {
+                        $answer['output'] = preg_replace('/^info puppeteer-resolved=.*$/m', 'info puppeteer-resolved='
+                            . $case['resolved'], $answer['output']);
+                    }
+                    return $answer;
+                };
+            }
+            $result = runtime_installer::prepare($required);
+            $this->assertSame(runtime_installer::FAILED, $result['state'], $label);
+            $this->assertSame('version', $result['reason'], $label);
+            $this->assertStringContainsString($case['expect'], $result['detail'], $label);
+            $this->assertSame($before, runtime_generation::released(), $label . ': nothing released');
+            $this->assertDirectoryDoesNotExist(runtime_installer::dir_for($required), $label);
+            $this->assertSame([], glob(runtime_installer::base() . '/gen-*.tmp-*'), $label . ': nothing left');
+            unset_config(runtime_installer::STATE, 'local_catquizlab');
+        }
+    }
+
+    /**
+     * Re-audit rev2 16.12.2026, #196: a damaged released runtime is revoked only under the claim lock. With the lock
+     * busy nothing is revoked now, and the start is refused all the same (the defect answered); the next look revokes.
+     *
+     * @return void
+     */
+    public function test_a_revocation_waits_for_the_claim_lock_and_the_start_fails_closed(): void {
+        global $CFG;
+
+        $required = runtime_generation::required();
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        remove_dir(runtime_installer::dir_for($required) . '/node_modules/puppeteer');
+        // File locks keep two holders apart within one process, as two processes are (advisory locks are re-entrant
+        // per connection); the verification waits its bounded 10 s, then answers without revoking.
+        $CFG->lock_factory = '\\core\\lock\\file_lock_factory';
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 0);
+        $this->assertNotFalse($lock);
+        try {
+            $this->assertSame('puppeteer', runtime_installer::verify_released('start'));
+            $this->assertSame($required, runtime_generation::released(), 'not revoked without the lock');
+        } finally {
+            $lock->release();
+        }
+        $this->assertSame('puppeteer', runtime_installer::verify_released('start'));
+        $this->assertSame('revoked:' . $required, (string) get_config('local_catquizlab', runtime_generation::RELEASED));
+        $this->assertTrue(runtime_generation::switch_pending());
+    }
+
+    /**
+     * Re-audit rev2 16.12.2026, #184/#196: the stable slot identity of a generation the heartbeat reaper presumed lost is
+     * not given to a new process while its end is not seen — no new row over it, no foreign lease touched, and its
+     * runtime stays among those in use; once its pid is found gone on its host the identity starts again.
+     *
+     * @return void
+     */
+    public function test_a_lost_generation_keeps_its_identity_and_its_runtime(): void {
+        global $DB;
+
+        $required = runtime_generation::required();
+        $this->assertSame(runtime_installer::RELEASED, runtime_installer::prepare($required)['state']);
+        $old = str_repeat('7', 40);
+        make_writable_directory(runtime_installer::dir_for($old) . '/node_modules');
+        $this->assertNotNull(worker_registry::acquire_slot(1, 'catquizlab-exec-1'));
+        $generation = worker_registry::generation_of('catquizlab-exec-1');
+        $DB->set_field('local_catquizlab_worker', 'runtimefp', $old, ['workerid' => 'catquizlab-exec-1']);
+        $this->assertNotNull(worker_registry::acquire_slot(2, 'catquizlab-exec-2'));
+        $other = worker_registry::generation_of('catquizlab-exec-2');
+        // Its heartbeat runs out: lost, its pid (this process) alive.
+        $DB->set_field('local_catquizlab_worker', 'pid', getmypid(), ['workerid' => 'catquizlab-exec-1']);
+        $DB->set_field(
+            'local_catquizlab_worker',
+            'heartbeat',
+            time() - worker_registry::HEARTBEAT_TIMEOUT - 5,
+            ['workerid' => 'catquizlab-exec-1']
+        );
+        worker_registry::reap();
+        $this->assertSame(worker_registry::STATE_LOST, $DB->get_field(
+            'local_catquizlab_worker',
+            'workerstate',
+            ['workerid' => 'catquizlab-exec-1']
+        ));
+
+        // A start into its slot under its stable identity, and an adoption of it: refused, nothing overwritten.
+        $this->assertNull(worker_registry::acquire_slot(1, 'catquizlab-exec-1'));
+        $this->assertFalse(worker_registry::adopt('catquizlab-exec-1'));
+        $this->assertSame($generation, worker_registry::generation_of('catquizlab-exec-1'));
+        $this->assertSame($other, worker_registry::generation_of('catquizlab-exec-2'), 'another worker untouched');
+        $this->assertSame($old, $DB->get_field('local_catquizlab_worker', 'runtimefp', ['workerid' => 'catquizlab-exec-1']));
+        $this->assertNotContains(basename(runtime_installer::dir_for($old)), runtime_installer::remove_unused($required));
+        $this->assertDirectoryExists(runtime_installer::dir_for($old), 'its runtime is not removed under it');
+
+        // Its pid found gone: the end is seen; the identity starts again, and the old runtime may go.
+        $process = proc_open(['true'], [], $pipes);
+        $dead = (int) proc_get_status($process)['pid'];
+        proc_close($process);
+        $DB->set_field('local_catquizlab_worker', 'pid', $dead, ['workerid' => 'catquizlab-exec-1']);
+        worker_registry::reap_dead_processes();
+        $this->assertNotNull(worker_registry::acquire_slot(1, 'catquizlab-exec-1'));
+        $this->assertNotSame($generation, worker_registry::generation_of('catquizlab-exec-1'));
+        $this->assertContains(basename(runtime_installer::dir_for($old)), runtime_installer::remove_unused($required));
     }
 
     /**

@@ -425,7 +425,7 @@ class experiment_form extends \moodleform {
                 'static',
                 'perstrategy_' . $key . '_testlabel',
                 '',
-                \html_writer::span(get_string('form:persitting', $component), 'mr-1 text-muted')
+                \html_writer::span(get_string('form:persitting', $component), 'me-1 text-muted')
             );
             foreach (['globalmin', 'globalmax', 'subscalemin', 'subscalemax'] as $field) {
                 if ($field === 'subscalemin') {
@@ -433,7 +433,7 @@ class experiment_form extends \moodleform {
                         'static',
                         'perstrategy_' . $key . '_sublabel',
                         '',
-                        \html_writer::span(get_string('form:persubscale', $component), 'ml-3 mr-1 text-muted')
+                        \html_writer::span(get_string('form:persubscale', $component), 'ms-3 me-1 text-muted')
                     );
                 }
                 $name = 'perstrategy_' . $key . '_' . $field;

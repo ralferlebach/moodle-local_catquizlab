@@ -51,7 +51,7 @@
                 <th scope="col">{{#str}}progress:run, local_catquizlab{{/str}}</th>
                 <th scope="col">{{#str}}progress:cell, local_catquizlab{{/str}}</th>
                 <th scope="col">{{#str}}progress:bar, local_catquizlab{{/str}}</th>
-                <th scope="col" class="text-right">{{#str}}report:sittings, local_catquizlab{{/str}}</th>
+                <th scope="col" class="text-end">{{#str}}report:sittings, local_catquizlab{{/str}}</th>
                 <th scope="col">{{#str}}eta:started, local_catquizlab{{/str}}</th>
                 <th scope="col">{{#str}}eta:elapsed, local_catquizlab{{/str}}</th>
                 <th scope="col">{{#str}}eta:own, local_catquizlab{{/str}}</th>
@@ -80,7 +80,7 @@
                         </div>
                         <span class="small text-muted" data-region="catquizlab-run-{{runid}}-bartext">{{bartext}}</span>
                     </td>
-                    <td class="small text-right" style="width: 7rem;">
+                    <td class="small text-end" style="width: 7rem;">
                         <span data-region="catquizlab-run-{{runid}}-progress">{{sittingsshort}}</span>
                         <br><span class="text-muted" data-region="catquizlab-run-{{runid}}-questions" data-done="{{questions.done}}">{{questions.text}}</span>
                         <br><span class="text-muted" data-region="catquizlab-run-{{runid}}-apart">{{questions.aparttext}}</span>

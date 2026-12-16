@@ -302,6 +302,8 @@ class results_query {
         'total' => 0, 'valid' => 0, 'invalid' => 0, 'designstops' => 0, 'reasons' => [], 'bystrategy' => [], 'bycell' => [],
         // Per run, for the analysis population (#115).
         'byrun' => [],
+        // Where the sittings' global standard errors come from, by se_source status (#197).
+        'sesources' => [],
     ];
 
     /** @var array<string, array<string, bool>> The twins with a valid sitting, by strategy, of the last whole pass. */
@@ -980,7 +982,10 @@ class results_query {
         // No final ability is a missing value, never a zero (#156 AK7): the sitting is invalid for it
         // (NO_FINAL_THETA), and its row says so with an empty estimate and error, not with an estimate of 0.
         $esttheta = isset($trace['finaltheta']) && is_numeric($trace['finaltheta']) ? (float) $trace['finaltheta'] : null;
-        $se = isset($trace['finalse']) ? (float) $trace['finalse'] : null;
+        // The global standard error from its one source, the engine's root scale of the same attempt (#197): a value
+        // an older trace stored from a subscale is replaced by the root's it kept, and says so; the stored one stays.
+        $sesource = se_source::global($trace, (int) engine_validity::thresholds((int) $attempt->runid)['rootscaleid']);
+        $se = $sesource['se'];
 
         // How it ended and whether its result counts, decided here for every
         // view alike (#118) — from the engine's code and the run's design, not
@@ -1023,6 +1028,8 @@ class results_query {
         $validity['reason'] = implode(',', $reasons);
         if ($this->onlyattempts === null) {
             $this->validitycounts['total']++;
+            $sestatus = $sesource['status'];
+            $this->validitycounts['sesources'][$sestatus] = ($this->validitycounts['sesources'][$sestatus] ?? 0) + 1;
             // Valid, invalid or unknown — unknown is not counted as invalid (AK 7).
             $this->validitycounts[$validity['state']]++;
             $this->validitycounts['uniformvalid'] += $uniformvalid ? 1 : 0;
@@ -1098,6 +1105,8 @@ class results_query {
             'error'       => $esttheta === null ? null : $esttheta - $truetheta,
             'nitems'      => (int) ($trace['nitems'] ?? count((array) ($trace['items'] ?? []))),
             'se'          => $se,
+            'sestored'    => $sesource['stored'],
+            'sesource'    => $sesource['status'],
             'stopreason'  => (string) ($trace['stopreason'] ?? ''),
             // The stop rule succeeded when the engine stopped on a
             // criterion of its own rather than running out of items.

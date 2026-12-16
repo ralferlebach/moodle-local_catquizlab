@@ -70,3 +70,33 @@
     outline: 2px solid #d35400;
     outline-offset: 2px;
 }
+
+/* Bootstrap 5 names the plugin writes on both Moodle lines (Moodle 5 marks the Bootstrap 4 names as deprecated and
+   paints them on test sites). Moodle 4.5 bridges ms-/me-, text-start/end and float-start/end itself; these few it
+   lacks are given here, the same as Bootstrap 5 defines them. */
+.path-local-catquizlab .visually-hidden,
+.path-admin-local-catquizlab .visually-hidden {
+    /* stylelint-disable declaration-no-important */
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+    /* stylelint-enable declaration-no-important */
+}
+
+.path-local-catquizlab .fw-bold,
+.path-admin-local-catquizlab .fw-bold {
+    /* stylelint-disable-next-line declaration-no-important */
+    font-weight: 700 !important;
+}
+
+.path-local-catquizlab .fw-normal,
+.path-admin-local-catquizlab .fw-normal {
+    /* stylelint-disable-next-line declaration-no-important */
+    font-weight: 400 !important;
+}

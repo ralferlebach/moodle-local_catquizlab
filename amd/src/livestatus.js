@@ -366,7 +366,7 @@ const pollFailed = () => {
     if (box && !box.querySelector('button')) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'btn btn-sm btn-outline-secondary ml-2';
+        button.className = 'btn btn-sm btn-outline-secondary ms-2';
         button.textContent = M.util.get_string('live:reconnect', 'local_catquizlab');
         button.addEventListener('click', () => {
             failures = 0;

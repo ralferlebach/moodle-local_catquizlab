@@ -6,15 +6,61 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-16 — Version 2026121600. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-17 — Version 2026121700. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of six builds, newest first: 2026121600 (this one), 2026121500, 2026120902, 2026120901,
-2026120900 and 2026120802. Build
+The release is 0.8.0. It is made of seven builds, newest first: 2026121700 (this one), 2026121600, 2026121500,
+2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121700 — 2026-12-17 (re-audit rev2 of 16.12.2026: 18 open issues, #197 new)
+
+#### CI
+
+- Moodle Plugin CI 134729770895, Behat on Moodle 5.2/5.3: Moodle 5 paints Bootstrap 4 classes (`ml-*`, `mr-*`,
+  `badge-*`, `sr-only`, `custom-select`, `form-inline`, `font-weight-*`, `btn-block`, `text-left/right`) on Behat sites,
+  and axe read the painted background as a contrast failure. The plugin's pages, templates and AMD modules use the
+  Bootstrap 5 names that Moodle 4.5 bridges (`ms-/me-/ps-/pe-`, `text-start/end`); where 4.5 has no bridge, the class is
+  chosen by line (`output\bs::select()`: `custom-select` on 4.5, `form-select` on 5.x; the AMD select by
+  `--bs-body-bg`) or styled (`visually-hidden`, `fw-bold`, `fw-normal`). Badges are `bg-* text-white|text-dark`.
+- The direct-request steps cut the answer at 60,000 characters before the refusal on heavy Moodle 5 pages; they read the
+  page's main region now (`behat_local_catquizlab::ANSWER_TEXT`).
+- German scenarios failed in a run after other scenarios (on 5.3 always, in CI flaky): Moodle 5 cleans a new user's
+  language against the installed ones, and the runner kept the list from its first user. The step "the German language
+  is installed" decides by the file, empties the string and user-field caches, and runs before the users are made.
+  Moodle 5.3, PostgreSQL 17: 79/79 scenarios.
+- The code export stamped every file with one fixed date; version.php keeps its size, so tools comparing size and time
+  skipped it. Every file now carries the time of its last commit.
+
+#### Fixed (re-audit rev2)
+
+- #197 — the global standard error is the root scale's of the same CAT attempt, user and context (no local scale's,
+  missing/ambiguous said, never zero); per-scale errors by the internal CAT id; `finalse` is the engine's value only,
+  the lab's Fisher control separate (productive items, subtree, true parameters, polytomous items left out and said).
+  Older traces are read against their own engine evidence (`se_source`: verified, corrected, unverified, missing),
+  stored values unchanged; results, exports and the research package carry `sestored`, `sesource`, `serule`. New
+  read-only `cli/se_audit.php`.
+- #194 — a confirmed end outlives the worker row: `keep_confirmations()` skipped writing it after any later STALE row
+  (a fenced bind) although only an ending one confirms; maintenance then removed the only proof and the resume stayed
+  refused.
+- #184/#196 — the stable slot identity of a generation the heartbeat reaper presumes lost is given to no new process
+  (start or adoption) until its end is seen; its runtime stays in use. Runtime activation (in-use check, removal, rename,
+  release, cleanup) is one section under the claim lock; a damaged runtime is revoked only under that lock (busy: not
+  revoked, the start still refused).
+- #196 — the worker loads Puppeteer only from the released runtime (`CATQUIZLAB_RUNTIME`), not from a `node_modules`
+  beside the script; the installer compares the self-test's resolved Puppeteer, browser executable and version with
+  the pin and refuses a mismatch.
+- #195 — the archive import's second step stores only what the confirmed preview showed (signed: user, draft, token,
+  entries' content, targets, offered modes); otherwise a new confirmation. Replacing is offered only where `canreplace`
+  holds. An import token is one person's.
+- #188 — the development gate is judged cell by cell like the release gate (skipped or missing mandatory jobs and
+  manifests block); of two dispatches that see each other active, the earlier measures.
+- D1 (#177/#183/#172) — `d1_manifest.py` builds the 64-cell manifest from downloaded earlier and new artefacts (telemetry,
+  matrix row, manifest commit/pins, segments complete and terminal, sources hashed; missing and red cells said);
+  `d1_cells.py --manifest` plays only what it does not carry.
 
 ### Build 2026121600 — 2026-12-16 (follow-up order of 16.12.2026, re-audit: 18 open issues)
 

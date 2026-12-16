@@ -153,18 +153,18 @@ if (has_capability('local/catquizlab:edit', $context)) {
     if ($experiments) {
         echo $OUTPUT->heading(get_string('preset:extractheading', $component), 3);
         echo html_writer::start_tag('form', ['method' => 'post', 'action' => $pageurl->out(false),
-            'class' => 'form-inline mb-3']);
+            'class' => 'd-flex flex-wrap align-items-center mb-3']);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'extract']);
         echo html_writer::select($experiments, 'fromexperiment', '', false, [
-            'class' => 'custom-select mr-2',
+            'class' => \local_catquizlab\output\bs::select() . ' me-2',
             'aria-label' => get_string('preset:extractfrom', $component),
         ]);
         echo html_writer::select([
             preset_library::KIND_POOL    => get_string('preset:kindpool', $component),
             preset_library::KIND_PERSONS => get_string('preset:kindpersons', $component),
         ], 'kind', preset_library::KIND_POOL, false, [
-            'class' => 'custom-select mr-2',
+            'class' => \local_catquizlab\output\bs::select() . ' me-2',
             'aria-label' => get_string('preset:kind', $component),
         ]);
         echo html_writer::empty_tag('input', [

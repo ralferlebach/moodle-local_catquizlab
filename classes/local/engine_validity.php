@@ -392,7 +392,8 @@ class engine_validity {
         if ($n === 0) {
             return null;
         }
-        $ses = (array) ($trace['scalestandarderrors'] ?? []);
+        // Per scale only what is the engine's of the same attempt (#197 AK02).
+        $ses = se_source::scale_map($trace);
         $scales = [];
         foreach ($counts as $scaleid => $count) {
             $se = $ses[$scaleid] ?? null;
@@ -542,7 +543,8 @@ class engine_validity {
             $reasons[] = self::FRACTION_ALL_CORRECT;
         }
         if ($thresholds['semax'] !== null) {
-            if (!isset($scale['se']) || !is_finite((float) $scale['se'])) {
+            // Zero, negative (the engine's -1 for a scale without data) or not finite is missing, not precise (#197).
+            if (se_source::usable($scale['se'] ?? null) === null) {
                 $reasons[] = self::SE_MISSING;
             } else if ((float) $scale['se'] > (float) $thresholds['semax']) {
                 $reasons[] = self::SE_MAX;
@@ -570,7 +572,9 @@ class engine_validity {
         $global = [
             'n' => (int) ($measure['n'] ?? 0),
             'fraction' => $measure['fraction'] ?? null,
-            'se' => is_array($scale) ? ($scale['se'] ?? $finalse) : $finalse,
+            // A missing, zero, negative (the engine's -1 for a scale without data) or not finite error is no
+            // precision (#197 AK03): the sitting's global error from its one source stands in, or nothing.
+            'se' => (is_array($scale) ? se_source::usable($scale['se'] ?? null) : null) ?? se_source::usable($finalse),
         ];
 
         return self::judge_scale($global, $thresholds, true);

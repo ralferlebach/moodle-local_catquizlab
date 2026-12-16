@@ -65,19 +65,19 @@ $envitems = [
  */
 function local_catquizlab_status_class(int $status): string {
     $map = [
-        registry::STATUS_DRAFT       => 'badge-secondary',
-        registry::STATUS_SCHEDULED   => 'badge-info',
-        registry::STATUS_READY       => 'badge-info',
-        registry::STATUS_RUNNING     => 'badge-primary',
-        registry::STATUS_AGGREGATING => 'badge-primary',
-        registry::STATUS_FINISHED    => 'badge-success',
-        registry::STATUS_FAILED      => 'badge-danger',
+        registry::STATUS_DRAFT       => 'bg-secondary text-dark',
+        registry::STATUS_SCHEDULED   => 'bg-info text-white',
+        registry::STATUS_READY       => 'bg-info text-white',
+        registry::STATUS_RUNNING     => 'bg-primary text-white',
+        registry::STATUS_AGGREGATING => 'bg-primary text-white',
+        registry::STATUS_FINISHED    => 'bg-success text-white',
+        registry::STATUS_FAILED      => 'bg-danger text-white',
         // Cancelled is a decision, not a defect, so it is not shown in the
         // colour that means "something is wrong".
-        registry::STATUS_CANCELLED   => 'badge-warning',
+        registry::STATUS_CANCELLED   => 'bg-warning text-dark',
     ];
 
-    return $map[$status] ?? 'badge-secondary';
+    return $map[$status] ?? 'bg-secondary text-dark';
 }
 
 // The experiment library (#129): one row per experiment with where it stands,
@@ -195,8 +195,8 @@ foreach ($listed as $row) {
     $experimentrows[] = array_merge($row, [
         'state'        => $state['label'],
         'phase'        => $state['phase'],
-        'statebadge'   => ['ok' => 'badge-success', 'active' => 'badge-info', 'warn' => 'badge-warning',
-            'problem' => 'badge-danger'][$state['tone']],
+        'statebadge'   => ['ok' => 'bg-success text-white', 'active' => 'bg-info text-white', 'warn' => 'bg-warning text-dark',
+            'problem' => 'bg-danger text-white'][$state['tone']],
         // Running ones show how far, not how many workers (#129 AK 2).
         // Runs apart from sittings (#186 AK05): "1 of 6 runs finished · 1000 of 6000 sittings".
         'progress'     => $state['total'] > 0 ? (($state['runstotal'] ?? 0) > 0 ? get_string(
@@ -228,6 +228,7 @@ foreach ($listed as $row) {
 $librarycontext = [
     'q' => $search,
     'hassearch' => $search !== '',
+    'selectclass' => \local_catquizlab\output\bs::select(true),
     'sorts' => array_map(static fn(string $key): array => [
         'key' => $key,
         'label' => get_string('manage:sort' . $key, $component),

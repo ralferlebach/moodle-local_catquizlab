@@ -180,7 +180,7 @@ final class run_labels_test extends \advanced_testcase {
             . $a[0] . '"/', $html);
         $this->assertStringContainsString('>Ärger &amp; Öl</a>', $html);
         $this->assertStringNotContainsString('&amp;amp;', $html);
-        $this->assertStringContainsString('<span class="sr-only">' . $byrun[$b[0]]['runlabel']['experimentfull'], $html);
+        $this->assertStringContainsString('<span class="visually-hidden">' . $byrun[$b[0]]['runlabel']['experimentfull'], $html);
         $this->assertStringContainsString('#999999', $html);
 
         // One query for the labels, whatever the number of entries.

@@ -43,3 +43,43 @@ test('Puppeteer 26 loads through require() on this Node', () => {
     const puppeteer = require('puppeteer');
     assert.strictEqual(typeof puppeteer.launch, 'function');
 });
+
+// Re-audit rev2 16.12.2026, #196 AK02: with CATQUIZLAB_RUNTIME set (the launcher, the installer's self-test) Puppeteer comes from
+// that runtime only. The worker's own node_modules beside the script (here: the real 26.1.0 of this checkout) never wins,
+// an empty runtime fails closed, and a link out of the runtime is refused.
+test('Puppeteer is taken from the released runtime, never from beside the script', () => {
+    const os = require('node:os');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const {resolvePuppeteer, loadPuppeteer} = require('../run_attempt.js');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cql-rt-'));
+    try {
+        // A runtime with its own (fake) Puppeteer of another version.
+        const runtime = path.join(tmp, 'gen-a', 'node_modules');
+        fs.mkdirSync(path.join(runtime, 'puppeteer'), {recursive: true});
+        fs.writeFileSync(path.join(runtime, 'puppeteer', 'package.json'),
+            JSON.stringify({name: 'puppeteer', version: '99.0.0', main: 'index.js'}));
+        fs.writeFileSync(path.join(runtime, 'puppeteer', 'index.js'), 'module.exports = {fake: "runtime", launch() {}};');
+        const env = {CATQUIZLAB_RUNTIME: runtime};
+        const resolved = resolvePuppeteer(env);
+        assert.strictEqual(resolved.inRuntime, true);
+        assert.ok(resolved.path.startsWith(fs.realpathSync(runtime) + path.sep), resolved.path);
+        assert.strictEqual(loadPuppeteer(env).fake, 'runtime', 'not the checkout\'s node_modules beside the script');
+        assert.strictEqual(puppeteerVersions(env).installed, '99.0.0', 'the runtime\'s version is what is reported');
+
+        // An empty runtime: nothing found there — refused, not the copy beside the script.
+        const empty = path.join(tmp, 'gen-b', 'node_modules');
+        fs.mkdirSync(empty, {recursive: true});
+        assert.throws(() => loadPuppeteer({CATQUIZLAB_RUNTIME: empty}), /Cannot find module|outside the runtime/);
+        assert.strictEqual(puppeteerVersions({CATQUIZLAB_RUNTIME: empty}).installed, '');
+
+        // A link from the runtime to the copy beside the script: resolved outside the runtime — refused.
+        const linked = path.join(tmp, 'gen-c', 'node_modules');
+        fs.mkdirSync(linked, {recursive: true});
+        fs.symlinkSync(path.dirname(require.resolve('puppeteer/package.json')), path.join(linked, 'puppeteer'));
+        assert.strictEqual(resolvePuppeteer({CATQUIZLAB_RUNTIME: linked}).inRuntime, false);
+        assert.throws(() => loadPuppeteer({CATQUIZLAB_RUNTIME: linked}), /outside the runtime/);
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});

@@ -318,10 +318,11 @@ class runtime_installer {
             return $fail(self::network($browser['output']) ? 'network' : 'browser', $browser['output']);
         }
 
-        // The worker's self-test with this runtime: a real browser started and ended, no Moodle contacted.
+        // The worker's self-test with this runtime: a real browser started and ended, no Moodle contacted. Puppeteer
+        // from this runtime only (CATQUIZLAB_RUNTIME, after the prefix's, which names the runtime released so far).
         $selftest = self::run('selftest', worker_launcher::environment_prefix() . ' NODE_PATH='
-            . escapeshellarg($work . '/node_modules') . ' ' . escapeshellarg($node) . ' '
-            . escapeshellarg($source . '/run_attempt.js') . ' --self-test');
+            . escapeshellarg($work . '/node_modules') . ' CATQUIZLAB_RUNTIME=' . escapeshellarg($work . '/node_modules')
+            . ' ' . escapeshellarg($node) . ' ' . escapeshellarg($source . '/run_attempt.js') . ' --self-test');
         if (preg_match('/browser starts \(([^)]*)\)/', $selftest['output'], $m)) {
             $versions['browser'] = $m[1];
         }
@@ -330,6 +331,15 @@ class runtime_installer {
 
             return $fail('selftest', $selftest['output']);
         }
+        // What the self-test ran is what is pinned (re-audit rev2 16.12.2026, #196 AK02): Puppeteer resolved inside this
+        // runtime, the browser started from the pinned build's executable, and that build reporting its version. A
+        // recorded version is no check: Chrome 158 was reported while 159 was pinned, and the runtime released.
+        $mismatch = self::pin_mismatch($selftest['output'], $work);
+        if ($mismatch !== '') {
+            remove_dir($work);
+
+            return $fail('version', $mismatch);
+        }
         // The tree as installed and checked, for intact() (#196 AK02): what changes in it afterwards is a defect.
         if (@file_put_contents($work . '/' . self::TREE, self::tree_hash($work . '/node_modules') . "\n") === false) {
             remove_dir($work);
@@ -337,28 +347,93 @@ class runtime_installer {
             return $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $work));
         }
 
-        // Activation: the directory into place (rename is atomic), then the release under the claim lock. A directory
-        // of the same generation that a registered live process still uses is not removed under it (re-audit
-        // 11.12.2026): the preparation waits until that process has ended (retried, bounded).
-        if (is_dir($target)) {
-            if (self::in_use_by_live($fingerprint)) {
-                remove_dir($work);
-
-                return $fail('busy', 'runtime in use by a live worker');
-            }
-            remove_dir($target);
-        }
-        if (!@rename($work, $target)) {
+        // Activation, under the claim lock as one decision (re-audit rev2 16.12.2026, #196/#184): registrations take the
+        // same lock, so between "nobody uses it" and the removal no worker binds to it. The same generation, still
+        // released, is revoked first — no new registration on a directory about to be replaced; a directory a registered
+        // process without a seen end still uses is not removed under it (retried, bounded). Then the directory into
+        // place (rename is atomic) and the release; the removal of unused ones under the same lock.
+        $activated = self::activate($fingerprint, $work, $target);
+        if ($activated !== '') {
             remove_dir($work);
 
-            return $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $target));
+            return $activated === 'rights' ? $fail('rights', get_string('worker:runtimedirfailed', 'local_catquizlab', $target))
+                : $fail('busy', $activated);
         }
-        if (!self::release($fingerprint)) {
-            return $fail('busy', 'claim lock');
-        }
-        self::remove_unused($fingerprint);
 
         return ['ok' => true, 'reason' => '', 'detail' => '', 'versions' => $versions];
+    }
+
+    /**
+     * The activation under the claim lock (see steps()): '' when released; else busy (why) or rights.
+     *
+     * @param string $fingerprint The generation.
+     * @param string $work The prepared directory.
+     * @param string $target Its place.
+     * @return string
+     */
+    protected static function activate(string $fingerprint, string $work, string $target): string {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
+        if (!$lock) {
+            return 'claim lock';
+        }
+        try {
+            if (is_dir($target)) {
+                runtime_generation::revoke($fingerprint);
+                if (self::in_use_by_live($fingerprint)) {
+                    return 'runtime in use by a live worker';
+                }
+                remove_dir($target);
+            }
+            if (!@rename($work, $target)) {
+                return 'rights';
+            }
+            runtime_generation::release($fingerprint);
+            self::remove_unused($fingerprint);
+        } finally {
+            $lock->release();
+        }
+
+        return '';
+    }
+
+    /**
+     * Whether the self-test ran something else than this runtime pins (#196 AK02): '' when Puppeteer resolved inside the
+     * runtime's node_modules, the browser started from the executable of the pinned build in the workers' cache, and it
+     * reported that build's version; else what differs. Nothing reported counts as a difference (fail closed).
+     *
+     * @param string $output The self-test's output.
+     * @param string $dir The runtime directory it ran with.
+     * @return string
+     */
+    public static function pin_mismatch(string $output, string $dir): string {
+        $modules = realpath($dir . '/node_modules');
+        if (!preg_match('/^info puppeteer-resolved=(.+)$/m', $output, $m)) {
+            return 'puppeteer: resolution not reported';
+        }
+        $resolved = realpath(trim($m[1]));
+        if ($modules === false || $resolved === false || !str_starts_with($resolved, $modules . DIRECTORY_SEPARATOR)) {
+            return 'puppeteer: resolved outside the runtime (' . trim($m[1]) . ')';
+        }
+        $revision = self::pinned_browser($dir);
+        if ($revision === null) {
+            return 'browser: no pinned build';
+        }
+        if (!preg_match('/browser starts \(([^)]*)\)/', $output, $v) || !preg_match('~/(\d+(?:\.\d+)+)~', $v[1], $build)) {
+            return 'browser: version not reported';
+        }
+        if ($build[1] !== $revision) {
+            return 'browser: ' . $v[1] . ' started, ' . $revision . ' pinned';
+        }
+        $pinned = self::browser_executable($revision);
+        if (!preg_match('/^info browser-executable=(.+)$/m', $output, $e)) {
+            return 'browser: executable not reported';
+        }
+        $started = realpath(trim($e[1]));
+        if ($pinned === null || $started === false || $started !== realpath($pinned)) {
+            return 'browser: started ' . trim($e[1]) . ', pinned ' . ($pinned ?? $revision . ' (not in the cache)');
+        }
+
+        return '';
     }
 
     /**
@@ -557,15 +632,20 @@ class runtime_installer {
         if ($defect === '') {
             return '';
         }
+        // Revoked only under the claim lock (re-audit rev2 16.12.2026, #196): no claim or registration straddles it.
+        // Without the lock nothing is revoked now — the defect is still answered, so this start starts nothing (fail
+        // closed), and the next look revokes it.
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
-        if ($lock) {
-            try {
-                runtime_generation::revoke($released);
-            } finally {
-                $lock->release();
-            }
-        } else {
+        if (!$lock) {
+            debug_trace::record('runtime', 'runtime_revoke_deferred', ['why' => $why, 'fingerprint' => $released,
+                'defect' => $defect]);
+
+            return $defect;
+        }
+        try {
             runtime_generation::revoke($released);
+        } finally {
+            $lock->release();
         }
         debug_trace::record('runtime', 'runtime_revoked', ['why' => $why, 'fingerprint' => $released, 'defect' => $defect]);
         // Its state no longer "released" (request() asks nothing for a released one), then asked for once; the state
@@ -580,29 +660,11 @@ class runtime_installer {
     }
 
     /**
-     * The release, under the claim lock: no claim straddles it. From its commit on a worker of another generation gets
-     * no new work (job_claim, worker_registry); the global control, run pauses and holds are not touched.
-     *
-     * @param string $fingerprint The generation.
-     * @return bool Whether it was released.
-     */
-    protected static function release(string $fingerprint): bool {
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10);
-        if (!$lock) {
-            return false;
-        }
-        try {
-            runtime_generation::release($fingerprint);
-        } finally {
-            $lock->release();
-        }
-
-        return true;
-    }
-
-    /**
      * Remove the runtimes of other generations that no registered worker uses any more; one in use stays until the next
-     * time. The released one and the base directory's legacy modules of a worker still registered are kept.
+     * time. The released one and the base directory's legacy modules of a worker still registered are kept. Called under
+     * the claim lock (activate()), so no registration binds between the read and the removal; a registration never
+     * overwrites a generation whose end was not seen (worker_registry::register(), re-audit rev2 16.12.2026, #184), so
+     * a process that may still run keeps its row — and its runtime.
      *
      * @param string $released The released generation.
      * @return string[] What was removed.

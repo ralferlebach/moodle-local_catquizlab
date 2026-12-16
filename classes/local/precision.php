@@ -108,32 +108,77 @@ class precision {
         return $information > 0.0 ? 1.0 / sqrt($information) : null;
     }
 
+    /** @var string The model control: Fisher information at the true parameters of dichotomous items. */
+    public const SOURCE = 'lab-fisher-true-params';
+
+    /** @var string The same, with items of another model left out (polytomous): not the whole test's information. */
+    public const SOURCE_PARTIAL = 'lab-fisher-true-params-partial';
+
     /**
-     * The standard error of an attempt, globally and per scale.
+     * The standard error of an attempt, globally and per scale: the lab's model control (#197 AK03).
+     *
+     * Only the productive items count — answered (a response of the sitting), and, where the engine's progress names
+     * them, the questions it counted per scale (it leaves pilots out). A scale's information sums the items of its
+     * whole subtree, as the engine's progress lists them (a parent scale holds its subscales' questions); without that
+     * list, the run's scale tree (engine_validity::question_scales()). The formula is the dichotomous one of the class
+     * comment; an item of another model (polytomous steps) is left out and the control says so (SOURCE_PARTIAL), not
+     * treated as a 2PL item. The values are at the true parameters — a control of the design, never the engine's
+     * standard error, and never reported as one.
      *
      * @param int $runid The run the attempt belongs to.
      * @param int[] $questionids The questions administered, in order.
      * @param float $theta The estimated global ability.
      * @param mixed[] $scaleabilities Estimated ability per engine scale id.
-     * @return array{global: float|null, information: float, scales: array<mixed>, nitems: int}
+     * @param mixed[]|null $responses The sitting's responses (question id => fraction); null counts every question.
+     * @param mixed[]|null $byscale The engine's productive questions per scale (progress playedquestionsbyscale).
+     * @return array{global: float|null, information: float, scales: array<mixed>, nitems: int, source: string}
      */
     public static function for_attempt(
         int $runid,
         array $questionids,
         float $theta,
-        array $scaleabilities = []
+        array $scaleabilities = [],
+        ?array $responses = null,
+        ?array $byscale = null
     ): array {
-        $items = self::items_of($runid, $questionids);
+        $productive = [];
+        foreach ($questionids as $questionid) {
+            $questionid = (int) $questionid;
+            if ($responses !== null && (!array_key_exists($questionid, $responses) || !is_numeric($responses[$questionid]))) {
+                continue;
+            }
+            $productive[] = $questionid;
+        }
+        $counted = null;
+        if ($byscale !== null && $byscale !== []) {
+            $counted = [];
+            foreach ($byscale as $questions) {
+                foreach ((array) $questions as $questionid) {
+                    $counted[(int) $questionid] = true;
+                }
+            }
+            $productive = array_values(array_filter($productive, static fn(int $q): bool => isset($counted[$q])));
+        }
+        $all = self::items_of($runid, $productive);
+        $items = array_filter($all, static fn(array $item): bool => !$item['polytomous']);
+        $source = count($items) === count($all) ? self::SOURCE : self::SOURCE_PARTIAL;
 
         $information = self::test_information($items, $theta);
 
-        // Per scale, only the items of that scale contribute, and each is
-        // evaluated at that scale's own estimate where one exists. A subscale
-        // estimate is only as precise as the items that informed it.
+        // Per scale: the items of its subtree, each scale's information at that scale's own estimate where one exists.
+        $scaleof = $byscale !== null && $byscale !== [] ? [] : engine_validity::question_scales($runid);
+        if ($byscale !== null && $byscale !== []) {
+            foreach ($byscale as $scaleid => $questions) {
+                foreach ((array) $questions as $questionid) {
+                    $scaleof[(int) $questionid][] = (int) $scaleid;
+                }
+            }
+        }
         $byscale = [];
         foreach ($items as $item) {
-            $scaleid = (int) $item['catscaleid'];
-            $byscale[$scaleid][] = $item;
+            foreach ($scaleof[(int) $item['questionid']] ?? [(int) $item['catscaleid']] as $scaleid) {
+                $byscale[(int) $scaleid][] = $item;
+            }
         }
 
         $scales = [];
@@ -152,6 +197,7 @@ class precision {
             'information' => round($information, 6),
             'scales'      => $scales,
             'nitems'      => count($items),
+            'source'      => $source,
         ];
     }
 
@@ -181,7 +227,7 @@ class precision {
             'runid = :runid AND questionid ' . $insql,
             $params,
             '',
-            'id, questionid, assignedcatscaleid, truedifficulty, discrimination, guessing'
+            'id, questionid, assignedcatscaleid, truedifficulty, discrimination, guessing, stepsjson'
         );
 
         $byquestion = [];
@@ -191,6 +237,8 @@ class precision {
                 'discrimination' => (float) $row->discrimination,
                 'guessing'       => (float) $row->guessing,
                 'catscaleid'     => (int) $row->assignedcatscaleid,
+                'questionid'     => (int) $row->questionid,
+                'polytomous'     => trim((string) ($row->stepsjson ?? '')) !== '' && trim((string) $row->stepsjson) !== 'null',
             ];
         }
 

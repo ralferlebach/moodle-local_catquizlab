@@ -117,7 +117,7 @@ class results_page {
         $out = \html_writer::start_tag('form', [
             'method' => 'get',
             'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
-            'class'  => 'form-inline mb-3 p-3 bg-light border rounded',
+            'class'  => 'd-flex flex-wrap align-items-center mb-3 p-3 bg-light border rounded',
             // Back and forward show the selection of the address, not the menu
             // as it was last touched: the browser restored a changed menu over
             // the page it went back to, and the two disagreed (#122).
@@ -559,6 +559,23 @@ class results_page {
         }
         $rule = (string) ($this->filter['validityrule'] ?? 'uniform');
         $counts = $this->query->validity_counts();
+        // Where the global standard errors come from (#197): said where the figures are whenever any is not the engine's
+        // root error recorded as such — corrected from an older stored value, unverified, missing or ambiguous.
+        $sesources = (array) ($counts['sesources'] ?? []);
+        $notplain = array_diff_key($sesources, array_flip([\local_catquizlab\local\se_source::ENGINE_ROOT,
+            \local_catquizlab\local\se_source::VERIFIED_ROOT]));
+        if (array_sum($notplain) > 0) {
+            $parts = [];
+            foreach ($notplain as $status => $count) {
+                $parts[] = get_string('sesource:' . $status, $component) . ': ' . (int) $count;
+            }
+            $out .= \html_writer::div(
+                get_string('sesource:notice', $component, (object) ['total' => (int) array_sum($sesources),
+                    'rule' => \local_catquizlab\local\se_source::VERSION]) . ' ' . implode(' · ', $parts),
+                'alert alert-info py-2 small mb-1',
+                ['data-region' => 'catquizlab-basis-sesource', 'role' => 'status']
+            );
+        }
         if ($rule === 'engine' && $counts['engineunknown'] > 0 && $counts['total'] > 0) {
             $out .= \html_writer::div(
                 get_string('basis:verdictmissing', $component, (object) [
@@ -804,7 +821,7 @@ class results_page {
             ] + $counts));
         }
         $rows[] = [get_string('population:strategies', $component), \html_writer::alist(array_map('s', $strategies), [
-            'class' => 'mb-0 pl-3',
+            'class' => 'mb-0 ps-3',
         ])];
         if ($funnel['pairs']['strategies'] > 1 && $funnel['pairs']['twins'] > 0) {
             $rows[] = ['', get_string('population:twins', $component, (object) ($funnel['pairs'] + [
@@ -1308,14 +1325,14 @@ class results_page {
                     'tab' => 'export', 'level' => $level, 'action' => 'csv',
                 ]),
                 get_string('export:csv', $component),
-                ['class' => 'btn btn-sm btn-outline-secondary mr-2']
+                ['class' => 'btn btn-sm btn-outline-secondary me-2']
             );
             $links .= \html_writer::link(
                 new \moodle_url('/local/catquizlab/results.php', $this->filter + [
                     'tab' => 'export', 'level' => $level, 'action' => 'json',
                 ]),
                 get_string('export:json', $component),
-                ['class' => 'btn btn-sm btn-outline-secondary mr-2']
+                ['class' => 'btn btn-sm btn-outline-secondary me-2']
             );
             // What a CSV cannot say about itself: its population, filters and losses (#115).
             $links .= \html_writer::link(
@@ -1341,7 +1358,7 @@ class results_page {
                     foreach (['csv', 'json'] as $format) {
                         $with .= \html_writer::link(new \moodle_url('/local/catquizlab/results.php', $this->filter + [
                             'tab' => 'export', 'level' => $level, 'action' => $format, 'engineinfo' => 1,
-                        ]), get_string('export:' . $format, $component), ['class' => 'btn btn-sm btn-outline-secondary mr-2']);
+                        ]), get_string('export:' . $format, $component), ['class' => 'btn btn-sm btn-outline-secondary me-2']);
                     }
                     $links .= \html_writer::div(
                         get_string('export:tiatnslow', $component, (object) ['minutes' => $minutes, 'links' => $with]),
@@ -1501,7 +1518,7 @@ class results_page {
         $out = \html_writer::start_tag('form', [
             'method' => 'get',
             'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
-            'class'  => 'form-inline mb-3',
+            'class'  => 'd-flex flex-wrap align-items-center mb-3',
         ]);
         $out .= \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'tab', 'value' => $tab]);
         foreach ($this->filter as $name => $value) {
@@ -1513,10 +1530,10 @@ class results_page {
         // every sighted reader guessing what it selects.
         $out .= \html_writer::tag('label', get_string('export:level', $component), [
             'for'   => 'catlablevel',
-            'class' => 'mr-2',
+            'class' => 'me-2',
         ]);
         $out .= \html_writer::select($options, 'level', $level, false, [
-            'class' => 'custom-select mr-2',
+            'class' => bs::select() . ' me-2',
             'id'    => 'catlablevel',
         ]);
         $out .= \html_writer::empty_tag('input', [
@@ -1665,7 +1682,7 @@ class results_page {
         $out = \html_writer::start_tag('form', [
             'method' => 'get',
             'action' => (new \moodle_url('/local/catquizlab/results.php'))->out(false),
-            'class'  => 'form-inline mb-3',
+            'class'  => 'd-flex flex-wrap align-items-center mb-3',
         ]);
         $out .= \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'tab', 'value' => 'testflow']);
         foreach ($this->filter as $name => $value) {
@@ -1675,10 +1692,10 @@ class results_page {
         }
         $out .= \html_writer::tag('label', get_string('flow:pickattempt', $component), [
             'for'   => 'catlabattempt',
-            'class' => 'mr-2',
+            'class' => 'me-2',
         ]);
         $out .= \html_writer::select($options, 'attemptid', (string) $selected, false, [
-            'class' => 'custom-select mr-2',
+            'class' => bs::select() . ' me-2',
             'id'    => 'catlabattempt',
         ]);
         $out .= \html_writer::empty_tag('input', [
@@ -1796,8 +1813,8 @@ class results_page {
         }
 
         $control = static fn(string $label, string $field, string $html): string => \html_writer::div(
-            \html_writer::tag('label', $label, ['for' => $id($field), 'class' => 'mr-1 small']) . $html,
-            'mr-3 mb-2'
+            \html_writer::tag('label', $label, ['for' => $id($field), 'class' => 'me-1 small']) . $html,
+            'me-3 mb-2'
         );
         $number = static fn(string $field): string => \html_writer::empty_tag('input', [
             'type' => 'text', 'size' => 4, 'class' => 'form-control form-control-sm', 'name' => $name($field),
@@ -1814,7 +1831,7 @@ class results_page {
             'auto' => get_string('axes:auto', $component),
             'shared' => get_string('axes:shared', $component),
             'manual' => get_string('axes:manual', $component),
-        ], $name('mode'), $settings['mode'], false, ['id' => $id('mode'), 'class' => 'custom-select custom-select-sm']));
+        ], $name('mode'), $settings['mode'], false, ['id' => $id('mode'), 'class' => bs::select(true)]));
         $fields .= $control(
             get_string('axes:symmetric', $component),
             'sym',
@@ -1833,7 +1850,7 @@ class results_page {
             $name('profile'),
             $profile,
             ['' => '—'],
-            ['id' => $id('profile'), 'class' => 'custom-select custom-select-sm']
+            ['id' => $id('profile'), 'class' => bs::select(true)]
         ));
         $fields .= $control(get_string('axes:savename', $component), 'savename', \html_writer::empty_tag('input', [
             'type' => 'text', 'size' => 14, 'class' => 'form-control form-control-sm', 'name' => $name('savename'),
@@ -2101,7 +2118,7 @@ class results_page {
                     $this->filter
                 );
                 $grid .= \html_writer::div(
-                    \html_writer::tag('div', s($trace['label']), ['class' => 'small font-weight-bold']) . $small->render(),
+                    \html_writer::tag('div', s($trace['label']), ['class' => 'small fw-bold']) . $small->render(),
                     'p-1',
                     ['style' => 'flex: 0 0 50%; max-width: 50%;', 'data-region' => 'catquizlab-multiple']
                 );
@@ -2162,8 +2179,8 @@ class results_page {
         // that find a field by what it is called.
         $field = static fn(string $id, string $label, string $control): string =>
             \html_writer::div(
-                \html_writer::tag('label', $label, ['class' => 'mr-2', 'for' => $id]) . $control,
-                'form-group mr-3 mb-2'
+                \html_writer::tag('label', $label, ['class' => 'me-2', 'for' => $id]) . $control,
+                'me-3 mb-2'
             );
 
         $familyoptions = [];
@@ -2210,7 +2227,7 @@ class results_page {
                 'cmp_twin',
                 $twin,
                 ['' => get_string('compare:nofamily', $component)],
-                ['class' => 'custom-select', 'id' => 'cmp_twin']
+                ['class' => bs::select(), 'id' => 'cmp_twin']
             )
         );
         $out .= $field(
@@ -2221,13 +2238,13 @@ class results_page {
                 'cmp_attempts[]',
                 $picked,
                 false,
-                ['class' => 'custom-select', 'multiple' => 'multiple', 'size' => 4, 'id' => 'cmp_attempts']
+                ['class' => bs::select(), 'multiple' => 'multiple', 'size' => 4, 'id' => 'cmp_attempts']
             )
         );
         $out .= $field('cmp_group', get_string('compare:group', $component), \html_writer::select([
             'twin' => get_string('compare:bytwin', $component), 'strategy' => get_string('form:strategy', $component),
             'run' => get_string('flow:runid', $component), 'replication' => get_string('compare:byreplication', $component),
-        ], 'cmp_group', $group, false, ['class' => 'custom-select', 'id' => 'cmp_group']));
+        ], 'cmp_group', $group, false, ['class' => bs::select(), 'id' => 'cmp_group']));
         $out .= $field('cmp_metric', get_string('compare:metric', $component), \html_writer::select([
             'ability' => get_string('axis:esttheta', $component), 'se' => get_string('flow:se', $component),
             'ti' => get_string('flow:ti', $component), 'tiatn' => get_string('flow:tiatn', $component),
@@ -2235,7 +2252,7 @@ class results_page {
             'tiremaining' => get_string('flow:tiremaining', $component),
             'scales' => get_string('flow:scalesestimated', $component),
             'activescales' => get_string('flow:activescalesmetric', $component),
-        ], 'cmp_metric', $metric, false, ['class' => 'custom-select', 'id' => 'cmp_metric']));
+        ], 'cmp_metric', $metric, false, ['class' => bs::select(), 'id' => 'cmp_metric']));
         $out .= $field(
             'cmp_scale',
             get_string('compare:selectedscale', $component),
@@ -2244,7 +2261,7 @@ class results_page {
                 'cmp_scale',
                 (string) $scaleid,
                 false,
-                ['class' => 'custom-select', 'id' => 'cmp_scale']
+                ['class' => bs::select(), 'id' => 'cmp_scale']
             )
         );
         foreach (['xmin', 'xmax', 'ymin', 'ymax'] as $key) {
@@ -2256,14 +2273,14 @@ class results_page {
         $out .= $field('cmp_layout', get_string('compare:layout', $component), \html_writer::select([
             'overlay' => get_string('compare:overlay', $component),
             'multiples' => get_string('compare:multiples', $component),
-        ], 'cmp_layout', $layout, false, ['class' => 'custom-select', 'id' => 'cmp_layout']));
+        ], 'cmp_layout', $layout, false, ['class' => bs::select(), 'id' => 'cmp_layout']));
         $templatenames = array_keys(\local_catquizlab\local\compare_templates::mine());
         $out .= $field('cmp_template', get_string('compare:template', $component), \html_writer::select(
             array_combine($templatenames, $templatenames) ?: [],
             'cmp_template',
             $template,
             ['' => '—'],
-            ['class' => 'custom-select', 'id' => 'cmp_template']
+            ['class' => bs::select(), 'id' => 'cmp_template']
         ));
         $out .= $field('cmp_savetemplate', get_string('compare:savetemplate', $component), \html_writer::empty_tag('input', [
             'type' => 'text', 'name' => 'cmp_savetemplate', 'id' => 'cmp_savetemplate', 'size' => 12, 'class' => 'form-control',
@@ -3372,7 +3389,7 @@ class results_page {
             : get_string('delta:worse', 'local_catquizlab');
 
         return \html_writer::tag('span', $formatted, ['class' => $class])
-            . \html_writer::tag('span', ' (' . $label . ')', ['class' => 'sr-only']);
+            . \html_writer::tag('span', ' (' . $label . ')', ['class' => 'visually-hidden']);
     }
 
     /**
@@ -4304,10 +4321,10 @@ class results_page {
                 'class' => 'small text-muted d-block mb-0',
             ])
             . \html_writer::select($options, $name, $current, false, [
-                'class' => 'custom-select custom-select-sm',
+                'class' => bs::select(true),
                 'id'    => 'catlabfilter_' . $name,
             ]),
-            'mr-3 mb-2'
+            'me-3 mb-2'
         );
     }
 }

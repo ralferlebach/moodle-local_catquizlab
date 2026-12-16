@@ -67,18 +67,22 @@ if (optional_param('action', '', PARAM_ALPHA) === 'storearchive') {
     $archive = $path === null ? ['ok' => false, 'error' => 'unreadable', 'entries' => [], 'totals' => []]
         : \local_catquizlab\local\archive_import::inspect($path);
     if ($archive['ok']) {
-        $chosen = optional_param_array('entry', [], PARAM_ALPHA);
-        $selected = [];
-        $modes = [\local_catquizlab\local\experiment_io::CONFLICT_NEW, \local_catquizlab\local\experiment_io::CONFLICT_VERSION,
-            \local_catquizlab\local\experiment_io::CONFLICT_REPLACE];
-        foreach ($archive['entries'] as $i => $entry) {
-            if (isset($chosen[$i]) && in_array($chosen[$i], $modes, true) && !empty($entry['ok'])) {
-                $selected[(string) $entry['path']] = $chosen[$i];
-            }
-        }
+        // Bound to the preview the person confirmed (#195 AK05): the same archive, targets, offered modes, user and
+        // session; otherwise nothing is stored and the new preview below is to be confirmed afresh.
+        $confirmation = \local_catquizlab\local\archive_import::confirmed_selection(
+            $archive,
+            optional_param_array('entry', [], PARAM_ALPHA),
+            optional_param('preview', '', PARAM_ALPHANUM),
+            (int) $USER->id,
+            $archivedraft,
+            $archivetoken
+        );
+        $selected = $confirmation['selected'];
         $partial = count($selected) < count(array_filter($archive['entries'], static fn(array $e): bool => !empty($e['ok'])))
             || count($selected) < count($archive['entries']);
-        if ($selected === []) {
+        if (!$confirmation['ok']) {
+            \core\notification::error(get_string('import:' . $confirmation['error'], $component));
+        } else if ($selected === []) {
             \core\notification::error(get_string('import:nothingchosen', $component));
         } else if ($partial && !optional_param('confirmpartial', 0, PARAM_BOOL)) {
             \core\notification::error(get_string('import:confirmpartialneeded', $component));

@@ -166,7 +166,7 @@ class completion_contract {
             'hoststopcode' => $stopcode,
             'minitems' => (int) ($design['minitems'] ?? 0),
             'maxitems' => (int) ($design['maxitems'] ?? 0),
-            'finalse' => $trace['finalse'] ?? null,
+            'finalse' => se_source::global($trace, 0)['se'],
             'semin' => $design['semin'] ?? null,
             'dropped' => count((array) ($trace['progress']['droppedscales'] ?? [])),
         ];

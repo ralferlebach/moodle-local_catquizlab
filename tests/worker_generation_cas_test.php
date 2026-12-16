@@ -177,9 +177,27 @@ final class worker_generation_cas_test extends \advanced_testcase {
         // The live process goes on.
         $this->assertTrue(worker_heartbeat::execute('w-live', $sitting, 'working', '', 1, $generation)['known']);
 
-        // Its heartbeat run out: the identity is free, and the call without a generation is adopted.
+        // Its heartbeat run out: presumed lost, not ended — its Node may still answer (re-audit rev2 16.12.2026,
+        // #184/#196). The identity is not taken by a call without a generation (its sitting went back to the queue with
+        // the reaper, its execution void — any late answer of the old process is fenced).
         $DB->set_field('local_catquizlab_worker', 'heartbeat', time() - worker_registry::HEARTBEAT_TIMEOUT - 5, [
             'workerid' => 'w-live']);
+        $refused = worker_heartbeat::execute('w-live', 0, 'starting', '', 0, '');
+        $this->assertFalse($refused['known']);
+        $this->assertSame($generation, worker_registry::generation_of('w-live'), 'the lost generation keeps its identity');
+        $this->assertSame(worker_registry::STATE_LOST, $DB->get_field(
+            'local_catquizlab_worker',
+            'workerstate',
+            ['workerid' => 'w-live']
+        ));
+
+        // Its pid found gone on its host: the end is seen, the identity is free, and the call without a generation is
+        // adopted.
+        $process = proc_open(['true'], [], $pipes);
+        $pid = (int) proc_get_status($process)['pid'];
+        proc_close($process);
+        $DB->set_field('local_catquizlab_worker', 'pid', $pid, ['workerid' => 'w-live']);
+        worker_registry::reap_dead_processes();
         $adopted = worker_heartbeat::execute('w-live', 0, 'starting', '', 0, '');
         $this->assertTrue($adopted['known']);
         $this->assertNotSame($generation, $adopted['generation']);

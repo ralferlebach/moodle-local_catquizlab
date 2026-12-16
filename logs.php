@@ -211,7 +211,7 @@ foreach ($quick as $key => $params) {
     $quicklinks[] = html_writer::link(
         new moodle_url($pageurl, $keep + $params),
         get_string('logs:quick' . $key, $component),
-        ['class' => 'btn btn-sm mr-1 mb-1 ' . ($active ? 'btn-primary' : 'btn-outline-secondary'),
+        ['class' => 'btn btn-sm me-1 mb-1 ' . ($active ? 'btn-primary' : 'btn-outline-secondary'),
             'data-quick' => $key] + ($active ? ['aria-current' => 'true'] : [])
     );
 }
@@ -225,7 +225,8 @@ echo html_writer::tag('nav', implode('', $quicklinks), [
 ]);
 
 // The filters, as a plain GET form: a filtered log is a thing people link to.
-echo html_writer::start_tag('form', ['method' => 'get', 'action' => $pageurl->out(false), 'class' => 'form-inline mb-3']);
+echo html_writer::start_tag('form', ['method' => 'get', 'action' => $pageurl->out(false),
+    'class' => 'd-flex flex-wrap align-items-center mb-3']);
 // Carried, not shown: what the page was opened for stays when a filter changes (#131 AK 4).
 foreach (['experimentid', 'userid'] as $carried) {
     if (!empty($filter[$carried])) {
@@ -233,16 +234,16 @@ foreach (['experimentid', 'userid'] as $carried) {
     }
 }
 
-echo html_writer::label(get_string('logs:hours', $component), 'catquizlab-hours', true, ['class' => 'mr-2']);
+echo html_writer::label(get_string('logs:hours', $component), 'catquizlab-hours', true, ['class' => 'me-2']);
 echo html_writer::select(
     [1 => '1', 6 => '6', 24 => '24', 168 => '168', 0 => get_string('logs:allhours', $component)],
     'hours',
     $filter['hours'],
     false,
-    ['id' => 'catquizlab-hours', 'class' => 'custom-select mr-3']
+    ['id' => 'catquizlab-hours', 'class' => \local_catquizlab\output\bs::select() . ' me-3']
 );
 
-echo html_writer::label(get_string('debug:channel', $component), 'catquizlab-channel', true, ['class' => 'mr-2']);
+echo html_writer::label(get_string('debug:channel', $component), 'catquizlab-channel', true, ['class' => 'me-2']);
 echo html_writer::select(
     [
         ''          => get_string('logs:allchannels', $component),
@@ -257,19 +258,19 @@ echo html_writer::select(
     'channel',
     $filter['channel'],
     false,
-    ['id' => 'catquizlab-channel', 'class' => 'custom-select mr-3']
+    ['id' => 'catquizlab-channel', 'class' => \local_catquizlab\output\bs::select() . ' me-3']
 );
 
-echo html_writer::label(get_string('logs:run', $component), 'catquizlab-runid', true, ['class' => 'mr-2']);
+echo html_writer::label(get_string('logs:run', $component), 'catquizlab-runid', true, ['class' => 'me-2']);
 echo html_writer::empty_tag('input', [
     'type' => 'number', 'name' => 'runid', 'id' => 'catquizlab-runid',
-    'value' => $filter['runid'] ?: '', 'class' => 'form-control mr-3', 'style' => 'width: 7rem;',
+    'value' => $filter['runid'] ?: '', 'class' => 'form-control me-3', 'style' => 'width: 7rem;',
 ]);
 
-echo html_writer::label(get_string('logs:search', $component), 'catquizlab-search', true, ['class' => 'mr-2']);
+echo html_writer::label(get_string('logs:search', $component), 'catquizlab-search', true, ['class' => 'me-2']);
 echo html_writer::empty_tag('input', [
     'type' => 'search', 'name' => 'search', 'id' => 'catquizlab-search',
-    'value' => $filter['search'], 'class' => 'form-control mr-3',
+    'value' => $filter['search'], 'class' => 'form-control me-3',
 ]);
 
 // The second row of the filter: a window with two ends, a level, and the
@@ -280,12 +281,12 @@ $advanced = $filter['from'] !== '' || $filter['to'] !== '' || $filter['action'] 
     || $filter['severity'] !== '' || !empty($filter['newestfirst']) || $filter['execution'] > 0
     || $filter['executionid'] > 0 || !empty($filter['lifecycleonly']);
 echo html_writer::empty_tag('input', [
-    'type' => 'submit', 'class' => 'btn btn-secondary mr-3', 'value' => get_string('logs:apply', $component),
+    'type' => 'submit', 'class' => 'btn btn-secondary me-3', 'value' => get_string('logs:apply', $component),
 ]);
 echo html_writer::start_tag('details', ['class' => 'w-100 mt-2', 'data-region' => 'catquizlab-log-advanced']
     + ($advanced ? ['open' => 'open'] : []));
 echo html_writer::tag('summary', get_string('logs:advanced', $component), ['class' => 'small mb-2']);
-echo html_writer::start_div('form-inline');
+echo html_writer::start_div('d-flex flex-wrap align-items-center');
 
 $fields = [
     'from'          => ['logs:from', 'datetime-local'],
@@ -304,10 +305,10 @@ foreach ($fields as $name => [$label, $type]) {
     if (in_array($name, ['taskid', 'attemptno', 'attemptid', 'execution', 'executionid'], true) && (int) $value === 0) {
         $value = '';
     }
-    echo html_writer::label(get_string($label, $component), 'catquizlab-' . $name, true, ['class' => 'mr-2']);
+    echo html_writer::label(get_string($label, $component), 'catquizlab-' . $name, true, ['class' => 'me-2']);
     echo html_writer::empty_tag('input', [
         'type' => $type, 'name' => $name, 'id' => 'catquizlab-' . $name,
-        'value' => $value, 'class' => 'form-control mr-3',
+        'value' => $value, 'class' => 'form-control me-3',
     ] + ($type === 'datetime-local' ? ['step' => 1] : []));
 }
 
@@ -315,13 +316,13 @@ $levels = [];
 foreach (log_view::SEVERITIES as $level) {
     $levels[$level] = get_string('severity:' . $level, $component);
 }
-echo html_writer::label(get_string('logs:severity', $component), 'catquizlab-severity', true, ['class' => 'mr-2']);
+echo html_writer::label(get_string('logs:severity', $component), 'catquizlab-severity', true, ['class' => 'me-2']);
 echo html_writer::select(
     $levels,
     'severity',
     $filter['severity'],
     ['' => get_string('logs:anyseverity', $component)],
-    ['id' => 'catquizlab-severity', 'class' => 'custom-select mr-3']
+    ['id' => 'catquizlab-severity', 'class' => \local_catquizlab\output\bs::select() . ' me-3']
 );
 
 echo html_writer::checkbox(
@@ -329,14 +330,14 @@ echo html_writer::checkbox(
     '1',
     !empty($filter['newestfirst']),
     get_string('logs:newestfirst', $component),
-    ['id' => 'catquizlab-newestfirst', 'class' => 'mr-3']
+    ['id' => 'catquizlab-newestfirst', 'class' => 'me-3']
 );
 echo html_writer::checkbox(
     'lifecycleonly',
     '1',
     !empty($filter['lifecycleonly']),
     get_string('logs:lifecycleonly', $component),
-    ['id' => 'catquizlab-lifecycleonly', 'class' => 'mr-3']
+    ['id' => 'catquizlab-lifecycleonly', 'class' => 'me-3']
 );
 
 echo html_writer::end_div();
@@ -391,14 +392,14 @@ if ($lines === []) {
         $pager[] = html_writer::link(
             new moodle_url($pageurl, $pagefilter + ['page' => $page - 1]),
             get_string('logs:newer', $component),
-            ['class' => 'btn btn-sm btn-outline-secondary mr-1', 'data-action' => 'catquizlab-log-newer']
+            ['class' => 'btn btn-sm btn-outline-secondary me-1', 'data-action' => 'catquizlab-log-newer']
         );
     }
     if ($window['hasolder']) {
         $pager[] = html_writer::link(
             new moodle_url($pageurl, $pagefilter + ['page' => $page + 1]),
             get_string('logs:older', $component),
-            ['class' => 'btn btn-sm btn-outline-secondary mr-1', 'data-action' => 'catquizlab-log-older']
+            ['class' => 'btn btn-sm btn-outline-secondary me-1', 'data-action' => 'catquizlab-log-older']
         );
     }
     $count = $page === 0 && !$window['hasolder']
@@ -407,7 +408,7 @@ if ($lines === []) {
             'page' => $page + 1, 'count' => count($lines), 'max' => log_view::MAX_PAGES,
         ]);
     echo html_writer::div(
-        html_writer::tag('span', $count, ['class' => 'small text-muted mr-3']) . implode('', $pager),
+        html_writer::tag('span', $count, ['class' => 'small text-muted me-3']) . implode('', $pager),
         'd-flex flex-wrap align-items-center mb-2',
         ['data-region' => 'catquizlab-log-pager']
     );
@@ -453,16 +454,16 @@ if ($lines === []) {
     echo html_writer::div(
         html_writer::tag('span', get_string('logs:pickline', $component), ['data-region' => 'catquizlab-log-picked'])
         . html_writer::tag('button', get_string('logs:asfrom', $component), [
-            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ml-2', 'data-action' => 'catquizlab-log-from',
+            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ms-2', 'data-action' => 'catquizlab-log-from',
             'disabled' => 'disabled',
         ])
         . html_writer::tag('button', get_string('logs:asto', $component), [
-            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ml-1', 'data-action' => 'catquizlab-log-to',
+            'type' => 'button', 'class' => 'btn btn-sm btn-outline-secondary ms-1', 'data-action' => 'catquizlab-log-to',
             'disabled' => 'disabled',
         ])
-        . html_writer::label(get_string('logs:live', $component), 'catquizlab-live', true, ['class' => 'ml-4 mr-1'])
+        . html_writer::label(get_string('logs:live', $component), 'catquizlab-live', true, ['class' => 'ms-4 me-1'])
         . html_writer::checkbox('live', '1', false, '', ['id' => 'catquizlab-live', 'data-action' => 'catquizlab-log-live'])
-        . html_writer::tag('span', '', ['class' => 'small text-muted ml-2', 'data-region' => 'catquizlab-live-status']),
+        . html_writer::tag('span', '', ['class' => 'small text-muted ms-2', 'data-region' => 'catquizlab-live-status']),
         'd-flex flex-wrap align-items-center small mb-1'
     );
     echo html_writer::tag(
@@ -500,7 +501,7 @@ if ($lines === []) {
             get_string('logs:copy', $component),
             [
                 'type' => 'button',
-                'class' => 'btn btn-secondary ml-1',
+                'class' => 'btn btn-secondary ms-1',
                 'data-action' => 'catquizlab-copy-log',
             ]
         ),

@@ -38,9 +38,10 @@
         "hasexperiments": true,
         "newurl": "/local/catquizlab/experiment.php",
         "experimentid": 1,
-        "selecturl": "/local/catquizlab/index.php",
+        "selecturl": "/local/catquizlab/index.php", "selectclass": "form-select",
         "situation": null,
         "status": {"name": "Smoke Test 2", "phase": "collecting", "label": "Collecting sittings", "badge": "info",
+            "badgeclass": "bg-info text-white",
             "runstext": "1 of 2 runs finished", "sittings": "28 of 40 sittings (70 %)", "problemtext": "No problems", "hasproblems": false, "reason": "",
             "computedtext": "As of 13:20", "technical": "Workers: 2 live, 2 sittings in progress, 10 waiting",
             "shownext": false, "next": {"kind": "progress", "label": "View progress", "url": "/local/catquizlab/runs.php", "post": false}
@@ -75,11 +76,11 @@
             arrow keys of a closed drop-down change its value at every press on Windows, and a page that left on the
             first press was a page a keyboard or screen reader user could not choose in (WCAG 3.2.2).
         }}
-        <form method="get" action="{{selecturl}}" class="form-inline mb-2" data-region="catquizlab-experiment-selector">
-            <label for="catquizlab-experiment" class="mr-2">
+        <form method="get" action="{{selecturl}}" class="d-flex flex-wrap align-items-center mb-2" data-region="catquizlab-experiment-selector">
+            <label for="catquizlab-experiment" class="me-2">
                 {{#str}}shell:experiment, local_catquizlab{{/str}}
             </label>
-            <select name="experimentid" id="catquizlab-experiment" class="custom-select mr-2"
+            <select name="experimentid" id="catquizlab-experiment" class="{{selectclass}} me-2"
                     aria-describedby="catquizlab-experiment-hint">
                 <option value="0">{{#str}}shell:allexperiments, local_catquizlab{{/str}}</option>
                 {{#experiments}}
@@ -89,7 +90,7 @@
             <button type="submit" class="btn btn-sm btn-secondary" data-region="catquizlab-experiment-apply">
                 {{#str}}shell:apply, local_catquizlab{{/str}}
             </button>
-            <span id="catquizlab-experiment-hint" class="sr-only">{{#str}}shell:experimenthint, local_catquizlab{{/str}}</span>
+            <span id="catquizlab-experiment-hint" class="visually-hidden">{{#str}}shell:experimenthint, local_catquizlab{{/str}}</span>
         </form>
         {{#js}}
             (function() {
@@ -147,12 +148,12 @@
                 </div>
                 {{#action}}
                     {{#post}}
-                        <form method="post" action="{{url}}" class="d-inline ml-2">
+                        <form method="post" action="{{url}}" class="d-inline ms-2">
                             {{#params}}<input type="hidden" name="{{name}}" value="{{value}}">{{/params}}
                             <button type="submit" class="btn btn-sm btn-primary text-white">{{label}}</button>
                         </form>
                     {{/post}}
-                    {{^post}}<a href="{{url}}" class="btn btn-sm btn-primary text-white ml-2">{{label}}</a>{{/post}}
+                    {{^post}}<a href="{{url}}" class="btn btn-sm btn-primary text-white ms-2">{{label}}</a>{{/post}}
                 {{/action}}
             </div>
         </div>
@@ -163,17 +164,17 @@
         <section class="card mb-2 border-{{badge}}" data-region="catquizlab-status" data-phase="{{phase}}"
                  data-next="{{next.kind}}" aria-labelledby="catquizlab-status-name">
             <div class="card-body py-2 d-flex flex-wrap align-items-center justify-content-between">
-                <div class="mr-2">
+                <div class="me-2">
                     <h3 class="h6 d-inline mb-0" id="catquizlab-status-name">{{name}}</h3>
-                    <span class="badge badge-{{badge}} ml-1" data-region="catquizlab-status-label" role="status">{{label}}</span>
-                    <span class="ml-2" data-region="catquizlab-status-runs">{{runstext}}</span>
-                    <span class="ml-2" data-region="catquizlab-status-sittings">{{sittings}}</span>
-                    <span class="ml-2 {{#hasproblems}}text-danger{{/hasproblems}}{{^hasproblems}}text-muted{{/hasproblems}}"
+                    <span class="badge {{badgeclass}} ms-1" data-region="catquizlab-status-label" role="status">{{label}}</span>
+                    <span class="ms-2" data-region="catquizlab-status-runs">{{runstext}}</span>
+                    <span class="ms-2" data-region="catquizlab-status-sittings">{{sittings}}</span>
+                    <span class="ms-2 {{#hasproblems}}text-danger{{/hasproblems}}{{^hasproblems}}text-muted{{/hasproblems}}"
                           data-region="catquizlab-status-problems">{{problemtext}}</span>
                     <div class="small text-muted">
                         <span data-region="catquizlab-status-reason">{{reason}}</span>
                         <span data-region="catquizlab-status-asof">{{computedtext}}</span>
-                        <span class="ml-2" data-region="catquizlab-status-technical">{{technical}}</span>
+                        <span class="ms-2" data-region="catquizlab-status-technical">{{technical}}</span>
                     </div>
                 </div>
                 {{#shownext}}
