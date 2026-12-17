@@ -150,6 +150,16 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 .github/scripts/test_long_run_checkpoint.py 2>&1 | tee gate-selftest/long-run-checkpoint.txt
 
+      # #177/#183 (re-audit 2026121702): D1's segment row and hand-on state on the producer's real format (the
+      # AttributeError of all eight segment-1 jobs of run 49918437499), and the plan of the open cells with the 55
+      # accepted ones (D1 50053782633 refused pgsql labbase 625/30 as unpaired).
+      - name: "Issue 177/183 — D1 segment parser and plan (synthetic)"
+        run: |
+          set -o pipefail
+          python3 .github/scripts/d1_segment_row.py --self-test 2>&1 | tee gate-selftest/d1-segment-row.txt
+          python3 .github/scripts/d1_cells.py self-test 2>&1 | tee gate-selftest/d1-cells.txt
+          python3 .github/scripts/d1_cells.py plan --cells missing 2>&1 | tee gate-selftest/d1-plan-missing.txt
+
       # #190 AK04/AK05: the static analysis gate and the coverage check fail closed — synthetic reports and stand-in
       # tools (a missing or empty report, a tool that fails or ends 0 without a report or with its own errors, a finding,
       # a fixture whose finding is missing, a coverage report of other code, without a file, of another commit or an

@@ -6,15 +6,62 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-17 — Version 2026121702. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-17 — Version 2026121703. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of nine builds, newest first: 2026121702 (this one), 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of ten builds, newest first: 2026121703 (this one), 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121703 — 2026-12-17 (re-audit of 2026121702: 10 open issues)
+
+#### Fixed (#177, #183: D1)
+
+- The cause of the eight red segment-1 jobs of D1 run 49918437499, as the auditor read it in the job logs: the matrix row
+  iterated the summary's sittings maps as lists — they are objects keyed by sitting id — and stopped with
+  `AttributeError: 'str' object has no attribute 'get'` (build 2026121701 had assumed the time limit). The row and
+  the hand-on state are read by `.github/scripts/d1_segment_row.py` now: the producer's counters `answeredbefore`/
+  `answeredafter`, checked against the maps (objects or empty lists; null answers 0); disagreement, a missing counter
+  or a malformed map is a problem of the segment, never an exception. Self-test on the producer's real format (local
+  segment summaries, minimised), the old loop's error reproduced, the CLI path; in the gate, in Moodle Plugin CI and
+  in D1's plan job.
+- The state of a segment is uploaded only when that segment wrote it (`checkpoint=written`, `done=true`) or carried a
+  finished cell on (`todo=false`) — no longer on whatever may still lie in `state/`. `SEGMENT_MIN` comes from the plan
+  (250); the script records the times of its phases (`seg*-phases.jsonl`) as the measured budget of checkpoint and
+  reports.
+- D1 plan of the nine open cells (D1 50053782633 refused `pgsql:labbase:625:30` as unpaired): a leg pairs with an
+  accepted leg of run 49918437499 when the release engine set (`engine-pins.env`) and the measuring design are the
+  same; the plan names the pairing. No `--allow-unpaired`, no replay of the accepted release cell. `plan --cells
+  missing` with the 55 accepted cells is a CI regression.
+
+#### Fixed (#197 AK03: local consumers)
+
+- A sitting whose global reference is not known (final θ contradicting the engine, or none) gave its subscale rows a
+  reference of 0. Now its rows keep their own estimate and the engine's verdict but have no deviation, no error and
+  no coverage (`referencereason`); they are in no summary, spread, ranking, chart or valid figure by either rule,
+  unknown in the filters, counted (`unknownreference`) on the results page, in the research package and in R. The
+  deficit evaluation leaves such a sitting out (`dpf_unknownreference`) instead of using the mean of its subscales;
+  that mean stays the reference of older traces without any final θ (`dpf_meanreference`).
+
+#### Fixed (#181: the running forecast in the interface CI on Moodle 5.3)
+
+- `progress_time.spec.js:74` saw "unreliable" for 30 s on Moodle 5.3. The seeded running experiment stood at the end
+  of the execution line, behind an experiment an earlier spec had started whose runs the population guard holds; the
+  forecast then rightly gives nothing behind it (`eta:whyguard`). The running seed now takes the front of the line for
+  two minutes, as the parallel seed has since 0.7.94. Reproduced locally on Moodle 5.3/PostgreSQL 17 with the guard
+  on and a held experiment holding the line: red with the old seed, the same message as in CI; green with the new one,
+  the whole spec file too. The assertion is unchanged.
+
+#### Fixed (#195 DoD03: batch start in the interface CI)
+
+- `batch_select.spec.js` was skipped on all three interface lines: the workflow set no `BATCH_NAMES`. The interface
+  CI now seeds two planned experiments before the interface run (`cli/seed_progress.php --state=batch`, new) and
+  hands their names and ids on; without them the step is red, not the test skipped. The test, unchanged in what it
+  checks (375 px, choice taken back and given again, preview, one confirmation, the withdrawn one not started),
+  stops what it started afterwards, so the specs after it find the line as it was.
 
 ### Build 2026121702 — 2026-12-17 (re-audit of 2026121701: 15 open issues)
 

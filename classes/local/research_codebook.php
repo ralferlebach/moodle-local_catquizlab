@@ -405,6 +405,10 @@ class research_codebook {
             ),
             'items' => $c('integer', 'Items administered on the subscale; empty where not known, 0 only where certain.', 'Auf '
                 . 'der Subskala gestellte Items; leer, wenn unbekannt, 0 nur, wenn sicher.'),
+            'referencereason' => $c('string', 'Why estdelta, error and within1se/2se are empty: the sitting\'s global reference '
+                . 'is not known (theta_conflict, no_final_theta); empty where it is.', 'Warum estdelta, error und '
+                . 'within1se/2se leer sind: die globale Referenz der Sitzung ist unbekannt (theta_conflict, no_final_theta); '
+                . 'leer, wenn bekannt.'),
             'within1se' => $c('boolean', '|error| ≤ 1 standard error.', '|error| ≤ 1 Standardfehler.'),
             'within2se' => $c('boolean', '|error| ≤ 2 standard errors.', '|error| ≤ 2 Standardfehler.'),
             'scalevalid' => $c('boolean', 'Scale result valid by the engine\'s definitions.', 'Skalenergebnis gültig nach den '

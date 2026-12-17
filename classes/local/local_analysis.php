@@ -86,8 +86,15 @@ class local_analysis {
         $keycounts = array_count_values($scalemapindex);
 
         $trueglobal = (float) $truth['global'];
-        // The final θ from the same decision as the results row (#197 AK03): none where it contradicts the engine.
-        $estglobal = (float) (se_source::theta($trace) ?? $observation['esttheta'] ?? 0.0);
+        // The global reference of every local deviation: the final θ from the same decision as the results row
+        // (#197 AK03, re-audit 2026121702). Where it is not known — contradicting the engine's root row, or none —
+        // there is no deviation, no error and no coverage: they stay empty and say why, never measured against 0.
+        $estglobal = se_source::theta($trace);
+        if ($estglobal === null && !isset($trace['finaltheta']) && is_numeric($observation['esttheta'] ?? null)) {
+            $estglobal = (float) $observation['esttheta'];
+        }
+        $reference = $estglobal !== null ? null : (($trace['finalthetasource'] ?? '') === se_source::CONFLICT
+            ? result_validity::THETA_CONFLICT : result_validity::NO_FINAL_THETA);
 
         $rows = [];
         foreach ($truth['subscales'] as $key => $truetheta) {
@@ -111,7 +118,8 @@ class local_analysis {
             [$category, $subscale] = array_map('intval', explode(':', $key));
             $esttheta = (float) $estimates[$key];
             $truedelta = $truetheta - $trueglobal;
-            $estdelta = $esttheta - $estglobal;
+            $estdelta = $estglobal === null ? null : $esttheta - $estglobal;
+            $error = $estdelta === null ? null : $estdelta - $truedelta;
             $se = $ses[$key] ?? null;
 
             $rows[] = [
@@ -130,8 +138,10 @@ class local_analysis {
                 'truetheta'   => round($truetheta, 6),
                 'esttheta'    => round($esttheta, 6),
                 'truedelta'   => round($truedelta, 6),
-                'estdelta'    => round($estdelta, 6),
-                'error'       => round($estdelta - $truedelta, 6),
+                'estdelta'    => $estdelta === null ? null : round($estdelta, 6),
+                'error'       => $error === null ? null : round($error, 6),
+                // Why there is no deviation: the sitting's global reference is not known (#197 AK03).
+                'referencereason' => $reference,
                 'localse'     => $se === null ? null : round($se, 6),
                 // The items administered on the scale, from the sitting's own
                 // steps (#113): null where that is not known, 0 only where it
@@ -150,8 +160,8 @@ class local_analysis {
                 'enginescalevalid' => $enginescale === null ? null : (bool) $enginescale['valid'],
                 // The engine's own reasons, word for word (max_questions_exceeded among them; #136 AK 5).
                 'enginescalereasons' => array_values(array_map('strval', (array) ($enginescale['reasons'] ?? []))),
-                'within1se'   => $se === null ? null : abs($estdelta - $truedelta) <= $se,
-                'within2se'   => $se === null ? null : abs($estdelta - $truedelta) <= 2 * $se,
+                'within1se'   => $se === null || $error === null ? null : abs($error) <= $se,
+                'within2se'   => $se === null || $error === null ? null : abs($error) <= 2 * $se,
             ];
         }
 
@@ -200,6 +210,11 @@ class local_analysis {
      */
     public static function row_is_valid(array $row, string $rule = engine_validity::RULE_UNIFORM): bool {
         if ($row['items'] === null || (int) $row['items'] <= 0) {
+            return false;
+        }
+        // Without the sitting's global reference there is no deviation to put in any figure, by either rule
+        // (#197 AK03): the scale's own estimate and the engine's verdict stay in the row.
+        if (array_key_exists('estdelta', $row) && $row['estdelta'] === null) {
             return false;
         }
 
@@ -295,6 +310,10 @@ class local_analysis {
     public static function summarise_groups(iterable $rows, callable $groupof): array {
         $sums = [];
         foreach ($rows as $row) {
+            // No global reference, no deviation (#197 AK03): such a row is in no summary (counted where coverage is).
+            if (array_key_exists('estdelta', $row) && $row['estdelta'] === null) {
+                continue;
+            }
             $group = (string) $groupof($row);
             $sums[$group] = $sums[$group] ?? self::sums();
             $sums[$group]['errors'][] = (float) $row['error'];
@@ -387,6 +406,9 @@ class local_analysis {
      * @return array<mixed>|null The measures, or null with fewer than two subscales.
      */
     public static function ranking(array $rows, string $strategy, float $threshold = self::DEFAULT_DEFICIT_THRESHOLD): ?array {
+        // Only deviations against a known global reference can be ranked (#197 AK03).
+        $rows = array_values(array_filter($rows, static fn(array $r): bool => !array_key_exists('estdelta', $r)
+            || $r['estdelta'] !== null));
         if (count($rows) < 2) {
             return null;
         }

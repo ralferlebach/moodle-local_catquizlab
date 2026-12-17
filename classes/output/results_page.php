@@ -2621,6 +2621,9 @@ class results_page {
         if ((int) $c['unknownitems'] > 0) {
             $parts[] = get_string('exposure:unknownitems', $component, (int) $c['unknownitems']);
         }
+        if ((int) ($c['unknownreference'] ?? 0) > 0) {
+            $parts[] = get_string('exposure:unknownreference', $component, (int) $c['unknownreference']);
+        }
         if ((int) $c['withoutitems'] > 0) {
             $parts[] = get_string('exposure:withoutitems', $component, (int) $c['withoutitems']);
         }
@@ -2628,7 +2631,8 @@ class results_page {
             $parts[] = get_string('exposure:diagnosis', $component, (object) ['n' => (int) $n, 'what' => $exposure::label($code)]);
         }
         // Worth a warning only where something could not be counted or does not agree.
-        $quiet = (int) $c['unknownitems'] === 0 && array_diff_key($c['diagnosis'], [$exposure::ENGINE_LOWER => 1]) === [];
+        $quiet = (int) $c['unknownitems'] === 0 && (int) ($c['unknownreference'] ?? 0) === 0
+            && array_diff_key($c['diagnosis'], [$exposure::ENGINE_LOWER => 1]) === [];
 
         return \html_writer::div(
             implode(' · ', $parts),
@@ -2749,7 +2753,8 @@ class results_page {
         $unknown = count($store) - $known;
         $knownrows = (static function () use ($store): \Generator {
             foreach ($store->rows() as $index => $row) {
-                if ($row['items'] !== null) {
+                // No point without the sitting's global reference (#197 AK03): its error is not known.
+                if ($row['items'] !== null && $row['error'] !== null) {
                     yield $index => $row;
                 }
             }
@@ -3440,7 +3445,14 @@ class results_page {
         }
 
         $summary = local_analysis::summarise($store->rows());
-        $sample = $this->sample_rows($store->rows(), 'subscales');
+        // No point without the sitting's global reference (#197 AK03): its deviation is not known.
+        $sample = $this->sample_rows((static function () use ($store): \Generator {
+            foreach ($store->rows() as $index => $row) {
+                if ($row['estdelta'] !== null) {
+                    yield $index => $row;
+                }
+            }
+        })(), 'subscales');
 
         // The primary local plot: the true deviation against the estimated one.
         // Absolute abilities would blame the local diagnostics for a global

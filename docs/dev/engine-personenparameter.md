@@ -201,3 +201,13 @@ wenn der Engine-Wert fehlte.
   die globale Referenz der Subskalenauswertung lesen es dort; Grund `theta_conflict` (unbekannt).
 - **Regression:** `tests/se_consumers_test.php` (sechs Sitzungsarten durch Zeilen, Zählungen, Filter und Export;
   die Regel selbst einschließlich fester Form).
+
+### Nacharbeit Re-Audit 2026121702 (Build 2026121703): lokale Verbraucher (#197 AK03)
+
+- Ohne bekannte globale Referenz der Sitzung (`finalthetasource = engine-conflict` oder kein finales θ) haben ihre
+  Subskalenzeilen keine Abweichung, keinen Fehler und keine SE-Abdeckung (`estdelta`/`error`/`within*` leer,
+  `referencereason`). Eigene Schätzung und Engine-Urteil bleiben. Solche Zeilen sind in keiner Zusammenfassung,
+  Streuung, Rangfolge, Grafik und keinem gültigen Kennwert (Lab- und Engine-Regel), im Filter *unbekannt*, gezählt als
+  `unknownreference` (Ergebnisseite, Forschungsdatenpaket, R).
+- Die Defizitauswertung lässt solche Sitzungen aus (`dpf_unknownreference`); das Mittel der Subskalenschätzungen bleibt
+  nur Referenz älterer Traces ohne finales θ (`dpf_meanreference`).

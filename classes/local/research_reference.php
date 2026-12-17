@@ -112,7 +112,8 @@ class research_reference {
         unset($rows);
         // What went in of what there was: the counting chain and the spread per strategy (#112, #157).
         $coverage = $query->scale_coverage();
-        $counts = ['sittings', 'measured', 'included', 'frominvalid', 'unestimated', 'unknownitems', 'withoutitems'];
+        $counts = ['sittings', 'measured', 'included', 'frominvalid', 'unestimated', 'unknownitems', 'unknownreference',
+            'withoutitems'];
         foreach ($counts as $count) {
             self::add('subscales', 'coverage', '', '', $count, 'count', $coverage[$count] ?? 0);
         }

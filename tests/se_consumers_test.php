@@ -20,12 +20,14 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
+use local_catquizlab\local\local_analysis;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\se_source;
+use local_catquizlab\local\subscale_evaluator;
 use local_catquizlab\local\trace_digest;
 
 /**
@@ -52,6 +54,8 @@ use local_catquizlab\local\trace_digest;
  * @covers     \local_catquizlab\local\result_validity
  * @covers     \local_catquizlab\local\engine_validity
  * @covers     \local_catquizlab\local\se_source
+ * @covers     \local_catquizlab\local\local_analysis
+ * @covers     \local_catquizlab\local\subscale_evaluator
  */
 final class se_consumers_test extends \advanced_testcase {
     /** @var array<string, array{0: ?float, 1: bool, 2: string, 3: string}> Kind => [row SE, θ kept, state, reason]. */
@@ -132,6 +136,9 @@ final class se_consumers_test extends \advanced_testcase {
             if ($kind === 'P') {
                 $scales[$base + 50] = ['n' => 8, 'fraction' => 0.5, 'se' => 0.35];
             }
+            // Every subscale measured, and valid by the engine's own verdict (re-audit 2026121702: an engine-valid scale
+            // of a sitting whose global θ contradicts the engine).
+            $scales += array_fill_keys($subscales, ['n' => 4, 'fraction' => 0.5, 'se' => 0.45]);
             if ($kind === 'R') {
                 // No root among its measures: the stored 0.35 was the fallback the rules read before (re-audit 2026121701).
                 $scales = array_fill_keys($subscales, ['n' => 4, 'fraction' => 0.5, 'se' => 0.45]);
@@ -141,7 +148,7 @@ final class se_consumers_test extends \advanced_testcase {
                 'hoststopcode' => 'maximumquestions', 'scaleabilities' => array_fill_keys($subscales, $global),
                 'scalestandarderrors' => array_fill_keys($subscales, 0.45),
                 'enginevalidity' => ['source' => 'engine', 'n' => 8, 'fraction' => 0.5, 'scales' => $scales,
-                    'engine' => ['valid' => true, 'scales' => []]]];
+                    'engine' => ['valid' => true, 'scales' => array_fill_keys($subscales, ['valid' => true, 'reasons' => []])]]];
             if ($kind !== 'R') {
                 $trace += ['rootscaleid' => $root, 'finalsesource' => match ($kind) {
                     'C' => se_source::CONFLICT, 'M' => se_source::MISSING, default => se_source::ENGINE_ROOT,
@@ -291,5 +298,110 @@ final class se_consumers_test extends \advanced_testcase {
         $fixed = ['semax' => null] + $thresholds;
         $this->assertSame([], engine_validity::judge_attempt($measure, $fixed, null, $decision(se_source::MISSING, null, 0)));
         $this->assertSame([], engine_validity::judge_attempt($measure, $fixed, null, $decision(se_source::CONFLICT, null)));
+    }
+
+    /**
+     * The local consumers (re-audit 2026121702): the sitting whose final θ contradicts the engine (T) keeps its
+     * subscale estimates and the engine's verdict on them, but has no deviation — none in the rows, the spread, the
+     * valid figures by either rule, or the deficit evaluation; counted apart with its reason. Not measured against 0,
+     * not against the mean of its subscales.
+     *
+     * @return void
+     */
+    public function test_local_consumers_without_a_global_reference(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$runid, $kinds] = $this->fixture();
+        $t = (int) array_search('T', $kinds, true);
+        $v = (int) array_search('V', $kinds, true);
+
+        $byattempt = [];
+        foreach (
+            (new results_query(['runid' => $runid, 'validity' => result_validity::ALL]))
+                ->each_subscale_observation() as $row
+        ) {
+            $byattempt[(int) $row['attemptid']][] = $row;
+        }
+        $this->assertCount(2, $byattempt[$t]);
+        foreach ($byattempt[$t] as $row) {
+            $this->assertNull($row['estdelta']);
+            $this->assertNull($row['error']);
+            $this->assertNull($row['within1se']);
+            $this->assertSame(result_validity::THETA_CONFLICT, $row['referencereason']);
+            $this->assertSame(result_validity::UNKNOWN, $row['validitystate']);
+            $this->assertFalse($row['valid']);
+            // Its own estimate and the engine's verdict stay.
+            $this->assertIsFloat($row['esttheta']);
+            $this->assertTrue($row['enginescalevalid']);
+            $this->assertFalse(local_analysis::row_is_valid($row, engine_validity::RULE_UNIFORM));
+            $this->assertFalse(local_analysis::row_is_valid($row, engine_validity::RULE_ENGINE));
+        }
+        foreach ($byattempt[$v] as $row) {
+            $this->assertEqualsWithDelta(-0.05, $row['estdelta'], 1e-6);
+            $this->assertNull($row['referencereason']);
+        }
+
+        results_query::reset_caches();
+        $coverage = (new results_query(['runid' => $runid, 'validity' => result_validity::ALL]))->scale_coverage();
+        $this->assertSame(2, (int) $coverage['unknownreference']);
+        $this->assertSame(2, (int) $coverage['reasons'][result_validity::THETA_CONFLICT]);
+        $spreadall = 0;
+        foreach ($coverage['spread'] as $sets) {
+            $spreadall += (int) ($sets['all']['n'] ?? 0);
+        }
+        // Every scale result with a reference is in the spread, T's two are not.
+        $withreference = 0;
+        foreach ($byattempt as $rows) {
+            foreach ($rows as $row) {
+                $withreference += $row['estdelta'] === null ? 0 : 1;
+            }
+        }
+        $this->assertGreaterThan(0, $withreference);
+        $this->assertSame($withreference, $spreadall);
+
+        foreach ([engine_validity::RULE_UNIFORM, engine_validity::RULE_ENGINE] as $rule) {
+            results_query::reset_caches();
+            $ids = [];
+            foreach (
+                (new results_query(['runid' => $runid, 'validity' => result_validity::VALID, 'validityrule' => $rule]))
+                    ->each_subscale_observation() as $row
+            ) {
+                $ids[] = (int) $row['attemptid'];
+            }
+            $this->assertNotContains($t, $ids, "valid local rows, rule $rule");
+        }
+
+        // The ranking of a sitting's subscales: T's rows cannot be ranked.
+        $this->assertNull(local_analysis::ranking($byattempt[$t], 'fastest'));
+        $this->assertNotNull(local_analysis::ranking($byattempt[$v], 'fastest'));
+
+        // The deficit evaluation: T out, counted; the others measured against their own final θ.
+        $summary = subscale_evaluator::evaluate_run($runid);
+        $this->assertSame(1, $summary['unknownreference']);
+        $this->assertSame(0, $summary['meanreference']);
+    }
+
+    /**
+     * The older trace without any final θ keeps its reference: the mean of its subscale estimates, said apart.
+     *
+     * @return void
+     */
+    public function test_older_traces_keep_the_mean_reference(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$runid, $kinds] = $this->fixture();
+        $v = (int) array_search('V', $kinds, true);
+        $trace = json_decode((string) $DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $v]), true);
+        unset($trace['finaltheta'], $trace['finalthetasource']);
+        $json = json_encode($trace);
+        $DB->update_record('local_catquizlab_attempt', (object) (['id' => $v, 'tracejson' => $json,
+            'tracebytes' => strlen($json)] + trace_digest::fields($json)));
+
+        $summary = subscale_evaluator::evaluate_run($runid);
+        $this->assertSame(1, $summary['meanreference']);
+        $this->assertSame(1, $summary['unknownreference']);
+        $this->assertGreaterThan(0, $summary['n']);
     }
 }

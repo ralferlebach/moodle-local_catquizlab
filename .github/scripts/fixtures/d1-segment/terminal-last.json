@@ -1,0 +1,82 @@
+{
+ "experimentid": 27,
+ "resumed": {
+  "ok": true,
+  "reason": "",
+  "runs": 1,
+  "prepared": 0,
+  "requeued": 6,
+  "collecting": 0,
+  "blocked": 0,
+  "held": 0,
+  "ambiguous": 0,
+  "preview": {
+   "runs": 1,
+   "planned": 6,
+   "collected": 0,
+   "validated": 0,
+   "failed": 0,
+   "cancelled": 6,
+   "requeue": 6,
+   "finishedafter": 0,
+   "inprogress": 6,
+   "leases": 0,
+   "blocked": 0,
+   "held": 0
+  }
+ },
+ "stopped": null,
+ "done": true,
+ "problems": [],
+ "before": {
+  "232": {
+   "status": 45,
+   "tries": 2,
+   "engineattemptid": 223,
+   "answered": 277,
+   "hoststate": "inprogress"
+  },
+  "233": {
+   "status": 45,
+   "tries": 2,
+   "engineattemptid": 224,
+   "answered": 245,
+   "hoststate": "inprogress"
+  },
+  "234": {
+   "status": 45,
+   "tries": 2,
+   "engineattemptid": 225,
+   "answered": 222,
+   "hoststate": "inprogress"
+  }
+ },
+ "after": {
+  "232": {
+   "status": 20,
+   "tries": 3,
+   "engineattemptid": 223,
+   "answered": 300,
+   "hoststate": "complete"
+  },
+  "233": {
+   "status": 20,
+   "tries": 3,
+   "engineattemptid": 224,
+   "answered": 300,
+   "hoststate": "complete"
+  },
+  "234": {
+   "status": 20,
+   "tries": 3,
+   "engineattemptid": 225,
+   "answered": 300,
+   "hoststate": "complete"
+  }
+ },
+ "counts": {
+  "20": 6
+ },
+ "answeredbefore": 744,
+ "answeredafter": 900
+}

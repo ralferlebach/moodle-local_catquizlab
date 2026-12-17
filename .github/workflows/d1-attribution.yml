@@ -67,6 +67,7 @@ jobs:
           set -euo pipefail
           python3 plugin/.github/scripts/d1_cells.py self-test
           python3 plugin/.github/scripts/d1_manifest.py --self-test
+          python3 plugin/.github/scripts/d1_segment_row.py --self-test
           python3 plugin/.github/scripts/d1-lab-baseline.py --self-test
           python3 plugin/.github/scripts/d1_telemetry_check.py --self-test
           python3 plugin/.github/scripts/d1_compare.py --self-test
@@ -222,6 +223,7 @@ jobs:
         working-directory: ${{ env.CORE_ROOT }}
         run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
       - name: Play segment 1
+        id: play
         timeout-minutes: 330
         env:
           DB: ${{ matrix.db }}
@@ -229,6 +231,7 @@ jobs:
           WORKERS: ${{ matrix.workers }}
           SEG: '1'
           LINE: ${{ matrix.line }}
+          SEGMENT_MIN: ${{ matrix.segmentmin }}
           STATE: ${{ github.workspace }}/state
           OUT: ${{ github.workspace }}/evidence/d1
           SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
@@ -243,7 +246,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
-        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
+        # Only a state this segment wrote itself (re-audit 2026121702): a fresh checkpoint, or the cell finished — never
+        # what may still lie in state/ from the segment before; also when a report after the checkpoint failed.
+        if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true') }}
         with:
           name: d1-state-${{ matrix.line }}-1
           path: state
@@ -332,6 +337,7 @@ jobs:
         working-directory: ${{ env.CORE_ROOT }}
         run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
       - name: Play segment 2
+        id: play
         if: ${{ steps.todo.outputs.todo == 'true' }}
         timeout-minutes: 330
         env:
@@ -340,6 +346,7 @@ jobs:
           WORKERS: ${{ matrix.workers }}
           SEG: '2'
           LINE: ${{ matrix.line }}
+          SEGMENT_MIN: ${{ matrix.segmentmin }}
           STATE: ${{ github.workspace }}/state
           OUT: ${{ github.workspace }}/evidence/d1
           SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
@@ -353,7 +360,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
-        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
+        # Only a state this segment wrote itself or a cell finished earlier carried on (re-audit 2026121702).
+        if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true'
+          || steps.todo.outputs.todo == 'false') }}
         with:
           name: d1-state-${{ matrix.line }}-2
           path: state
@@ -440,6 +449,7 @@ jobs:
         working-directory: ${{ env.CORE_ROOT }}
         run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
       - name: Play segment 3
+        id: play
         if: ${{ steps.todo.outputs.todo == 'true' }}
         timeout-minutes: 330
         env:
@@ -448,6 +458,7 @@ jobs:
           WORKERS: ${{ matrix.workers }}
           SEG: '3'
           LINE: ${{ matrix.line }}
+          SEGMENT_MIN: ${{ matrix.segmentmin }}
           STATE: ${{ github.workspace }}/state
           OUT: ${{ github.workspace }}/evidence/d1
           SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts
@@ -461,7 +472,9 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
-        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
+        # Only a state this segment wrote itself or a cell finished earlier carried on (re-audit 2026121702).
+        if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true'
+          || steps.todo.outputs.todo == 'false') }}
         with:
           name: d1-state-${{ matrix.line }}-3
           path: state
@@ -548,6 +561,7 @@ jobs:
         working-directory: ${{ env.CORE_ROOT }}
         run: php admin/cli/cfg.php --component=local_catquiz --name=attempttrace --set=1
       - name: Play segment 4 — a cell not finished in it is red
+        id: play
         if: ${{ steps.todo.outputs.todo == 'true' }}
         timeout-minutes: 330
         env:
@@ -557,6 +571,7 @@ jobs:
           SEG: '4'
           SEG_MAX: '4'
           LINE: ${{ matrix.line }}
+          SEGMENT_MIN: ${{ matrix.segmentmin }}
           STATE: ${{ github.workspace }}/state
           OUT: ${{ github.workspace }}/evidence/d1
           SCRIPTS: ${{ github.workspace }}/plugin/.github/scripts

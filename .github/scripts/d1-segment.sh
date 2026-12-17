@@ -12,20 +12,24 @@
 #
 # Environment: DB (pgsql|mariadb), ANSWERS, WORKERS, SEG (1..4), LINE (the cell's checkpoint line), STATE (the state
 # directory: downloaded from the segment before, uploaded by this one once its checkpoint is written), OUT (evidence),
-# MOODLE_ROOT, CORE_ROOT, SCRIPTS (.github/scripts), SEGMENT_MIN (most minutes of play, default 290), STEP_DEADLINE
+# MOODLE_ROOT, CORE_ROOT, SCRIPTS (.github/scripts), SEGMENT_MIN (most minutes of play, from the plan; default 250
+# as d1_cells.py), STEP_DEADLINE
 # (epoch seconds the step is stopped at, default now + 330 minutes), POST_MIN (minutes kept after play for the
 # checkpoint and the reports, default 45), WEBLIMIT.
 # Writes "done=true|false" and "checkpoint=written|none" to $GITHUB_OUTPUT.
 #
-# Re-audit 2026121701 (#172/#177/#183): all eight segment-1 jobs of D1 49918437499 were red in "Play segment 1" and the
-# follow-up jobs found no checkpoint. Segment 1 played 290 minutes after preparing a pool of 2500 questions inside the
-# same 330-minute step, and only then dumped the state — after the reports of 290 minutes of engine tracing — with no
-# time kept for either: a step stopped by its time limit leaves no checkpoint. Now the play ends at the deadline less
-# POST_MIN whatever came before it, and the checkpoint is written before the reports: a report that fails still makes
-# the segment red, but the next segment resumes from its state instead of the cell being played again.
+# Re-audits 2026121701/02 (#172/#177/#183): all eight segment-1 jobs of D1 49918437499 were red in "Play segment 1"
+# and the follow-up jobs found no checkpoint. The cause, read by the auditor in the original job logs: the matrix row,
+# built inline here, iterated the summary's sittings maps "before"/"after" as lists — they are objects keyed by sitting
+# id — and stopped with "AttributeError: 'str' object has no attribute 'get'" after 23 000–34 000 answers each; not
+# the time limit (build 2026121701 assumed that, wrongly). The row and the hand-on state are read by
+# d1_segment_row.py now, with the producer's counters checked against the maps and a self-test on the real format.
+# Kept from 2026121701: the play ends at the step's deadline less POST_MIN, and the checkpoint is written before the
+# reports, so a report that fails still makes the segment red but its fresh state is handed on. The times of the
+# phases are written to $OUT/$name-phases.jsonl: the measured budget of the checkpoint and the reports.
 set -euo pipefail
 : "${DB:?}" "${ANSWERS:?}" "${WORKERS:?}" "${SEG:?}" "${LINE:?}" "${STATE:?}" "${OUT:?}" "${MOODLE_ROOT:?}" "${CORE_ROOT:?}" "${SCRIPTS:?}"
-SEGMENT_MIN="${SEGMENT_MIN:-290}"
+SEGMENT_MIN="${SEGMENT_MIN:-250}"
 STEP_DEADLINE="${STEP_DEADLINE:-$(( $(date +%s) + 330 * 60 ))}"
 POST_MIN="${POST_MIN:-45}"
 CLI="$MOODLE_ROOT/local/catquizlab/cli"
@@ -33,6 +37,8 @@ name="seg$SEG"
 mkdir -p "$OUT" "$STATE"
 output() { if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1" >> "$GITHUB_OUTPUT"; fi; }
 stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+phase() { echo "{\"phase\": \"$1\", \"at\": $(date +%s)}" >> "$OUT/$name-phases.jsonl"; }
+phase start
 
 cd "$MOODLE_ROOT"
 resume=""
@@ -72,6 +78,7 @@ else
 fi
 test "${experiment:-0}" -gt 0
 output "checkpoint=none"
+phase prepared
 
 # The minutes of play: what the step has left, less the time kept for the checkpoint and the reports.
 left=$(( (STEP_DEADLINE - $(date +%s)) / 60 - POST_MIN ))
@@ -111,13 +118,8 @@ wait "$sampler" 2>/dev/null || true
 bash "$SCRIPTS/d1-db.sh" "$DB" end "$name" "$OUT"
 
 # The checkpoint first: played without a problem and not finished, the state for the next segment — before any report.
-played="$(python3 -c 'import json,sys
-try:
-    s = json.load(open(sys.argv[1]))
-except (OSError, ValueError):
-    print("problem"); sys.exit(0)
-print("problem" if s.get("problems") or int(sys.argv[2]) != 0 else ("done" if s.get("done") else "open"))' \
-    "$OUT/segment-$SEG.json" "$rc")"
+phase played
+played="$(python3 "$SCRIPTS/d1_segment_row.py" state "$OUT/segment-$SEG.json" "$rc")"
 if [ "$played" = open ]; then
     bash "$SCRIPTS/d1-db.sh" "$DB" dump "$STATE/moodle.dump"
     sudo tar -czf "$STATE/moodledata.tgz" -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
@@ -126,45 +128,18 @@ if [ "$played" = open ]; then
     python3 "$SCRIPTS/long_run_checkpoint.py" write --state "$STATE" --segment "$SEG" --line "$LINE" \
         --summary "$OUT/segment-$SEG.json"
     output "checkpoint=written"
+    phase checkpoint
 fi
 report "$OUT/$name-db.json" "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until"
 report "$OUT/$name-requests.json" "$CLI/request_report.php" --from="$from" --until="$until" --json \
     --raw="$OUT/$name-requests.csv"
 report "$OUT/$name-traces.json" "$CLI/trace_report.php" --from="$from" --until="$until" --json \
     --spans-ndjson="$OUT/$name-spans.ndjson"
-done="$(python3 - "$OUT/segment-$SEG.json" "$OUT/matrix.jsonl" "$name" "$WORKERS" "$from" "$until" "$rc" \
-    "$OUT/$name-samples.jsonl" "$OUT/$name-requests.json" "$OUT/$name-traces.json" "${WEBLIMIT:-}" <<'PY'
-import json, sys
-summaryf, matrix, name, workers, start, end, rc, samplesf, reqf, tracesf, weblimit = sys.argv[1:12]
-try:
-    s = json.load(open(summaryf))
-except (OSError, ValueError):
-    s = {'problems': ['no segment summary'], 'done': False}
-samples = 0
-for line in open(samplesf):
-    try:
-        json.loads(line)
-        samples += 1
-    except ValueError:
-        pass
-r = json.load(open(reqf))
-t = json.load(open(tracesf))
-problems = list(s.get('problems') or [])
-if int(rc) != 0 and not problems:
-    problems.append(f'long_run_segment.php exit {rc}')
-row = {'step': name, 'mode': 'classic', 'workers': int(workers), 'persons': int(workers), 'kind': 'segment',
-       'result': 'FAIL' if problems else 'PASS', 'verdict_reasons': problems, 'seconds': int(end) - int(start),
-       'from': int(start), 'until': int(end), 'samples': samples, 'requests': r.get('requests'),
-       'http5xx': r.get('http5xx'), 'fatals': r.get('fatals'), 'php_peak_mb': r.get('peakmb'),
-       'queries_per_request': r.get('queries'), 'request_ms': r.get('durationms'), 'web_memory_limit': weblimit,
-       'engine_traces': t.get('traces'), 'engine_kinds': t.get('kinds'), 'engine_selector_ms': t.get('selector'),
-       'answered_before': sum(int(x.get('answered') or 0) for x in (s.get('before') or [])),
-       'answered_after': sum(int(x.get('answered') or 0) for x in (s.get('after') or [])), 'done': bool(s.get('done'))}
-with open(matrix, 'a') as f:
-    f.write(json.dumps(row) + '\n')
-print('true' if s.get('done') and not problems else 'false')
-PY
-)"
+phase reported
+# The row of the matrix (d1_segment_row.py, re-audit 2026121702: the summary's sittings maps are objects).
+done="$(python3 "$SCRIPTS/d1_segment_row.py" row "$OUT/segment-$SEG.json" "$OUT/matrix.jsonl" "$name" "$WORKERS" \
+    "$from" "$until" "$rc" "$OUT/$name-samples.jsonl" "$OUT/$name-requests.json" "$OUT/$name-traces.json" \
+    "${WEBLIMIT:-}")"
 python3 "$SCRIPTS/d1_telemetry_check.py" "$OUT" "$name" | tee "$OUT/$name-telemetry.txt"
 if [ "$done" = true ]; then
     php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$ANSWERS" | tee "$OUT/check.txt"
@@ -177,6 +152,7 @@ elif [ "$played" != open ]; then
     exit 1
 fi
 output "done=$done"
+phase end
 if [ "$done" != true ] && [ "$SEG" -ge "${SEG_MAX:-4}" ]; then
     echo "The cell did not finish in ${SEG_MAX:-4} segments: no measurement of it." >&2
     exit 1

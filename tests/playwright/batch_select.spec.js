@@ -13,14 +13,31 @@
 /**
  * #195 AK03/DoD03: experiments chosen in the library, on a phone's width, previewed together and started with one
  * confirmation; a choice taken back is not started. Needs two startable experiments named in BATCH_NAMES
- * ("A,B"); without them the test says so and does not run.
+ * ("A,B"); without them the test says so and does not run. The interface CI seeds them (cli/seed_progress.php
+ * --state=batch, re-audit 2026121702: the test was skipped on all three lines); BATCH_IDS names them, and the test
+ * stops them again when it is done, so that the specs after it find the line as it was.
  */
 
 const {test, expect} = require('@playwright/test');
+const {execFileSync} = require('child_process');
+const path = require('path');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
 const NAMES = (process.env.BATCH_NAMES || '').split(',').map((n) => n.trim()).filter(Boolean);
+const IDS = (process.env.BATCH_IDS || '').split(',').map((n) => n.trim()).filter((n) => /^\d+$/.test(n));
+
+test.afterAll(() => {
+    // Started by the test: stopped again (the operator's stop), not left to the workers of the specs after it.
+    for (const id of IDS) {
+        try {
+            execFileSync('php', [path.resolve(__dirname, '../../cli/stop_experiment.php'), '--experimentid=' + id, '--yes'],
+                {encoding: 'utf8'});
+        } catch (e) {
+            // Nothing started, or already stopped: nothing to undo.
+        }
+    }
+});
 
 test('#195: chosen in the library on a narrow screen, previewed and started together', async({page}) => {
     test.skip(!PASSWORD || NAMES.length < 2, 'MOODLE_ADMIN_PASSWORD and BATCH_NAMES (two startable experiments) needed.');

@@ -362,6 +362,16 @@ jobs:
           grep -E '^CONTINUE_EXPERIMENTID=' /tmp/seed186.txt >> "$GITHUB_ENV"
           echo "CONTINUE_WAIT_MINUTES=20" >> "$GITHUB_ENV"
 
+      # Issue 195 DoD03 (re-audit 2026121702: batch_select.spec.js was skipped on all three lines, BATCH_NAMES unset):
+      # two small planned experiments for the batch start in the library on a narrow screen — chosen, one taken back and
+      # chosen again, previewed and started with one confirmation. The spec stops them again when it is done.
+      - name: Issue 195 — two planned experiments for the batch start
+        working-directory: ${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/seed_progress.php --state=batch | grep -E '^BATCH_(NAMES|IDS)=' >> "$GITHUB_ENV"
+          grep -q '^BATCH_NAMES=' "$GITHUB_ENV"
+
       - name: Play one experiment through the interface
         timeout-minutes: 100
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright

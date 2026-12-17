@@ -24,6 +24,7 @@
  * Options: --state=running|calculating|blocked|finished|empty|parallel. Prints
  * PROGRESS_<STATE>_EXPERIMENTID=<id>. --state=overview seeds three experiments for "All experiments" (#158),
  * --state=library 55 planned ones for the A–Z order (#153); they print OVERVIEW_* and LIBRARY_* lines.
+ * --state=batch: two small planned experiments for the batch start (#195), BATCH_NAMES and BATCH_IDS.
  * --state=stopped: the CLARA case, six runs of 1000 stopped with 1018 collected (#141, #158, #166).
  * --state=technical: finished, but nine sittings of the first run collected as technical ends — the CLARA run 128 case
  * after its reconciliation (order of 01.12.2026 §4.1): "Finished, incomplete", results counted apart.
@@ -60,10 +61,38 @@ $regular = json_encode(['class' => completion_contract::REGULAR, 'source' => 'se
 $state = (string) $options['state'];
 if (
     !in_array($state, ['running', 'calculating', 'blocked', 'finished', 'technical', 'empty', 'parallel', 'overview', 'library',
-        'stopped', 'rows'], true)
+        'stopped', 'rows', 'batch'], true)
 ) {
-    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library, stopped'
-        . ' or rows');
+    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library, stopped,'
+        . ' rows or batch');
+}
+
+// Issue #195 DoD03 (re-audit 2026121702: batch_select.spec.js was skipped on all three lines for want of them): two
+// small planned experiments, startable together from the library — one strategy, two persons each, so that starting
+// them puts little into the line; the spec stops them again when it is done. Prints BATCH_NAMES=<a>,<b> and
+// BATCH_IDS=<id>,<id>.
+if ($state === 'batch') {
+    $stamp = date('Ymd-His');
+    $names = [];
+    $ids = [];
+    foreach (['A', 'B'] as $letter) {
+        $definition = experiment_definition::example_baseline();
+        $definition['name'] = 'Batch ' . $stamp . ' ' . $letter;
+        $definition['persons']['count'] = 2;
+        $definition['replications'] = 1;
+        $definition['strategy'] = 'fastest';
+        unset($definition['sweep']);
+        $saved = experiment_service::save($definition);
+        $id = (int) ($saved['id'] ?? 0);
+        if ($id <= 0) {
+            cli_error('Not defined: ' . json_encode($saved));
+        }
+        $names[] = $definition['name'];
+        $ids[] = $id;
+    }
+    cli_writeln('BATCH_NAMES=' . implode(',', $names));
+    cli_writeln('BATCH_IDS=' . implode(',', $ids));
+    exit(0);
 }
 
 // The run rows 120–125 of CLARA (R2, #181 DoD03): one experiment, six runs of 50 sittings in the states those rows had —
@@ -413,13 +442,15 @@ if (in_array($state, ['running', 'parallel'], true)) {
         'generation' => random_string(32), 'timecreated' => $start, 'timemodified' => $now]);
 }
 
-if ($state === 'parallel') {
-    // A forecast is what this state is seeded for, and a forecast plays the execution line through: a running
+if (in_array($state, ['running', 'parallel'], true)) {
+    // A forecast is what these states are seeded for, and a forecast plays the execution line through: a running
     // experiment is the one holding it. Seeded runs are started outside the line, so they only got a place at its end,
     // behind whatever an earlier spec left holding it — then "no reliable estimate" is the right answer, and the
     // check of the estimate failed (CI 0.7.94 and locally 03.12.2026 on Moodle 5.3, held by an experiment an earlier
     // spec had started). The seed takes the front for two minutes, as the smoke and load tools do, openly and limited;
-    // then the experiment it displaced holds the line again.
+    // then the experiment it displaced holds the line again. Until build 2026121703 only the parallel state did: the
+    // running state failed the same way (#181, interface CI on Moodle 5.3, 17.12.2026: "unreliable", eta:whyguard,
+    // behind an experiment the population guard holds).
     $front = \local_catquizlab\local\execution_queue::take_front($experimentid, 'cli/seed_progress.php', 2 * MINSECS);
     if (empty($front['ok'])) {
         cli_error('The execution line could not be taken for the seeded experiment: ' . $front['reason']);

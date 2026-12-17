@@ -1,0 +1,68 @@
+{
+ "experimentid": 27,
+ "resumed": null,
+ "stopped": {
+  "busy": false,
+  "runs": 1,
+  "queued": 0,
+  "running": 6,
+  "workers": 6,
+  "tasks": 1,
+  "queue": 1,
+  "aggregating": 0
+ },
+ "done": false,
+ "problems": [],
+ "before": {
+  "232": {
+   "status": 0,
+   "tries": 0,
+   "engineattemptid": 0,
+   "answered": null,
+   "hoststate": ""
+  },
+  "233": {
+   "status": 0,
+   "tries": 0,
+   "engineattemptid": 0,
+   "answered": null,
+   "hoststate": ""
+  },
+  "234": {
+   "status": 0,
+   "tries": 0,
+   "engineattemptid": 0,
+   "answered": null,
+   "hoststate": ""
+  }
+ },
+ "workersleft": 0,
+ "after": {
+  "232": {
+   "status": 45,
+   "tries": 1,
+   "engineattemptid": 223,
+   "answered": 30,
+   "hoststate": "inprogress"
+  },
+  "233": {
+   "status": 45,
+   "tries": 1,
+   "engineattemptid": 224,
+   "answered": 20,
+   "hoststate": "inprogress"
+  },
+  "234": {
+   "status": 45,
+   "tries": 1,
+   "engineattemptid": 225,
+   "answered": 9,
+   "hoststate": "inprogress"
+  }
+ },
+ "counts": {
+  "45": 6
+ },
+ "answeredbefore": 0,
+ "answeredafter": 59
+}

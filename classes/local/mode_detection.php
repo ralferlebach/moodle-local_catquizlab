@@ -667,9 +667,10 @@ class mode_detection {
                         'localse' => $row['localse'],
                         'threshold' => abs($threshold),
                         'truedeficit' => (int) self::is_target($true, self::DEFICIT, $threshold),
-                        'estdeficit' => (int) self::is_target($est, self::DEFICIT, $threshold),
+                        'estdeficit' => $row['estdelta'] === null ? null : (int) self::is_target($est, self::DEFICIT, $threshold),
                         'truestrength' => (int) self::is_target($true, self::STRENGTH, $threshold),
-                        'eststrength' => (int) self::is_target($est, self::STRENGTH, $threshold),
+                        'eststrength' => $row['estdelta'] === null ? null
+                            : (int) self::is_target($est, self::STRENGTH, $threshold),
                         // The twin's sitting in each baseline, where it has a valid one.
                         'baseline_allsubs' => $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null,
                         'baseline_classic' => $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null,

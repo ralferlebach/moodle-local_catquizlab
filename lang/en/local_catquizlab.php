@@ -797,6 +797,7 @@ $string['exposure:sources'] = 'Items per scale counted from: {$a}';
 $string['exposure:steps'] = 'the sittings\' own steps';
 $string['exposure:unknown'] = 'not determinable';
 $string['exposure:unknownitems'] = '{$a} scale result(s) with an unknown item count — not counted as 0, not in the figures';
+$string['exposure:unknownreference'] = '{$a} scale result(s) without the sitting\'s global reference (final ability contradicting the engine or missing) — no deviation, not in the spread or the figures';
 $string['exposure:unmapped'] = 'an administered item is not assigned to any scale of the run';
 $string['exposure:withoutitems'] = '{$a} scale result(s) estimated although no item of the scale was administered — left out';
 $string['failure:earlier'] = 'Earlier failed request, recovered (not the cause)';

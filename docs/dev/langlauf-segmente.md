@@ -50,3 +50,12 @@ Zeitreserve. `d1-segment.sh` spielt jetzt bis zur Frist des Schritts (`STEP_DEAD
 wird nicht neu gespielt). Weniger als 20 Minuten Restspielzeit nach der Vorbereitung beenden das Segment sofort rot.
 Die Ursache ist aus der Schrittarithmetik abgeleitet; die Segment-1-Logs des Laufs (Artefakte
 `d1-*-2500-w{20,30}-seg1`) bestätigen sie oder widerlegen sie.
+
+## Korrektur der Ursache und Planer (Build 2026121703)
+
+Die acht roten Segment-1-Jobs des Laufs 49918437499 endeten nach Auditor-Lesung der Joblogs nicht am Zeitlimit, sondern
+mit `AttributeError: 'str' object has no attribute 'get'`: die Matrixzeile iterierte die Sitzungs-Maps der
+Segmentzusammenfassung als Listen. `d1_segment_row.py` liest jetzt die Zähler des Produzenten und prüft sie gegen die
+Maps (Selbsttest im Gate und in der Moodle-CI). Der Zustand wird nur hochgeladen, wenn dieses Segment ihn selbst
+geschrieben (`checkpoint=written`, `done=true`) oder eine fertige Zelle weitergereicht hat. Der Planer paart
+`pgsql:labbase:625:30` mit dem akzeptierten Release-Bein aus 49918437499 (gleicher Engine-Satz, gleiches Messdesign).

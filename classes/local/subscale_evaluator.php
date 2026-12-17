@@ -206,6 +206,10 @@ class subscale_evaluator {
         })();
 
         $people = [];
+        // Sittings whose global reference is not known (#197 AK03): no deviation, no person in the figures; and
+        // older traces without a final θ, measured against the mean of their subscale estimates, said apart.
+        $unknownreference = 0;
+        $meanreference = 0;
         foreach ($rows as $row) {
             // The digest is enough: the end estimates per scale (#147).
             $trace = trace_digest::decode($row);
@@ -217,10 +221,16 @@ class subscale_evaluator {
             // estimates keeps this working for traces that predate it, and
             // still uses no ground truth.
             $peroptions = $options;
-            // The final θ from the same decision as the results row (#197 AK03).
+            // The final θ from the same decision as the results row (#197 AK03). One that contradicts the engine is
+            // not replaced by the mean of the subscale estimates: that fallback is for traces without a final θ.
             $finaltheta = se_source::theta($trace);
             if ($finaltheta !== null) {
                 $peroptions['estglobal'] = $finaltheta;
+            } else if (($trace['finalthetasource'] ?? '') === se_source::CONFLICT) {
+                $unknownreference++;
+                continue;
+            } else {
+                $meanreference++;
             }
 
             $result = self::evaluate_person((array) $profile, (array) $scaleabilities, $scalemapindex, $peroptions);
@@ -229,7 +239,7 @@ class subscale_evaluator {
             }
         }
 
-        $summary = self::aggregate($people);
+        $summary = self::aggregate($people) + ['unknownreference' => $unknownreference, 'meanreference' => $meanreference];
         self::persist($runid, $summary);
 
         return $summary;
@@ -405,6 +415,10 @@ class subscale_evaluator {
             'dpf_localn'    => $summary['localn'],
             'dpf_localbias' => $summary['localbias'],
             'dpf_localrmse' => $summary['localrmse'],
+            // The denominators beside the figures (#197 AK03): without a global reference, and with the mean of the
+            // subscale estimates as the reference of an older trace.
+            'dpf_unknownreference' => $summary['unknownreference'] ?? 0,
+            'dpf_meanreference' => $summary['meanreference'] ?? 0,
         ];
         foreach ($summary['multik'] as $k => $measures) {
             foreach ($measures as $name => $value) {

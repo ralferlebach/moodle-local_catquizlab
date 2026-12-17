@@ -416,6 +416,8 @@ class results_export {
         // In the figures or not (#115): a valid scale result of a valid sitting; and its state, by which the filters
         // "invalid" and "unknown" select (#157, 0.7.71).
         'valid', 'validitystate',
+        // Why there is no deviation, no error and no coverage: the sitting's global reference is not known (#197 AK03).
+        'referencereason',
     ];
 
     /**

@@ -31,6 +31,7 @@ fit one job (estimate below) and is played in segments, as the long run of #172 
     d1_cells.py self-test
 """
 import json
+import os
 import sys
 
 DBS = ('pgsql', 'mariadb')
@@ -71,6 +72,50 @@ for (_db, _variant, _answers), _artefact in _ARTEFACTS_49918437499.items():
         COVERED['%s:%s:%d:%d' % (_db, _variant, _answers, _workers)] = (
             'D1 run 49918437499 (commit 0d5eaf0), artefact %d d1-%s-%s-%d, accepted in the re-audit of 17.12.2026'
             % (_artefact, _db, _variant, _answers))
+# The measurement design of a D1 cell that is not segmented (load_matrix in the job "measure"): the same in run
+# 49918437499 and now. A change of the measuring path counts it up, and accepted cells of an older design then pair
+# with nothing.
+DESIGN = 1
+# What made the cells of run 49918437499: commit 0d5eaf0, the release engine set of .github/engine-pins.env (both
+# variants), DESIGN 1. Between 0d5eaf0 and build 2026121702 the plugin changed in result evaluation and in the
+# collection of a finished sitting (#197) and in D1's segmented path; not in the requests a worker makes per answer
+# (start, question, answer, oracle) nor in load_matrix. A leg accepted from that run pairs with a new leg as long as
+# the engine set and DESIGN are the same.
+ACCEPTED_FROM = {'49918437499': {'commit': '0d5eaf0', 'design': 1, 'pins': {
+    'LEGACY_CATQUIZ_SHA': 'b59e40da7b76ca76c0032d301f0117fe44cd1c75',
+    'LEGACY_ADAPTIVEQUIZ_SHA': 'd4139530ff808c7eddd7f8dfabc5b45f2963ebbc',
+    'LEGACY_CATMODEL_SHA': '4b23376d4b9e082cfe2a02d729410ad3c9f8b46c'}}}
+PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'engine-pins.env')
+
+
+def release_pins(path=PINS_FILE):
+    """The release engine set this checkout plays: KEY=SHA lines of engine-pins.env."""
+    pins = {}
+    try:
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith('#') and '=' in line:
+                    k, v = line.split('=', 1)
+                    pins[k] = v
+    except OSError:
+        pass
+    return pins
+
+
+def compatible_partner(cell, pins=None):
+    """The provenance of an accepted leg that may pair with a new one, or None."""
+    provenance = COVERED.get(cell)
+    if provenance is None:
+        return None
+    for run, made in ACCEPTED_FROM.items():
+        if run in provenance:
+            current = release_pins() if pins is None else pins
+            same = made['design'] == DESIGN and all(current.get(k) == v for k, v in made['pins'].items())
+            return provenance + f' (commit {made["commit"]}, same engine set and design)' if same else None
+    return None
+
+
 # The nine cells the re-audit of 17.12.2026 left open (section 5.1), in its order.
 OPEN_20261217 = ('pgsql:labbase:625:30 pgsql:labbase:2500:20 pgsql:labbase:2500:30 pgsql:release:2500:20 '
                  'pgsql:release:2500:30 mariadb:labbase:2500:20 mariadb:labbase:2500:30 mariadb:release:2500:20 '
@@ -177,7 +222,9 @@ def plan(cells):
             if segments > SEGMENTS:
                 raise ValueError(f'{key(c)}: about {minutes:.0f} min, more than {SEGMENTS} segments')
             chains.append({'db': d, 'variant': v, 'answers': a, 'workers': w, 'cell': key(c),
-                           'line': f'd1-{d}-{v}-{a}-w{w}', 'estimate': round(minutes), 'segments': segments})
+                           'line': f'd1-{d}-{v}-{a}-w{w}', 'estimate': round(minutes), 'segments': segments,
+                           # The play of each segment the plan counts on: d1-segment.sh takes it (re-audit 2026121702).
+                           'segmentmin': SEGMENT_MIN})
             continue
         groups.setdefault((d, v, a), []).append(w)
     steps = []
@@ -192,16 +239,25 @@ def plan(cells):
         steps.append({'db': d, 'variant': v, 'answers': a, 'workers': ' '.join(str(w) for w in ws),
                       'cells': ' '.join(key((d, v, a, w)) for w in ws), 'minutes': steplimit,
                       'estimate': round(total)})
-    # Every leg's pair must be in the plan: a cell without its other leg is no comparison (#183 DoD03).
+    # Every leg's pair must be in the plan, or accepted already as a compatible measurement (re-audit 2026121702,
+    # D1 50053782633: the nine open cells were refused, as pgsql labbase 625/30's release leg is accepted, not
+    # replanned). A cell without either is no comparison (#183 DoD03).
     unpaired = []
+    partners = {}
     for c in cells:
         d, v, a, w = c
         other = 'labbase' if v in ('release',) else 'release'
         if v == 'engprev':
             other = 'release'
-        if (d, other, a, w) not in cells:
+        mate = (d, other, a, w)
+        if mate in cells:
+            continue
+        accepted = compatible_partner(key(mate))
+        if accepted is not None:
+            partners[key(c)] = accepted
+        else:
             unpaired.append(key(c))
-    return {'steps': steps, 'chains': chains, 'unpaired': unpaired}
+    return {'steps': steps, 'chains': chains, 'unpaired': unpaired, 'partners': partners}
 
 
 def estimate_text(cells):
@@ -258,9 +314,10 @@ def self_test():
     check('a segment plays at most what its step leaves after preparation and the checkpoint',
           SEGMENT_MIN + 35 + 45 <= JOB_LIMIT_MIN)
     check('the full matrix is paired', p['unpaired'] == [])
-    one = select('pgsql:release:625:20')
-    check('one cell selected', one == [('pgsql', 'release', 625, 20)])
-    check('a single leg is said unpaired', plan(one)['unpaired'] == ['pgsql:release:625:20'])
+    one = select('pgsql:release:2500:20')
+    check('one cell selected', one == [('pgsql', 'release', 2500, 20)])
+    check('a single leg whose other leg is not accepted is said unpaired',
+          plan(one)['unpaired'] == ['pgsql:release:2500:20'])
     check('a wildcard expands', len(select('mariadb:*:2500:*')) == 8)
     for bad in ('pgsql:release:625:50', 'oracle:release:25:1', 'pgsql:release:300:5', 'pgsql:rel:25:1',
                 'pgsql:release:25', '', 'pgsql:release:x:1'):
@@ -280,6 +337,26 @@ def self_test():
               select('pgsql:labbase:625:30') == [('pgsql', 'labbase', 625, 30)])
     finally:
         del COVERED['pgsql:labbase:625:30']
+    # The CLI path as D1 50053782633 took it (plan, default "missing"), with the 55 accepted cells.
+    import contextlib
+    import io
+    err = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        code = main(['d1_cells.py', 'plan'])
+    check('CLI plan of "missing" with 55 accepted cells: exit 0, no unpaired cell', code == 0 and 'without' not in
+          err.getvalue())
+    pm = plan(select('missing'))
+    check('pgsql labbase 625/30 pairs with the accepted release leg of run 49918437499',
+          pm['unpaired'] == [] and list(pm['partners']) == ['pgsql:labbase:625:30']
+          and '49918437499' in pm['partners']['pgsql:labbase:625:30'])
+    check('another engine set: the accepted leg does not pair', compatible_partner(
+        'pgsql:release:625:30', pins={'LEGACY_CATQUIZ_SHA': 'other'}) is None)
+    check('a leg neither planned nor accepted stays unpaired', plan(select('pgsql:labbase:2500:20'))['unpaired']
+          == ['pgsql:labbase:2500:20'])
+    check('this checkout plays the release set the accepted legs were measured with',
+          all(release_pins().get(k) == v for k, v in ACCEPTED_FROM['49918437499']['pins'].items()))
+    check('every chain carries the play per segment of the plan',
+          all(c['segmentmin'] == SEGMENT_MIN for c in plan(select('missing'))['chains']))
     check('estimate: 2500 at W30 needs 4 segments',
           [c['segments'] for c in plan(select('pgsql:release:2500:30'))['chains']] == [4])
     print(f'{cases - failed} of {cases} cases as expected.')
@@ -312,6 +389,8 @@ def main(argv):
     if p['unpaired'] and args.get('--allow-unpaired') != 'true':
         print('D1 plan: cells without their other leg (no comparison): ' + ' '.join(p['unpaired']), file=sys.stderr)
         return 1
+    for cell, accepted in sorted(p['partners'].items()):
+        print(f'D1 plan: {cell} pairs with the accepted {accepted}')
     out = {'steps': json.dumps(p['steps']), 'chains': json.dumps(p['chains']),
            'hassteps': 'true' if p['steps'] else 'false', 'haschains': 'true' if p['chains'] else 'false',
            'cells': ' '.join(key(c) for c in cells)}

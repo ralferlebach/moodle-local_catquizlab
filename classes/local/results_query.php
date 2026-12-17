@@ -1565,7 +1565,8 @@ class results_query {
             // The item counts behind it (#113): where they are from, what was
             // found on the way, and the scale results that are not "measured"
             // — none administered for certain, or not known.
-            'sittings' => 0, 'sources' => [], 'diagnosis' => [], 'unknownitems' => 0, 'withoutitems' => 0,
+            'sittings' => 0, 'sources' => [], 'diagnosis' => [], 'unknownitems' => 0, 'unknownreference' => 0,
+            'withoutitems' => 0,
             // From what there was to what went in, step by step (#112, section 4):
             // of the scale results with an administered item, those of valid
             // sittings; of those, the ones with truth and estimate; of those,
@@ -1594,7 +1595,21 @@ class results_query {
             $unestimatedbefore = local_analysis::$unestimated;
             $strategy = (string) $observation['strategy'];
             foreach (local_analysis::subscale_rows($full + ['exposure' => $exposure], $map) as $row) {
-                // Every collected scale result with an estimate, whatever became of it.
+                if ($row['estdelta'] === null) {
+                    // No global reference (#197 AK03, re-audit 2026121702): its estimate and the engine's verdict
+                    // stay in the row, but there is no deviation — not in the spread, not in a figure, not valid
+                    // by either rule; counted apart with its reason.
+                    $coverage['unknownreference']++;
+                    $coverage['reasons'][(string) $row['referencereason']] =
+                        ($coverage['reasons'][(string) $row['referencereason']] ?? 0) + 1;
+                    $row['valid'] = false;
+                    $row['validitystate'] = result_validity::UNKNOWN;
+                    if ($mode === result_validity::ALL || $mode === result_validity::UNKNOWN) {
+                        yield $row;
+                    }
+                    continue;
+                }
+                // Every collected scale result with an estimate and a reference, whatever became of it.
                 self::accumulate($coverage['spread'][$strategy]['all'], $row);
                 if ($row['items'] === null) {
                     // Not known is not none (#113): not in the denominator of

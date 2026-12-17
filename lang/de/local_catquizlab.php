@@ -797,6 +797,7 @@ $string['exposure:sources'] = 'Fragen je Skala gezählt aus: {$a}';
 $string['exposure:steps'] = 'den Schritten der Bearbeitungen selbst';
 $string['exposure:unknown'] = 'nicht ermittelbar';
 $string['exposure:unknownitems'] = '{$a} Skalenergebnis(se) mit unbekannter Fragenzahl — nicht als 0 gewertet, nicht in den Kennwerten';
+$string['exposure:unknownreference'] = '{$a} Skalenergebnis(se) ohne globale Referenz der Sitzung (finale Fähigkeit widerspricht der Engine oder fehlt) — keine Abweichung, nicht in Streuung und Kennzahlen';
 $string['exposure:unmapped'] = 'eine gestellte Frage ist keiner Skala des Versuchsdurchlaufs zugeordnet';
 $string['exposure:withoutitems'] = '{$a} Skalenergebnis(se) geschätzt, obwohl keine Frage der Skala gestellt wurde — nicht berücksichtigt';
 $string['failure:earlier'] = 'Frühere fehlgeschlagene Anfrage, danach fortgesetzt (nicht die Ursache)';
