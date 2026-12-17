@@ -63,7 +63,7 @@ final class completion_contract_test extends \advanced_testcase {
         }
 
         return ['items' => $items, 'responses' => $responses, 'nitems' => count($items), 'finaltheta' => 0.3,
-            'finalse' => 0.25, 'stopreason' => $stop];
+            'finalse' => 0.25, 'finalsesource' => 'engine-root', 'stopreason' => $stop];
     }
 
     /**

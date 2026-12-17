@@ -19,9 +19,10 @@
  *
  *     php cli/se_audit.php --runid=N [--runid=M …] | --experimentid=E   [--json]
  *
- * For each run: sittings by provenance (se_source), quantiles of the stored and the corrected error and of their
- * difference, coverage by one and two standard errors under each, RMSE, and the sittings that pass the run's maximum
- * standard error under each. Nothing is written.
+ * For each run (se_audit): its provenance (manifest versions, the sittings' own roots), sittings by source
+ * (se_source), and apart, each with its own denominator: the stored values and the verified ones (unknown ones only
+ * counted) — quantiles, coverage by one and two SE, RMSE, within the maximum SE, over all and over the valid sittings
+ * (the results' validity filter). The raw rows are fingerprinted before and after. Nothing is written.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -54,38 +55,47 @@ if ($options['json']) {
     echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
     exit(0);
 }
+$fmt = static fn(mixed $v): string => $v === null ? '-' : (string) $v;
+$roots = static function (array $roots): string {
+    $out = [];
+    foreach ($roots as $root => $n) {
+        $out[] = ($root === 0 ? 'unknown' : (string) $root) . ':' . $n;
+    }
+    return implode(', ', $out);
+};
 foreach ($report as $run) {
     printf(
-        "run %d  root %d  semax %s  rule %d  sittings %d\n",
+        "run %d  rule %d  semax %s  sittings %d  unknown %d  roots %s%s  plugins %s  raw rows %s\n",
         $run['runid'],
-        $run['rootscaleid'],
-        $run['semax'] === null ? '-' : $run['semax'],
         $run['rule'],
-        $run['sittings']
+        $fmt($run['semax']),
+        $run['sittings'],
+        $run['unknown'],
+        $roots($run['provenance']['roots']),
+        $run['provenance']['reprovisioned'] ? ' (provisioned again)' : '',
+        json_encode($run['provenance']['plugins']),
+        $run['unchanged'] ? 'unchanged' : 'CHANGED'
     );
     foreach ($run['statuses'] as $status => $count) {
         printf("  %-18s %d\n", $status, $count);
     }
-    foreach (['stored', 'corrected', 'difference'] as $kind) {
-        $s = $run[$kind];
-        printf(
-            "  %-10s n=%d mean=%s p05=%s p50=%s p95=%s\n",
-            $kind,
-            $s['n'],
-            var_export($s['mean'], true),
-            var_export($s['p05'], true),
-            var_export($s['p50'], true),
-            var_export($s['p95'], true)
-        );
+    foreach (['stored', 'verified'] as $set) {
+        foreach (['all', 'valid'] as $subset) {
+            $f = $run[$set][$subset];
+            printf(
+                "  %-8s %-5s n=%d p05=%s p50=%s p95=%s cov1=%s cov2=%s (n=%d) rmse=%s within-semax=%s\n",
+                $set,
+                $subset,
+                $f['n'],
+                $fmt($f['p05']),
+                $fmt($f['p50']),
+                $fmt($f['p95']),
+                $fmt($f['coverage1']),
+                $fmt($f['coverage2']),
+                $f['coveragen'],
+                $fmt($f['rmse']),
+                $fmt($f['withinsemax'])
+            );
+        }
     }
-    printf(
-        "  coverage stored 1SE=%s 2SE=%s | corrected 1SE=%s 2SE=%s  rmse=%s  semax-pass stored=%s corrected=%s\n",
-        var_export($run['coverage']['stored']['one'], true),
-        var_export($run['coverage']['stored']['two'], true),
-        var_export($run['coverage']['corrected']['one'], true),
-        var_export($run['coverage']['corrected']['two'], true),
-        var_export($run['rmse'], true),
-        var_export($run['semaxpass']['stored'], true),
-        var_export($run['semaxpass']['corrected'], true)
-    );
 }

@@ -86,7 +86,7 @@ class behat_local_catquizlab extends behat_base {
                     'status' => \local_catquizlab\local\attempt_scheduler::STATUS_COLLECTED,
                     'tries' => 1, 'runtimems' => 4000,
                     'tracejson' => json_encode([
-                        'finaltheta' => 0.1 * $i, 'finalse' => 0.34, 'items' => range(1, 15),
+                        'finaltheta' => 0.1 * $i, 'finalse' => 0.34, 'finalsesource' => 'engine-root', 'items' => range(1, 15),
                         // A mixed pattern: valid by the engine's definitions (#112).
                         'responses' => array_combine(range(1, 15), array_map(
                             static fn(int $q): float => (float) ($q % 2),
@@ -276,7 +276,8 @@ class behat_local_catquizlab extends behat_base {
             'runid' => $run->id, 'personid' => $person->id,
             'status' => \local_catquizlab\local\attempt_scheduler::STATUS_COLLECTED, 'tries' => 1, 'runtimems' => 4000,
             'tracejson' => json_encode([
-                'finaltheta' => 0.2, 'finalse' => 1 / sqrt($information), 'information' => $information,
+                'finaltheta' => 0.2, 'finalse' => 1 / sqrt($information),
+                    'finalsesource' => 'engine-root', 'information' => $information,
                 'items' => array_map('intval', array_keys($played)), 'nitems' => count($played),
                 'stopreason' => 'Reached maximum number of questions',
                 'scaleabilities' => [],

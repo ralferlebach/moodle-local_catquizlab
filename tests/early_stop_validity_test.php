@@ -128,7 +128,7 @@ final class early_stop_validity_test extends \advanced_testcase {
         $lengths = array_merge($short, array_fill(0, 28, 20));
         foreach ($lengths as $i => $n) {
             $person = $generator->create_person(['runid' => $run->id, 'abilityglobal' => 0.1 * ($i % 7)]);
-            $trace = ['finaltheta' => 0.1 * ($i % 7) + 0.05, 'finalse' => $n < 15 ? 0.18 : 0.31,
+            $trace = ['finaltheta' => 0.1 * ($i % 7) + 0.05, 'finalse' => $n < 15 ? 0.18 : 0.31, 'finalsesource' => 'engine-root',
                 'items' => range(1, $n), 'nitems' => $n,
                 'responses' => array_combine(range(1, $n), array_map(static fn(int $k): float => (float) ($k % 2), range(1, $n))),
                 'stopreason' => 'Keine weiteren Fragen', 'scaleabilities' => []];

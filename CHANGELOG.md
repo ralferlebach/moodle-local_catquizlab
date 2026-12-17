@@ -6,15 +6,57 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-17 — Version 2026121700. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-17 — Version 2026121701. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of seven builds, newest first: 2026121700 (this one), 2026121600, 2026121500,
+The release is 0.8.0. It is made of eight builds, newest first: 2026121701 (this one), 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121701 — 2026-12-17 (re-audit of 2026121700: 18 open issues)
+
+#### Fixed (#197)
+
+- The CAT attempt of a sitting is the one of its own host attempt, user and instance: none → `missing`, several →
+  `ambiguous` (`engineattemptsource`); no first match among several.
+- One measurement tuple per scale from the engine's final result rows of that CAT attempt, user and context (θ, SE, N,
+  validity, status codes; provisional and prior rows left out); differing final rows → `ambiguous`. `finaltheta` keeps
+  the attempt row's full precision; the result row (stored by the engine at two decimals) is its check
+  (`finalthetasource`: `engine-root`, `engine-conflict`, `engine-attempt`).
+- Stored, unverified standard errors are shown and no longer used: `se_source::global()`/`scales()` give `se = null`
+  for them, so the result rows, the validity fallback, scatter and exports use only engine, verified or corrected root
+  values. A recorded `missing`/`ambiguous` per scale is not overwritten by the validity evidence; a contradicting engine
+  value is `engine-conflict`.
+- The root is the sitting's own (`se_source::root_of()`: recorded, else the single parentless scale of the trace in the
+  run's scale map of any generation, else unknown); the completion contract and the result page's validity thresholds
+  use it — not the run's newest generation, never a guessed root.
+- The lab's Fisher control leaves out the engine's pilots: the engine's played lists keep pilots, its SE does not
+  (experiment 160). The collector reads them from the engine's per-question record (`trace.pilots`); without it, without
+  a played list, with missing parameters or polytomous items the control is `partial`; true and stored parameters apart.
+
+#### Fixed (#172)
+
+- The long-run check (`cli/long_run_check.php`, the twenty-check of the segmented 20 × 2502 run) counted a resume one
+  answer above the stopped execution's last report as a problem (CI 47519877490: 15 of 20). At the operator's stop a
+  submission can be in flight: the engine stores it, the stopped worker never confirms it, its late report is fenced
+  as stale. The rule is one place now (`resume_baseline::verdict()`): one more after the operator's stop, for the same
+  engine attempt, with no snapshot or one read before the answer landed, is counted apart (`inflightatstop`), as the
+  in-flight answer at an execution's end already was; anything else stays a problem. Doubled or lost answers remain
+  the final counts' check.
+
+#### Added
+
+- `cli/se_check.php`: per sitting the engine's root θ and SE against trace, results row, attempt CSV and research
+  package, and 1/√I at the engine's θ over the productive root items; exit 1 on any mismatch. `cli/se_paired.php` and
+  `cli/se_paired.sh`: the paired fixture (CLASSIC, CAT fastest, ALLSUBS; same persons and seeded pool; four pilots per
+  run set before any worker), played by real workers. A new step of the Worker end-to-end CI runs it on both engine
+  sets.
+- `cli/se_audit.php`: reads through the result query at every validity level; per run manifest pins, the sittings' own
+  roots (unknown apart), verified and unknown denominators, all and valid (the result page's filter), and a SHA-256 of
+  the raw rows before and after.
 
 ### Build 2026121700 — 2026-12-17 (re-audit rev2 of 16.12.2026: 18 open issues, #197 new)
 

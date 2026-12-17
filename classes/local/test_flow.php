@@ -144,9 +144,7 @@ class test_flow {
                 'droppedscales' => $counts === null ? null : $counts[scale_states::DROPPED],
             ];
         }
-        $runid = (int) ($observation['runid'] ?? 0);
-        $rootscaleid = $runid > 0 ? (int) engine_validity::thresholds($runid)['rootscaleid'] : 0;
-        $metrics = self::information_path($steps, $played, $trace, $rootscaleid);
+        $metrics = self::information_path($steps, $played, $trace);
 
         $scales = [];
         if ($progress !== []) {
@@ -462,13 +460,12 @@ class test_flow {
      *
      * @param mixed[][] $steps The steps built so far.
      * @param mixed[][] $played The played questions, in order, with their parameters.
-     * @param mixed[] $trace The collected trace.
-     * @param int $rootscaleid The root scale of the run's test, for the engine's global standard error (#197).
+     * @param mixed[] $trace The collected trace (its global standard error: se_source, the sitting's own root, #197).
      * @return array{steps: array<array<mixed>>, final: array<mixed>}
      */
-    public static function information_path(array $steps, array $played, array $trace, int $rootscaleid = 0): array {
+    public static function information_path(array $steps, array $played, array $trace): array {
         $enginetime = isset($trace['information']) && is_numeric($trace['information']) ? (float) $trace['information'] : null;
-        $enginese = se_source::global($trace, $rootscaleid)['se'];
+        $enginese = se_source::global($trace)['se'];
 
         // Each item's parameters read once (#147): the sum below is over every item played so far at every step's
         // ability, six hundred times six hundred for a long sitting, and reading them each time was most of a step

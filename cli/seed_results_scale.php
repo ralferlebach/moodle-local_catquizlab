@@ -144,9 +144,11 @@ foreach ($runs as $runindex => $run) {
             $path[] = ['step' => $k + 1, 'abilities' => array_map(static fn($v) => round($v, 5), $abilities)];
         }
         $ses = array_map(static fn(float $ability): float => round(0.25 + 0.2 * mt_rand() / mt_getrandmax(), 4), $abilities);
-        $trace = ['finalse' => 0.3, 'information' => 11.1, 'items' => array_column($items, 0), 'nitems' => $questions,
+        $trace = ['finalse' => 0.3,
+            'finalsesource' => 'engine-root', 'information' => 11.1, 'items' => array_column($items, 0), 'nitems' => $questions,
             'stopreason' => 'Reached maximum number of questions', 'hoststopcode' => 'maximumquestions',
-            'scaleabilities' => $abilities, 'scalestandarderrors' => $ses, 'abilitypath' => $path,
+            'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
+                'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale'), 'abilitypath' => $path,
             'responses' => $responses,
             'progress' => ['playedquestions' => $played, 'responses' => [], 'activescales' => array_keys($abilities),
                 'droppedscales' => [], 'lockedscales' => []]];

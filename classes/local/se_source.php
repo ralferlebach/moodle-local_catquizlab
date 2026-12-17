@@ -35,7 +35,7 @@ namespace local_catquizlab\local;
  */
 final class se_source {
     /** @var int The version of the rule this class applies; exports and the corrected view name it. */
-    public const VERSION = 2;
+    public const VERSION = 3;
 
     /** @var string The engine's root-scale error of the same attempt, recorded as such at collection. */
     public const ENGINE_ROOT = 'engine-root';
@@ -76,41 +76,134 @@ final class se_source {
         return is_finite($value) && $value > 0.0 ? $value : null;
     }
 
+    /** @var string The engine's record of the same attempt holds another value than the recorded one: none is used. */
+    public const CONFLICT = 'engine-conflict';
+
+    /** @var float Agreement of two engine values of the same attempt (four decimals in the table, the JSON unrounded). */
+    public const ENGINE_TOLERANCE = 0.0006;
+
+    /** @var array<string, int> Memo of root_of(): sorted scale ids => root (0 unknown). */
+    protected static array $roots = [];
+
+    /**
+     * The statuses whose value a result may use as a precision (re-audit 2026121700, #197 AK03/AK04): the engine's
+     * own value of the same attempt, recorded or verified, or replaced by it. An unverified stored value, a missing,
+     * ambiguous or conflicting one is not used — not in results, exports, fallbacks or coverage — and is shown as such.
+     *
+     * @return string[]
+     */
+    public static function usable_statuses(): array {
+        return [self::ENGINE_ROOT, self::VERIFIED_ROOT, self::CORRECTED_ROOT];
+    }
+
+    /**
+     * The root scale of the test a sitting was played on — of that sitting, not of the run's newest provisioning.
+     *
+     * Recorded with the trace since build 2026121701 (rootscaleid). For an older trace, the one scale among the scales
+     * it names that the lab's scale map of any generation (local_catquizlab_scalemap) has without a parent; the
+     * engine's scale table where the map has none. Not exactly one: 0, unknown — never guessed from the run's newest
+     * generation (a run provisioned again has other scale ids).
+     *
+     * @param mixed[]|null $trace The sitting's trace.
+     * @return int The root scale id, 0 when unknown.
+     */
+    public static function root_of(?array $trace): int {
+        global $DB;
+
+        $trace ??= [];
+        if (!empty($trace['rootscaleid']) && is_numeric($trace['rootscaleid'])) {
+            return (int) $trace['rootscaleid'];
+        }
+        $ids = array_map('intval', array_merge(
+            array_keys((array) ($trace['enginevalidity']['scales'] ?? [])),
+            array_keys((array) ($trace['scaleabilities'] ?? [])),
+            array_keys((array) ($trace['scalestandarderrors'] ?? []))
+        ));
+        $ids = array_values(array_unique(array_filter($ids, static fn(int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return 0;
+        }
+        sort($ids);
+        $key = implode(',', $ids);
+        if (array_key_exists($key, self::$roots)) {
+            return self::$roots[$key];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'sc');
+        $roots = array_map('intval', $DB->get_fieldset_select(
+            'local_catquizlab_scalemap',
+            'catscaleid',
+            "parentcatscaleid = 0 AND catscaleid {$insql}",
+            $params
+        ));
+        if ($roots === [] && $DB->get_manager()->table_exists('local_catquiz_catscales')) {
+            $roots = array_map('intval', $DB->get_fieldset_select(
+                'local_catquiz_catscales',
+                'id',
+                "parentid = 0 AND id {$insql}",
+                $params
+            ));
+        }
+        $roots = array_values(array_unique($roots));
+
+        return self::$roots[$key] = count($roots) === 1 ? $roots[0] : 0;
+    }
+
+    /**
+     * Forget the memo (tests).
+     *
+     * @return void
+     */
+    public static function reset_caches(): void {
+        self::$roots = [];
+    }
+
     /**
      * The global standard error of a sitting, with its provenance.
      *
+     * A recorded status decides (finalsesource): only the engine's root value of the same attempt is used, and only
+     * while the engine's record of the attempt kept with the trace (enginevalidity) does not hold another value for
+     * that root (engine-conflict). An older trace is read against that record: same value verified, another value
+     * corrected (the record's value used, the stored one kept beside it), no record unverified — the stored value is
+     * reported (stored), never used (se null). The root is the sitting's own (root_of()).
+     *
      * @param mixed[]|null $trace The sitting's trace (trace_digest::decode()); none where nothing was collected.
-     * @param int $rootscaleid The root scale of the run's test (engine_validity::thresholds()); 0 where unknown.
-     * @return array{se: ?float, stored: ?float, status: string, version: int}
+     * @return array{se: ?float, stored: ?float, status: string, version: int, rootscaleid: int}
      */
-    public static function global(?array $trace, int $rootscaleid): array {
+    public static function global(?array $trace): array {
         $trace ??= [];
         $stored = is_numeric($trace['finalse'] ?? null) ? (float) $trace['finalse'] : null;
-        $out = ['se' => null, 'stored' => $stored, 'status' => self::MISSING, 'version' => self::VERSION];
+        $rootscaleid = $trace === [] ? 0 : self::root_of($trace);
+        $out = ['se' => null, 'stored' => $stored, 'status' => self::MISSING, 'version' => self::VERSION,
+            'rootscaleid' => $rootscaleid];
+        $record = $rootscaleid > 0 ? self::usable($trace['enginevalidity']['scales'][$rootscaleid]['se'] ?? null) : null;
 
         // Recorded since build 2026121700: the collector said where it came from.
         $recorded = $trace['finalsesource'] ?? null;
         if (is_string($recorded) && $recorded !== '') {
             $out['status'] = $recorded;
-            $out['se'] = $recorded === self::ENGINE_ROOT ? self::usable($stored) : null;
-            if ($recorded === self::ENGINE_ROOT && $out['se'] === null) {
+            if ($recorded !== self::ENGINE_ROOT) {
+                return $out;
+            }
+            $out['se'] = self::usable($stored);
+            if ($out['se'] === null) {
                 $out['status'] = self::MISSING;
+            } else if ($record !== null && abs($record - $out['se']) > self::ENGINE_TOLERANCE) {
+                $out['se'] = null;
+                $out['status'] = self::CONFLICT;
             }
 
             return $out;
         }
 
         // An older trace: the engine's own root error of the same attempt, where the collector kept it.
-        $root = $rootscaleid > 0 ? self::usable($trace['enginevalidity']['scales'][$rootscaleid]['se'] ?? null) : null;
-        if ($root !== null) {
-            $out['se'] = $root;
-            $out['status'] = $stored !== null && abs($stored - $root) <= self::TOLERANCE
+        if ($record !== null) {
+            $out['se'] = $record;
+            $out['status'] = $stored !== null && abs($stored - $record) <= self::TOLERANCE
                 ? self::VERIFIED_ROOT : self::CORRECTED_ROOT;
 
             return $out;
         }
-        $out['se'] = self::usable($stored);
-        $out['status'] = $out['se'] === null ? self::MISSING : self::UNVERIFIED;
+        $out['status'] = self::usable($stored) === null ? self::MISSING : self::UNVERIFIED;
 
         return $out;
     }
@@ -118,33 +211,53 @@ final class se_source {
     /**
      * The per-scale standard errors of a sitting, each with its provenance.
      *
-     * The engine's error of a scale, of the same attempt (enginevalidity.scales, from the attempt's own record),
-     * comes first; a value recorded since build 2026121700 as the engine's of the same attempt next; an older stored
-     * value whose source is not known is kept, marked unverified. The lab's model control (scalestandarderrorsmodel)
-     * is not an engine error and never stands in for one.
+     * A trace written since build 2026121700 says per scale where its value comes from (scalesesource): that decides —
+     * an explicit missing or ambiguous scale stays so, whatever else the trace holds; the engine's record of the same
+     * attempt (enginevalidity) only checks a recorded value (another value: engine-conflict) and fills scales the
+     * collector did not name. An older trace: the engine's record of the scale where kept (engine-scale), else the stored
+     * value, reported unverified and not used. The lab's model control (scalestandarderrorsmodel) is never an engine
+     * error.
      *
      * @param mixed[]|null $trace The sitting's trace; none where nothing was collected.
-     * @return array<int, array{se: ?float, status: string}> By engine scale id.
+     * @return array<int, array{se: ?float, status: string, stored?: ?float}> By engine scale id.
      */
     public static function scales(?array $trace): array {
         $trace ??= [];
         $out = [];
         $recorded = is_array($trace['scalesesource'] ?? null) ? $trace['scalesesource'] : null;
-        foreach ((array) ($trace['scalestandarderrors'] ?? []) as $scaleid => $se) {
-            $se = self::usable($se);
-            $status = $recorded === null ? self::UNVERIFIED : (string) ($recorded[$scaleid] ?? self::MISSING);
-            $out[(int) $scaleid] = ['se' => $status === self::MISSING ? null : $se,
-                'status' => $se === null ? self::MISSING : $status];
-        }
+        $stored = (array) ($trace['scalestandarderrors'] ?? []);
+        $record = [];
         foreach ((array) ($trace['enginevalidity']['scales'] ?? []) as $scaleid => $scale) {
-            $se = self::usable(is_array($scale) ? ($scale['se'] ?? null) : null);
-            if ($se !== null) {
-                $out[(int) $scaleid] = ['se' => $se, 'status' => self::ENGINE_SCALE];
-            }
+            $record[(int) $scaleid] = self::usable(is_array($scale) ? ($scale['se'] ?? null) : null);
         }
         if ($recorded !== null) {
             foreach ($recorded as $scaleid => $status) {
-                $out[(int) $scaleid] ??= ['se' => null, 'status' => self::MISSING];
+                $scaleid = (int) $scaleid;
+                $se = $status === self::ENGINE_SCALE ? self::usable($stored[$scaleid] ?? null) : null;
+                $status = $status === self::ENGINE_SCALE && $se === null ? self::MISSING : (string) $status;
+                if (
+                    $se !== null && ($record[$scaleid] ?? null) !== null
+                        && abs((float) $record[$scaleid] - $se) > self::ENGINE_TOLERANCE
+                ) {
+                    [$se, $status] = [null, self::CONFLICT];
+                }
+                $out[$scaleid] = ['se' => $se, 'status' => $status];
+            }
+            foreach ($record as $scaleid => $se) {
+                if (!isset($out[$scaleid]) && $se !== null) {
+                    $out[$scaleid] = ['se' => $se, 'status' => self::ENGINE_SCALE];
+                }
+            }
+        } else {
+            foreach ($stored as $scaleid => $value) {
+                $out[(int) $scaleid] = ['se' => null, 'status' => self::usable($value) === null ? self::MISSING
+                    : self::UNVERIFIED, 'stored' => self::usable($value)];
+            }
+            foreach ($record as $scaleid => $se) {
+                if ($se !== null) {
+                    $out[$scaleid] = ['se' => $se, 'status' => self::ENGINE_SCALE] + (isset($out[$scaleid]['stored'])
+                        ? ['stored' => $out[$scaleid]['stored']] : []);
+                }
             }
         }
         ksort($out);
@@ -156,7 +269,8 @@ final class se_source {
      * The per-scale standard errors as a plain map, for the measures that only need a number.
      *
      * @param mixed[]|null $trace The sitting's trace; none where nothing was collected.
-     * @return array<int, float> Usable errors by engine scale id; a missing one is absent, not zero.
+     * @return array<int, float> Usable errors by engine scale id; a missing, unverified, ambiguous or conflicting one is
+     *     absent, not zero.
      */
     public static function scale_map(?array $trace): array {
         $out = [];

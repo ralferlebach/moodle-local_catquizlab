@@ -984,7 +984,7 @@ class results_query {
         $esttheta = isset($trace['finaltheta']) && is_numeric($trace['finaltheta']) ? (float) $trace['finaltheta'] : null;
         // The global standard error from its one source, the engine's root scale of the same attempt (#197): a value
         // an older trace stored from a subscale is replaced by the root's it kept, and says so; the stored one stays.
-        $sesource = se_source::global($trace, (int) engine_validity::thresholds((int) $attempt->runid)['rootscaleid']);
+        $sesource = se_source::global($trace);
         $se = $sesource['se'];
 
         // How it ended and whether its result counts, decided here for every
@@ -1013,11 +1013,17 @@ class results_query {
             $facts['answered'] = (int) $measure['n'];
         }
         $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
+        // The rules of the run, read against the root of this sitting's own test (#197, re-audit 2026121700): a run
+        // provisioned again has another root, and the newest one is not the scale an older sitting was measured on.
+        $thresholds = engine_validity::thresholds((int) $attempt->runid);
+        if ($sesource['rootscaleid'] > 0) {
+            $thresholds['rootscaleid'] = $sesource['rootscaleid'];
+        }
         $validity = result_validity::evaluate_attempt(
             $trace,
             $facts,
             $measure,
-            engine_validity::thresholds((int) $attempt->runid),
+            $thresholds,
             $rule
         );
         $endcode = $validity['endcode'];

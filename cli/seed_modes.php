@@ -125,9 +125,11 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => $personid, 'status' => attempt_scheduler::STATUS_COLLECTED,
             'tries' => 1, 'runtimems' => 2000, 'timecreated' => time(), 'timemodified' => time(),
-            'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3, 'items' => $items,
+            'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3,
+                'finalsesource' => 'engine-root', 'items' => $items,
                 'responses' => $responses, 'nitems' => count($items), 'stopreason' => 'se',
-                'scaleabilities' => $abilities, 'scalestandarderrors' => $ses]),
+                'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
+                    'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale')]),
         ]);
         attempt_history::record($attemptid, attempt_history::COLLECTED, ['tryno' => 1]);
     }

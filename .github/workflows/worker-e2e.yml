@@ -512,6 +512,20 @@ jobs:
           MINUTES: 4
         run: bash local/catquizlab/cli/smoke_all.sh
 
+      # Issue 197 DoD02 (re-audit 2026121700): the global θ and SE of real sittings everywhere they are shown. CLASSIC,
+      # CAT (fastest) and ALLSUBS on the same persons and seeded pool, four pilot questions per run set before any
+      # worker; then, per sitting, the engine's root θ/SE against trace, results row (pages), attempt CSV and research
+      # package, and the Fisher reference 1/sqrt(I) at the engine's θ over the productive root items (pilots by the
+      # engine's own record and unanswered questions out). Fails on any mismatch and when no pilot was played as one.
+      - name: Issue 197 — SE regression, paired CLASSIC/CAT/ALLSUBS with pilots, engine to trace, pages, CSV and R
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 20
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-se
+        run: bash local/catquizlab/cli/se_paired.sh
+
 
       # Issue 138 AK3: the order engine attempt → trace → collected under real
       # concurrency. Eight sittings are played and kept; then their end is played
@@ -821,6 +835,7 @@ jobs:
           echo "memory_limit=${PHP_MEMORY_LIMIT}" > evidence/php-settings.txt
           cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
           cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
+          cp -r /tmp/catquizlab-se evidence/se-regression 2>/dev/null || true
 
       - name: Upload the evidence
         if: always()

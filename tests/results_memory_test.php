@@ -72,7 +72,7 @@ final class results_memory_test extends \advanced_testcase {
         $step = array_fill_keys(array_map(static fn(int $s): string => 'scale' . $s, range(1, 70)), 0.123456789);
         $progress = array_fill(0, 600, ['ability' => $step, 'questionid' => 1, 'fraction' => 1.0]);
         $template = [
-            'finaltheta' => 0.5, 'finalse' => 0.3, 'items' => $items,
+            'finaltheta' => 0.5, 'finalse' => 0.3, 'finalsesource' => 'engine-root', 'items' => $items,
             'responses' => array_combine($items, array_fill(0, 600, 1.0)),
             'nitems' => 600, 'steps' => 600, 'stopreason' => 'maxitems', 'hoststopcode' => 'maximumquestions',
             'scaleabilities' => [], 'progress' => $progress,

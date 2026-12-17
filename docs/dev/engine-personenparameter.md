@@ -147,3 +147,44 @@ wenn der Engine-Wert fehlte.
 - **Prüfwerkzeug** (nur lesend): `php cli/se_audit.php --runid=N | --experimentid=E [--json]` — je Lauf Herkunft,
   Quantile gespeichert/korrigiert und Differenz, Abdeckung durch 1/2 SE, RMSE, SE-max-Erfüllung. Belege
   `197/dod03-audit-*.txt`; die Regression mit echtem 2PL-Worker und Fisher-Referenz `197/dod02-2pl-*.txt`.
+
+### Nacharbeit Re-Audit 2026121700 (Build 2026121701, `serule` = 3)
+
+- **Die CAT-Bearbeitung ist eindeutig die der Sitzung.** `local_catquiz_attempts` wird über die Host-Attempt-ID
+  gelesen und muss Benutzer und Instanz der adaptivequiz-Bearbeitung tragen; keine solche Zeile → `missing`, mehrere →
+  `ambiguous` (`engineattemptsource`). Die Engine sichert die Eindeutigkeit selbst ab (Unique-Index auf `attemptid`).
+- **Ein Messtupel je Skala.** Aus `local_catquiz_personparams` derselben internen CAT-ID, desselben Benutzers und
+  Kontexts zählen nur finale Zeilen (`resultsource` leer oder `current`, nicht `validationstatus = provisional`); je
+  Skala θ, SE, N, Gültigkeit und Statuscodes (`rootresult`, `scaleresults`). Abweichende finale Zeilen einer Skala →
+  `ambiguous`, keine wird gewählt.
+- **θ in voller Genauigkeit.** Die Engine speichert die Ergebniszeile auf zwei Nachkommastellen
+  (`attempt_result_validator`); `finaltheta` ist deshalb der Wert der Bearbeitungszeile (`personability_after_attempt`),
+  die Ergebniszeile seine Prüfung: Abweichung ≤ 0,005 → `finalthetasource = engine-root`, sonst `engine-conflict`, ohne
+  Zeile `engine-attempt`. (Gefunden durch `cli/se_check.php` an einem Zwischenstand, der θ aus der Zeile nahm.)
+- **Ungeprüfte gespeicherte Werte werden gezeigt, nicht benutzt.** `stored-unverified` liefert `se = null`; Ergebnis-
+  und Gültigkeitslogik, Streudiagramme und Exporte rechnen nur mit `engine-root`, `verified-root`, `corrected-root`
+  (`se_source::usable_statuses()`). Ein Engine-Wert, der der Validitätsevidenz derselben Bearbeitung widerspricht, ist
+  `engine-conflict` (`se = null`).
+- **Wurzel der Sitzung, nicht des Laufs.** `se_source::root_of()` nimmt `trace.rootscaleid`, sonst die einzige
+  elternlose Skala der Trace-Skalen nach `local_catquizlab_scalemap` (alle Generationen) bzw. dem Engine-Skalenbaum;
+  sonst 0 = unbekannt. Die jüngste Generation eines Laufs wird nie als historische Wurzel unterstellt. Die
+  Gültigkeitsschwellen der Ergebnisseite benutzen diese Wurzel.
+- **Explizite Herkunft gewinnt.** Eine aufgezeichnete `scalesesource` (`missing`, `ambiguous`) wird nicht durch die
+  Engine-Validität überschrieben; diese füllt nur ungenannte Skalen.
+- **Pilotfragen.** Die Abspiellisten der Engine (`playedquestionsbyscale`) enthalten Pilotfragen; ihren
+  Standardfehler rechnet die Engine ohne sie. Die Pilotfragen einer Bearbeitung liest die Sammlung aus dem
+  Frage-Protokoll der Engine (`graphicalsummary_data[].pilot`) in `trace.pilots`; die Fisher-Kontrolle des Labs lässt
+  sie aus. Ohne dieses Protokoll ist die Kontrolle `partial` (`no-pilot-record`), ebenso ohne Abspielliste,
+  bei fehlenden Parametern und polytomen Items; wahre (`finalsemodel`) und an die Engine gegebene Parameter
+  (`finalsemodelstored`) stehen getrennt.
+- **Regression (DoD02).** `cli/se_paired.sh` (Worker-E2E-CI, beide Engine-Sätze): CLASSIC, CAT (fastest) und ALLSUBS
+  auf denselben Personen und demselben gesäten Pool, vier Pilotfragen je Lauf vor jedem Worker gesetzt, echte Worker;
+  danach `cli/se_check.php` je Sitzung: Engine-θ/SE gegen Trace, Ergebniszeile (Seiten), Bearbeitungs-CSV und
+  Forschungsdatenpaket, dazu 1/√I bei Engine-θ über die produktiven Wurzelitems (Piloten und Unbeantwortetes
+  ausgenommen) mit gespeicherten Parametern; Abweichung > 2 % oder ein Wert ≠ Engine → Exit 1, ebenso wenn kein Pilot
+  als Pilot gespielt wurde. Unbeantwortete Fragen entstehen in Laborsitzungen nicht (jede vorgelegte Frage wird
+  beantwortet); ihr Ausschluss ist im Unit-Test `se_check_test` belegt.
+- **Audit (DoD03).** `cli/se_audit.php` liest über `results_query` mit allen Gültigkeitsstufen: je Lauf Manifest-Pins,
+  die Wurzeln der Sitzungen (unbekannt getrennt), Neu-Provisionierung, Herkunft je Sitzung; Kennzahlen getrennt für
+  gespeichert/verifiziert und jeweils alle/gültig (der Gültigkeitsfilter der Ergebnisseite); ein SHA-256 über die
+  Rohzeilen vor und nach dem Lauf belegt, dass das Audit nichts schreibt.

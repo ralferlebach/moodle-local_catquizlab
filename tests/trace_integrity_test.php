@@ -178,7 +178,8 @@ final class trace_integrity_test extends \advanced_testcase {
 
         // Due, and the engine has it now: what the collector would write.
         $late = static function (int $id) use ($DB): ?array {
-            $trace = ['finaltheta' => 0.2, 'finalse' => 0.4, 'items' => [1, 2, 3], 'responses' => [1 => 1.0, 2 => 0.0,
+            $trace = ['finaltheta' => 0.2, 'finalse' => 0.4,
+                'finalsesource' => 'engine-root', 'items' => [1, 2, 3], 'responses' => [1 => 1.0, 2 => 0.0,
                 3 => 1.0], 'nitems' => 3, 'stopreason' => 'standarderror'];
             $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id,
                 'status' => attempt_scheduler::STATUS_COLLECTED, 'tracejson' => json_encode($trace)]);

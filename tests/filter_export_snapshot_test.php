@@ -88,7 +88,8 @@ final class filter_export_snapshot_test extends \advanced_testcase {
                     'abilityglobal' => 0.5 * $i]);
                 $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id, 'personid' => $person->id,
                     'status' => 30, 'tries' => 1, 'runtimems' => 1000, 'timecreated' => time(), 'timemodified' => time(),
-                    'tracejson' => json_encode(['finaltheta' => 0.5 * $i, 'finalse' => 0.3, 'items' => [101, 102],
+                    'tracejson' => json_encode(['finaltheta' => 0.5 * $i, 'finalse' => 0.3,
+                        'finalsesource' => 'engine-root', 'items' => [101, 102],
                         'responses' => [101 => 1.0, 102 => 0.0], 'nitems' => 2, 'stopreason' => 'standarderror'])]);
             }
         }

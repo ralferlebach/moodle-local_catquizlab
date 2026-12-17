@@ -187,6 +187,11 @@ trait sittings_experiment {
                         array_map(static fn(array $m): int => $m['catscaleid'], $scalemap),
                         $se
                     ),
+                    // As the collector records them (#197): the engine's per-scale results of the same attempt.
+                    'scalesesource' => array_fill_keys(
+                        array_map(static fn(array $m): int => $m['catscaleid'], $scalemap),
+                        'engine-scale'
+                    ),
                     // The estimate after each step, as the engine's ability path records it: what the flows read.
                     'abilitypath' => array_map(static fn(int $k): array => ['abilities' => [$runid * 100 => round(
                         $theta * ($k + 1) / count($responses) + 0.1 * sin($k + $person->id),
@@ -198,12 +203,13 @@ trait sittings_experiment {
                     ), 'responses' => $responses]];
                 if ($i === 0) {
                     // Invalid: the engine ended on an error of its own.
-                    $trace += ['finaltheta' => $theta, 'finalse' => $se, 'stopreason' => 'errorfetchnextquestion'];
+                    $trace += ['finaltheta' => $theta, 'finalse' => $se, 'finalsesource' => 'engine-root',
+                        'stopreason' => 'errorfetchnextquestion'];
                 } else if ($i === 1) {
                     // No final ability.
                     $trace += ['stopreason' => 'maxitems'];
                 } else {
-                    $trace += ['finaltheta' => $theta, 'finalse' => $se, 'stopreason' => 'se'];
+                    $trace += ['finaltheta' => $theta, 'finalse' => $se, 'finalsesource' => 'engine-root', 'stopreason' => 'se'];
                 }
                 if ($unknown && $i === 2) {
                     // Nothing recorded of what was asked and answered: neither valid nor invalid.

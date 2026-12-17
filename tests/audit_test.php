@@ -634,7 +634,7 @@ final class audit_test extends \advanced_testcase {
         // A profile of the size a hundred-subscale experiment produces.
         $profile = json_encode(['subscales' => array_fill(0, 100, ['key' => 'cat', 'theta' => 0.3])]);
         $trace = json_encode([
-            'finaltheta' => 0.4, 'finalse' => 0.3, 'items' => range(1, 35),
+            'finaltheta' => 0.4, 'finalse' => 0.3, 'finalsesource' => 'engine-root', 'items' => range(1, 35),
             // Mixed: all correct would rightly not be valid (#112), and this
             // test is about how often the database is read, not about validity.
             'responses' => array_combine(range(1, 35), array_map(static fn(int $q): float => (float) ($q % 2), range(1, 35))),
@@ -1181,7 +1181,7 @@ final class audit_test extends \advanced_testcase {
         $person = $generator->create_person(['runid' => $run->id]);
 
         $trace = json_encode([
-            'finaltheta' => 0.4, 'finalse' => 0.3, 'items' => range(1, 10),
+            'finaltheta' => 0.4, 'finalse' => 0.3, 'finalsesource' => 'engine-root', 'items' => range(1, 10),
             // Mixed: all correct would rightly not be valid (#112); this test is about streaming.
             'responses' => array_combine(range(1, 10), array_map(static fn(int $q): float => (float) ($q % 2), range(1, 10))),
             'nitems' => 10, 'steps' => 10,

@@ -79,7 +79,8 @@ final class results_empty_states_test extends \advanced_testcase {
                     'profilejson' => json_encode(['global' => $ability, 'categories' => []]),
                     'timecreated' => time(), 'timemodified' => time(),
                 ]);
-                $trace = ['finalse' => 0.3, 'items' => [101, 102, 103], 'nitems' => 3, 'stopreason' => 'standarderror',
+                $trace = ['finalse' => 0.3,
+                    'finalsesource' => 'engine-root', 'items' => [101, 102, 103], 'nitems' => 3, 'stopreason' => 'standarderror',
                     'responses' => [101 => 1.0, 102 => 0.0, 103 => 1.0]];
                 if ($valid) {
                     $trace['finaltheta'] = $ability;

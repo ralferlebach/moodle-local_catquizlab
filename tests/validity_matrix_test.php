@@ -167,11 +167,13 @@ final class validity_matrix_test extends \advanced_testcase {
                         $base + 1 => ['n' => (int) ceil($answered / 2), 'fraction' => $fraction, 'se' => 0.45],
                         $base + 2 => ['n' => (int) floor($answered / 2), 'fraction' => $fraction, 'se' => 0.45]],
                     'engine' => ['valid' => in_array($kind, ['A'], true), 'scales' => []]];
-                $trace = ['finalse' => $se, 'items' => $kind === 'H' ? [] : array_column($played, 0),
+                $trace = ['finalse' => $se,
+                    'finalsesource' => 'engine-root', 'items' => $kind === 'H' ? [] : array_column($played, 0),
                     'responses' => $kind === 'H' ? [] : $responses, 'nitems' => $kind === 'H' ? 20 : $answered,
                     'stopreason' => 'Reached maximum number of questions', 'hoststopcode' => 'maximumquestions',
                     'scaleabilities' => [$base + 1 => $global + 0.5, $base + 2 => $global - 0.5],
                     'scalestandarderrors' => [$base + 1 => 0.45, $base + 2 => 0.45],
+                        'scalesesource' => array_fill_keys(array_keys([$base + 1 => 0.45, $base + 2 => 0.45]), 'engine-scale'),
                     'enginevalidity' => $measure];
                 if ($kind === 'E' || $kind === 'H') {
                     $trace['enginevalidityunknown'] = engine_validity::UNKNOWN_NO_ENGINE_ATTEMPT;

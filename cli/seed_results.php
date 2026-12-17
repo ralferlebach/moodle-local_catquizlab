@@ -133,7 +133,7 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
             'runid' => $run->id, 'personid' => $personid, 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
             'runtimems' => 4000, 'timecreated' => time(), 'timemodified' => time(),
             'tracejson' => json_encode([
-                'finalse' => 1 / sqrt($information), 'information' => $information,
+                'finalse' => 1 / sqrt($information), 'finalsesource' => 'engine-root', 'information' => $information,
                 'items' => array_keys($played), 'nitems' => count($played),
                 'stopreason' => 'Reached maximum number of questions', 'scaleabilities' => [],
                 'abilitypath' => $path,

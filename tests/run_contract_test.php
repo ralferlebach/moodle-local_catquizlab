@@ -84,7 +84,8 @@ final class run_contract_test extends \advanced_testcase {
     protected function trace(int $n, string $stop = 'Reached maximum number of questions', ?array $items = null): array {
         $items = $items ?? range(1, $n);
 
-        return ['nitems' => count($items), 'items' => $items, 'stopreason' => $stop, 'finalse' => 0.4, 'finaltheta' => 0.1];
+        return ['nitems' => count($items), 'items' => $items, 'stopreason' => $stop, 'finalse' => 0.4,
+            'finalsesource' => 'engine-root', 'finaltheta' => 0.1];
     }
 
     /**

@@ -331,7 +331,7 @@ class run_contract {
             $n = (int) ($trace['nitems'] ?? count((array) ($trace['items'] ?? [])));
             $out['minitems'] = $out['minitems'] === null ? $n : min($out['minitems'], $n);
             $out['maxitems'] = $out['maxitems'] === null ? $n : max($out['maxitems'], $n);
-            $se = se_source::global($trace, (int) engine_validity::thresholds($runid)['rootscaleid'])['se'];
+            $se = se_source::global($trace)['se'];
             if ($se !== null) {
                 $finalse = round($se, 4);
                 $out['semin'] = $out['semin'] === null ? $finalse : min($out['semin'], $finalse);
@@ -410,7 +410,7 @@ class run_contract {
         // Stopped for its standard error, with a standard error above the target.
         if (
             $code === 'standarderror' && ($limits['semax'] ?? 0) > 0
-            && ($se = se_source::global($trace, (int) engine_validity::thresholds($runid)['rootscaleid'])['se']) !== null
+            && ($se = se_source::global($trace)['se']) !== null
             && $se > $limits['semax'] + self::SE_TOLERANCE
         ) {
             $rules[] = 'se_stop_above_target';
