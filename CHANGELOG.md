@@ -6,15 +6,44 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-17 — Version 2026121701. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-17 — Version 2026121702. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of eight builds, newest first: 2026121701 (this one), 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of nine builds, newest first: 2026121702 (this one), 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121702 — 2026-12-17 (re-audit of 2026121701: 15 open issues)
+
+#### Fixed (#197 AK03)
+
+- Every consumer reads the sitting's one decision. The validity rules took the root error from the engine's raw
+  measures first and the verified one after it; they now take the decision of `se_source::global()` alone — its root,
+  status and value — through `result_validity`. A contradicting, ambiguous or unverified error is `se_unverified`, an
+  unknown root `root_unknown`: neither valid nor invalid, *unknown*, and out of the valid figures. A fixed form, which
+  has no error bound, is not affected.
+- No root of the run stands in for a sitting's unknown root: the results page passed the run's newest root on to the
+  rules where the sitting's own was not known; it now passes none.
+- A final θ the engine's own root row contradicts (`finalthetasource` engine-conflict) is no estimate: empty in the
+  results row, exports and the global reference of the subscale figures (`se_source::theta()`), `theta_conflict`,
+  unknown.
+- New regression `se_consumers_test`: verified, re-provisioned, conflicting, missing, unknown-root and θ-conflict
+  sittings through rows, validity counts, the three filters and the attempt export, and the rule itself.
+
+#### Fixed (#172, #177, #183: D1 segments)
+
+- All eight segment-1 jobs of D1 run 49918437499 were red in "Play segment 1", and the follow-up jobs found no
+  checkpoint. A segment played 290 minutes inside the same 330-minute step that also prepared the pool (segment 1) or
+  restored the state (segments 2–4) and ran the reports of the engine tracing, and it wrote its checkpoint only after
+  those reports. `d1-segment.sh` now plays until the step's deadline less 45 minutes (`STEP_DEADLINE`, `POST_MIN`),
+  writes the checkpoint before the reports, and the workflow keeps the state once a checkpoint (or `done.json`) exists,
+  also when a report after it failed. `d1_cells.py` plans 250 minutes of play per segment.
+- `d1_cells.py` carries the 35 cells the re-audit of 17.12.2026 accepted from run 49918437499 (55 of 64 in all);
+  `--cells missing` is the nine open cells (`OPEN_20261217`). Self-tests of `d1_cells.py` and `d1_manifest.py`
+  adjusted.
 
 ### Build 2026121701 — 2026-12-17 (re-audit of 2026121700: 18 open issues)
 

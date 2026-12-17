@@ -149,6 +149,22 @@ final class se_source {
     }
 
     /**
+     * The final θ of a sitting, where it is one (#197 AK03): null where none was stored or where the engine's own
+     * result row contradicted it (finalthetasource engine-conflict). Older traces without that record keep theirs.
+     *
+     * @param mixed[]|null $trace The trace.
+     * @return float|null
+     */
+    public static function theta(?array $trace): ?float {
+        if ($trace === null || ($trace['finalthetasource'] ?? '') === self::CONFLICT) {
+            return null;
+        }
+        $theta = $trace['finaltheta'] ?? null;
+
+        return is_numeric($theta) && is_finite((float) $theta) ? (float) $theta : null;
+    }
+
+    /**
      * Forget the memo (tests).
      *
      * @return void

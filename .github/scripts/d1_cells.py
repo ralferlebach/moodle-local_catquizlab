@@ -53,6 +53,28 @@ COVERED = {
     for answers, workers in ((25, 1), (25, 5), (25, 20), (25, 30), (100, 1), (100, 5), (100, 20), (100, 30),
                              (2500, 1), (2500, 5))
 }
+# The D1 dispatch of 16./17.12.2026 (workflow run 49918437499, build 2026121700, commit 0d5eaf0), accepted by the
+# auditor's own reading of the original artefacts (re-audit of build 2026121701, 17.12.2026, section 5.1: d1_manifest.py
+# and d1_telemetry_check.py on the downloaded ZIPs): 35 further cells, 55 of 64 in all. Not covered: pgsql labbase
+# 625/30 (no requests, no traces) and the eight segmented 2500/20 and 2500/30 cells (segment 1 red).
+_ARTEFACTS_49918437499 = {
+    ('pgsql', 'labbase', 25): 17056960472, ('pgsql', 'release', 25): 17058610350,
+    ('pgsql', 'labbase', 100): 17056363942, ('pgsql', 'release', 100): 17058154167,
+    ('pgsql', 'labbase', 625): 17078069366, ('pgsql', 'release', 625): 17068134678,
+    ('pgsql', 'labbase', 2500): 17064224337, ('pgsql', 'release', 2500): 17069698105,
+    ('mariadb', 'labbase', 625): 17068769269, ('mariadb', 'release', 625): 17070547657,
+}
+for (_db, _variant, _answers), _artefact in _ARTEFACTS_49918437499.items():
+    for _workers in ((1, 5) if _answers == 2500 else WORKERS):
+        if (_db, _variant, _answers, _workers) == ('pgsql', 'labbase', 625, 30):
+            continue
+        COVERED['%s:%s:%d:%d' % (_db, _variant, _answers, _workers)] = (
+            'D1 run 49918437499 (commit 0d5eaf0), artefact %d d1-%s-%s-%d, accepted in the re-audit of 17.12.2026'
+            % (_artefact, _db, _variant, _answers))
+# The nine cells the re-audit of 17.12.2026 left open (section 5.1), in its order.
+OPEN_20261217 = ('pgsql:labbase:625:30 pgsql:labbase:2500:20 pgsql:labbase:2500:30 pgsql:release:2500:20 '
+                 'pgsql:release:2500:30 mariadb:labbase:2500:20 mariadb:labbase:2500:30 mariadb:release:2500:20 '
+                 'mariadb:release:2500:30')
 
 # Seconds per answer of one sitting at answer position p, by workers on the CI runner (4 CPUs, Apache + PHP-FPM 64):
 # a + b * p. From the evidence (analyse/d1-zellen.md, section "Laufzeit"): W1 from the single sittings of 2502 answers
@@ -65,8 +87,12 @@ RATE = {1: (0.60, 0.00056), 5: (1.40, 0.0013), 20: (4.43, 0.0048), 30: (6.6, 0.0
 MARGIN = 1.35
 SETUP_MIN = 25
 JOB_LIMIT_MIN = 330
-SEGMENT_MIN = 290
+# Minutes of play per segment (re-audit 2026121701): the 330-minute step less 45 kept for the checkpoint and the reports
+# (d1-segment.sh POST_MIN) and about 35 for the preparation of the pool (segment 1) or the restore (segments 2-4). Before,
+# 290 minutes of play were planned inside the same step as both, and all eight segment-1 jobs of run 49918437499 were red.
+SEGMENT_MIN = 250
 SEGMENTS = 4
+
 
 
 def cell_seconds(answers, workers):
@@ -215,9 +241,9 @@ def self_test():
     check('the original matrix has 64 cells', len(cells) == 64)
     check('"missing" is the matrix without the covered cells, each covered cell part of it',
           len(select('missing')) == 64 - len(COVERED) and all(k in {key(c) for c in cells} for k in COVERED))
-    check('the covered cells are paired (both legs of each)',
-          all(k.replace(':labbase:', ':release:') in COVERED and k.replace(':release:', ':labbase:') in COVERED
-              for k in COVERED))
+    check('the covered cells are paired (both legs of each), but pgsql release 625/30 whose labbase leg is open',
+          [k for k in COVERED if not (k.replace(':labbase:', ':release:') in COVERED
+                                      and k.replace(':release:', ':labbase:') in COVERED)] == ['pgsql:release:625:30'])
     p = plan(cells)
     check('2500 answers at 20 and 30 workers are chains: 8', len(p['chains']) == 8)
     check('every chain fits 4 segments', all(c['segments'] <= SEGMENTS for c in p['chains']))
@@ -225,6 +251,12 @@ def self_test():
     check('2500 answers at 1 and 5 workers in one job', any(s['answers'] == 2500 and s['workers'] == '1 5'
                                                             for s in p['steps']))
     check('every job fits its time limit', all(s['estimate'] <= JOB_LIMIT_MIN for s in p['steps']))
+    check('"missing" is the nine cells the re-audit of 17.12.2026 left open',
+          sorted(key(c) for c in select('missing')) == sorted(OPEN_20261217.split()))
+    check('the nine open cells: 625/30 alone, eight chains', len(plan(select('missing'))['steps']) == 1
+          and len(plan(select('missing'))['chains']) == 8)
+    check('a segment plays at most what its step leaves after preparation and the checkpoint',
+          SEGMENT_MIN + 35 + 45 <= JOB_LIMIT_MIN)
     check('the full matrix is paired', p['unpaired'] == [])
     one = select('pgsql:release:625:20')
     check('one cell selected', one == [('pgsql', 'release', 625, 20)])
@@ -240,13 +272,14 @@ def self_test():
         check(f'refused: {bad!r}', ok)
     check('duplicates are played once', len(select('pgsql:release:25:1 pgsql:release:25:1')) == 1)
     before = len(select('missing'))
-    COVERED['pgsql:release:25:1'] = 'test'
+    COVERED['pgsql:labbase:625:30'] = 'test'
     try:
         check('a covered cell leaves "missing"', len(select('missing')) == before - 1
-              and ('pgsql', 'release', 25, 1) not in select('missing'))
-        check('an explicit list still plays a covered cell', select('pgsql:release:25:1') == [('pgsql', 'release', 25, 1)])
+              and ('pgsql', 'labbase', 625, 30) not in select('missing'))
+        check('an explicit list still plays a covered cell',
+              select('pgsql:labbase:625:30') == [('pgsql', 'labbase', 625, 30)])
     finally:
-        del COVERED['pgsql:release:25:1']
+        del COVERED['pgsql:labbase:625:30']
     check('estimate: 2500 at W30 needs 4 segments',
           [c['segments'] for c in plan(select('pgsql:release:2500:30'))['chains']] == [4])
     print(f'{cases - failed} of {cases} cases as expected.')

@@ -38,3 +38,15 @@ fehlschlägt, bricht das Segment nicht stillschweigend ab: Schritt 1 meldet ihn 
 - Kein Neustart einer Bearbeitung ohne ausdrückliche Entscheidung; kein Abschneiden bei 1000.
 - Grenzen: Ein Segment-Wechsel ist selbst ein Wiederaufnahmefall und gehört damit zum Prüfgegenstand. Die
   Gesamtlaufzeit über alle Segmente ist keine Durchsatzaussage (zwei Setups dazwischen).
+
+## D1-Segmente: Spielzeit bis zur Frist, Checkpoint vor den Berichten (Build 2026121702)
+
+Alle acht Segment-1-Jobs des D1-Laufs 49918437499 endeten rot in „Play segment 1“; die Folgejobs fanden keinen
+Checkpoint. Im selben 330-Minuten-Schritt lagen die Vorbereitung des Pools (Segment 1) bzw. die Wiederherstellung
+(Segmente 2–4), 290 Minuten Spiel, die Berichte über 290 Minuten Engine-Tracing und erst danach der Checkpoint, ohne
+Zeitreserve. `d1-segment.sh` spielt jetzt bis zur Frist des Schritts (`STEP_DEADLINE`, Standard Start + 330 min) abzüglich
+`POST_MIN` (45 min) und schreibt den Checkpoint vor den Berichten. Der Workflow lädt den Zustand hoch, sobald
+`checkpoint.json` oder `done.json` vorliegt, auch wenn ein späterer Bericht scheitert (der Job bleibt dann rot, die Zelle
+wird nicht neu gespielt). Weniger als 20 Minuten Restspielzeit nach der Vorbereitung beenden das Segment sofort rot.
+Die Ursache ist aus der Schrittarithmetik abgeleitet; die Segment-1-Logs des Laufs (Artefakte
+`d1-*-2500-w{20,30}-seg1`) bestätigen sie oder widerlegen sie.

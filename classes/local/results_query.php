@@ -981,7 +981,8 @@ class results_query {
         $truetheta = (float) $person->abilityglobal;
         // No final ability is a missing value, never a zero (#156 AK7): the sitting is invalid for it
         // (NO_FINAL_THETA), and its row says so with an empty estimate and error, not with an estimate of 0.
-        $esttheta = isset($trace['finaltheta']) && is_numeric($trace['finaltheta']) ? (float) $trace['finaltheta'] : null;
+        // A final θ the engine's own result row contradicts is no estimate either (#197 AK03, finalthetasource).
+        $esttheta = se_source::theta($trace);
         // The global standard error from its one source, the engine's root scale of the same attempt (#197): a value
         // an older trace stored from a subscale is replaced by the root's it kept, and says so; the stored one stays.
         $sesource = se_source::global($trace);
@@ -995,6 +996,8 @@ class results_query {
         $facts = $this->run_facts((int) $attempt->runid) + [
             'played' => (int) ($trace['nitems'] ?? count((array) ($trace['items'] ?? []))),
             'finalse' => $se,
+            // The decision itself, so that the rules read the same source as the pages, exports and plots (#197 AK03).
+            'sesource' => $sesource,
             'dropped' => count((array) ($trace['progress']['droppedscales'] ?? [])),
             'enginestatus' => $trace['enginestatus']
                 ?? ($this->enginestatus[(int) ($attempt->engineattemptid ?? 0)] ?? null),
@@ -1013,12 +1016,10 @@ class results_query {
             $facts['answered'] = (int) $measure['n'];
         }
         $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
-        // The rules of the run, read against the root of this sitting's own test (#197, re-audit 2026121700): a run
-        // provisioned again has another root, and the newest one is not the scale an older sitting was measured on.
-        $thresholds = engine_validity::thresholds((int) $attempt->runid);
-        if ($sesource['rootscaleid'] > 0) {
-            $thresholds['rootscaleid'] = $sesource['rootscaleid'];
-        }
+        // The rules of the run, read against the root of this sitting's own test (#197, re-audits 2026121700/01): a run
+        // provisioned again has another root, and the newest one is not the scale an older sitting was measured on;
+        // where the sitting's root is not known, none is (0) — the SE rule then cannot be judged (ROOT_UNKNOWN).
+        $thresholds = ['rootscaleid' => $sesource['rootscaleid']] + engine_validity::thresholds((int) $attempt->runid);
         $validity = result_validity::evaluate_attempt(
             $trace,
             $facts,

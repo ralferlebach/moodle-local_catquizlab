@@ -217,8 +217,10 @@ class subscale_evaluator {
             // estimates keeps this working for traces that predate it, and
             // still uses no ground truth.
             $peroptions = $options;
-            if (isset($trace['finaltheta'])) {
-                $peroptions['estglobal'] = (float) $trace['finaltheta'];
+            // The final θ from the same decision as the results row (#197 AK03).
+            $finaltheta = se_source::theta($trace);
+            if ($finaltheta !== null) {
+                $peroptions['estglobal'] = $finaltheta;
             }
 
             $result = self::evaluate_person((array) $profile, (array) $scaleabilities, $scalemapindex, $peroptions);

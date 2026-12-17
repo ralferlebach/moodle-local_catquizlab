@@ -63,6 +63,15 @@ class engine_validity {
     /** @var string No standard error to check against the bound. */
     public const SE_MISSING = 'se_missing';
 
+    /**
+     * @var string The sitting's global standard error has no verified source (#197 AK03): its engine values are
+     * ambiguous or contradict each other, or the stored value was never verified. Not judged — not a precision.
+     */
+    public const SE_UNVERIFIED = 'se_unverified';
+
+    /** @var string The root scale the sitting was measured on is not known (#197 AK03): no root of the run is guessed. */
+    public const ROOT_UNKNOWN = 'root_unknown';
+
     /** @var string Fewer items than the minimum, per scale or per test. */
     public const N_MIN = 'n_min';
 
@@ -557,27 +566,56 @@ class engine_validity {
     /**
      * The uniform verdict on a sitting: its global result — the root scale — by every rule.
      *
+     * The global standard error is the sitting's one verified value (#197 AK03, re-audit 2026121701): where the
+     * caller passes the decision of se_source::global(), that decision alone counts — its root, its status, its
+     * value; a raw value of the engine's measures never stands in for a missing, ambiguous, contradicting or
+     * unverified one, and a root that is not known is not replaced by the run's. Without such a decision (the rules
+     * judged on measures alone) the measures' root value is read, then $finalse.
+     *
      * @param mixed[]|null $measure From measure().
      * @param mixed[] $thresholds From thresholds().
      * @param float|null $finalse The trace's final standard error, where the engine stored none for the root.
+     * @param mixed[]|null $sesource The sitting's decision from se_source::global() (se, status, rootscaleid).
      * @return string[] Reasons it is not valid; empty when it is.
      */
-    public static function judge_attempt(?array $measure, array $thresholds, ?float $finalse = null): array {
+    public static function judge_attempt(
+        ?array $measure,
+        array $thresholds,
+        ?float $finalse = null,
+        ?array $sesource = null
+    ): array {
         if ($measure === null) {
             return [self::NO_ENGINE_DATA];
         }
-        $root = (int) $thresholds['rootscaleid'];
-        $scale = $measure['scales'][$root] ?? null;
-        // The test as a whole: the engine's own N and share over every answer.
-        $global = [
-            'n' => (int) ($measure['n'] ?? 0),
-            'fraction' => $measure['fraction'] ?? null,
+        $unverified = null;
+        if ($sesource !== null) {
+            $status = (string) ($sesource['status'] ?? se_source::MISSING);
+            $se = in_array($status, se_source::usable_statuses(), true) ? se_source::usable($sesource['se'] ?? null) : null;
+            if ((int) ($sesource['rootscaleid'] ?? 0) <= 0 && $se === null) {
+                $unverified = self::ROOT_UNKNOWN;
+            } else if ($se === null && $status !== se_source::MISSING) {
+                $unverified = self::SE_UNVERIFIED;
+            }
+        } else {
+            $scale = $measure['scales'][(int) $thresholds['rootscaleid']] ?? null;
             // A missing, zero, negative (the engine's -1 for a scale without data) or not finite error is no
-            // precision (#197 AK03): the sitting's global error from its one source stands in, or nothing.
-            'se' => (is_array($scale) ? se_source::usable($scale['se'] ?? null) : null) ?? se_source::usable($finalse),
-        ];
+            // precision (#197 AK03).
+            $se = (is_array($scale) ? se_source::usable($scale['se'] ?? null) : null) ?? se_source::usable($finalse);
+        }
+        // The test as a whole: the engine's own N and share over every answer.
+        $reasons = self::judge_scale(
+            ['n' => (int) ($measure['n'] ?? 0), 'fraction' => $measure['fraction'] ?? null, 'se' => $se],
+            $thresholds,
+            true
+        );
+        // Only where the SE rule applies (a fixed form has no bound): nothing to judge, nothing missing.
+        if ($unverified !== null && $thresholds['semax'] !== null) {
+            // Not a missing value of a known measurement: one that cannot be judged.
+            $reasons = array_values(array_diff($reasons, [self::SE_MISSING]));
+            $reasons[] = $unverified;
+        }
 
-        return self::judge_scale($global, $thresholds, true);
+        return $reasons;
     }
 
     /**

@@ -59,7 +59,14 @@ class result_validity {
     public const UNKNOWN = 'unknown';
 
     /** @var string[] Reasons that say only that data is missing — under the uniform rule, unknown rather than invalid. */
-    public const DATA_MISSING = [engine_validity::NO_ENGINE_DATA, self::TRACE_INCOMPLETE, self::COMPLETION_UNKNOWN];
+    public const DATA_MISSING = [engine_validity::NO_ENGINE_DATA, self::TRACE_INCOMPLETE, self::COMPLETION_UNKNOWN,
+        engine_validity::SE_UNVERIFIED, engine_validity::ROOT_UNKNOWN, self::THETA_CONFLICT];
+
+    /**
+     * @var string The final θ of the sitting contradicts the engine's result row of its root (#197 AK03,
+     * finalthetasource engine-conflict): no estimate is used, and the sitting is not judged.
+     */
+    public const THETA_CONFLICT = 'theta_conflict';
 
     /** @var string The completion contract could not decide how the sitting ended: no regular result, not judged. */
     public const COMPLETION_UNKNOWN = 'completion_unknown';
@@ -172,7 +179,9 @@ class result_validity {
             };
         }
 
-        if (!isset($trace['finaltheta']) || !is_numeric($trace['finaltheta'])) {
+        if (($trace['finalthetasource'] ?? '') === se_source::CONFLICT) {
+            $reasons[] = self::THETA_CONFLICT;
+        } else if (!isset($trace['finaltheta']) || !is_numeric($trace['finaltheta'])) {
             $reasons[] = self::NO_FINAL_THETA;
         }
         // What was administered, question by question: the local figures and
@@ -184,10 +193,12 @@ class result_validity {
         }
 
         // The engine's definitions, every rule for every strategy.
+        // The global SE from the sitting's one verified decision where the caller has it (#197 AK03).
         $statistical = engine_validity::judge_attempt(
             $measure,
             $thresholds,
-            is_numeric($finalse) ? (float) $finalse : null
+            is_numeric($finalse) ? (float) $finalse : null,
+            isset($facts['sesource']) && is_array($facts['sesource']) ? $facts['sesource'] : null
         );
         $reasons = array_values(array_unique(array_merge($reasons, $statistical)));
         $uniformvalid = $reasons === [];
@@ -227,7 +238,8 @@ class result_validity {
             'enginefinished' => $enginecomplete,
             // The statistical rules alone (#112): SE, answered items, response pattern — by the engine's
             // definitions, on an estimate that exists; apart from how the test ended.
-            'statisticalvalid' => $statistical === [] && !in_array(self::NO_FINAL_THETA, $reasons, true),
+            'statisticalvalid' => $statistical === []
+                && array_intersect([self::NO_FINAL_THETA, self::THETA_CONFLICT], $reasons) === [],
             'designstop' => $end['designstop'],
             'criterionstop' => $end['criterionstop'],
         ];

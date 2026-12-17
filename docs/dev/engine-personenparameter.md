@@ -188,3 +188,16 @@ wenn der Engine-Wert fehlte.
   die Wurzeln der Sitzungen (unbekannt getrennt), Neu-Provisionierung, Herkunft je Sitzung; Kennzahlen getrennt für
   gespeichert/verifiziert und jeweils alle/gültig (der Gültigkeitsfilter der Ergebnisseite); ein SHA-256 über die
   Rohzeilen vor und nach dem Lauf belegt, dass das Audit nichts schreibt.
+
+### Nacharbeit Re-Audit 2026121701 (Build 2026121702): alle Verbraucher, eine Entscheidung (#197 AK03)
+
+- **Gültigkeitsregeln:** `engine_validity::judge_attempt()` liest den globalen SE ausschließlich aus der Entscheidung von
+  `se_source::global()` (Wurzel, Status, Wert), die `results_query` über `result_validity` weiterreicht. Der rohe
+  Wurzelwert der Engine-Messung (`enginevalidity.scales[root].se`) springt nicht mehr ein. Widersprüchlich, mehrdeutig
+  oder ungeprüft → `se_unverified`; Wurzel unbekannt → `root_unknown`. Beides gilt als *unbekannt* (nicht gültig,
+  nicht ungültig, nicht in den gültigen Kennzahlen). Ohne SE-Grenze (feste Form) wird nichts beurteilt.
+- **Keine Ersatzwurzel:** Ist die Wurzel der Sitzung unbekannt, erhalten die Regeln Wurzel 0, nicht die aktuelle des Laufs.
+- **θ:** `se_source::theta()` liefert kein θ, wenn `finalthetasource = engine-conflict`; Ergebniszeile, Exporte und
+  die globale Referenz der Subskalenauswertung lesen es dort; Grund `theta_conflict` (unbekannt).
+- **Regression:** `tests/se_consumers_test.php` (sechs Sitzungsarten durch Zeilen, Zählungen, Filter und Export;
+  die Regel selbst einschließlich fester Form).

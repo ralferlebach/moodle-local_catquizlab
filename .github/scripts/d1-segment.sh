@@ -11,12 +11,23 @@
 # keeps its lifecycle. Anything missing ends the segment red (set -e, d1_telemetry_check.py).
 #
 # Environment: DB (pgsql|mariadb), ANSWERS, WORKERS, SEG (1..4), LINE (the cell's checkpoint line), STATE (the state
-# directory: downloaded from the segment before, uploaded by this one when green), OUT (evidence), MOODLE_ROOT,
-# CORE_ROOT, SCRIPTS (.github/scripts), SEGMENT_MIN (minutes of play, default 290), WEBLIMIT.
-# Writes "done=true|false" to $GITHUB_OUTPUT.
+# directory: downloaded from the segment before, uploaded by this one once its checkpoint is written), OUT (evidence),
+# MOODLE_ROOT, CORE_ROOT, SCRIPTS (.github/scripts), SEGMENT_MIN (most minutes of play, default 290), STEP_DEADLINE
+# (epoch seconds the step is stopped at, default now + 330 minutes), POST_MIN (minutes kept after play for the
+# checkpoint and the reports, default 45), WEBLIMIT.
+# Writes "done=true|false" and "checkpoint=written|none" to $GITHUB_OUTPUT.
+#
+# Re-audit 2026121701 (#172/#177/#183): all eight segment-1 jobs of D1 49918437499 were red in "Play segment 1" and the
+# follow-up jobs found no checkpoint. Segment 1 played 290 minutes after preparing a pool of 2500 questions inside the
+# same 330-minute step, and only then dumped the state — after the reports of 290 minutes of engine tracing — with no
+# time kept for either: a step stopped by its time limit leaves no checkpoint. Now the play ends at the deadline less
+# POST_MIN whatever came before it, and the checkpoint is written before the reports: a report that fails still makes
+# the segment red, but the next segment resumes from its state instead of the cell being played again.
 set -euo pipefail
 : "${DB:?}" "${ANSWERS:?}" "${WORKERS:?}" "${SEG:?}" "${LINE:?}" "${STATE:?}" "${OUT:?}" "${MOODLE_ROOT:?}" "${CORE_ROOT:?}" "${SCRIPTS:?}"
 SEGMENT_MIN="${SEGMENT_MIN:-290}"
+STEP_DEADLINE="${STEP_DEADLINE:-$(( $(date +%s) + 330 * 60 ))}"
+POST_MIN="${POST_MIN:-45}"
 CLI="$MOODLE_ROOT/local/catquizlab/cli"
 name="seg$SEG"
 mkdir -p "$OUT" "$STATE"
@@ -60,6 +71,16 @@ else
     experiment="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["experimentid"]))' "$OUT/prepared.json")"
 fi
 test "${experiment:-0}" -gt 0
+output "checkpoint=none"
+
+# The minutes of play: what the step has left, less the time kept for the checkpoint and the reports.
+left=$(( (STEP_DEADLINE - $(date +%s)) / 60 - POST_MIN ))
+playmin=$(( left < SEGMENT_MIN ? left : SEGMENT_MIN ))
+echo "Play $playmin minutes (the step has $(( left + POST_MIN )) left, $POST_MIN kept for the checkpoint and the reports)."
+if [ "$playmin" -lt 20 ]; then
+    echo "::error::only $playmin minutes left to play after the preparation: nothing played, nothing measured" >&2
+    exit 1
+fi
 
 # A report's output to its file, its errors beside it (FILE.err): a report that fails shows why in the log and ends
 # the segment red. Run 134224899386 lost segment 1 to a db_health.php fatal that went into the evidence file unseen.
@@ -81,13 +102,31 @@ php "$CLI/load_sampler.php" --seconds=$(( SEGMENT_MIN * 60 + 900 )) ${STATUS_URL
     > "$OUT/$name-samples.jsonl" &
 sampler=$!
 rc=0
-php "$CLI/long_run_segment.php" --experimentid="$experiment" --minutes="$SEGMENT_MIN" --concurrency="$WORKERS" \
+php "$CLI/long_run_segment.php" --experimentid="$experiment" --minutes="$playmin" --concurrency="$WORKERS" \
     ${resume:+"$resume"} --summary="$OUT/segment-$SEG.json" > "$OUT/$name.log" 2>&1 || rc=$?
 until=$(date +%s)
 stopworkers
 kill "$sampler" 2>/dev/null || true
 wait "$sampler" 2>/dev/null || true
 bash "$SCRIPTS/d1-db.sh" "$DB" end "$name" "$OUT"
+
+# The checkpoint first: played without a problem and not finished, the state for the next segment — before any report.
+played="$(python3 -c 'import json,sys
+try:
+    s = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    print("problem"); sys.exit(0)
+print("problem" if s.get("problems") or int(sys.argv[2]) != 0 else ("done" if s.get("done") else "open"))' \
+    "$OUT/segment-$SEG.json" "$rc")"
+if [ "$played" = open ]; then
+    bash "$SCRIPTS/d1-db.sh" "$DB" dump "$STATE/moodle.dump"
+    sudo tar -czf "$STATE/moodledata.tgz" -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
+        --exclude=./sessions --exclude=./temp .
+    sudo chown "$(id -u)" "$STATE/moodledata.tgz"
+    python3 "$SCRIPTS/long_run_checkpoint.py" write --state "$STATE" --segment "$SEG" --line "$LINE" \
+        --summary "$OUT/segment-$SEG.json"
+    output "checkpoint=written"
+fi
 report "$OUT/$name-db.json" "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until"
 report "$OUT/$name-requests.json" "$CLI/request_report.php" --from="$from" --until="$until" --json \
     --raw="$OUT/$name-requests.csv"
@@ -132,15 +171,10 @@ if [ "$done" = true ]; then
     php "$CLI/export_lifecycle.php" --experimentid="$experiment" > "$OUT/lifecycle.ndjson"
     python3 "$SCRIPTS/long_run_checkpoint.py" finish --state "$STATE" --segment "$SEG" --line "$LINE" \
         --summary "$OUT/segment-$SEG.json"
-else
-    # Played without a problem and not finished: the state for the next segment. A segment with a problem is red here.
-    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(1 if s.get("problems") else 0)' "$OUT/segment-$SEG.json"
-    bash "$SCRIPTS/d1-db.sh" "$DB" dump "$STATE/moodle.dump"
-    sudo tar -czf "$STATE/moodledata.tgz" -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
-        --exclude=./sessions --exclude=./temp .
-    sudo chown "$(id -u)" "$STATE/moodledata.tgz"
-    python3 "$SCRIPTS/long_run_checkpoint.py" write --state "$STATE" --segment "$SEG" --line "$LINE" \
-        --summary "$OUT/segment-$SEG.json"
+elif [ "$played" != open ]; then
+    # A segment with a problem is red: no state is handed on, nothing older is played again.
+    echo "::error::segment $SEG ended with a problem (segment-$SEG.json): no checkpoint" >&2
+    exit 1
 fi
 output "done=$done"
 if [ "$done" != true ] && [ "$SEG" -ge "${SEG_MAX:-4}" ]; then

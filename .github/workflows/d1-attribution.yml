@@ -241,7 +241,9 @@ jobs:
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ success() }}
+        # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
+        # re-audit 2026121701): the next segment resumes instead of the cell being lost.
+        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-1
           path: state
@@ -349,7 +351,9 @@ jobs:
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ success() }}
+        # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
+        # re-audit 2026121701): the next segment resumes instead of the cell being lost.
+        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-2
           path: state
@@ -455,7 +459,9 @@ jobs:
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: ${{ success() }}
+        # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
+        # re-audit 2026121701): the next segment resumes instead of the cell being lost.
+        if: ${{ !cancelled() && (hashFiles('state/checkpoint.json') != '' || hashFiles('state/done.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-3
           path: state

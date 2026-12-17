@@ -86,7 +86,8 @@ class local_analysis {
         $keycounts = array_count_values($scalemapindex);
 
         $trueglobal = (float) $truth['global'];
-        $estglobal = (float) ($trace['finaltheta'] ?? $observation['esttheta'] ?? 0.0);
+        // The final θ from the same decision as the results row (#197 AK03): none where it contradicts the engine.
+        $estglobal = (float) (se_source::theta($trace) ?? $observation['esttheta'] ?? 0.0);
 
         $rows = [];
         foreach ($truth['subscales'] as $key => $truetheta) {
