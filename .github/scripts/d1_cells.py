@@ -81,10 +81,15 @@ DESIGN = 1
 # collection of a finished sitting (#197) and in D1's segmented path; not in the requests a worker makes per answer
 # (start, question, answer, oracle) nor in load_matrix. A leg accepted from that run pairs with a new leg as long as
 # the engine set and DESIGN are the same.
-ACCEPTED_FROM = {'49918437499': {'commit': '0d5eaf0', 'design': 1, 'pins': {
+ACCEPTED_FROM = {'49918437499': {'commit': '0d5eaf0290e98124236f0e62181934fb708bf507', 'design': 1,
+                                  'moodle': 'MOODLE_405_STABLE', 'artefacts': _ARTEFACTS_49918437499, 'pins': {
     'LEGACY_CATQUIZ_SHA': 'b59e40da7b76ca76c0032d301f0117fe44cd1c75',
     'LEGACY_ADAPTIVEQUIZ_SHA': 'd4139530ff808c7eddd7f8dfabc5b45f2963ebbc',
     'LEGACY_CATMODEL_SHA': '4b23376d4b9e082cfe2a02d729410ad3c9f8b46c'}}}
+# The pages of a sitting's collection and finalisation: changed after 0d5eaf0 (#197, the collection of a finished
+# sitting), so a leg of this checkout and a historical reference differ there by the commit, not by the lab's
+# optimisation. The comparison shows them apart, as a before/after of the commits (re-audit 2026121703, section 5.1).
+COLLECTION_PAGES = ('local_catquizlab_job_complete', 'local_catquizlab_sitting_state', 'local_catquizlab_sitting_bind')
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'engine-pins.env')
 
 
@@ -105,14 +110,33 @@ def release_pins(path=PINS_FILE):
 
 def compatible_partner(cell, pins=None):
     """The provenance of an accepted leg that may pair with a new one, or None."""
+    ref = reference(cell, pins)
+    return None if ref is None else ref['provenance']
+
+
+def reference(cell, pins=None):
+    """The accepted leg CELL as the historical reference of a pair, or None (re-audit 2026121703, section 5.1).
+
+    Everything the comparison needs to fetch it and to check it independently: the run, the artefact (id and name),
+    the step in it, the commit, the release engine set and the design it was measured with, and the pages that are
+    compared as a before/after of the commits only."""
     provenance = COVERED.get(cell)
     if provenance is None:
         return None
     for run, made in ACCEPTED_FROM.items():
-        if run in provenance:
-            current = release_pins() if pins is None else pins
-            same = made['design'] == DESIGN and all(current.get(k) == v for k, v in made['pins'].items())
-            return provenance + f' (commit {made["commit"]}, same engine set and design)' if same else None
+        if run not in provenance:
+            continue
+        current = release_pins() if pins is None else pins
+        if made['design'] != DESIGN or not all(current.get(k) == v for k, v in made['pins'].items()):
+            return None
+        db, variant, answers, workers = cell.split(':')
+        artefact = made['artefacts'].get((db, variant, int(answers)))
+        if artefact is None:
+            return None
+        return {'mate': cell, 'run': run, 'artifact': artefact, 'name': f'd1-{db}-{variant}-{answers}',
+                'step': f'classic-w{workers}', 'commit': made['commit'], 'design': made['design'],
+                'moodle': made['moodle'], 'pins': dict(made['pins']), 'collection': list(COLLECTION_PAGES),
+                'provenance': provenance + f' (commit {made["commit"][:7]}, same engine set and design)'}
     return None
 
 
@@ -244,6 +268,7 @@ def plan(cells):
     # replanned). A cell without either is no comparison (#183 DoD03).
     unpaired = []
     partners = {}
+    references = []
     for c in cells:
         d, v, a, w = c
         other = 'labbase' if v in ('release',) else 'release'
@@ -252,12 +277,13 @@ def plan(cells):
         mate = (d, other, a, w)
         if mate in cells:
             continue
-        accepted = compatible_partner(key(mate))
+        accepted = reference(key(mate))
         if accepted is not None:
-            partners[key(c)] = accepted
+            partners[key(c)] = accepted['provenance']
+            references.append(dict(accepted, cell=key(c)))
         else:
             unpaired.append(key(c))
-    return {'steps': steps, 'chains': chains, 'unpaired': unpaired, 'partners': partners}
+    return {'steps': steps, 'chains': chains, 'unpaired': unpaired, 'partners': partners, 'references': references}
 
 
 def estimate_text(cells):
@@ -393,7 +419,11 @@ def main(argv):
         print(f'D1 plan: {cell} pairs with the accepted {accepted}')
     out = {'steps': json.dumps(p['steps']), 'chains': json.dumps(p['chains']),
            'hassteps': 'true' if p['steps'] else 'false', 'haschains': 'true' if p['chains'] else 'false',
-           'cells': ' '.join(key(c) for c in cells)}
+           'cells': ' '.join(key(c) for c in cells),
+           # The accepted legs the comparison fetches from their own run and checks (re-audit 2026121703, 5.1).
+           'references': json.dumps(p['references']),
+           'refids': ','.join(sorted({str(r['artifact']) for r in p['references']})),
+           'refrun': ','.join(sorted({r['run'] for r in p['references']}))}
     print(estimate_text(cells))
     if args.get('--github-output'):
         with open(args['--github-output'], 'a', encoding='utf-8') as f:

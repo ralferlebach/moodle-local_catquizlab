@@ -12,7 +12,8 @@
 #
 # Environment: DB (pgsql|mariadb), ANSWERS, WORKERS, SEG (1..4), LINE (the cell's checkpoint line), STATE (the state
 # directory: downloaded from the segment before, uploaded by this one once its checkpoint is written), OUT (evidence),
-# MOODLE_ROOT, CORE_ROOT, SCRIPTS (.github/scripts), SEGMENT_MIN (most minutes of play, from the plan; default 250
+# MOODLE_ROOT, CORE_ROOT, SCRIPTS (.github/scripts; test_d1_segment_contract.py plays this script offline against stand-ins
+# of Moodle and the database, with INITD for the services' directory), SEGMENT_MIN (most minutes of play, from the plan; default 250
 # as d1_cells.py), STEP_DEADLINE
 # (epoch seconds the step is stopped at, default now + 330 minutes), POST_MIN (minutes kept after play for the
 # checkpoint and the reports, default 45), WEBLIMIT.
@@ -55,7 +56,7 @@ if [ "$SEG" -gt 1 ]; then
     fi
     # As acceptance.yml restores a segment of #172: the web server stopped, the database and the data directory back,
     # planner statistics gathered (d1-db.sh restore), the web server started, the caches purged.
-    fpm="$(find /etc/init.d -maxdepth 1 -name 'php*-fpm' -printf '%f\n' | head -n 1)"
+    fpm="$(find "${INITD:-/etc/init.d}" -maxdepth 1 -name 'php*-fpm' -printf '%f\n' | head -n 1)"
     test -n "$fpm"
     sudo service apache2 stop
     sudo service "$fpm" stop

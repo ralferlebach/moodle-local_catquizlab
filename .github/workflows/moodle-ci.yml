@@ -153,12 +153,19 @@ jobs:
       # #177/#183 (re-audit 2026121702): D1's segment row and hand-on state on the producer's real format (the
       # AttributeError of all eight segment-1 jobs of run 49918437499), and the plan of the open cells with the 55
       # accepted ones (D1 50053782633 refused pgsql labbase 625/30 as unpaired).
-      - name: "Issue 177/183 — D1 segment parser and plan (synthetic)"
+      - name: "Issue 177/183 — D1 segment parser, plan and comparison with the reference leg (synthetic)"
         run: |
           set -o pipefail
           python3 .github/scripts/d1_segment_row.py --self-test 2>&1 | tee gate-selftest/d1-segment-row.txt
           python3 .github/scripts/d1_cells.py self-test 2>&1 | tee gate-selftest/d1-cells.txt
           python3 .github/scripts/d1_cells.py plan --cells missing 2>&1 | tee gate-selftest/d1-plan-missing.txt
+          # Plan to comparison offline with the accepted reference leg: valid, missing, altered, incompatible
+          # (re-audit 2026121703, section 5.1).
+          python3 .github/scripts/d1_compare.py --self-test 2>&1 | tee gate-selftest/d1-compare.txt
+          python3 .github/scripts/d1_attribution.py --self-test 2>&1 | tee gate-selftest/d1-attribution.txt
+          (cd .github/scripts && python3 -m unittest -v test_d1_reference) 2>&1 | tee gate-selftest/d1-reference.txt
+          # The segment's output, state and budget contract, d1-segment.sh against stand-ins (re-audit 2026121703).
+          (cd .github/scripts && python3 -m unittest -v test_d1_segment_contract) 2>&1 | tee gate-selftest/d1-segment-contract.txt
 
       # #190 AK04/AK05: the static analysis gate and the coverage check fail closed — synthetic reports and stand-in
       # tools (a missing or empty report, a tool that fails or ends 0 without a report or with its own errors, a finding,

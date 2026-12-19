@@ -56,6 +56,9 @@ jobs:
       hassteps: ${{ steps.plan.outputs.hassteps }}
       haschains: ${{ steps.plan.outputs.haschains }}
       cells: ${{ steps.plan.outputs.cells }}
+      references: ${{ steps.plan.outputs.references }}
+      refids: ${{ steps.plan.outputs.refids }}
+      refrun: ${{ steps.plan.outputs.refrun }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -71,6 +74,8 @@ jobs:
           python3 plugin/.github/scripts/d1-lab-baseline.py --self-test
           python3 plugin/.github/scripts/d1_telemetry_check.py --self-test
           python3 plugin/.github/scripts/d1_compare.py --self-test
+          python3 plugin/.github/scripts/d1_attribution.py --self-test
+          (cd plugin/.github/scripts && python3 -m unittest test_d1_reference test_d1_segment_contract && rm -rf __pycache__)
       - name: Plan
         id: plan
         env:
@@ -605,10 +610,24 @@ jobs:
     needs: [plan, measure, segment-4]
     if: ${{ !cancelled() }}
     timeout-minutes: 30
+    # Reading the accepted reference legs from their own run needs actions: read (re-audit 2026121703, 5.1).
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
+      # The accepted legs a planned leg pairs with (d1_cells.py reference): fetched by artefact id from the run that
+      # measured them, never measured again. d1_compare.py checks each against its record and this checkout before it
+      # compares; one that is gone (retention), altered or incompatible is a gap, not a pair.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: ${{ needs.plan.outputs.refids != '' }}
+        with:
+          artifact-ids: ${{ needs.plan.outputs.refids }}
+          run-id: ${{ needs.plan.outputs.refrun }}
+          github-token: ${{ github.token }}
+          path: ref
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: d1-pgsql-*
@@ -620,14 +639,19 @@ jobs:
       - name: Paired comparison (a planned cell without data or pair is red)
         env:
           CELLS: ${{ needs.plan.outputs.cells }}
+          REFERENCES: ${{ needs.plan.outputs.references }}
         run: |
           set -euo pipefail
-          python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" | tee d1-comparison.txt
+          printf '%s' "${REFERENCES:-[]}" > references.json
+          python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" --references references.json --reference-root ref \
+            | tee d1-comparison.txt
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
         with:
           name: d1-comparison
-          path: d1-comparison.txt
+          path: |
+            d1-comparison.txt
+            references.json
           if-no-files-found: error
           overwrite: true
           retention-days: 90

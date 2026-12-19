@@ -6,15 +6,62 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-17 — Version 2026121703. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-18 — Version 2026121800. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of ten builds, newest first: 2026121703 (this one), 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of eleven builds, newest first: 2026121800 (this one), 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026121800 — 2026-12-18 (re-audit of 2026121703: 9 open issues)
+
+#### Fixed (#177, #183: D1 comparison with the accepted reference leg)
+
+- D1 would have measured `pgsql:labbase:625:30` and then failed it as unpaired: the comparison loaded only the
+  artefacts of its own run. The plan now names, for a leg paired with an accepted leg of an earlier run, the reference
+  itself — run, artefact id and name, step, commit, release engine set, design and the pages of a sitting's collection
+  (`d1_cells.py`, output `references`). The comparison job fetches those artefacts by id from their run
+  (`actions: read`), and `d1_compare.py` checks each one independently before it pairs: the manifest (run, commit,
+  release engine set, Moodle branch, database), the engine pins and design of the checkout, the step's whole telemetry
+  and matrix row (PASS), the raw request count against the step's report and row, and the SHA-256 of every file,
+  printed. A reference that is gone, altered or incompatible is a gap; nothing is measured again and the pair policy
+  is not relaxed. The collection pages, changed after the reference's commit (#197), are shown apart as a before/after
+  of the commits, never as the lab's optimisation.
+- Offline regression from plan to comparison through the command lines (`test_d1_reference.py`): a valid reference
+  gives a real comparison, a missing, altered (request count), other-commit, other-engine-set, other-design or failed
+  reference a named gap; the nine open cells plan exactly one reference. In the gate, in Moodle Plugin CI and in D1's
+  plan job.
+- The output, state and budget contract of a segment, played offline against stand-ins of Moodle and the database
+  (`test_d1_segment_contract.py`): an open segment hands on a fresh checkpoint before its reports; a report failing
+  after it is red and keeps it; a terminal segment whose report fails claims no end (no `done=true`, no `done.json`);
+  no progress, no checkpoint; too little time, nothing played. The phases are timed for the budget. `d1-segment.sh`
+  takes the services' directory from `INITD` for that test only.
+- `d1_attribution.py`: where the time of a long run goes, computed from the telemetry a step already wrote (endpoints,
+  the answer path by answers already given, a heartbeat control of the machine's drift, the engine's and host's
+  phases, outliers against CPU saturation, resource limits, trace integrity, SQL loads growing with the history, the
+  labbase/release pairs bucket by bucket). No measurement; applied to the eight historical segment-1 artefacts of
+  run 49918437499 (evidence of this build).
+
+#### Fixed (#172: the failure summary of a long run)
+
+- The summary of a failed sitting showed the last four lines of its history only; in M5 segment 2 of run 47519877490
+  those were three reconciled slow submits and "abandoned", and the line that ended the third try was not among them.
+  `attempt_history::story_of_failure()` gives how each try ended beside the last lines; `long_run_segment.php` prints
+  it (`failure_story_test`).
+
+#### Fixed (#197 DoD02: an empty group on both sides)
+
+- A strategy whose every scale result has no global reference was left out of the dashboard's spread, while the R
+  re-analysis showed it as an empty group: the comparison failed on figures one side did not have. The dashboard now
+  keeps the strategy as an empty group too (n 0, no figure), as R does — no precision made up, the denominators the
+  same (`research_package_test`, R re-analysis).
+
+#### Changed
+
+- `.github/scripts/d1_segment_row.py` and `cli/se_paired.sh` are executable again (the bits were lost on the remote).
 
 ### Build 2026121703 — 2026-12-17 (re-audit of 2026121702: 10 open issues)
 

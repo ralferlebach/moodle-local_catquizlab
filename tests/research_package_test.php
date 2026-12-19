@@ -24,6 +24,7 @@ require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/sittings_experime
 use local_catquizlab\local\research_codebook;
 use local_catquizlab\local\research_package;
 use local_catquizlab\local\results_query;
+use local_catquizlab\local\se_source;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\research_package::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\research_codebook::class)]
@@ -473,6 +474,72 @@ final class research_package_test extends \advanced_testcase {
         $this->assertNotEmpty($counted);
 
         return $counted;
+    }
+
+    /**
+     * A strategy whose every sitting has no global reference (#197 AK03/DoD02, re-audit 2026121703 section 5.2): its
+     * scale results have no deviation, so its spread has nothing in it — an empty group on both sides, the dashboard's
+     * and R's, with n 0 and no figure, never a group one side shows and the other leaves out, and no precision made up.
+     * The other strategies are unchanged, and the denominators (coverage) agree.
+     *
+     * Needs Rscript, as the test below.
+     *
+     * @return void
+     */
+    public function test_a_strategy_without_any_global_reference_is_an_empty_group_on_both_sides(): void {
+        global $DB;
+
+        $rscript = (string) (getenv('CATQUIZLAB_RSCRIPT') ?: trim((string) shell_exec('command -v Rscript 2>/dev/null')));
+        if ($rscript === '') {
+            if (getenv('CATQUIZLAB_REQUIRE_R')) {
+                $this->fail('Rscript is required (CATQUIZLAB_REQUIRE_R) and was not found.');
+            }
+            $this->markTestSkipped('Rscript not found: the R re-analysis is not run here.');
+        }
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $e = $this->experiment(6, '2pl', [], ['lowestsub', 'classic'], [2, 2, 10], null, ['ideal']);
+        $conflicted = 0;
+        foreach ($e['runs'] as $runid) {
+            $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true);
+            if (($manifest['config']['definition']['strategy'] ?? '') !== 'classic') {
+                continue;
+            }
+            foreach ($DB->get_records('local_catquizlab_attempt', ['runid' => $runid], '', 'id, tracejson') as $a) {
+                $trace = json_decode((string) $a->tracejson, true);
+                // The engine's root row contradicts the final ability: no global reference (#197 AK03).
+                $trace['finalthetasource'] = se_source::CONFLICT;
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $a->id]);
+                $conflicted++;
+            }
+        }
+        $this->assertGreaterThan(0, $conflicted);
+        foreach (['all', 'valid'] as $validity) {
+            $dir = $this->unpacked(['experimentid' => $e['experimentid'], 'validity' => $validity]);
+            [$status, $output, $comparison] = $this->reanalyse($rscript, $dir);
+            $this->assertSame(0, $status, $validity . ":\n" . $output);
+            $spread = [];
+            foreach ($comparison as $row) {
+                $this->assertSame('PASS', $row['status'], $validity . ': ' . json_encode($row));
+                if ($row['section'] === 'spread' && $row['stat'] === 'n') {
+                    $spread[$row['group'] . '/' . $row['metric']] = [$row['expected'], $row['actual']];
+                }
+            }
+            // The empty group, on both sides, with nothing in it; the other strategy measured.
+            $this->assertSame(['0', '0'], $spread['classic/spreadall'] ?? null, $validity . ': ' . json_encode($spread));
+            $this->assertNotSame('0', $spread['lowestsub/spreadall'][0] ?? '0', $validity);
+            foreach ($comparison as $row) {
+                if ($row['section'] === 'spread' && $row['group'] === 'classic' && $row['stat'] !== 'n') {
+                    $this->assertSame(['', ''], [$row['expected'], $row['actual']], $validity . ': ' . json_encode($row));
+                }
+            }
+            if ($validity === 'all') {
+                $unknown = array_values(array_filter($comparison, static fn(array $r): bool =>
+                    $r['section'] === 'coverage' && $r['metric'] === 'unknownreference'));
+                $this->assertNotEmpty($unknown, json_encode($comparison));
+                $this->assertGreaterThan(0, (int) $unknown[0]['expected']);
+            }
+        }
     }
 
     /**

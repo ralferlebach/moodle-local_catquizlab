@@ -174,24 +174,18 @@ $failed = array_filter($after, static fn(array $s): bool => $s['status'] === att
 if ($failed !== []) {
     $summary['problems'][] = count($failed) . ' sitting(s) failed';
     // Why, in the log itself (CI 04.12.2026: "2 sitting(s) failed" and nothing more without the artefacts): each failed
-    // sitting's tries, answers and the last lines of its history.
+    // sitting's tries, answers, how each try ended and the last lines of its history (#172, re-audit 2026121703: the
+    // last four lines alone missed the end of the third try in M5 segment 2).
     foreach (array_keys($failed) as $sittingid) {
-        $lines = $DB->get_records(
-            'local_catquizlab_attemptlog',
-            ['attemptid' => $sittingid],
-            'id DESC',
-            'id, tryno, outcome, reasoncode, detail, timecreated',
-            0,
-            4
-        );
-        $why = array_map(static fn($l): string => sprintf(
+        $lines = \local_catquizlab\local\attempt_history::story_of_failure((int) $sittingid);
+        $why = array_map(static fn(\stdClass $l): string => sprintf(
             '%s try %d %s%s',
             userdate((int) $l->timecreated, '%H:%M:%S'),
             (int) $l->tryno,
             $l->outcome,
             ($l->reasoncode ? ' ' . $l->reasoncode : '') . ($l->detail ? ': '
             . core_text::substr((string) preg_replace('/\s+/', ' ', (string) $l->detail), 0, 160) : '')
-        ), array_reverse($lines));
+        ), $lines);
         $summary['failedwhy'][$sittingid] = $why;
         $say(sprintf(
             'failed sitting %d (%d tries, %s answered): %s',

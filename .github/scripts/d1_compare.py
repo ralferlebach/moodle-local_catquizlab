@@ -1,9 +1,20 @@
 #!/usr/bin/env python3
 """D1: each cell's two legs side by side (#183 DoD03 before/after, #177 AK01/DoD02).
 
-    d1_compare.py DIR "CELLS"        DIR: the downloaded artefacts (d1-<db>-<variant>-<answers>/d1/ of the step jobs,
+    d1_compare.py DIR "CELLS" [--references FILE --reference-root REFDIR]
+                                     DIR: the downloaded artefacts (d1-<db>-<variant>-<answers>/d1/ of the step jobs,
                                      d1-<db>-<variant>-2500-w<W>-seg<N>/d1/ of the segmented cells); CELLS: the plan's
+                                     cells; FILE: the plan's references (d1_cells.py), REFDIR: their artefacts, fetched
+                                     from their own run
     d1_compare.py --self-test
+
+A leg the plan pairs with an accepted leg of an earlier run (d1_cells.py reference, re-audit 2026121703 section 5.1)
+is compared with that leg as a historical reference: fetched from its run, and checked here, independently of the plan
+— its manifest (run, commit, release engine set, Moodle branch, database), the engine pins and the design of this
+checkout, its step's telemetry and matrix row (PASS), the request count of the raw CSV against the step's report and
+row, and the SHA-256 of every file, printed. A reference that is missing, altered or incompatible is a gap. The pages of
+a sitting's collection changed after the reference's commit: they are shown apart, as a before/after of the commits,
+never as the lab's optimisation.
 
 A cell is DB:VARIANT:ANSWERS:WORKERS; its pair is labbase against release (the lab's optimisation alone) or engprev
 against release (the engine's change alone). Per pair and page: n, p50, p95, p99, max of the request time of A and B and
@@ -15,12 +26,17 @@ the statement statistics of the step (calls, rows, time, the bytes as the server
 No cause is named here. Exit 1 when a planned cell has no data, or a leg has no pair: never left out, never a PASS.
 """
 import csv
+import hashlib
 import json
 import os
 import random
 import statistics
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import d1_cells  # noqa: E402  the design and the release pins of this checkout
+import d1_telemetry_check  # noqa: E402  the same telemetry a step of this run must have
 
 PAIRS = {'labbase': 'release', 'engprev': 'release'}
 
@@ -55,6 +71,8 @@ def boot_ratio(a, b, rounds=1000, seed=177):
 def step_dirs(root, db, variant, answers, workers):
     """(directory, step name) holding the cell's data: the step of a job, or every segment of a chain."""
     out = []
+    if not root:
+        return out
     job = os.path.join(root, f'd1-{db}-{variant}-{answers}', 'd1')
     if os.path.isdir(job):
         out.append((job, f'classic-w{workers}'))
@@ -65,8 +83,8 @@ def step_dirs(root, db, variant, answers, workers):
     return [(d, s) for d, s in out if os.path.isfile(os.path.join(d, f'{s}-requests.csv'))]
 
 
-def leg(root, db, variant, answers, workers):
-    parts = step_dirs(root, db, variant, answers, workers)
+def leg(root, db, variant, answers, workers, only=None):
+    parts = [p for p in step_dirs(root, db, variant, answers, workers) if only is None or p[1] == only]
     if not parts:
         return None
     pages = {}
@@ -128,16 +146,91 @@ def leg(root, db, variant, answers, workers):
             'results': results, 'problems': problems}
 
 
+def verify_reference(refroot, ref, pins=None, design=None):
+    """(problems, receipt) of a historical reference leg, checked against its record and this checkout."""
+    problems = []
+    receipt = {}
+    pins = d1_cells.release_pins() if pins is None else pins
+    design = d1_cells.DESIGN if design is None else design
+    label = f"reference {ref.get('name')} (run {ref.get('run')}, artefact {ref.get('artifact')})"
+    base = os.path.join(refroot or '', str(ref.get('name')))
+    if not refroot or not os.path.isdir(base):
+        return [f'{label}: not fetched (expired, deleted or not downloadable)'], receipt
+    for here, _dirs, files in os.walk(base):
+        for name in sorted(files):
+            path = os.path.join(here, name)
+            with open(path, 'rb') as f:
+                receipt[os.path.relpath(path, base)] = hashlib.sha256(f.read()).hexdigest()
+    if ref.get('design') != design:
+        problems.append(f"{label}: measured with design {ref.get('design')}, this checkout plays design {design}")
+    for k, v in (ref.get('pins') or {}).items():
+        if pins.get(k) != v:
+            problems.append(f'{label}: engine pin {k} {v[:8]} is not the release set of this checkout '
+                            f'({str(pins.get(k))[:8]})')
+    try:
+        with open(os.path.join(base, 'manifest.json'), encoding='utf-8') as f:
+            manifest = json.load(f)
+    except (OSError, ValueError):
+        manifest = None
+        problems.append(f'{label}: manifest.json missing or unreadable')
+    if manifest is not None:
+        if str(manifest.get('runid')) != str(ref.get('run')):
+            problems.append(f"{label}: manifest names run {manifest.get('runid')}")
+        if (manifest.get('catquizlab') or {}).get('commit') != ref.get('commit'):
+            problems.append(f"{label}: manifest names commit {(manifest.get('catquizlab') or {}).get('commit')}")
+        engine = manifest.get('engine') or {}
+        if engine.get('set') != 'release':
+            problems.append(f"{label}: engine set {engine.get('set')}, not release")
+        listed = str(engine.get('manifest') or '')
+        for k, v in (ref.get('pins') or {}).items():
+            if v not in listed:
+                problems.append(f'{label}: its engine manifest does not carry {k} {v[:8]}')
+        if (manifest.get('moodle') or {}).get('branch') != ref.get('moodle'):
+            problems.append(f"{label}: Moodle {(manifest.get('moodle') or {}).get('branch')}, not {ref.get('moodle')}")
+        db = str(ref.get('mate', '')).split(':')[0]
+        if not str(manifest.get('database') or '').lower().startswith('postgres' if db == 'pgsql' else 'mariadb'):
+            problems.append(f"{label}: database {manifest.get('database')}, not {db}")
+    d1 = os.path.join(base, 'd1')
+    step = str(ref.get('step'))
+    for problem in d1_telemetry_check.problems_of(d1, step):
+        problems.append(f'{label}: {problem}')
+    if not d1_telemetry_check.vmstat_ok(d1):
+        problems.append(f'{label}: vmstat.txt missing or without figures')
+    try:
+        with open(os.path.join(d1, f'{step}-requests.csv'), encoding='utf-8') as f:
+            csvrows = sum(1 for _ in csv.DictReader(f))
+        with open(os.path.join(d1, f'{step}-requests.json'), encoding='utf-8') as f:
+            reported = json.load(f).get('requests')
+        row = None
+        with open(os.path.join(d1, 'matrix.jsonl'), encoding='utf-8') as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get('step') == step:
+                    row = r
+        if row is None or row.get('result') != 'PASS':
+            problems.append(f'{label}: the step {step} is not a PASS in its matrix row')
+        elif not (csvrows == reported == row.get('requests')):
+            problems.append(f"{label}: requests disagree — raw CSV {csvrows}, report {reported}, matrix row "
+                            f"{row.get('requests')} (altered or incomplete)")
+    except (OSError, ValueError) as e:
+        problems.append(f'{label}: step {step} unreadable ({e.__class__.__name__})')
+    return problems, receipt
+
+
 def fmt(values):
     if not values:
         return '-'
     return f"{len(values)}/{pct(values, 50):.0f}/{pct(values, 95):.0f}/{pct(values, 99):.0f}/{max(values):.0f}"
 
 
-def compare(root, cells):
+def compare(root, cells, references=None, refroot=None, pins=None, design=None):
     lines = []
     missing = []
     wanted = []
+    refs = {r['mate']: r for r in (references or [])}
     for c in cells.split():
         db, variant, answers, workers = c.split(':')
         wanted.append((db, variant, int(answers), int(workers)))
@@ -147,13 +240,28 @@ def compare(root, cells):
             continue
         other = PAIRS.get(variant)
         a = leg(root, db, variant, answers, workers)
-        b = leg(root, db, other, answers, workers)
+        mate = f'{db}:{other}:{answers}:{workers}'
+        ref = refs.get(mate) if (db, other, answers, workers) not in wanted else None
         done.add((db, variant, answers, workers))
         done.add((db, other, answers, workers))
         title = f'{db}, {answers} answers, {workers} workers: {variant} (A) against {other} (B)'
+        if ref is not None:
+            title += f" — B is the historical reference of run {ref['run']}, artefact {ref['artifact']}, commit " \
+                     f"{ref['commit'][:7]}"
         lines.append('\n== ' + title)
-        if (db, other, answers, workers) not in wanted:
-            missing.append(f'{db}:{variant}:{answers}:{workers} without its {other} leg in the plan')
+        if ref is not None:
+            problems, receipt = verify_reference(refroot, ref, pins, design)
+            for problem in problems:
+                lines.append(f'   REFERENCE INVALID: {problem}')
+                missing.append(f'{db}:{variant}:{answers}:{workers}: {problem}')
+            lines.append(f"   reference checked: {len(receipt)} file(s), SHA-256 below")
+            for name, digest in sorted(receipt.items()):
+                lines.append(f'   sha256 {digest}  {ref["name"]}/{name}')
+            b = None if problems else leg(refroot, db, other, answers, workers, only=ref['step'])
+        else:
+            b = leg(root, db, other, answers, workers)
+            if (db, other, answers, workers) not in wanted:
+                missing.append(f'{db}:{variant}:{answers}:{workers} without its {other} leg in the plan')
         if a is None or b is None:
             missing.append(f'{db}:{answers}:{workers}: ' + ', '.join(n for n, x in ((variant, a), (other, b)) if x is None)
                            + ' without data')
@@ -164,7 +272,13 @@ def compare(root, cells):
             for problem in x['problems']:
                 lines.append(f'   {label}: {problem}')
                 missing.append(f'{db}:{answers}:{workers} {label}: {problem}')
-        for page in sorted(set(a['pages']) | set(b['pages'])):
+        collection = set(ref['collection']) if ref is not None else set()
+        pages = sorted(set(a['pages']) | set(b['pages']), key=lambda p: (p in collection, p))
+        for page in pages:
+            if page in collection and page == next(p for p in pages if p in collection):
+                lines.append(f"   -- the collection of a sitting: changed after {ref['commit'][:7]}; A against B here is "
+                             f"this commit against {ref['commit'][:7]}, a before/after of the commits, not of the lab's "
+                             f"optimisation")
             pa = a['pages'].get(page, {'ms': [], 'db': [], 'reads': [], 'peak': [], 'queries': []})
             pb = b['pages'].get(page, {'ms': [], 'db': [], 'reads': [], 'peak': [], 'queries': []})
             ratio = ''
@@ -246,10 +360,19 @@ def self_test():
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--self-test']:
         sys.exit(self_test())
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 7):
         print(__doc__)
         sys.exit(2)
-    out, gaps = compare(sys.argv[1], sys.argv[2])
+    opts = dict(zip(sys.argv[3::2], sys.argv[4::2]))
+    references = None
+    if opts.get('--references'):
+        try:
+            with open(opts['--references'], encoding='utf-8') as f:
+                references = json.load(f)
+        except (OSError, ValueError) as e:
+            print(f'D1 comparison: the plan\'s references are unreadable ({e})')
+            sys.exit(1)
+    out, gaps = compare(sys.argv[1], sys.argv[2], references, opts.get('--reference-root'))
     print('D1 paired comparison (A: the variant, B: release)')
     print('\n'.join(out))
     for g in gaps:

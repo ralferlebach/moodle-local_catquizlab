@@ -211,3 +211,9 @@ wenn der Engine-Wert fehlte.
   `unknownreference` (Ergebnisseite, Forschungsdatenpaket, R).
 - Die Defizitauswertung lässt solche Sitzungen aus (`dpf_unknownreference`); das Mittel der Subskalenschätzungen bleibt
   nur Referenz älterer Traces ohne finales θ (`dpf_meanreference`).
+
+### Nacharbeit Re-Audit 2026121703 (Build 2026121800): leere Gruppen (#197 DoD02)
+
+- Hat eine Strategie ausschließlich Skalenergebnisse ohne globale Referenz, steht sie im Dashboard als leere
+  Streuungsgruppe (n 0, keine Kennzahl), wie in der R-Reanalyse. Vorher fehlte sie im Dashboard, R zeigte sie, und der
+  Vergleich schlug fehl. Regression: `research_package_test::test_a_strategy_without_any_global_reference_is_an_empty_group_on_both_sides`.

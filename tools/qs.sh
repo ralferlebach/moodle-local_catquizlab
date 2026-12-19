@@ -397,8 +397,10 @@ run shell "bash -n, shellcheck $(shellcheck --version | sed -n 2p | awk '{print 
     for f in cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh; do bash -n \"\$f\"; done
     shellcheck -S warning cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh"
 run python-selftests "$(python3 --version)" -- bash -c "
-    cd '$PLUGIN/.github/scripts' && python3 -m unittest -v test_release_policy test_coverage_check test_long_run_checkpoint \
-        && python3 d1_cells.py self-test && python3 d1_manifest.py --self-test && python3 d1_segment_row.py --self-test
+    cd '$PLUGIN/.github/scripts' && python3 -m unittest -v test_release_policy test_coverage_check test_long_run_checkpoint test_d1_reference \
+        test_d1_segment_contract \
+        && python3 d1_cells.py self-test && python3 d1_manifest.py --self-test && python3 d1_segment_row.py --self-test \
+        && python3 d1_compare.py --self-test && python3 d1_attribution.py --self-test
     rc=\$?; rm -rf __pycache__; exit \$rc"
 run gate-selftests "bash $BASH_VERSION" -- bash -c "
     cd '$PLUGIN/.github/scripts' && bash test_static_analysis_gate.sh && bash test_preflight.sh"

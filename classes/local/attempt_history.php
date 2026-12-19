@@ -560,6 +560,43 @@ class attempt_history {
     }
 
     /**
+     * How each try of a sitting ended, and its last lines (#172, re-audit 2026121703): the failure summary of a long run
+     * read only the last four lines, and in M5 segment 2 of run 47519877490 those were three reconciled slow submits and
+     * "abandoned" — the line that ended the third try was the fifth from the end, so the summary never named the cause.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $tail How many of the last lines besides the ends of the tries.
+     * @return array<int, \stdClass> The lines (id, tryno, outcome, reasoncode, detail, timecreated), oldest first.
+     */
+    public static function story_of_failure(int $attemptid, int $tail = 4): array {
+        global $DB;
+
+        if (!$DB->get_manager()->table_exists('local_catquizlab_attemptlog')) {
+            return [];
+        }
+        $fields = 'id, tryno, outcome, reasoncode, detail, timecreated';
+        $lines = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $attemptid], 'id DESC', $fields, 0, $tail);
+        [$insql, $params] = $DB->get_in_or_equal(
+            [self::FAILED, self::INTERRUPTED, self::STALE, self::CANCELLED],
+            SQL_PARAMS_NAMED,
+            'end'
+        );
+        $ends = $DB->get_records_select(
+            'local_catquizlab_attemptlog',
+            "attemptid = :attemptid AND outcome {$insql}",
+            $params + ['attemptid' => $attemptid],
+            'id DESC',
+            $fields,
+            0,
+            12
+        );
+        $all = $lines + $ends;
+        ksort($all);
+
+        return array_values($all);
+    }
+
+    /**
      * The last failure recorded for a sitting, whatever has happened since.
      *
      * @param int $attemptid The sitting.

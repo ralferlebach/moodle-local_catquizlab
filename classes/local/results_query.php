@@ -1602,6 +1602,10 @@ class results_query {
                     $coverage['unknownreference']++;
                     $coverage['reasons'][(string) $row['referencereason']] =
                         ($coverage['reasons'][(string) $row['referencereason']] ?? 0) + 1;
+                    // Its strategy is a group of the spread all the same (re-audit 2026121703, 5.2): a strategy whose
+                    // every scale result is without a reference is an empty group (n 0, no figure), as R gives it,
+                    // never a group the dashboard leaves out and the re-analysis shows.
+                    $coverage['spread'][$strategy] ??= ['all' => null, 'valid' => null];
                     $row['valid'] = false;
                     $row['validitystate'] = result_validity::UNKNOWN;
                     if ($mode === result_validity::ALL || $mode === result_validity::UNKNOWN) {
