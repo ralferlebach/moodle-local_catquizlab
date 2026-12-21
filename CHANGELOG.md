@@ -6,15 +6,63 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-18 — Version 2026121800. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-21 — Version 2026122100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of eleven builds, newest first: 2026121800 (this one), 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twelve builds, newest first: 2026122100 (this one), 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122100 — 2026-12-21 (Worker CI of 2026121800, Ralf's approvals)
+
+#### Fixed (#184 DoD04 and every worker end-to-end leg: the identity race prepared too few sittings)
+
+- The dispatched Worker CI of 2026121800 failed on all six legs at "R2-P0-1/P0-2/P1-2 and Issue 178": build 2026121600
+  had raised `identity_race.php` to 22 queued sittings (its cases 16 to 20), the step still prepared 16, and every step
+  after it did not run. The step prepares 22; the script's usage names 22.
+
+#### Fixed (#151, #184 DoD04, #196: a killed worker's slot was never given again — found by replaying the job locally)
+
+- Since 2026121700 the stable slot identity of a generation the heartbeat reaper marked lost goes to no new process
+  until its end is seen: its own stop report, or its pid found gone on its host. The launcher never recorded a pid, so
+  for the workers it starts no end could be seen: a worker killed without a stop report (out of memory, a kill) held
+  its slot for good, every later start was refused ("previous-generation-unconfirmed", the tick saying
+  "no-slot-acquired") and sittings stayed claimable with no worker. The worker E2E step "Issue 151 — one start, then
+  nobody" stalled there in a local replay of the job; in CI it was never reached (the identity race failed before it).
+- `worker_launcher::spawn()` says the started process (env execs Node, so it is the worker's own), and
+  `worker_registry::record_process()` records it for exactly that generation on this host, and only while none is
+  recorded. The rule itself is unchanged: while the lost process still runs, its slot stays refused.
+- `worker_registry::process_alive()`: a zombie has ended. Where the reaper of last resort does not collect orphans (a
+  container whose first process is no init) a killed worker stays a zombie, and signal 0 still answers it.
+- `worker_process_test`: spawn, record, heartbeat lost with the process alive (refused), killed (given again with a new
+  generation), and a zombie counted as ended. RED with the classes of 2026121800 (no pid could be recorded), and the
+  zombie case RED with signal 0 alone.
+- `check_fixture_sizes.py`: a workflow step prepares as many sittings as the script it runs states it needs ("needs at
+  least N queued sittings"); red otherwise. The worker end-to-end job only runs when dispatched, so the gate and Moodle
+  Plugin CI check this on every push (red on 2026121800, green now).
+
+#### Added (#183 AK03/DoD02: the oracle's decisions against a golden file, approved 21.12.2026)
+
+- `oracle_golden_test`: 112 decisions — seed, common random number, true probabilities, category and score — for both
+  RNG schemas, two master seeds, two replications, two twins, every model of the catalogue (1PL, 2PL, 3PL, PCM, GPCM,
+  GRM, GGRM) and a hierarchical ability profile, pinned in `tests/fixtures/oracle_golden.json`, the same on every Moodle
+  line and engine set PHPUnit runs on. Beside it the pairing and retry contract: a twin answers an item alike in every
+  run and strategy of its replication; asked again, in another order, between other people's draws, the oracle gives
+  the same answer (a retry, a reload or a late answer changes nothing); a repeated presentation and another replication
+  draw anew; schema 1 keeps its per-run seeds. A changed random number or seed derivation is red (checked).
+- `oracle_binding_test::test_a_and_b_find_the_same_question_in_every_slot`, the A/B golden the comment of 17.12.2026
+  asks for: in every slot of usages of different questions, a question shown twice and a newer version made midway, the
+  bounded lookup (B, since 0.7.88) finds the question version the whole usage loaded (A, until 0.7.88) has there. The
+  answer is a function of that question, the person and the seeds alone (pinned above); a strategy only decides which
+  question is shown, so this holds for every strategy. A lookup of the wrong slot is red (checked).
+
+#### Changed
+
+- The executable bits of five scripts were lost on the remote again; they are set again. Nothing relies on them: every
+  workflow and script calls them through `python3` or `bash`.
 
 ### Build 2026121800 — 2026-12-18 (re-audit of 2026121703: 9 open issues)
 

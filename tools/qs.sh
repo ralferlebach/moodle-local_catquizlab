@@ -400,7 +400,8 @@ run python-selftests "$(python3 --version)" -- bash -c "
     cd '$PLUGIN/.github/scripts' && python3 -m unittest -v test_release_policy test_coverage_check test_long_run_checkpoint test_d1_reference \
         test_d1_segment_contract \
         && python3 d1_cells.py self-test && python3 d1_manifest.py --self-test && python3 d1_segment_row.py --self-test \
-        && python3 d1_compare.py --self-test && python3 d1_attribution.py --self-test
+        && python3 d1_compare.py --self-test && python3 d1_attribution.py --self-test \
+        && python3 check_fixture_sizes.py --self-test && python3 check_fixture_sizes.py ../..
     rc=\$?; rm -rf __pycache__; exit \$rc"
 run gate-selftests "bash $BASH_VERSION" -- bash -c "
     cd '$PLUGIN/.github/scripts' && bash test_static_analysis_gate.sh && bash test_preflight.sh"

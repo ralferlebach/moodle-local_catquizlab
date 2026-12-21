@@ -465,6 +465,43 @@ class worker_registry {
     }
 
     /**
+     * Record the operating-system process the launcher started for a generation (build 2026122100, #151/#184/#196): the
+     * one way its end can be seen when it ends without a stop report — killed, out of memory, the host's OOM killer.
+     * Until then a launcher-started worker had no pid: once the heartbeat reaper marked it lost, nothing could confirm
+     * its end (reap_dead_processes() and confirm_lost() look only at rows with a pid), and its slot was refused to every
+     * later start for good ("previous-generation-unconfirmed"; the worker E2E "one start, then nobody" stalled there).
+     * Only for the same generation, on this host, and only while no pid is recorded: a later process of the same worker
+     * id is not touched, and a pid once recorded is not replaced.
+     *
+     * @param string $workerid The worker.
+     * @param string $generation The generation it was started with.
+     * @param int $pid The process.
+     * @return bool Whether it was recorded.
+     */
+    public static function record_process(string $workerid, string $generation, int $pid): bool {
+        global $DB;
+
+        $host = self::host() ?? '';
+        if ($pid <= 0 || $generation === '' || $host === '') {
+            return false;
+        }
+        $DB->execute(
+            "UPDATE {local_catquizlab_worker}
+                SET pid = :pid
+              WHERE workerid = :workerid AND COALESCE(generation, '') = :generation AND hostname = :host
+                    AND (pid IS NULL OR pid = 0)",
+            ['pid' => $pid, 'workerid' => $workerid, 'generation' => $generation, 'host' => $host]
+        );
+
+        return (int) $DB->get_field_select(
+            'local_catquizlab_worker',
+            'pid',
+            "workerid = :workerid AND COALESCE(generation, '') = :generation",
+            ['workerid' => $workerid, 'generation' => $generation]
+        ) === $pid;
+    }
+
+    /**
      * Change a worker's row only for its current process (#184, re-audit 05.12.2026): the row is locked first — an
      * update that changes nothing takes the row lock, held to the end of the outermost transaction —, then its
      * generation is compared, then the change is made. A call of an earlier process of the same worker id, or one
@@ -583,13 +620,7 @@ class worker_registry {
         );
 
         foreach ($rows as $row) {
-            // Signal 0 asks whether the process exists without touching it.
-            if (@posix_kill((int) $row->pid, 0)) {
-                continue;
-            }
-            // EPERM (errno 1) means the process exists but belongs to another
-            // user: alive, and not ours to declare dead.
-            if (posix_get_last_error() === 1) {
+            if (self::process_alive((int) $row->pid)) {
                 continue;
             }
 
@@ -632,6 +663,36 @@ class worker_registry {
     }
 
     /**
+     * Whether a process on this host still runs (build 2026122100).
+     *
+     * Signal 0 asks whether the process exists without touching it; EPERM (errno 1) means it exists but belongs to
+     * another user: alive, and not ours to declare dead. A zombie has ended: it runs nothing and answers nobody, it
+     * only waits for its parent to collect it. A worker killed after its launching shell exited is reparented, and
+     * where the reaper of last resort does not collect (a container whose first process is not an init) it stays a
+     * zombie for good — signal 0 succeeds on it, and its slot would never be given again.
+     *
+     * @param int $pid The process.
+     * @return bool
+     */
+    public static function process_alive(int $pid): bool {
+        if ($pid <= 0) {
+            return false;
+        }
+        if (!@posix_kill($pid, 0)) {
+            return posix_get_last_error() === 1;
+        }
+        // The state follows the last ')' (the command name may hold one itself).
+        $stat = @file_get_contents('/proc/' . $pid . '/stat');
+        $close = is_string($stat) ? strrpos($stat, ')') : false;
+        if ($close !== false) {
+            $state = substr(ltrim(substr($stat, $close + 1)), 0, 1);
+            return !in_array($state, ['Z', 'X', 'x'], true);
+        }
+
+        return true;
+    }
+
+    /**
      * The rows the heartbeat reaper marked (STATE_LOST) of this host whose process is gone: their end confirmed
      * (re-audit 16.12.2026, #194 AK01). Only the row as read — same pid, process start and generation, still lost; a
      * pid alive, or another user's, stays lost.
@@ -651,7 +712,7 @@ class worker_registry {
         );
         $confirmed = 0;
         foreach ($rows as $row) {
-            if (@posix_kill((int) $row->pid, 0) || posix_get_last_error() === 1) {
+            if (self::process_alive((int) $row->pid)) {
                 continue;
             }
             $DB->execute(

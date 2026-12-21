@@ -752,7 +752,12 @@ class worker_launcher {
             // nowhere: the registry then showed a slot taken by a process that
             // no longer existed, with nothing to say why.
             $log = self::log_path($workerid);
-            exec($command . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
+            // Its pid recorded for its generation (build 2026122100): a worker killed without a stop report is seen
+            // gone by it, and its slot is given again (worker_registry::record_process()).
+            $pid = self::spawn($command, $log);
+            if ($pid > 0) {
+                worker_registry::record_process($workerid, $generation, $pid);
+            }
 
             // A successful exec() of a backgrounded command means the shell was
             // asked to start something. It does not mean Node ran, that
@@ -809,6 +814,23 @@ class worker_launcher {
      */
     public static function still_planned(string $workerid, string $generation): bool {
         return $generation !== '' && worker_registry::generation_of($workerid) === $generation;
+    }
+
+    /**
+     * Start a worker detached and say its process (build 2026122100, #151/#184/#196).
+     *
+     * @param string $command The command, with its environment prefix.
+     * @param string $log The worker's own log, where its output goes.
+     * @return int The pid of the started process, 0 when the shell named none.
+     */
+    public static function spawn(string $command, string $log): int {
+        $output = [];
+        // The background job is the command itself (env execs node), so $! is the worker's own process. Its output
+        // goes to the log; only the pid comes back here, and exec() does not wait for the worker.
+        exec($command . ' >> ' . escapeshellarg($log) . ' 2>&1 & echo $!', $output);
+        $pid = (int) trim((string) end($output));
+
+        return $pid > 0 ? $pid : 0;
     }
 
     /**

@@ -269,7 +269,7 @@ if (!empty($options['child'])) {
 
 $runid = (int) $options['runid'];
 if ($runid <= 0) {
-    cli_error('--runid=N is required: a provisioned run with queued sittings (e2e_prepare.php --persons=16).');
+    cli_error('--runid=N is required: a provisioned run with queued sittings (e2e_prepare.php --persons=22).');
 }
 $processes = max(2, (int) $options['processes']);
 $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], '*', MUST_EXIST);

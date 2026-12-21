@@ -163,6 +163,10 @@ jobs:
           # (re-audit 2026121703, section 5.1).
           python3 .github/scripts/d1_compare.py --self-test 2>&1 | tee gate-selftest/d1-compare.txt
           python3 .github/scripts/d1_attribution.py --self-test 2>&1 | tee gate-selftest/d1-attribution.txt
+          # A worker end-to-end step prepares as many sittings as its script needs: that job only runs when dispatched,
+          # so the regular CI checks it (Worker CI 21.12.2026: identity race 16 prepared, 22 needed).
+          python3 .github/scripts/check_fixture_sizes.py --self-test 2>&1 | tee gate-selftest/fixture-sizes.txt
+          python3 .github/scripts/check_fixture_sizes.py . 2>&1 | tee -a gate-selftest/fixture-sizes.txt
           (cd .github/scripts && python3 -m unittest -v test_d1_reference) 2>&1 | tee gate-selftest/d1-reference.txt
           # The segment's output, state and budget contract, d1-segment.sh against stand-ins (re-audit 2026121703).
           (cd .github/scripts && python3 -m unittest -v test_d1_segment_contract) 2>&1 | tee gate-selftest/d1-segment-contract.txt

@@ -452,7 +452,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$GITHUB_WORKSPACE/evidence"
-          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=16 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
+          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=22 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
           php local/catquizlab/cli/identity_race.php --runid="$runid" --processes=6 \
             --report="$GITHUB_WORKSPACE/evidence/identity-race.json" | tee "$GITHUB_WORKSPACE/evidence/identity-race.txt"
 
