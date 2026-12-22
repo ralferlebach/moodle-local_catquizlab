@@ -886,7 +886,18 @@ class worker_registry {
             return 'note-missing';
         }
         $why = 'missing';
-        $done = self::fenced($workerid, null, static function (\stdClass $row) use ($DB, $fingerprint, $now, &$why): bool {
+        // The row as the fence saw it when it confirmed (re-audit 2026122200): the audit entry is of that generation,
+        // never of a row read again after the fence — a slot taken over meanwhile would be logged under its name.
+        $seen = null;
+        $done = self::fenced($workerid, null, static function (\stdClass $row) use (
+            $DB,
+            $fingerprint,
+            $now,
+            $userid,
+            $note,
+            &$why,
+            &$seen
+        ): bool {
             if ((int) ($row->pid ?? 0) > 0) {
                 $why = 'pid-recorded';
             } else if ((string) ($row->generation ?? '') === '' || self::fingerprint((string) $row->generation) !== $fingerprint) {
@@ -904,20 +915,20 @@ class worker_registry {
             } else {
                 $DB->update_record('local_catquizlab_worker', (object) ['id' => $row->id,
                     'workerstate' => self::STATE_OPERATOR_CONFIRMED, 'timemodified' => $now]);
+                // Logged under the fence, from the row it holds: no other registration can take the slot between the
+                // confirmation and its audit entry.
+                run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $row->workerid,
+                    'slot' => (int) $row->slot, 'process' => (int) $row->timestarted, 'generation' => $fingerprint,
+                    'why' => 'operator-confirmed', 'pid' => null, 'user' => $userid, 'note' => trim($note),
+                    'heartbeatage' => $now - (int) $row->heartbeat, 'leases' => 0]);
+                $seen = clone $row;
                 $why = '';
             }
 
             return $why === '';
         });
-        $row = $done ? $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]) : false;
-        if ($row) {
-            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => $workerid, 'slot' => (int) $row->slot,
-                'process' => (int) $row->timestarted, 'generation' => $fingerprint, 'why' => 'operator-confirmed',
-                'pid' => null, 'user' => $userid, 'note' => trim($note), 'heartbeatage' => $now - (int) $row->heartbeat,
-                'leases' => 0]);
-        }
 
-        return $why;
+        return $done && $seen !== null ? '' : ($why === '' ? 'missing' : $why);
     }
 
     /**

@@ -26,9 +26,11 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\classic_reference;
+use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\item_identity;
+use local_catquizlab\local\local_analysis;
 use local_catquizlab\local\mode_detection;
 use local_catquizlab\local\person_generator;
 use local_catquizlab\local\results_export;
@@ -436,6 +438,7 @@ final class classic_reference_test extends \advanced_testcase {
             'an item fingerprint differs' => ['fingerprint', 'pool-differs:1'],
             'RNG schema 1 (key fallback)' => ['schema1', 'source-rng-schema-1'],
             'a twin sat twice in the source' => ['duplicate', 'twin-sat-2-times'],
+            'a second source sitting without its trace' => ['traceless', 'twin-sat-2-times'],
             'an aborted source sitting' => ['aborted', 'no-collected-sitting'],
             'stored score differs from the oracle' => ['oracle', 'score-differs-from-oracle'],
             'a common item scored otherwise in the target' => ['common', 'common-item-score-differs'],
@@ -486,8 +489,13 @@ final class classic_reference_test extends \advanced_testcase {
                 $wholecell = true;
                 break;
             case 'duplicate':
+            case 'traceless':
+                // Traceless: the observation stream leaves the copy out; the database still holds it (AK03).
                 $copy = clone $attempt;
                 unset($copy->id);
+                if ($case === 'traceless') {
+                    $copy->tracejson = null;
+                }
                 $DB->insert_record('local_catquizlab_attempt', $copy);
                 break;
             case 'aborted':
@@ -644,6 +652,348 @@ final class classic_reference_test extends \advanced_testcase {
         }
         fclose($handle);
         $this->assertGreaterThan(0, $classic, 'the dashboard\'s CLASSIC pairs were compared with R\'s');
+    }
+
+    /**
+     * Re-audit 2026122200 (#198 AK01): at most one active reference per target, held by the database; a revoked one
+     * frees the target; an assign that cannot take the target's lock is refused, not stored.
+     *
+     * @return void
+     */
+    public function test_one_active_reference_is_held_by_the_database(): void {
+        global $DB;
+
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        $row = classic_reference::assign($middle, $short, '', $this->admin);
+        $this->assertSame($middle, (int) $DB->get_field('local_catquizlab_classicref', 'activetarget', ['id' => $row->id]));
+        // A concurrent assign that passed its own check before the first committed: the insert itself is refused.
+        $second = clone $row;
+        unset($second->id);
+        try {
+            $DB->insert_record('local_catquizlab_classicref', $second);
+            $this->fail('a second active row of one target was stored');
+        } catch (\dml_write_exception $e) {
+            $this->assertSame(1, $DB->count_records('local_catquizlab_classicref', ['targetexperimentid' => $middle,
+                'status' => classic_reference::ACTIVE]));
+        }
+        classic_reference::revoke((int) $row->id, $this->admin, 'again');
+        $this->assertNull($DB->get_field('local_catquizlab_classicref', 'activetarget', ['id' => $row->id]));
+        $again = classic_reference::assign($middle, $short, 'again', $this->admin);
+        $this->assertNotSame((int) $row->id, (int) $again->id);
+        classic_reference::revoke((int) $again->id, $this->admin, 'lock');
+        // The target's lock held by another assign: refused, nothing stored. The site's locks are re-entrant within
+        // one process, so the other holder is a factory that has the lock taken.
+        $taken = new class implements \core\lock\lock_factory {
+            /** @var string[] The resources asked for. */
+            public array $asked = [];
+
+            /**
+             * A factory of any type.
+             *
+             * @param string $type The lock type.
+             */
+            public function __construct($type = 'test') {
+            }
+
+            /**
+             * Supports a timeout.
+             *
+             * @return bool
+             */
+            public function supports_timeout() {
+                return true;
+            }
+
+            /**
+             * Supports auto release.
+             *
+             * @return bool
+             */
+            public function supports_auto_release() {
+                return true;
+            }
+
+            /**
+             * Available.
+             *
+             * @return bool
+             */
+            public function is_available() {
+                return true;
+            }
+
+            /**
+             * The lock, held by another: never given.
+             *
+             * @param string $resource The resource.
+             * @param int $timeout The wait.
+             * @param int $maxlifetime The lifetime.
+             * @return bool
+             */
+            public function get_lock($resource, $timeout, $maxlifetime = 86400) {
+                $this->asked[] = $resource;
+                return false;
+            }
+
+            /**
+             * Release.
+             *
+             * @param \core\lock\lock $lock The lock.
+             * @return bool
+             */
+            public function release_lock(\core\lock\lock $lock) {
+                return true;
+            }
+        };
+        classic_reference::$lockfactory = $taken;
+        try {
+            classic_reference::assign($middle, $short, '', $this->admin);
+            $this->fail('assigned while another assign held the lock');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('classicref:busy', $e->errorcode);
+            $this->assertSame(['target-' . $middle], $taken->asked);
+        } finally {
+            classic_reference::$lockfactory = null;
+        }
+        $this->assertNull(classic_reference::active($middle));
+    }
+
+    /**
+     * Re-audit 2026122200 (#198 AK02/AK03): provenance and identities that are no evidence of sameness, each alone.
+     *
+     * @return array<string, array<mixed>>
+     */
+    public static function conflict_cases(): array {
+        return [
+            'an item key twice in the source pool' => ['keytwice', 'source-pool-item-key-twice', false],
+            'an item without its fingerprint' => ['nofingerprint', 'source-pool-item-without-fingerprint', false],
+            'an engine commit on one side only' => ['githashonesided', 'engine-provenance-one-sided', false],
+            'engine versions missing on both sides' => ['enginemissing', 'plugin-version-missing:local_catquiz', false],
+            'the lab version missing on both sides' => ['labmissing', 'plugin-version-missing:local_catquizlab', false],
+            'another lab version, evaluated' => ['labdiffers', 'lab-version-differs', true],
+        ];
+    }
+
+    /**
+     * Each conflict alone: refused with its reason (never two missing values as the same), or evaluated and said.
+     *
+     * @dataProvider conflict_cases
+     * @param string $case What is changed.
+     * @param string $said What the check must say.
+     * @param bool $compatible Whether the pair stays compatible.
+     * @return void
+     */
+    public function test_provenance_and_identity_conflicts(string $case, string $said, bool $compatible): void {
+        global $DB;
+
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        $sourceruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$short]);
+        $targetruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$middle]);
+        $manifests = static function (array $runs, callable $change) use ($DB): void {
+            foreach ($runs as $id) {
+                $m = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $id]), true);
+                $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($change($m)), ['id' => $id]);
+            }
+        };
+        switch ($case) {
+            case 'keytwice':
+            case 'nofingerprint':
+                foreach ($sourceruns as $id) {
+                    $items = array_values($DB->get_records('local_catquizlab_item', ['runid' => $id], 'id ASC', '*', 0, 2));
+                    if ($case === 'keytwice') {
+                        $DB->set_field('local_catquizlab_item', 'itemkey', $items[0]->itemkey, ['id' => $items[1]->id]);
+                    } else {
+                        $DB->set_field('local_catquizlab_item', 'contentfp', '', ['id' => $items[0]->id]);
+                    }
+                }
+                break;
+            case 'scaletwice':
+                foreach ($sourceruns as $id) {
+                    $maps = array_values($DB->get_records('local_catquizlab_scalemap', ['runid' => $id,
+                        'level' => scale_provisioner::LEVEL_SUBSCALE], 'id ASC', '*', 0, 2));
+                    $DB->set_field('local_catquizlab_scalemap', 'catscaleid', $maps[0]->catscaleid, ['id' => $maps[1]->id]);
+                }
+                break;
+            case 'githashonesided':
+                $manifests($sourceruns, static fn(array $m): array => array_replace_recursive(
+                    $m,
+                    ['engine' => ['githash' => str_repeat('a', 40)]]
+                ));
+                $manifests($targetruns, static function (array $m): array {
+                    $m['engine']['githash'] = null;
+                    return $m;
+                });
+                break;
+            case 'enginemissing':
+            case 'labmissing':
+                $plugin = $case === 'enginemissing' ? 'local_catquiz' : 'local_catquizlab';
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m) use ($plugin): array {
+                    $m['plugins'][$plugin] = null;
+                    return $m;
+                });
+                break;
+            case 'labdiffers':
+                $manifests($targetruns, static function (array $m): array {
+                    $m['plugins']['local_catquizlab'] = '2099010100';
+                    return $m;
+                });
+                break;
+        }
+        classic_reference::reset_caches();
+        $compat = classic_reference::compatibility($middle, $short);
+        $this->assertStringContainsString($said, json_encode($compat), json_encode($compat));
+        $this->assertSame($compatible, $compat['ok'], json_encode($compat['problems']));
+        if ($compatible) {
+            classic_reference::assign($middle, $short, '', $this->admin);
+            $comparison = $this->classic_of($middle);
+            $this->assertSame($comparison['pairable'], $comparison['pairs']);
+        }
+    }
+
+    /**
+     * Re-audit 2026122200 (#198 AK02–AK05): a part of one twin or one run, each alone, in the data after the
+     * assignment check; out with its reason in the pair list, the dashboard and the export alike, no first-wins.
+     *
+     * @return array<string, array<mixed>>
+     */
+    public static function pair_conflict_cases(): array {
+        return [
+            'a profile differing in the 12th decimal' => ['decimal', 'twin-profile-differs'],
+            'the classical sitting short of its pool' => ['short', 'classic-items-incomplete'],
+            'a target item answered twice' => ['targettwice', 'target-item-key-twice'],
+            'the twin another person in one target run' => ['onerun', 'twin-not-compatible-in-run'],
+            'the twin sat the mode twice' => ['modetwice', 'target-twin-sat-2-times'],
+        ];
+    }
+
+    /**
+     * Each pair conflict: said with its reason, the twin out on every side, the others pairing.
+     *
+     * @dataProvider pair_conflict_cases
+     * @param string $case What is changed.
+     * @param string $reason What must be said.
+     * @return void
+     */
+    public function test_pair_conflicts_on_every_side(string $case, string $reason): void {
+        global $DB;
+
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        $runs = (new results_query(['experimentid' => $short]))->runs();
+        $classic = array_values(array_filter($runs, static fn(array $r): bool => $r['strategy'] === 'classic'));
+        $sourcerun = (int) $classic[0]['id'];
+        $twin = person_generator::twin_id((int) $classic[0]['replication'], 2);
+        $targets = array_values(array_filter(
+            (new results_query(['experimentid' => $middle]))->runs(),
+            static fn(array $r): bool => (int) $r['replication'] === (int) $classic[0]['replication']
+                && $r['strategy'] === 'lowestsub'
+        ));
+        $lowest = (int) $targets[0]['id'];
+        $tperson = $DB->get_record('local_catquizlab_person', ['runid' => $lowest, 'twinid' => $twin]);
+        $tattempt = $DB->get_record('local_catquizlab_attempt', ['runid' => $lowest, 'personid' => $tperson->id]);
+        $sperson = $DB->get_record('local_catquizlab_person', ['runid' => $sourcerun, 'twinid' => $twin]);
+        $sattempt = $DB->get_record('local_catquizlab_attempt', ['runid' => $sourcerun, 'personid' => $sperson->id]);
+        $assignfirst = in_array($case, ['short', 'targettwice', 'modetwice'], true);
+        if ($assignfirst) {
+            classic_reference::assign($middle, $short, '', $this->admin);
+        }
+        switch ($case) {
+            case 'decimal':
+            case 'onerun':
+                $profile = json_decode($tperson->profilejson, true);
+                $profile['global'] += $case === 'decimal' ? 1e-12 : 0.25;
+                $DB->set_field('local_catquizlab_person', 'profilejson', json_encode($profile), ['id' => $tperson->id]);
+                break;
+            case 'short':
+                $trace = json_decode($sattempt->tracejson, true);
+                array_pop($trace['progress']['playedquestions']);
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $sattempt->id]);
+                break;
+            case 'targettwice':
+                $trace = json_decode($tattempt->tracejson, true);
+                $trace['progress']['playedquestions'][] = $trace['progress']['playedquestions'][0];
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $tattempt->id]);
+                break;
+            case 'modetwice':
+                $copy = clone $tattempt;
+                unset($copy->id);
+                $DB->insert_record('local_catquizlab_attempt', $copy);
+                break;
+        }
+        classic_reference::reset_caches();
+        if (!$assignfirst) {
+            $compat = classic_reference::compatibility($middle, $short);
+            $this->assertTrue($compat['ok'], json_encode($compat['problems']));
+            classic_reference::assign($middle, $short, '', $this->admin);
+        }
+        $reference = classic_reference::sittings($middle);
+        $this->assertTrue($reference['current'], json_encode($reference['problems']));
+        $rows = iterator_to_array(classic_reference::pair_rows($middle), false);
+        $said = json_encode(array_merge($rows, $this->classic_of($middle)['excluded'] ?? []));
+        $this->assertStringContainsString($reason, $said);
+        // The twin's deficit-mode sittings of this replication: none of them paired (both, where it sat twice).
+        $mine = array_filter($rows, static fn(array $r): bool => $r['twinid'] === $twin && $r['contrast'] === 'deficit'
+            && (int) $r['targetrunid'] === $lowest);
+        $this->assertNotEmpty($mine);
+        foreach ($mine as $row) {
+            $this->assertNotSame('paired', $row['pairstatus'], json_encode($row));
+        }
+        $others = array_filter($rows, static fn(array $r): bool => $r['twinid'] !== $twin && $r['contrast'] === 'deficit'
+            && $r['pairstatus'] === 'paired');
+        $this->assertNotEmpty($others, 'the other twins still pair');
+        // The dashboard pairs exactly the list's pairs of the contrast.
+        $comparison = $this->classic_of($middle);
+        $paired = array_filter($rows, static fn(array $r): bool => $r['contrast'] === 'deficit'
+            && $r['pairstatus'] === 'paired');
+        $this->assertSame(count($paired), (int) $comparison['pairs'], $said);
+        // The export names no CLASSIC baseline for the twin's target rows, and says why where the reference has one.
+        $export = mode_detection::export(new results_query(['experimentid' => $middle]));
+        foreach ($export['rows'] as $row) {
+            if ((int) $row['runid'] === $lowest && (string) $row['twinid'] === $twin) {
+                $this->assertNull($row['baseline_classic'], json_encode($row));
+            }
+        }
+    }
+
+    /**
+     * Re-audit 2026122200 (#198 AK04/AK05): the pair list of a filtered selection is of exactly that selection, and
+     * the dashboard gets no reference sittings of twins it does not show.
+     *
+     * @return void
+     */
+    public function test_a_filtered_selection_has_its_own_pairs(): void {
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        classic_reference::assign($middle, $short, '', $this->admin);
+        $runs = array_values((new results_query(['experimentid' => $middle]))->runs());
+        $one = (int) $runs[0]['id'];
+        $all = iterator_to_array(classic_reference::pair_rows($middle), false);
+        $filtered = iterator_to_array(classic_reference::pair_rows(
+            $middle,
+            engine_validity::RULE_UNIFORM,
+            local_analysis::DEFAULT_DEFICIT_THRESHOLD,
+            ['runid' => $one]
+        ), false);
+        $targetrows = array_filter($filtered, static fn(array $r): bool => $r['targetrunid'] !== null);
+        $this->assertNotEmpty($targetrows);
+        $alltargets = array_filter($all, static fn(array $r): bool => $r['targetrunid'] !== null);
+        $this->assertLessThan(count($alltargets), count($targetrows));
+        foreach ($targetrows as $row) {
+            $this->assertSame($one, (int) $row['targetrunid']);
+        }
+        $keys = [];
+        $references = 0;
+        foreach (mode_detection::sittings(new results_query(['experimentid' => $middle, 'runid' => $one])) as $sitting) {
+            if ($sitting === null) {
+                continue;
+            }
+            if (isset($sitting['reference'])) {
+                $references++;
+                $this->assertArrayHasKey($sitting['pairkey'], $keys, 'a reference sitting of a twin not shown');
+            } else {
+                $keys[$sitting['pairkey']] = true;
+            }
+        }
+        $this->assertGreaterThan(0, $references);
+        $this->assertLessThanOrEqual(count(self::TWINS), $references);
     }
 
     /**

@@ -89,7 +89,8 @@ scope_of() {
         worker-runtime) echo "worker/package.json worker/package-lock.json classes/local/runtime_generation.php" ;;
         actionlint) echo ".github/workflows" ;;
         shell) echo "cli .github/scripts .github/static-analysis tools" ;;
-        python-selftests|gate-selftests) echo ".github" ;;
+        python-selftests) echo ".github cli/clara_bench.py cli/clara_reference.py cli/load_step_verdict.py tests/fixtures" ;;
+        gate-selftests) echo ".github" ;;
         qs-selftest) echo "tools/qs.sh" ;;
         static-analysis-*) echo "*.php classes cli db lang templates amd .github/static-analysis .github/scripts version.php" ;;
         phpunit-*|coverage) echo ". :!docs :!.github :!tools :!README.md :!CHANGELOG.md :!makefile" ;;
@@ -397,12 +398,8 @@ run shell "bash -n, shellcheck $(shellcheck --version | sed -n 2p | awk '{print 
     for f in cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh; do bash -n \"\$f\"; done
     shellcheck -S warning cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh"
 run python-selftests "$(python3 --version)" -- bash -c "
-    cd '$PLUGIN/.github/scripts' && python3 -m unittest -v test_release_policy test_coverage_check test_long_run_checkpoint test_d1_reference \
-        test_d1_segment_contract \
-        && python3 d1_cells.py self-test && python3 d1_manifest.py --self-test && python3 d1_segment_row.py --self-test \
-        && python3 d1_compare.py --self-test && python3 d1_attribution.py --self-test \
-        && python3 check_fixture_sizes.py --self-test && python3 check_fixture_sizes.py ../..
-    rc=\$?; rm -rf __pycache__; exit \$rc"
+    cd '$PLUGIN' && CGS_GIT_DIR='$HERE/.git' bash .github/scripts/ci-gate-selftest.sh all '$QS_OUT/ci-gate-selftest'
+    rc=\$?; rm -rf .github/scripts/__pycache__; exit \$rc"
 run gate-selftests "bash $BASH_VERSION" -- bash -c "
     cd '$PLUGIN/.github/scripts' && bash test_static_analysis_gate.sh && bash test_preflight.sh"
 run qs-selftest "bash $BASH_VERSION" -- env QS_OUT="$QS_OUT/selftest" bash "$PLUGIN/tools/qs.sh" --selftest

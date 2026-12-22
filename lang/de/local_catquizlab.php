@@ -316,6 +316,7 @@ $string['classicref:alreadyassigned'] = 'Dieses Experiment hat bereits eine CLAS
 $string['classicref:assign'] = 'Als CLASSIC-Referenz zuordnen';
 $string['classicref:assigned'] = 'Die CLASSIC-Referenz wurde zugeordnet. An keinem der beiden Experimente wurde etwas geändert.';
 $string['classicref:assignedon'] = 'Zugeordnet';
+$string['classicref:busy'] = 'Gerade wird eine andere Zuordnung der CLASSIC-Referenz dieses Experiments gespeichert. Bitte gleich noch einmal versuchen.';
 $string['classicref:cell'] = 'Bedingung (Zelle)';
 $string['classicref:check'] = 'Kompatibilität prüfen';
 $string['classicref:compatible'] = 'kompatibel';

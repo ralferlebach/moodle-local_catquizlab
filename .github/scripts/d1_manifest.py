@@ -244,9 +244,9 @@ def summary(cells, unknown):
 def self_test():
     failures = []
     # The cases below are written against the 20 MariaDB cells accepted before run 49918437499: the acceptance of later
-    # cells (d1_cells.COVERED) must not change what this test checks.
+    # cells (d1_cells.COVERED: runs 49918437499 and 50507193371) must not change what this test checks.
     accepted = dict(d1_cells.COVERED)
-    for cell in [k for k in d1_cells.COVERED if '49918437499' in d1_cells.COVERED[k]]:
+    for cell in [k for k in d1_cells.COVERED if '49918437499' in d1_cells.COVERED[k] or '50507193371' in d1_cells.COVERED[k]]:
         del d1_cells.COVERED[cell]
     try:
         return _self_test(failures)

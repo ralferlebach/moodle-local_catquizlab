@@ -149,4 +149,79 @@ final class se_check_test extends \advanced_testcase {
         $this->assertFalse(se_check::passes($report(2, 3, 3)), 'one shown that is not an ended sitting');
         $this->assertFalse(se_check::passes($report(2, 2, 0)), 'only unknowns');
     }
+
+    /**
+     * The local scales against the design's set (#197 DoD02, re-audit 2026122200), each case alone.
+     *
+     * @return array<string, array<mixed>>
+     */
+    public static function local_cases(): array {
+        // Design: subscales 1:1 (scale 11) and 1:2 (scale 12; an older generation of it is scale 22). Root 10.
+        $map = [11 => '1:1', 12 => '1:2', 22 => '1:2'];
+        $engine = [11 => 0.41, 12 => 0.52];
+        $traced = [11 => 0.41, 12 => 0.52];
+        $csv = ['1:1' => '0.41', '1:2' => '0.52'];
+        return [
+            'every subscale with the same SE everywhere' => [$map, $engine, $traced, $csv, $csv, []],
+            'a subscale missing in the CSV' => [$map, $engine, $traced, ['1:1' => '0.41'], $csv,
+                ['1:2' => 'local SE csv NULL']],
+            'a subscale the engine has none of, shown anyway' => [$map, [11 => 0.41], [11 => 0.41], $csv, $csv,
+                ['1:2' => 'without the engine']],
+            'values under two generations of one subscale' => [$map, $engine + [22 => 0.6], $traced + [22 => 0.6], $csv,
+                $csv, ['1:2' => 'ambiguous']],
+            'an SE of a scale the design does not map' => [$map, $engine + [33 => 0.7], $traced, $csv, $csv,
+                ['' => 'does not map']],
+            'a subscale unknown everywhere: an entry, no problem' => [$map, [11 => 0.41], [11 => 0.41], ['1:1' => '0.41'],
+                ['1:1' => '0.41'], []],
+        ];
+    }
+
+    /**
+     * Each local case: the expected entries, the problems said where they are.
+     *
+     * @dataProvider local_cases
+     * @param string[] $map The design's map.
+     * @param float[] $engine The engine's SEs.
+     * @param float[] $traced The trace's SEs.
+     * @param string[] $csv The CSV's.
+     * @param string[] $research The package's.
+     * @param string[] $problems Key => what must be said ([] none).
+     * @return void
+     */
+    public function test_the_local_scales_against_the_design(
+        array $map,
+        array $engine,
+        array $traced,
+        array $csv,
+        array $research,
+        array $problems
+    ): void {
+        $local = se_check::compare_local($engine, $traced, 10, $map, $csv, $research);
+        $bykey = [];
+        foreach ($local as $entry) {
+            $bykey[$entry['key']] = $entry;
+        }
+        $this->assertArrayHasKey('1:1', $bykey);
+        $this->assertArrayHasKey('1:2', $bykey, 'every subscale of the design is an entry, once');
+        $this->assertCount(count(array_unique($map)) + (isset($problems['']) ? 1 : 0), $local);
+        foreach ($bykey as $key => $entry) {
+            if (isset($problems[$key])) {
+                $this->assertStringContainsString($problems[$key], implode('; ', $entry['problems']), (string) $key);
+            } else {
+                $this->assertSame([], $entry['problems'], (string) $key);
+            }
+        }
+    }
+
+    /**
+     * Unknown local scales only are no pass where the design has subscales (re-audit 2026122200).
+     *
+     * @return void
+     */
+    public function test_unknown_local_scales_only_are_no_pass(): void {
+        $report = ['expected' => 2, 'checked' => 2, 'mismatches' => 0, 'matches' => 2, 'local' => 4, 'localknown' => 0];
+        $this->assertFalse(se_check::passes($report));
+        $this->assertTrue(se_check::passes(['localknown' => 3] + $report));
+        $this->assertTrue(se_check::passes(['local' => 0] + $report), 'a design without subscales');
+    }
 }

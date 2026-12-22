@@ -1,0 +1,187 @@
+<?php
+// This file is part of Moodle - https://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+
+namespace local_catquizlab;
+
+use local_catquizlab\local\analysis_population;
+use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\person_integrity;
+use local_catquizlab\local\population_plan;
+use local_catquizlab\local\registry;
+use local_catquizlab\local\results_query;
+use local_catquizlab\local\scale_provisioner;
+
+/**
+ * The queries of the population and analysis paths do not grow with the runs (#199 AK02, re-audit 2026122200).
+ *
+ * population_plan::actual() with person_integrity took five queries a run, analysis_population::funnel() two more,
+ * results_query::scale_maps() and the run facts one a run each: an experiment of a hundred runs paid for it on every
+ * progress and results view. Counted here with 2 and with 12 runs of the same shape: the same reads. RED with
+ * 2026122200.
+ *
+ * @package    local_catquizlab
+ * @copyright  2026 Ralf Erlebach
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @covers     \local_catquizlab\local\population_plan
+ * @covers     \local_catquizlab\local\person_integrity
+ * @covers     \local_catquizlab\local\analysis_population
+ * @covers     \local_catquizlab\local\results_query
+ */
+final class query_growth_test extends \advanced_testcase {
+    /**
+     * An experiment of $runs finished runs, three people and three collected sittings each, with scale maps.
+     *
+     * @param int $runs How many runs.
+     * @return int The experiment.
+     */
+    protected function experiment(int $runs): int {
+        global $DB;
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $experimentid = (int) $generator->create_experiment()->id;
+        // As the lab's runs: the definition in the run's manifest (a run from before manifests reads its experiment).
+        $definition = \local_catquizlab\local\experiment_definition::from_json((string) $DB->get_field(
+            'local_catquizlab_experiment',
+            'configjson',
+            ['id' => $experimentid]
+        ))->get_normalised();
+        for ($r = 0; $r < $runs; $r++) {
+            $run = $generator->create_run(['experimentid' => $experimentid, 'status' => registry::STATUS_FINISHED,
+                'manifestjson' => json_encode(['config' => ['definition' => $definition], 'rngschema' => 2])]);
+            for ($s = 1; $s <= 2; $s++) {
+                $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id,
+                    'level' => scale_provisioner::LEVEL_SUBSCALE, 'catscaleid' => $run->id * 10 + $s,
+                    'parentcatscaleid' => 0, 'contextid' => 1, 'nodekey' => 'c1s' . $s, 'generation' => 1,
+                    'categoryindex' => 1, 'subscaleindex' => $s, 'timecreated' => time()]);
+            }
+            for ($p = 1; $p <= 3; $p++) {
+                $person = $generator->create_person(['runid' => $run->id, 'twinid' => 'r001-t0000' . $p]);
+                $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+                    'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
+                    'nextruntime' => 0, 'timecreated' => time(), 'timemodified' => time(),
+                    'tracejson' => json_encode(['finaltheta' => 0.1, 'finalse' => 0.4, 'items' => [1, 2],
+                        'responses' => [1 => 1.0, 2 => 0.0], 'nitems' => 2, 'stopreason' => 'se'])]);
+            }
+        }
+
+        return $experimentid;
+    }
+
+    /**
+     * The reads a call takes.
+     *
+     * @param callable $call The call.
+     * @return int
+     */
+    protected function reads(callable $call): int {
+        global $DB;
+
+        $before = $DB->perf_get_reads();
+        $call();
+
+        return $DB->perf_get_reads() - $before;
+    }
+
+    /**
+     * Each path: the same reads for 2 and for 12 runs.
+     *
+     * @return void
+     */
+    public function test_the_reads_do_not_grow_with_the_runs(): void {
+        $this->resetAfterTest();
+        $small = $this->experiment(2);
+        $large = $this->experiment(12);
+        $paths = [
+            'population_plan::actual' => static fn(int $e): mixed => population_plan::actual($e),
+            'person_integrity::check_runs' => static function (int $e): mixed {
+                global $DB;
+                return person_integrity::check_runs($DB->get_fieldset_select(
+                    'local_catquizlab_run',
+                    'id',
+                    'experimentid = ?',
+                    [$e]
+                ));
+            },
+            'results_query::scale_maps' => static fn(int $e): mixed => (new results_query(['experimentid' => $e]))
+                ->scale_maps(),
+        ];
+        $grown = [];
+        foreach ($paths as $name => $path) {
+            // Warm what Moodle caches itself (definitions, config), then count.
+            $path($small);
+            $path($large);
+            $readsmall = $this->reads(static fn() => $path($small));
+            $readlarge = $this->reads(static fn() => $path($large));
+            if ($readsmall !== $readlarge) {
+                $grown[] = "$name: $readsmall reads for 2 runs, $readlarge for 12";
+            }
+        }
+        $this->assertSame([], $grown);
+    }
+
+    /**
+     * The observation stream reads run by run (#147: a run's sittings at a time, the memory bounded): its queries per
+     * run are bounded — measured 9 a run with 2026122201 (the sittings, their sizes, their people, their history, the
+     * pool, the scale chain, the engine's thresholds) —, and the funnel adds nothing per run on top of it. A path that
+     * grows past this bound is a regression. Not "constant": that is #199's open part (one stream across runs).
+     *
+     * @return void
+     */
+    public function test_the_observation_stream_is_bounded_per_run(): void {
+        $this->resetAfterTest();
+        $small = $this->experiment(2);
+        $large = $this->experiment(12);
+        $stream = static function (int $e): void {
+            foreach ((new results_query(['experimentid' => $e]))->each_observation() as $observation) {
+                continue;
+            }
+        };
+        $funnel = static fn(int $e): mixed => analysis_population::funnel(new results_query(['experimentid' => $e]));
+        foreach (['each_observation' => $stream, 'funnel' => $funnel] as $name => $path) {
+            $path($small);
+            $path($large);
+            $perrun = ($this->reads(static fn() => $path($large)) - $this->reads(static fn() => $path($small))) / 10;
+            $this->assertLessThanOrEqual(9, $perrun, "$name: $perrun reads a run");
+        }
+    }
+
+    /**
+     * The batched check says the same as one run at a time, duplicates and untwinned people included.
+     *
+     * @return void
+     */
+    public function test_the_batched_check_says_what_each_run_says(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $e = $this->experiment(3);
+        $runs = array_map('intval', $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$e]));
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $generator->create_person(['runid' => $runs[1], 'twinid' => 'r001-t00001']);
+        $generator->create_person(['runid' => $runs[2], 'twinid' => '']);
+        $expected = [$runs[0] => 3, $runs[1] => 3, $runs[2] => 4];
+        $batched = person_integrity::check_runs($runs, $expected);
+        foreach ($runs as $runid) {
+            $this->assertSame(person_integrity::check_run($runid, $expected[$runid]), $batched[$runid]);
+        }
+        $this->assertTrue($batched[$runs[0]]['ok']);
+        $this->assertFalse($batched[$runs[1]]['ok']);
+        $this->assertSame([['twinid' => 'r001-t00001', 'rows' => 2]], $batched[$runs[1]]['duplicates']);
+        $this->assertSame(1, $batched[$runs[2]]['untwinned']);
+    }
+}

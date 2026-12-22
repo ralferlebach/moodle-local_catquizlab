@@ -13,9 +13,16 @@ played segment 1's state a second time).
     long_run_checkpoint.py finish --state DIR --segment N --line L --summary segment-N.json
     long_run_checkpoint.py verify --state DIR --segment N --line L      (N: the segment about to play)
     long_run_checkpoint.py consume --state DIR                           (after the restore: the inputs removed)
+    long_run_checkpoint.py end    --state DIR --segment N --line L --reason TEXT   (a red segment: the chain's end)
 
 verify prints todo=true|false and experiment=E for $GITHUB_OUTPUT. The commit and run come from GITHUB_SHA,
 GITHUB_RUN_ID (the attempt may differ: a re-run of one red job resumes from the green segment before it).
+
+A segment that ends red without a checkpoint of its own hands on ended.json — the segment the chain ended in and why —
+instead of nothing (re-audit 2026122200, D1 50874566701: segment 4 of a chain whose segment 3 was red stopped at
+"Artifact not found" and left no evidence). The next segment's verify then fails with that segment named, its job
+keeps the marker as evidence (ended-earlier.json) and carries it on unchanged: a chain that ended is never resumed,
+and its end is said, not inferred from a missing download.
 """
 import hashlib
 import json
@@ -95,14 +102,55 @@ def finish(state, segment, line, summarypath, env):
     return done
 
 
+def end(state, segment, line, reason, env):
+    """The marker of a chain that ended red in this segment (or, carried, in an earlier one): ended.json."""
+    commit, run = identity(env)
+    endedpath = os.path.join(state, 'ended.json')
+    if os.path.isfile(endedpath):
+        with open(endedpath, encoding='utf-8') as f:
+            record = json.load(f)
+        for key, value in {'kind': 'ended', 'line': line, 'commit': commit, 'run': run}.items():
+            if record.get(key) != value:
+                raise CheckpointError(f'ended.json: {key} is {record.get(key)!r}, expected {value!r}')
+        if not isinstance(record.get('segment'), int) or not 1 <= record['segment'] < segment:
+            raise CheckpointError(f'ended.json names segment {record.get("segment")!r}, not one before {segment}')
+        return record
+    for name in ('done.json', 'checkpoint.json'):
+        if os.path.isfile(os.path.join(state, name)):
+            raise CheckpointError(f'{name} is there: the segment hands that on, not an end')
+    if not str(reason).strip():
+        raise CheckpointError('an end needs its reason')
+    os.makedirs(state, exist_ok=True)
+    for name in FILES:
+        path = os.path.join(state, name)
+        if os.path.exists(path):
+            os.remove(path)
+    record = {'kind': 'ended', 'segment': segment, 'line': line, 'commit': commit, 'run': run,
+              'reason': str(reason).strip()}
+    with open(endedpath, 'w', encoding='utf-8') as f:
+        json.dump(record, f, indent=1)
+    return record
+
+
 def verify(state, segment, line, env):
     """(todo, experimentid) for the segment about to play, from what the segment before left."""
     commit, run = identity(env)
     if segment < 2:
         raise CheckpointError('segment 1 starts a new run and loads nothing')
     donepath, cppath = os.path.join(state, 'done.json'), os.path.join(state, 'checkpoint.json')
-    if os.path.isfile(donepath) and os.path.isfile(cppath):
-        raise CheckpointError('both done.json and checkpoint.json: the state is not one segment\'s')
+    endedpath = os.path.join(state, 'ended.json')
+    present = [n for n, p in (('done.json', donepath), ('checkpoint.json', cppath), ('ended.json', endedpath))
+               if os.path.isfile(p)]
+    if len(present) > 1:
+        raise CheckpointError(' and '.join(present) + ': the state is not one segment\'s')
+    if present == ['ended.json']:
+        with open(endedpath, encoding='utf-8') as f:
+            record = json.load(f)
+        for key, value in {'kind': 'ended', 'line': line, 'commit': commit, 'run': run}.items():
+            if record.get(key) != value:
+                raise CheckpointError(f'ended.json: {key} is {record.get(key)!r}, expected {value!r}')
+        raise CheckpointError(f'the chain {line} ended red in segment {record.get("segment")} '
+                              f'({record.get("reason")}): nothing to resume, no measurement of the cell')
     if os.path.isfile(donepath):
         with open(donepath, encoding='utf-8') as f:
             record = json.load(f)
@@ -149,6 +197,10 @@ def main(argv, env):
         state = args['--state']
         if command == 'consume':
             consume(state)
+            return 0
+        if command == 'end':
+            e = end(state, int(args['--segment']), args['--line'], args.get('--reason', ''), env)
+            print(f'chain {e["line"]} ended in segment {e["segment"]}: {e["reason"]}')
             return 0
         segment, line = int(args['--segment']), args['--line']
         if command == 'write':

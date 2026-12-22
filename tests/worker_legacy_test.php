@@ -186,6 +186,12 @@ final class worker_legacy_test extends \advanced_testcase {
                 $detail,
                 array_flip(['workerid', 'generation', 'why', 'user', 'note'])
             ));
+        // Re-audit 2026122200: the entry is of the row the fence confirmed — its slot and its process —, written under
+        // the fence (one entry), not of a row read again after it.
+        $this->assertSame([(int) $row->slot, (int) $row->timestarted], [(int) $detail['slot'], (int) $detail['process']]);
+        $confirmed = array_filter($audit, static fn(\stdClass $r): bool =>
+            (json_decode((string) $r->detail, true)['why'] ?? '') === 'operator-confirmed');
+        $this->assertCount(1, $confirmed, 'one confirmation, one entry');
 
         // Given again, to a new generation, whose process gets its pid as every new process does.
         $again = worker_launcher::plan_launch(1, 1, 'cqllegacy');

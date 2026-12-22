@@ -70,6 +70,8 @@ jobs:
   # matrix — every way a data set can be incomplete or wrong, each injected into a complete one and run through the
   # command line — must end nonzero case by case, the complete one zero; the protocol is kept as an artifact (#170
   # DoD 1, DoD 3). Cheap: no Moodle, no database, seconds.
+  # The commands of every step below are in .github/scripts/ci-gate-selftest.sh, one section per step; the local gate
+  # (tools/qs.sh) runs all of them, so both test the same contract (re-audit 2026122200, section 3.1).
   gate-selftest:
     name: "Issue 170 — benchmark gate: negative matrix, reference replay"
     runs-on: ubuntu-24.04
@@ -77,17 +79,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: The CLARA benchmark gate's negative matrix (each injected defect must end nonzero)
-        run: |
-          set -o pipefail
-          mkdir -p gate-selftest
-          python3 cli/clara_bench.py --self-test --protocol gate-selftest/negative-matrix.md \
-              | tee gate-selftest/clara-bench-self-test.txt
-          cat gate-selftest/negative-matrix.md >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/ci-gate-selftest.sh clara gate-selftest
 
       - name: The load step verdict's self-test
-        run: |
-          set -o pipefail
-          python3 cli/load_step_verdict.py --self-test | tee gate-selftest/load-step-verdict-self-test.txt
+        run: bash .github/scripts/ci-gate-selftest.sh verdict gate-selftest
 
       # #170 DoD 2: the reference run (Acceptance 45038234242 on e605b2e7, 22.11.2026) replayed from its original
       # artifact ZIPs, byte for byte, in tests/fixtures/clara-reference-e605b2e7/: digests as written in
@@ -98,30 +93,14 @@ jobs:
       # The fixture's pins against the repository's own history: .github/engine-pins*.env as committed in e605b2e7
       # (re-audit 26.11.2026, section 2.3) — the pins of that run, not today's.
       - name: "Issue 170 — the fixture's engine pins are those of e605b2e7 (git history)"
-        run: |
-          set -o pipefail
-          git fetch --no-tags --depth=1 origin e605b2e78797efae7aed2e190efea5b10b0a3ac5
-          for f in engine-pins.env engine-pins-previous.env; do
-              git show "FETCH_HEAD:.github/$f" | cmp - "tests/fixtures/clara-reference-e605b2e7/pins/$f"
-              echo "pins/$f: identical with e605b2e7:.github/$f"
-          done
+        run: bash .github/scripts/ci-gate-selftest.sh pins gate-selftest
 
       - name: "Issue 170 — the reference run 45038234242 replayed from its original artifacts"
-        run: |
-          set -o pipefail
-          mkdir -p gate-selftest/reference
-          python3 cli/clara_reference.py --fixture tests/fixtures/clara-reference-e605b2e7 \
-              --out gate-selftest/reference | tee gate-selftest/reference/replay.txt
-          cat gate-selftest/reference/reference-replay.md >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/ci-gate-selftest.sh replay gate-selftest
 
       - name: "Issue 170 — the replay's negative control (fixture changed or incomplete: nonzero)"
         if: always()
-        run: |
-          set -o pipefail
-          mkdir -p gate-selftest/reference
-          python3 cli/clara_reference.py --self-test --fixture tests/fixtures/clara-reference-e605b2e7 \
-              --out gate-selftest/reference | tee gate-selftest/reference/negative-control.txt
-          cat gate-selftest/reference/reference-negative-control.md >> "$GITHUB_STEP_SUMMARY"
+        run: bash .github/scripts/ci-gate-selftest.sh negative gate-selftest
 
       # The CI policy of #188, with synthetic runs and events (no workflow started): the release report fails closed
       # per expected matrix cell (missing leg, duplicate or wrong manifest, no/partial/wrong pins or engine set, a run
@@ -131,55 +110,30 @@ jobs:
       # and the owned cleanup with ENOSPC and OOM simulated, parallel jobs, the resume after a preflight or evidence
       # error, and the process and lock dump of a hanging step before its cleanup.
       - name: "Issue 188 — release report policy, triggers and engine sets (synthetic)"
-        run: |
-          set -o pipefail
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
-          python3 .github/scripts/test_release_policy.py 2>&1 | tee gate-selftest/ci-policy.txt
+        run: bash .github/scripts/ci-gate-selftest.sh policy gate-selftest
 
       - name: "Issue 188 — resource preflight and owned cleanup (ENOSPC, OOM simulated)"
-        run: |
-          set -o pipefail
-          bash .github/scripts/test_preflight.sh | tee gate-selftest/preflight-smoke.txt
+        run: bash .github/scripts/ci-gate-selftest.sh preflight gate-selftest
 
       # #172 DoD02: the long run's state chain between its segments — a red segment hands nothing on, the next one
       # loads only a verified checkpoint of the same commit, run, line and the segment before (the 0.7.97 case: segment 2
       # red, segment 3 on segment 1's state), checked on a simulated chain and on acceptance.yml's wiring.
       - name: "Issue 172 — long-run checkpoint chain (synthetic)"
-        run: |
-          set -o pipefail
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
-          python3 .github/scripts/test_long_run_checkpoint.py 2>&1 | tee gate-selftest/long-run-checkpoint.txt
+        run: bash .github/scripts/ci-gate-selftest.sh longrun gate-selftest
 
       # #177/#183 (re-audit 2026121702): D1's segment row and hand-on state on the producer's real format (the
-      # AttributeError of all eight segment-1 jobs of run 49918437499), and the plan of the open cells with the 55
-      # accepted ones (D1 50053782633 refused pgsql labbase 625/30 as unpaired).
+      # AttributeError of all eight segment-1 jobs of run 49918437499), and the plan of the open cells as a dispatch
+      # makes it — the selection and its size stated (--expect 8: the eight 2500/20 and 2500/30 chains since the
+      # re-audit of 22.12.2026), a plan without --expect or with another count refused.
       - name: "Issue 177/183 — D1 segment parser, plan and comparison with the reference leg (synthetic)"
-        run: |
-          set -o pipefail
-          python3 .github/scripts/d1_segment_row.py --self-test 2>&1 | tee gate-selftest/d1-segment-row.txt
-          python3 .github/scripts/d1_cells.py self-test 2>&1 | tee gate-selftest/d1-cells.txt
-          python3 .github/scripts/d1_cells.py plan --cells missing 2>&1 | tee gate-selftest/d1-plan-missing.txt
-          # Plan to comparison offline with the accepted reference leg: valid, missing, altered, incompatible
-          # (re-audit 2026121703, section 5.1).
-          python3 .github/scripts/d1_compare.py --self-test 2>&1 | tee gate-selftest/d1-compare.txt
-          python3 .github/scripts/d1_attribution.py --self-test 2>&1 | tee gate-selftest/d1-attribution.txt
-          # A worker end-to-end step prepares as many sittings as its script needs: that job only runs when dispatched,
-          # so the regular CI checks it (Worker CI 21.12.2026: identity race 16 prepared, 22 needed).
-          python3 .github/scripts/check_fixture_sizes.py --self-test 2>&1 | tee gate-selftest/fixture-sizes.txt
-          python3 .github/scripts/check_fixture_sizes.py . 2>&1 | tee -a gate-selftest/fixture-sizes.txt
-          (cd .github/scripts && python3 -m unittest -v test_d1_reference) 2>&1 | tee gate-selftest/d1-reference.txt
-          # The segment's output, state and budget contract, d1-segment.sh against stand-ins (re-audit 2026121703).
-          (cd .github/scripts && python3 -m unittest -v test_d1_segment_contract) 2>&1 | tee gate-selftest/d1-segment-contract.txt
+        run: bash .github/scripts/ci-gate-selftest.sh d1 gate-selftest
 
       # #190 AK04/AK05: the static analysis gate and the coverage check fail closed — synthetic reports and stand-in
       # tools (a missing or empty report, a tool that fails or ends 0 without a report or with its own errors, a finding,
       # a fixture whose finding is missing, a coverage report of other code, without a file, of another commit or an
       # incomplete parallel set): each must end nonzero, the clean case zero.
       - name: "Issue 190 — static analysis gate and coverage check (synthetic failures)"
-        run: |
-          set -o pipefail
-          bash .github/scripts/test_static_analysis_gate.sh | tee gate-selftest/static-analysis-gate.txt
-          python3 .github/scripts/test_coverage_check.py 2>&1 | tee gate-selftest/coverage-check.txt
+        run: bash .github/scripts/ci-gate-selftest.sh gate gate-selftest
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()

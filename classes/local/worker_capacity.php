@@ -42,6 +42,9 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class worker_capacity {
+    /** @var array<string, array<mixed>> A view's own evaluation of a stale load guard, by second and stored verdict. */
+    protected static array $viewverdict = [];
+
     /** @var int The load guard's window, in seconds. */
     public const GUARD_WINDOW = 300;
 
@@ -148,7 +151,19 @@ class worker_capacity {
         $limit = $limit > 0 ? $limit : self::configured();
         $kept = json_decode((string) get_config('local_catquizlab', 'loadguard'), true) ?: [];
 
-        if (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now) {
+        if (
+            request_mode::read_only()
+                && (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now)
+        ) {
+            // A view (#199, re-audit 2026122200): the verdict as it would be now, for this request only — nothing
+            // stored, no throttle entry logged, no lock taken; evaluated once per request and second. The heartbeats
+            // and the scheduled task keep it stored.
+            $memo = $now . '|' . json_encode($kept);
+            if (!isset(self::$viewverdict[$memo])) {
+                self::$viewverdict = [$memo => self::evaluate($now, $kept, false)];
+            }
+            $kept = self::$viewverdict[$memo];
+        } else if (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now) {
             // One evaluation at a time (CI d23b39c0: two heartbeats in the same second each found the guard untripped,
             // each logged "load_throttled"). Whoever does not get the lock at once uses the verdict as it stands; the
             // one holding it re-reads it first, in case it was renewed meanwhile.
@@ -192,9 +207,10 @@ class worker_capacity {
      *
      * @param int $now The clock.
      * @param mixed[] $kept The previous verdict.
+     * @param bool $record Whether a change of the verdict is logged (false: a view's evaluation, kept by nobody).
      * @return array<mixed> The new verdict.
      */
-    protected static function evaluate(int $now, array $kept): array {
+    protected static function evaluate(int $now, array $kept, bool $record = true): array {
         global $DB;
 
         $thresholds = self::guard_thresholds();
@@ -233,19 +249,23 @@ class worker_capacity {
             if ($inprobation) {
                 $noreleaseuntil = $until;
             }
-            if (!$was) {
+            if (!$was && $record) {
                 run_log::record(0, run_log::LOAD_THROTTLED, ['failures' => $failures, 'executions' => $executions,
                     'share' => round($share, 2), 'causes' => $causes, 'cooldown' => $cooldown,
                     'thresholds' => $thresholds, 'afterrelease' => $inprobation]);
             }
         } else if (!$thresholds['enabled'] && $was) {
             // Switched off (minimum failures 0): off now, not at the end of a cooldown it set before (#162 AK4).
-            run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions,
-                'by' => 'guard switched off']);
+            if ($record) {
+                run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions,
+                    'by' => 'guard switched off']);
+            }
             $until = 0;
         } else if (!$was && $until > 0) {
             // Released by time: said once, then forgotten.
-            run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions]);
+            if ($record) {
+                run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions]);
+            }
             $until = 0;
         }
 

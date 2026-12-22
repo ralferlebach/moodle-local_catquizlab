@@ -121,18 +121,25 @@ class research_package {
      * @param string $rule The validity rule.
      * @param \core_files\archive_writer $zip The archive.
      * @param mixed[] $manifest The manifest.
+     * @param mixed[] $filter The package's selection: the pair list is of exactly it (re-audit 2026122200 AK05).
      * @return void
      */
     protected static function reference_tables(
         int $experimentid,
         string $rule,
         \core_files\archive_writer $zip,
-        array &$manifest
+        array &$manifest,
+        array $filter = []
     ): void {
         global $DB;
 
         $row = $experimentid > 0 ? classic_reference::active($experimentid) : null;
-        $pairs = $row === null ? [] : iterator_to_array(classic_reference::pair_rows($experimentid, $rule), false);
+        $pairs = $row === null ? [] : iterator_to_array(classic_reference::pair_rows(
+            $experimentid,
+            $rule,
+            local_analysis::DEFAULT_DEFICIT_THRESHOLD,
+            $filter
+        ), false);
         self::table('classic_reference', $row === null ? [] : [['assignmentid' => (int) $row->id,
             'targetexperimentid' => (int) $row->targetexperimentid, 'sourceexperimentid' => (int) $row->sourceexperimentid,
             'assignmentstatus' => (int) $row->status === classic_reference::ACTIVE ? 'active' : 'revoked',
@@ -439,7 +446,8 @@ class research_package {
                 $experimentid,
                 (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM),
                 $zip,
-                $manifest
+                $manifest,
+                $filter
             );
             // The dashboard's figures, under the same engine information setting as the steps table (the flows).
             $reference = research_reference::figures($filter);

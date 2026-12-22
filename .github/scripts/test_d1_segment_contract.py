@@ -74,12 +74,21 @@ elif script == 'trace_report.php':
 elif script == 'long_run_check.php':
     # As the real check: every trace holds --answers answers; the stand-in's sittings answered the whole pool.
     pool = int(os.environ.get('STUB_TRACE') or 2502)
-    if int(opts.get('answers', '0')) != pool:
-        print(f"long run check: FAIL — trace holds {pool} answers, {opts.get('answers')} expected")
-        sys.exit(1)
-    print('long run check: PASS')
+    want = int(opts.get('answers', '0'))
+    problems = [] if want == pool else [f'sitting 1: trace holds {pool} answers, {want} expected']
+    if '--json' in args:
+        print(json.dumps({'runs': {'1': {'pool': pool, 'expected': want, 'sittings': 2}}, 'sittings': 2,
+                          'problems': problems, 'retried': 0, 'baselines': []}))
+    elif problems:
+        print('long run check: FAIL — ' + problems[0].split(': ', 1)[1])
+    else:
+        print('long run check: PASS')
+    sys.exit(1 if problems else 0)
 elif script == 'export_lifecycle.php':
-    print('{}')
+    print(json.dumps({'meta': {'filter': {'experimentid': int(opts.get('experimentid', '0'))}}}))
+    for sitting in (1, 2):
+        print(json.dumps({'attemptid': sitting, 'action': 'attempt_collected'}))
+    print(json.dumps({'end': {'count': 2, 'nextcursor': None, 'complete': True}}))
 '''
 
 DB = r'''#!/bin/bash
@@ -209,6 +218,14 @@ class SegmentContract(unittest.TestCase):
         self.assertEqual(0, code, log)
         with open(os.path.join(self.out, 'check.txt'), encoding='utf-8') as f:
             self.assertIn('PASS', f.read())
+        # The structured proofs d1_compare.py reads (re-audit 2026122200 3.2): the check as JSON, the lifecycle.
+        with open(os.path.join(self.out, 'check.json'), encoding='utf-8') as f:
+            check = json.load(f)
+        self.assertEqual([], check['problems'])
+        self.assertEqual(2502, check['runs']['1']['expected'])
+        with open(os.path.join(self.out, 'lifecycle.ndjson'), encoding='utf-8') as f:
+            lines = [json.loads(x) for x in f]
+        self.assertTrue(lines[-1]['end']['complete'])
 
     def test_a_trace_short_of_the_effective_count_is_red(self):
         """The effective count is the target, not whatever the run holds: a short trace stays a failure."""
@@ -217,6 +234,10 @@ class SegmentContract(unittest.TestCase):
         self.assertNotEqual(0, code, log)
         self.assertIn('trace holds 2499 answers, 2502 expected', log)
         self.assertFalse(os.path.exists(os.path.join(self.state, 'done.json')))
+        # The lifecycle is kept for the analysis although the check failed (D1 50507193371 lost it to set -e).
+        self.assertTrue(os.path.getsize(os.path.join(self.out, 'lifecycle.ndjson')) > 0)
+        with open(os.path.join(self.out, 'check.json'), encoding='utf-8') as f:
+            self.assertEqual(['sitting 1: trace holds 2499 answers, 2502 expected'], json.load(f)['problems'])
 
     def test_a_checkpoint_of_no_progress_is_red(self):
         code, out, log = self.play(1, done='false', before='0', after='0')

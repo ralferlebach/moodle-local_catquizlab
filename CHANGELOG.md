@@ -6,15 +6,78 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-22 — Version 2026122200. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-22 — Version 2026122201. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of thirteen builds, newest first: 2026122200 (this one), 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of fourteen builds, newest first: 2026122201 (this one), 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122201 — 2026-12-22 (re-audit 2026122200, closing order of 22.12.2026)
+
+#### Fixed (P0, #177/#183: the regular CI and the D1 comparison)
+
+- The regular CI step that called `d1_cells.py plan --cells missing` without `--expect` (run 50976247559, step 11)
+  calls `.github/scripts/ci-gate-selftest.sh`, which the local gate runs too: the workflow's commands and the gate's
+  are the same. The D1 plan of the open cells is `--expect 8` (pgsql labbase 625/30 is accepted, from D1 run
+  50507193371); without `--expect` and with a wrong count it is red.
+- `d1_compare.py` fails closed against a non-empty plan of the expected size and its design (`--expect`, `--design`)
+  and against the run and commit of the dispatch (`--run`, `--commit`). A leg must carry: a manifest per part (one
+  run and one commit for a leg, the engine set of the variant with the pins of this checkout, Moodle 4.5, its
+  database, `labbase.diff` for the lab before only), the same commit, Moodle, pins and database on both sides of a pair
+  measured now; one matrix row per part whose request count is the raw CSV's and the report's, valid durations and
+  samples (the matrix row's count); a job's smoke summary with W sittings collected and valid and exactly W × effective
+  oracle answers; a chain from segment 1 without a gap, one experiment, the same sittings and engine attempts in every
+  segment, each segment starting where the one before ended, `design.json` in segment 1, and an end with W sittings
+  collected at the effective answers, `check.json` without a problem and a complete `lifecycle.ndjson`. The two
+  probes of the re-audit (an empty cell string; two legs of one answer with a text "PASS") are red now and were exit 0
+  with 2026122200. A reference with two matrix rows of its step is a gap (the last one stood).
+- `d1-segment.sh` exports the lifecycle before the long run check, writes the check also as `check.json`, and a red
+  segment of `d1-attribution.yml` hands on its end (`ended.json`, `long_run_checkpoint.py end`): the later segments
+  name the segment the chain ended in instead of failing on a missing state artifact.
+
+#### Fixed (#198: the CLASSIC reference across campaigns)
+
+- At most one active reference per target, held by the database: `activetarget` (the target while the row is active,
+  null when revoked) under a unique index, set by `assign()` under a lock per target. Upgrade 2026122201 fills it for
+  the active rows; a target with two active rows keeps none filled and stays refused.
+- Provenance fails closed: two missing engine commits or versions are never the same, an engine commit on one side
+  only is no evidence; a lab version is required on both sides and another lab version is evaluated, not refused
+  (`lab-version-differs` in the cell; `docs/dev/classic-referenz-vertrag.md`). A pool with a key twice or an item
+  without its fingerprints, and a scale structure with an engine scale behind two keys, are not compared. Profiles are
+  compared exactly (no rounding to 9 decimals).
+- Twins are compatible per target run, not as the union of a cell's runs. A source sitting is a reference only when it
+  answered its whole pool, each item once; a twin's sittings are counted in the database (one without a trace counts).
+  A target sitting with an answer twice, and a twin that sat the same contrast twice, pair with neither (no
+  first-wins). One rule (`classic_reference::pair_problem()`, `PAIR_REASONS`) for the dashboard, the pair list, the
+  export (`baseline_classic`, new `baseline_classic_reason`) and the R re-analysis (`detection.R`); the pair list and
+  the research package are of exactly the selection shown, and the dashboard gets no reference sittings of twins it
+  does not show.
+- An assignment made before 2026122201 may be suspended after the upgrade (`changed-since-assignment`): the comparison
+  is stricter. It pairs nothing until checked and assigned again; no data is changed.
+
+#### Changed (#199: what the views cost)
+
+- A view writes nothing (`request_mode`): a GET, and the live poll, evaluate a stale load guard for the request only
+  (not stored, no throttle entry logged), keep no network preflight answer, and write no engine measure into an old
+  trace; the new task `backfill_engine_measures` (queued by the upgrade) writes those.
+- Per-run queries batched: `population_plan::actual()` and `person_integrity::check_runs()` (5 queries a run → 6 in
+  all), `analysis_population::funnel()`, the selection's run records, pool sizes and scale maps, the experiments'
+  definitions. `cli/bench_ui.php` measures the views on identical fixtures (1/10/100 runs, 1k/10k/50k sittings).
+- The live revision of a finished experiment is not moved by the workers (they serve others), and its groups are
+  ordered.
+
+#### Fixed (#183, #184, #197)
+
+- `cli/golden_pairs.php --compare` fails closed (`local\golden_pairs`): against each list's manifest of planned
+  sittings (`--list` writes `FILE.manifest.json`), a row of another width, a key twice, a planned sitting or end
+  missing on both sides, an end without its reason, a step gap, and two different designs are red.
+- `worker_registry::confirm_legacy_end()` writes its audit entry under the fence from the row it confirmed.
+- `se_check`: every subscale of the design is one local entry; values under two engine scales of one subscale are
+  ambiguous; a local SE of an unmapped scale is said; unknown local scales only are no pass.
 
 ### Build 2026122200 — 2026-12-22 (re-audit 2026122100, closing order of 21.12.2026)
 

@@ -61,6 +61,7 @@ jobs:
       haschains: ${{ steps.plan.outputs.haschains }}
       cells: ${{ steps.plan.outputs.cells }}
       references: ${{ steps.plan.outputs.references }}
+      design: ${{ steps.plan.outputs.design }}
       refids: ${{ steps.plan.outputs.refids }}
       refrun: ${{ steps.plan.outputs.refrun }}
     steps:
@@ -255,12 +256,26 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
+      # A red segment without a checkpoint of its own hands on its end (ended.json), so that every later segment of the
+      # chain says where it ended instead of failing on a missing download (re-audit 2026122200, D1 50874566701).
+      - name: The chain's end, marked (a red segment hands no site on)
+        if: ${{ failure() && steps.play.outputs.checkpoint != 'written' && steps.play.outputs.done != 'true' }}
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          python3 plugin/.github/scripts/long_run_checkpoint.py end --state state --segment 1 --line "$LINE" \
+            --reason "segment 1 red (job ${{ github.job }}, attempt ${{ github.run_attempt }})"
+          mkdir -p evidence/d1
+          cp state/ended.json evidence/d1/ended.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
         # Only a state this segment wrote itself (re-audit 2026121702): a fresh checkpoint, or the cell finished — never
         # what may still lie in state/ from the segment before; also when a report after the checkpoint failed.
-        if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true') }}
+        if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true'
+          || hashFiles('state/ended.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-1
           path: state
@@ -322,6 +337,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/d1
+          # The end of the chain in an earlier segment, kept as this job's evidence before verify says it (red).
+          if [ -f state/ended.json ]; then cp state/ended.json evidence/d1/ended-earlier.json; fi
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 2 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
@@ -370,12 +387,26 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
+      # A red segment without a checkpoint of its own hands on its end (ended.json), so that every later segment of the
+      # chain says where it ended instead of failing on a missing download (re-audit 2026122200, D1 50874566701).
+      - name: The chain's end, marked (a red segment hands no site on)
+        if: ${{ failure() && steps.play.outputs.checkpoint != 'written' && steps.play.outputs.done != 'true' }}
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          python3 plugin/.github/scripts/long_run_checkpoint.py end --state state --segment 2 --line "$LINE" \
+            --reason "segment 2 red (job ${{ github.job }}, attempt ${{ github.run_attempt }})"
+          mkdir -p evidence/d1
+          cp state/ended.json evidence/d1/ended.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
         # Only a state this segment wrote itself or a cell finished earlier carried on (re-audit 2026121702).
         if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true'
-          || steps.todo.outputs.todo == 'false') }}
+          || steps.todo.outputs.todo == 'false'
+          || hashFiles('state/ended.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-2
           path: state
@@ -435,6 +466,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/d1
+          # The end of the chain in an earlier segment, kept as this job's evidence before verify says it (red).
+          if [ -f state/ended.json ]; then cp state/ended.json evidence/d1/ended-earlier.json; fi
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 3 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
@@ -483,12 +516,26 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
+      # A red segment without a checkpoint of its own hands on its end (ended.json), so that every later segment of the
+      # chain says where it ended instead of failing on a missing download (re-audit 2026122200, D1 50874566701).
+      - name: The chain's end, marked (a red segment hands no site on)
+        if: ${{ failure() && steps.play.outputs.checkpoint != 'written' && steps.play.outputs.done != 'true' }}
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          python3 plugin/.github/scripts/long_run_checkpoint.py end --state state --segment 3 --line "$LINE" \
+            --reason "segment 3 red (job ${{ github.job }}, attempt ${{ github.run_attempt }})"
+          mkdir -p evidence/d1
+          cp state/ended.json evidence/d1/ended.json
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         # Once the segment wrote its checkpoint (or carried done.json on) — also when a report after it failed (#172/#183,
         # re-audit 2026121701): the next segment resumes instead of the cell being lost.
         # Only a state this segment wrote itself or a cell finished earlier carried on (re-audit 2026121702).
         if: ${{ !cancelled() && (steps.play.outputs.checkpoint == 'written' || steps.play.outputs.done == 'true'
-          || steps.todo.outputs.todo == 'false') }}
+          || steps.todo.outputs.todo == 'false'
+          || hashFiles('state/ended.json') != '') }}
         with:
           name: d1-state-${{ matrix.line }}-3
           path: state
@@ -548,6 +595,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/d1
+          # The end of the chain in an earlier segment, kept as this job's evidence before verify says it (red).
+          if [ -f state/ended.json ]; then cp state/ended.json evidence/d1/ended-earlier.json; fi
           python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 4 --line "$LINE" \
             | tee -a "$GITHUB_OUTPUT"
           if [ -f state/done.json ]; then cp state/done.json evidence/d1/finished-earlier.json; fi
@@ -597,6 +646,19 @@ jobs:
           vm=$!
           trap 'kill "$vm"' EXIT
           bash "$SCRIPTS/d1-segment.sh"
+      # A red segment without a checkpoint of its own hands on its end (ended.json), so that every later segment of the
+      # chain says where it ended instead of failing on a missing download (re-audit 2026122200, D1 50874566701).
+      - name: The chain's end, marked (a red segment hands no site on)
+        if: ${{ failure() && steps.play.outputs.checkpoint != 'written' && steps.play.outputs.done != 'true' }}
+        env:
+          LINE: ${{ matrix.line }}
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          python3 plugin/.github/scripts/long_run_checkpoint.py end --state state --segment 4 --line "$LINE" \
+            --reason "segment 4 red (job ${{ github.job }}, attempt ${{ github.run_attempt }})"
+          mkdir -p evidence/d1
+          cp state/ended.json evidence/d1/ended.json
       - name: Release manifest of this job
         if: ${{ always() && steps.todo.outputs.todo == 'true' }}
         env:
@@ -650,10 +712,16 @@ jobs:
         env:
           CELLS: ${{ needs.plan.outputs.cells }}
           REFERENCES: ${{ needs.plan.outputs.references }}
+          DESIGN: ${{ needs.plan.outputs.design }}
+          EXPECT: ${{ inputs.expect }}
+        # The plan's count and design, and the run and commit every leg measured now must name (re-audit 2026122200
+        # 3.2: an empty plan and legs of one answer were a PASS).
         run: |
           set -euo pipefail
           printf '%s' "${REFERENCES:-[]}" > references.json
-          python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" --references references.json --reference-root ref \
+          printf '%s' "$DESIGN" > design.json
+          python3 plugin/.github/scripts/d1_compare.py d1 "$CELLS" --expect "$EXPECT" --design design.json \
+            --run "$GITHUB_RUN_ID" --commit "$GITHUB_SHA" --references references.json --reference-root ref \
             | tee d1-comparison.txt
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: ${{ always() }}
@@ -662,6 +730,7 @@ jobs:
           path: |
             d1-comparison.txt
             references.json
+            design.json
           if-no-files-found: error
           overwrite: true
           retention-days: 90

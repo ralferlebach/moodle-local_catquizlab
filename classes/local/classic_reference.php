@@ -55,6 +55,13 @@ class classic_reference {
     /** @var int An assignment taken back (the row stays: who, when, why). */
     public const REVOKED = 0;
 
+    /** @var int Seconds an assign waits for the target's lock. */
+    public static int $lockseconds = 10;
+
+    /** @var \core\lock\lock_factory|null Another lock factory (tests: the site's locks are re-entrant in one
+     * process, so a held lock cannot be shown there otherwise); null: the site's. */
+    public static ?\core\lock\lock_factory $lockfactory = null;
+
     /** @var string The strategy of the reference. */
     public const STRATEGY = 'classic';
 
@@ -64,8 +71,8 @@ class classic_reference {
     /**
      * @var array<string, array{active: bool, assignment: ?\stdClass, current: bool, problems: string[],
      *     sittings: array<string, array<mixed>>, excluded: array<array<mixed>>, cells: array<string, array<mixed>>,
-     *     itemscores: array<string, array<string, float>>}> Per target, rule and threshold, per request: the
-     *     reference as checked (sittings()).
+     *     itemscores: array<string, array<string, float>>, compatible: array<int, array<string, bool>>}> Per
+     *     target, rule and threshold, per request: the reference as checked (sittings()).
      */
     protected static array $cache = [];
 
@@ -208,7 +215,8 @@ class classic_reference {
             $cell = ['condition' => $condition, 'source' => null, 'targets' => array_map(
                 static fn(array $r): int => (int) $r['id'],
                 $runs
-            ), 'ok' => false, 'problems' => [], 'twins' => ['compatible' => [], 'missing' => [], 'differs' => []]];
+            ), 'ok' => false, 'problems' => [], 'notes' => [],
+                'twins' => ['compatible' => [], 'missing' => [], 'differs' => []], 'twinsbyrun' => []];
             $candidates = $references[$condition] ?? [];
             if ($candidates === []) {
                 $cell['problems'][] = 'no-classic-run-for-condition';
@@ -225,11 +233,19 @@ class classic_reference {
                     foreach (self::compare_runs($source, $target) as $problem) {
                         $cell['problems'][] = 'run ' . (int) $target['id'] . ': ' . $problem;
                     }
+                    $note = self::lab_versions((int) $source['id'], (int) $target['id']);
+                    if ($note !== null) {
+                        $cell['notes'][] = 'run ' . (int) $target['id'] . ': ' . $note;
+                    }
+                    // Per target run (re-audit 2026122200): a twin compatible in one run and another person in the
+                    // next is compatible in the first only — the union of the runs is no answer for either.
                     $twins = self::compare_twins((int) $source['id'], (int) $target['id']);
+                    $cell['twinsbyrun'][(int) $target['id']] = $twins;
                     foreach ($twins as $key => $list) {
                         $cell['twins'][$key] = array_values(array_unique(array_merge($cell['twins'][$key], $list)));
                     }
                 }
+                ksort($cell['twinsbyrun']);
                 sort($cell['twins']['compatible']);
                 if ($cell['twins']['compatible'] === []) {
                     $cell['problems'][] = 'no-compatible-twin';
@@ -291,26 +307,29 @@ class classic_reference {
         if (($sm['config']['seeds'][$crn] ?? null) != ($tm['config']['seeds'][$crn] ?? null)) {
             $problems[] = 'response-seeds-differ';
         }
-        if (($sm['engine']['githash'] ?? null) !== ($tm['engine']['githash'] ?? null)) {
-            $problems[] = 'engine-differs';
+        foreach (self::provenance_problems($sm, $tm) as $problem) {
+            $problems[] = $problem;
         }
-        foreach (['local_catquiz', 'local_catquizlab', 'mod_adaptivequiz'] as $plugin) {
-            if (($sm['plugins'][$plugin] ?? null) !== ($tm['plugins'][$plugin] ?? null)) {
-                $problems[] = 'plugin-version-differs:' . $plugin;
-            }
-        }
-        // The pool, item by item: canonical key, true parameters (content) and the realised item (fingerprint).
+        // The pool, item by item: canonical key, true parameters (content) and the realised item (fingerprint). A key
+        // twice, or an item without its fingerprints, is no pool to compare: said, never the last one standing.
         $items = item_identity::for_runs([(int) $s->id, (int) $t->id]);
-        $pool = static function (array $rows): array {
+        $pool = static function (array $rows, string $side) use (&$problems): array {
             $out = [];
             foreach ($rows as $row) {
-                $out[(string) $row['itemkey']] = (string) $row['contentfp'] . '/' . (string) $row['fingerprint'];
+                $key = (string) $row['itemkey'];
+                if (array_key_exists($key, $out)) {
+                    $problems[] = $side . '-pool-item-key-twice:' . $key;
+                }
+                if ((string) $row['contentfp'] === '' || (string) $row['fingerprint'] === '') {
+                    $problems[] = $side . '-pool-item-without-fingerprint:' . $key;
+                }
+                $out[$key] = (string) $row['contentfp'] . '/' . (string) $row['fingerprint'];
             }
             ksort($out);
             return $out;
         };
-        $sp = $pool($items[(int) $s->id] ?? []);
-        $tp = $pool($items[(int) $t->id] ?? []);
+        $sp = $pool($items[(int) $s->id] ?? [], 'source');
+        $tp = $pool($items[(int) $t->id] ?? [], 'target');
         if ($sp === [] || isset($sp['']) || isset($tp[''])) {
             $problems[] = 'pool-without-canonical-keys';
         } else if ($sp !== $tp) {
@@ -329,6 +348,92 @@ class classic_reference {
         return $problems;
     }
 
+    /** @var string[] The engine's components: their versions must be recorded on both sides and the same. */
+    public const ENGINE_COMPONENTS = ['local_catquiz', 'mod_adaptivequiz'];
+
+    /**
+     * What the provenance of two runs says about their compatibility (#198 AK02, re-audit 2026122200), fail-closed.
+     *
+     * The contract, evaluated and documented (docs/classic-reference.md):
+     * - the engine: the same git commit where both runs recorded one; where neither did (a ZIP install), the same
+     *   recorded versions of every engine component stand in for it — never two missing values taken as the same;
+     *   one side with a commit and the other without is no evidence of sameness;
+     * - the engine components' versions: recorded on both sides and the same;
+     * - the lab (local_catquizlab): recorded on both sides. Another lab version is no reason to refuse by itself: the
+     *   answers a reference sitting gives are checked one by one against this build's oracle (answer_integrity(),
+     *   every stored score the twin's draw), the pool item by item and the scale structure one to one, and the
+     *   response seeds and the RNG schema here. What the lab version could change of a sitting is thereby checked on
+     *   the sitting itself. The difference is kept in the cell (lab-version-differs, part of the assignment's hash).
+     *
+     * @param mixed[] $sm The source run's manifest.
+     * @param mixed[] $tm The target run's manifest.
+     * @return string[] Problems, none when compatible.
+     */
+    public static function provenance_problems(array $sm, array $tm): array {
+        $problems = [];
+        $sh = $sm['engine']['githash'] ?? null;
+        $th = $tm['engine']['githash'] ?? null;
+        $known = static fn(mixed $v): bool => is_string($v) && $v !== '' || is_int($v);
+        if ($known($sh) && $known($th)) {
+            if ($sh !== $th) {
+                $problems[] = 'engine-differs';
+            }
+        } else if ($known($sh) || $known($th)) {
+            $problems[] = 'engine-provenance-one-sided';
+        }
+        foreach (self::ENGINE_COMPONENTS as $plugin) {
+            $a = $sm['plugins'][$plugin] ?? null;
+            $b = $tm['plugins'][$plugin] ?? null;
+            if (!$known($a) || !$known($b)) {
+                $problems[] = 'plugin-version-missing:' . $plugin;
+            } else if ((string) $a !== (string) $b) {
+                $problems[] = 'plugin-version-differs:' . $plugin;
+            }
+        }
+        $la = $sm['plugins']['local_catquizlab'] ?? null;
+        $lb = $tm['plugins']['local_catquizlab'] ?? null;
+        if (!$known($la) || !$known($lb)) {
+            $problems[] = 'plugin-version-missing:local_catquizlab';
+        }
+
+        return $problems;
+    }
+
+    /**
+     * The lab-version note of a source and a target run (lab_version_note() of their manifests).
+     *
+     * @param int $sourceid The source run.
+     * @param int $targetid The target run.
+     * @return string|null
+     */
+    protected static function lab_versions(int $sourceid, int $targetid): ?string {
+        global $DB;
+
+        $records = $DB->get_records_list('local_catquizlab_run', 'id', [$sourceid, $targetid], '', 'id, manifestjson');
+        if (!isset($records[$sourceid], $records[$targetid])) {
+            return null;
+        }
+
+        return self::lab_version_note(
+            json_decode((string) $records[$sourceid]->manifestjson, true) ?: [],
+            json_decode((string) $records[$targetid]->manifestjson, true) ?: []
+        );
+    }
+
+    /**
+     * Where the lab versions of two runs differ, evaluated as compatible by provenance_problems(): said, not refused.
+     *
+     * @param mixed[] $sm The source run's manifest.
+     * @param mixed[] $tm The target run's manifest.
+     * @return string|null 'lab-version-differs:SOURCE->TARGET', or null.
+     */
+    public static function lab_version_note(array $sm, array $tm): ?string {
+        $la = (string) ($sm['plugins']['local_catquizlab'] ?? '');
+        $lb = (string) ($tm['plugins']['local_catquizlab'] ?? '');
+
+        return $la !== '' && $lb !== '' && $la !== $lb ? 'lab-version-differs:' . $la . '->' . $lb : null;
+    }
+
     /**
      * The canonical subscale keys of a run, null where two engine scales share one or a map is missing.
      *
@@ -341,10 +446,13 @@ class classic_reference {
         $rows = $DB->get_records('local_catquizlab_scalemap', ['runid' => $runid,
             'level' => scale_provisioner::LEVEL_SUBSCALE], '', 'id, catscaleid, categoryindex, subscaleindex');
         $keys = [];
+        $engine = [];
         foreach ($rows as $row) {
             $keys[] = (int) $row->categoryindex . ':' . (int) $row->subscaleindex;
+            $engine[] = (int) $row->catscaleid;
         }
-        if ($keys === [] || count($keys) !== count(array_unique($keys))) {
+        // One to one both ways: a canonical key twice, or one engine scale behind two keys, is no structure.
+        if ($keys === [] || count($keys) !== count(array_unique($keys)) || count($engine) !== count(array_unique($engine))) {
             return null;
         }
         sort($keys);
@@ -404,14 +512,18 @@ class classic_reference {
     }
 
     /**
-     * A profile in a canonical form (keys sorted, numbers as the store keeps them), for its fingerprint.
+     * A profile in a canonical form (keys sorted, numbers exactly as the store keeps them), for its fingerprint.
+     *
+     * No rounding (re-audit 2026122200): two profiles that differ in any stored digit are two ground truths. The
+     * store keeps the generated values as JSON text; decoded and encoded again, a number is the same shortest
+     * round-trip form (serialize_precision -1), so the same stored profile always gives the same fingerprint.
      *
      * @param mixed $value A profile or a part of it.
      * @return mixed
      */
-    protected static function canonical($value) {
+    public static function canonical($value) {
         if (!is_array($value)) {
-            return is_float($value) ? round($value, 9) : $value;
+            return $value;
         }
         if (array_keys($value) !== range(0, count($value) - 1)) {
             ksort($value);
@@ -459,25 +571,43 @@ class classic_reference {
         global $DB;
 
         self::require_edit($userid);
-        $transaction = $DB->start_delegated_transaction();
-        if (self::active($targetid) !== null) {
-            throw new \moodle_exception('classicref:alreadyassigned', 'local_catquizlab');
+        // Serialised per target (#198 AK01, re-audit 2026122200): the check and the insert under one lock, and the
+        // database's unique activetarget as the invariant behind it — two concurrent assigns cannot both be stored,
+        // whatever the lock factory of the site.
+        $lock = (self::$lockfactory ?? \core\lock\lock_config::get_lock_factory('local_catquizlab_classicref'))
+            ->get_lock('target-' . $targetid, self::$lockseconds);
+        if ($lock === false) {
+            throw new \moodle_exception('classicref:busy', 'local_catquizlab');
         }
-        $compat = self::compatibility($targetid, $sourceid);
-        if (!$compat['ok']) {
-            throw new \moodle_exception(
-                'classicref:incompatible',
-                'local_catquizlab',
-                '',
-                implode(', ', $compat['problems'])
-            );
+        try {
+            $transaction = $DB->start_delegated_transaction();
+            if (self::active($targetid) !== null) {
+                throw new \moodle_exception('classicref:alreadyassigned', 'local_catquizlab');
+            }
+            $compat = self::compatibility($targetid, $sourceid);
+            if (!$compat['ok']) {
+                throw new \moodle_exception(
+                    'classicref:incompatible',
+                    'local_catquizlab',
+                    '',
+                    implode(', ', $compat['problems'])
+                );
+            }
+            $row = (object) ['targetexperimentid' => $targetid, 'sourceexperimentid' => $sourceid,
+                'status' => self::ACTIVE, 'compatjson' => json_encode($compat, JSON_THROW_ON_ERROR),
+                'compathash' => $compat['hash'], 'note' => trim($note), 'usercreated' => $userid,
+                'timecreated' => time(), 'userrevoked' => 0, 'timerevoked' => 0, 'revokereason' => null,
+                'activetarget' => $targetid];
+            try {
+                $row->id = $DB->insert_record('local_catquizlab_classicref', $row);
+            } catch (\dml_write_exception $e) {
+                // The unique activetarget: another assign of this target was stored first.
+                throw new \moodle_exception('classicref:alreadyassigned', 'local_catquizlab');
+            }
+            $transaction->allow_commit();
+        } finally {
+            $lock->release();
         }
-        $row = (object) ['targetexperimentid' => $targetid, 'sourceexperimentid' => $sourceid,
-            'status' => self::ACTIVE, 'compatjson' => json_encode($compat, JSON_THROW_ON_ERROR),
-            'compathash' => $compat['hash'], 'note' => trim($note), 'usercreated' => $userid,
-            'timecreated' => time(), 'userrevoked' => 0, 'timerevoked' => 0, 'revokereason' => null];
-        $row->id = $DB->insert_record('local_catquizlab_classicref', $row);
-        $transaction->allow_commit();
         self::reset_caches();
 
         return $row;
@@ -498,7 +628,8 @@ class classic_reference {
         self::require_edit($userid);
         $done = $DB->execute(
             "UPDATE {local_catquizlab_classicref}
-                SET status = :revoked, userrevoked = :user, timerevoked = :now, revokereason = :reason
+                SET status = :revoked, userrevoked = :user, timerevoked = :now, revokereason = :reason,
+                    activetarget = NULL
               WHERE id = :id AND status = :active",
             ['revoked' => self::REVOKED, 'user' => $userid, 'now' => time(), 'reason' => trim($reason), 'id' => $id,
                 'active' => self::ACTIVE]
@@ -569,7 +700,7 @@ class classic_reference {
      * @param float $threshold The threshold in logits.
      * @return array{active: bool, assignment: ?\stdClass, current: bool, problems: string[], sittings: array<string,
      *     array<mixed>>, excluded: array<array<mixed>>, cells: array<string, array<mixed>>, itemscores: array<string,
-     *     array<string, float>>}
+     *     array<string, float>>, compatible: array<int, array<string, bool>>}
      */
     public static function sittings(
         int $targetid,
@@ -581,7 +712,7 @@ class classic_reference {
             return self::$cache[$cachekey];
         }
         $out = ['active' => false, 'assignment' => null, 'current' => false, 'problems' => [], 'sittings' => [],
-            'excluded' => [], 'cells' => [], 'itemscores' => []];
+            'excluded' => [], 'cells' => [], 'itemscores' => [], 'compatible' => []];
         $row = self::active($targetid);
         if ($row === null) {
             return self::$cache[$cachekey] = $out;
@@ -600,18 +731,30 @@ class classic_reference {
             if (!$cell['ok'] || $cell['source'] === null) {
                 continue;
             }
+            foreach ($cell['twinsbyrun'] as $targetrun => $twins) {
+                foreach ($twins['compatible'] as $twin) {
+                    $out['compatible'][(int) $targetrun][(string) $twin] = true;
+                }
+            }
             $compatible = array_flip($cell['twins']['compatible']);
             $query = new results_query(['experimentid' => $sourceid, 'runid' => (int) $cell['source'],
                 'validity' => result_validity::ALL]);
             $maps = $query->scale_maps();
             $map = $maps[(int) $cell['source']] ?? [];
             $query->whole_traces();
+            // Every sitting of a twin in the source run, from the database (re-audit 2026122200 AK03): the
+            // observation stream leaves out a sitting without a person or a trace, so a twin with two sittings, one
+            // of them without its trace, would look like a twin with one.
+            $stored = self::sittings_per_twin((int) $cell['source']);
             $seen = [];
             $candidates = [];
             foreach ($query->each_observation() as $observation) {
                 $twin = (string) ($observation['twinid'] ?? '');
                 $seen[$twin] = ($seen[$twin] ?? 0) + 1;
                 $candidates[] = $observation;
+            }
+            foreach ($stored as $twin => $n) {
+                $seen[$twin] = max($seen[$twin] ?? 0, $n);
             }
             foreach ($candidates as $observation) {
                 $twin = (string) ($observation['twinid'] ?? '');
@@ -642,8 +785,9 @@ class classic_reference {
             }
             // A compatible twin without a collected sitting in the source (aborted, failed, not yet played): said, so
             // that exactly this twin can be collected again.
+            $visible = array_flip(array_map(static fn(array $o): string => (string) ($o['twinid'] ?? ''), $candidates));
             foreach ($cell['twins']['compatible'] as $twin) {
-                if (!isset($seen[$twin])) {
+                if (!isset($visible[$twin]) && ($seen[$twin] ?? 0) <= 1) {
                     $out['excluded'][] = ['sourceexperimentid' => $sourceid, 'sourcerunid' => (int) $cell['source'],
                         'sourceattemptid' => null, 'twinid' => $twin, 'replication' => null,
                         'condition' => $cell['condition'], 'reason' => 'no-collected-sitting'];
@@ -682,12 +826,15 @@ class classic_reference {
      * @param int $targetid The target experiment.
      * @param string $rule The validity rule.
      * @param float $threshold The threshold in logits.
+     * @param mixed[] $filter The selection (results filter) the list is of: the same as the dashboard's and the
+     *     export's, its experiment always the target (re-audit 2026122200 AK05).
      * @return \Generator<array<string, mixed>>
      */
     public static function pair_rows(
         int $targetid,
         string $rule = engine_validity::RULE_UNIFORM,
-        float $threshold = local_analysis::DEFAULT_DEFICIT_THRESHOLD
+        float $threshold = local_analysis::DEFAULT_DEFICIT_THRESHOLD,
+        array $filter = []
     ): \Generator {
         $reference = self::sittings($targetid, $rule, $threshold);
         if (!$reference['active']) {
@@ -699,10 +846,12 @@ class classic_reference {
         }
         $base = ['assignmentid' => (int) $row->id, 'compathash' => (string) $row->compathash,
             'targetexperimentid' => $targetid];
-        $query = new results_query(['experimentid' => $targetid, 'validityrule' => $rule]);
-        // The target's own CLASSIC sittings by key: one of the same twin makes the pair ambiguous.
+        $query = new results_query(['experimentid' => $targetid, 'validityrule' => $rule] + $filter);
+        // The target's own CLASSIC sittings by key: one of the same twin makes the pair ambiguous; two target
+        // sittings of one key in one contrast are both out (no first-wins, the dashboard's rule).
         $own = [];
         $targets = [];
+        $count = [];
         foreach (mode_detection::sittings($query, $threshold) as $sitting) {
             if ($sitting === null || isset($sitting['reference'])) {
                 continue;
@@ -711,10 +860,15 @@ class classic_reference {
                 $own[$sitting['pairkey']] = true;
             } else if (in_array($sitting['role'], mode_detection::TARGETS, true)) {
                 $targets[] = $sitting;
+                if ($sitting['valid'] && (string) $sitting['pairkey'] !== '') {
+                    $slot = $sitting['role'] . '|' . $sitting['pairkey'];
+                    $count[$slot] = ($count[$slot] ?? 0) + 1;
+                }
             }
         }
         foreach ($targets as $sitting) {
             $key = (string) $sitting['pairkey'];
+            $times = $count[$sitting['role'] . '|' . $key] ?? 0;
             $ref = $reference['current'] ? ($reference['sittings'][$key] ?? null) : null;
             $reason = '';
             if (!$reference['current']) {
@@ -727,6 +881,8 @@ class classic_reference {
                 $reason = 'no-reference-for-twin';
             } else if (isset($own[$key])) {
                 $reason = 'ambiguous-own-classic-sitting';
+            } else if ($times > 1) {
+                $reason = 'target-twin-sat-' . $times . '-times';
             } else if (!empty($sitting['noclassic'])) {
                 $reason = (string) $sitting['noclassic'];
             }
@@ -747,6 +903,33 @@ class classic_reference {
                 'referencerunid' => $excluded['sourcerunid'], 'referenceattemptid' => $excluded['sourceattemptid'],
                 'pairstatus' => 'reference-excluded', 'pairreason' => (string) $excluded['reason']];
         }
+    }
+
+    /**
+     * The sittings each twin of a run has in the database, with or without a trace: every one not failed or
+     * cancelled (those are no result that could compete with another).
+     *
+     * @param int $runid The run.
+     * @return array<string, int> Twin id => sittings.
+     */
+    protected static function sittings_per_twin(int $runid): array {
+        global $DB;
+
+        $rows = $DB->get_records_sql(
+            "SELECT p.twinid, COUNT(a.id) AS n
+               FROM {local_catquizlab_attempt} a
+               JOIN {local_catquizlab_person} p ON p.id = a.personid
+              WHERE a.runid = :run AND p.twinid IS NOT NULL AND a.status <> :failed AND a.status <> :cancelled
+           GROUP BY p.twinid",
+            ['run' => $runid, 'failed' => attempt_scheduler::STATUS_FAILED,
+                'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+        );
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(string) $row->twinid] = (int) $row->n;
+        }
+
+        return $out;
     }
 
     /**
@@ -815,6 +998,15 @@ class classic_reference {
             }
             $scores[$itemkey] = (float) $step['fraction'];
         }
+        // The whole pool, each item once (re-audit 2026122200 AK03): a classical sitting that ended short of its pool,
+        // or answered an item outside it, is no reference — not "the items it happened to answer".
+        $pool = [];
+        foreach ($pairing['items'] as $item) {
+            $pool[(string) $item['itemkey']] = true;
+        }
+        if ($pool === [] || array_diff_key($pool, $scores) !== [] || array_diff_key($scores, $pool) !== []) {
+            return ['classic-items-incomplete:' . count(array_intersect_key($scores, $pool)) . '/' . count($pool), []];
+        }
 
         return [null, $scores];
     }
@@ -823,21 +1015,65 @@ class classic_reference {
      * The scores a target sitting stored, by canonical item key (for the common items of a pair).
      *
      * @param mixed[] $observation A target observation.
-     * @return array<string, float>|null Null where an answer has no item key.
+     * @return array<string, float>|null Null where an answer has no item key or a key is answered twice.
      */
     public static function target_scores(array $observation): ?array {
+        return self::target_scores_checked($observation)[1];
+    }
+
+    /** @var string[] The reasons a target sitting with a reference sitting of its twin is still no pair with it:
+     * the same in the pair list, on the dashboard, in the export and in the R re-analysis (detection.R). */
+    public const PAIR_REASONS = ['twin-not-compatible-in-run', 'target-answer-without-item-key', 'target-item-key-twice',
+        'no-common-item', 'common-item-score-differs'];
+
+    /**
+     * Why a target sitting is no pair with the reference sitting of its twin, or null (#198 AK04/AK05).
+     *
+     * One rule for every consumer: the twin is compatible in the sitting's own run (not in another run of the cell),
+     * the sitting stored every answer under its item key once, and the items both sittings answered carry the same
+     * scores.
+     *
+     * @param mixed[] $reference sittings() of the target.
+     * @param mixed[] $sitting The target sitting (pairkey, runid, twinid).
+     * @param mixed[] $observation The target observation (for its stored scores).
+     * @return string|null The reason (one of PAIR_REASONS, with its item where it has one), or null.
+     */
+    public static function pair_problem(array $reference, array $sitting, array $observation): ?string {
+        $key = (string) ($sitting['pairkey'] ?? '');
+        if ($key === '' || !isset($reference['sittings'][$key])) {
+            return null;
+        }
+        if (!isset($reference['compatible'][(int) ($sitting['runid'] ?? 0)][(string) ($sitting['twinid'] ?? '')])) {
+            return 'twin-not-compatible-in-run';
+        }
+        [$problem, $scores] = self::target_scores_checked($observation);
+
+        return $problem ?? self::common_items_problem($scores, $reference['itemscores'][$key] ?? []);
+    }
+
+    /**
+     * The scores of a target sitting by item key, with the reason they are none: an answer without its key, or a key
+     * answered twice (no last-wins).
+     *
+     * @param mixed[] $observation A target observation.
+     * @return array{0: string|null, 1: array<string, float>|null}
+     */
+    public static function target_scores_checked(array $observation): array {
         $detail = $observation + results_query::detail($observation, true);
         $pairing = results_export::run_pairing((int) $observation['runid']);
         $scores = [];
         foreach (test_flow::steps($detail)['steps'] as $step) {
             $itemkey = (string) ($pairing['items'][(int) $step['questionid']]['itemkey'] ?? '');
             if ($itemkey === '' || $step['fraction'] === null) {
-                return null;
+                return ['target-answer-without-item-key', null];
+            }
+            if (array_key_exists($itemkey, $scores)) {
+                return ['target-item-key-twice:' . $itemkey, null];
             }
             $scores[$itemkey] = (float) $step['fraction'];
         }
 
-        return $scores;
+        return [null, $scores];
     }
 
     /**

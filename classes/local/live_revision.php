@@ -52,14 +52,16 @@ class live_revision {
                FROM {local_catquizlab_attempt} a
                JOIN {local_catquizlab_run} r ON r.id = a.runid
                {$scope}
-           GROUP BY a.status",
+           GROUP BY a.status
+           ORDER BY a.status",
             $params
         );
         $runs = $DB->get_records_sql(
             "SELECT r.status, COUNT(1) AS n, MAX(r.timemodified) AS changed
                FROM {local_catquizlab_run} r
                {$scope}
-           GROUP BY r.status",
+           GROUP BY r.status
+           ORDER BY r.status",
             $params
         );
         $lastlog = (int) $DB->get_field_sql(
@@ -119,18 +121,23 @@ class live_revision {
         $workers = $workers ?: (object) ['n' => 0, 'changed' => 0, 'live' => 0];
         $experiments = $experiments ?: (object) ['n' => 0, 'changed' => 0];
         $triple = static fn(\stdClass $r): array => [(int) $r->status, (int) $r->n, (int) $r->changed];
+        // An experiment with nothing in play (no sitting open, every run at its end) is not moved by the workers:
+        // they serve other experiments (re-audit 2026122200: the global worker state kept a finished experiment's
+        // view unsettled and recomputed). The site's scope, and an experiment in play, keep them.
+        $finished = $experimentid > 0 && $open === 0 && $moving === 0 && $bystatus !== [];
         $parts = [
             'sittings' => array_map($triple, array_values($sittings)),
             'runs' => array_map($triple, array_values($runs)),
             'log' => $lastlog,
             'history' => $lasthistory,
-            'workers' => [(int) $workers->n, (int) $workers->changed, (int) $workers->live],
+            'workers' => $finished ? [] : [(int) $workers->n, (int) $workers->changed, (int) $workers->live],
             'experiments' => [(int) $experiments->n, (int) $experiments->changed],
             'settings' => hash('sha256', (string) json_encode($settings)),
         ];
 
         return ['revision' => substr(hash('sha256', (string) json_encode($parts)), 0, 20),
-            'settled' => $open === 0 && $moving === 0 && (int) $workers->live === 0 && max($deadlines) <= $now,
+            'settled' => $open === 0 && $moving === 0 && ($finished || (int) $workers->live === 0)
+                && max($deadlines) <= $now,
             'sittings' => $bystatus];
     }
 }

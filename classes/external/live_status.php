@@ -17,6 +17,7 @@
 namespace local_catquizlab\external;
 
 use core_external\external_api;
+use local_catquizlab\local\request_mode;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
@@ -69,6 +70,26 @@ class live_status extends external_api {
      * @return array<mixed>
      */
     public static function execute(int $experimentid = 0, int $page = 0, string $revision = ''): array {
+        // A view (#199, re-audit 2026122200): it stores nothing derived (request_mode), whatever the method AJAX uses —
+        // for this call only: what the request does after it (or the next test) is not a view by this.
+        $declared = request_mode::declared();
+        request_mode::view();
+        try {
+            return self::answer($experimentid, $page, $revision);
+        } finally {
+            request_mode::reset($declared);
+        }
+    }
+
+    /**
+     * The poll's answer (execute(), declared a view).
+     *
+     * @param int $experimentid The experiment in view, or 0.
+     * @param int $page The page of the overview.
+     * @param string $revision The revision the page has.
+     * @return array<mixed>
+     */
+    protected static function answer(int $experimentid, int $page, string $revision): array {
         $params = self::validate_parameters(
             self::execute_parameters(),
             ['experimentid' => $experimentid, 'page' => $page, 'revision' => $revision]

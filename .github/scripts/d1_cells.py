@@ -81,6 +81,13 @@ for (_db, _variant, _answers), _artefact in _ARTEFACTS_49918437499.items():
         COVERED['%s:%s:%d:%d' % (_db, _variant, _answers, _workers)] = (
             'D1 run 49918437499 (commit 0d5eaf0), artefact %d d1-%s-%s-%d, accepted in the re-audit of 17.12.2026'
             % (_artefact, _db, _variant, _answers))
+# pgsql labbase 625/30, the one cell of run 49918437499 without requests or traces, measured in D1 run 50507193371
+# (commit 51041da, job 155844760745, artefact 17325121245 d1-pgsql-labbase-625) and revalidated offline against its
+# reference leg (104 files, 18 720 oracle answers per leg; 177-183-d1-pg625-30-offline.txt of build 2026122200):
+# accepted in the re-audit of 22.12.2026, section 3.3 — not measured again.
+COVERED['pgsql:labbase:625:30'] = (
+    'D1 run 50507193371 (commit 51041da), job 155844760745, artefact 17325121245 d1-pgsql-labbase-625, revalidated '
+    'offline and accepted in the re-audit of 22.12.2026')
 # The measurement design of a D1 cell that is not segmented (load_matrix in the job "measure"): the same in run
 # 49918437499 and now. A change of the measuring path counts it up, and accepted cells of an older design then pair
 # with nothing.
@@ -149,10 +156,12 @@ def reference(cell, pins=None):
     return None
 
 
-# The nine cells the re-audit of 17.12.2026 left open (section 5.1), in its order.
+# The nine cells the re-audit of 17.12.2026 left open (section 5.1), in its order; pgsql labbase 625/30 accepted since
+# (re-audit of 22.12.2026), the eight segmented 2500/20 and 2500/30 cells open.
 OPEN_20261217 = ('pgsql:labbase:625:30 pgsql:labbase:2500:20 pgsql:labbase:2500:30 pgsql:release:2500:20 '
                  'pgsql:release:2500:30 mariadb:labbase:2500:20 mariadb:labbase:2500:30 mariadb:release:2500:20 '
                  'mariadb:release:2500:30')
+OPEN_20261222 = ' '.join(k for k in OPEN_20261217.split() if k != 'pgsql:labbase:625:30')
 
 # Seconds per answer of one sitting at answer position p, by workers on the CI runner (4 CPUs, Apache + PHP-FPM 64):
 # a + b * p. From the evidence (analyse/d1-zellen.md, section "Laufzeit"): W1 from the single sittings of 2502 answers
@@ -346,9 +355,9 @@ def self_test():
     check('the original matrix has 64 cells', len(cells) == 64)
     check('"missing" is the matrix without the covered cells, each covered cell part of it',
           len(select('missing')) == 64 - len(COVERED) and all(k in {key(c) for c in cells} for k in COVERED))
-    check('the covered cells are paired (both legs of each), but pgsql release 625/30 whose labbase leg is open',
+    check('the covered cells are paired (both legs of each)',
           [k for k in COVERED if not (k.replace(':labbase:', ':release:') in COVERED
-                                      and k.replace(':release:', ':labbase:') in COVERED)] == ['pgsql:release:625:30'])
+                                      and k.replace(':release:', ':labbase:') in COVERED)] == [])
     p = plan(cells)
     check('2500 answers at 20 and 30 workers are chains: 8', len(p['chains']) == 8)
     check('every chain fits 4 segments', all(c['segments'] <= SEGMENTS for c in p['chains']))
@@ -356,9 +365,9 @@ def self_test():
     check('2500 answers at 1 and 5 workers in one job', any(s['answers'] == 2500 and s['workers'] == '1 5'
                                                             for s in p['steps']))
     check('every job fits its time limit', all(s['estimate'] <= JOB_LIMIT_MIN for s in p['steps']))
-    check('"missing" is the nine cells the re-audit of 17.12.2026 left open',
-          sorted(key(c) for c in select('missing')) == sorted(OPEN_20261217.split()))
-    check('the nine open cells: 625/30 alone, eight chains', len(plan(select('missing'))['steps']) == 1
+    check('"missing" is the eight cells the re-audit of 22.12.2026 left open',
+          sorted(key(c) for c in select('missing')) == sorted(OPEN_20261222.split()))
+    check('the eight open cells: eight chains, no step', len(plan(select('missing'))['steps']) == 0
           and len(plan(select('missing'))['chains']) == 8)
     check('a segment plays at most what its step leaves after preparation and the checkpoint',
           SEGMENT_MIN + 35 + 45 <= JOB_LIMIT_MIN)
@@ -378,14 +387,14 @@ def self_test():
         check(f'refused: {bad!r}', ok)
     check('duplicates are played once', len(select('pgsql:release:25:1 pgsql:release:25:1')) == 1)
     before = len(select('missing'))
-    COVERED['pgsql:labbase:625:30'] = 'test'
+    COVERED['pgsql:labbase:2500:20'] = 'test'
     try:
         check('a covered cell leaves "missing"', len(select('missing')) == before - 1
-              and ('pgsql', 'labbase', 625, 30) not in select('missing'))
+              and ('pgsql', 'labbase', 2500, 20) not in select('missing'))
         check('an explicit list still plays a covered cell',
               select('pgsql:labbase:625:30') == [('pgsql', 'labbase', 625, 30)])
     finally:
-        del COVERED['pgsql:labbase:625:30']
+        del COVERED['pgsql:labbase:2500:20']
     # The CLI path (re-audit 2026121800 5.2): no default selection, the count expected given, the selection named.
     import contextlib
     import io
@@ -405,9 +414,13 @@ def self_test():
     code, out, err = cli('--cells', 'pgsql:labbase:625:30', '--expect', '1')
     check('one cell asked and expected: exactly that cell, no chain', code == 0
           and '= 1 cell(s): pgsql:labbase:625:30' in out and '"chains": "[]"' in out)
-    code, out, err = cli('--cells', 'missing', '--expect', '9')
-    check('CLI plan of "missing" expecting its nine cells: exit 0, no unpaired cell', code == 0 and 'without' not in
+    code, out, err = cli('--cells', 'missing', '--expect', '8')
+    check('CLI plan of "missing" expecting its eight cells: exit 0, no unpaired cell', code == 0 and 'without' not in
           err)
+    code, out, err = cli('--cells', 'missing', '--expect', '9')
+    check('CLI plan of "missing" expecting nine: red, nothing planned', code == 1 and 'holds 8 cell(s), 9 expected' in err)
+    code, out, err = cli('--cells', 'missing')
+    check('CLI plan of "missing" without --expect: red', code == 1 and '--expect' in err)
     code, out, err = cli('--cells', 'pgsql:labbase:625:3O', '--expect', '1')
     check('a typo is refused, not widened', code == 1 and 'unknown worker count' in err)
     check('nominal and effective answers: 25/36, 100/102, 625/624, 2500/2502',
@@ -415,9 +428,12 @@ def self_test():
     check('every chain manifests nominal 2500 and effective 2502', all(
         c['nominal'] == 2500 and c['effective'] == 2502 for c in plan(select('missing'))['chains']))
     pm = plan(select('missing'))
-    check('pgsql labbase 625/30 pairs with the accepted release leg of run 49918437499',
-          pm['unpaired'] == [] and list(pm['partners']) == ['pgsql:labbase:625:30']
-          and '49918437499' in pm['partners']['pgsql:labbase:625:30'])
+    check('the eight open chains pair among themselves: no accepted partner needed, none unpaired',
+          pm['unpaired'] == [] and list(pm['partners']) == [])
+    pe = plan(select('pgsql:labbase:625:30'))
+    check('pgsql labbase 625/30 asked explicitly still pairs with the accepted release leg of run 49918437499',
+          pe['unpaired'] == [] and list(pe['partners']) == ['pgsql:labbase:625:30']
+          and '49918437499' in pe['partners']['pgsql:labbase:625:30'])
     check('another engine set: the accepted leg does not pair', compatible_partner(
         'pgsql:release:625:30', pins={'LEGACY_CATQUIZ_SHA': 'other'}) is None)
     check('a leg neither planned nor accepted stays unpaired', plan(select('pgsql:labbase:2500:20'))['unpaired']

@@ -99,10 +99,23 @@ class population_plan {
         $runs = [];
         $totals = ['expected' => 0, 'materialised' => 0, 'sittings' => 0];
         $consistent = true;
-        foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC') as $run) {
-            $expected = person_generator::planned_count(run_registry::definition_for($run));
-            $check = person_integrity::check_run((int) $run->id, $expected);
-            $sittings = $DB->count_records('local_catquizlab_attempt', ['runid' => $run->id]);
+        // Grouped over the runs (#199 AK02): the people in two queries, the sittings in one, whatever the runs.
+        $records = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC');
+        $plans = [];
+        $configs = [];
+        foreach ($records as $run) {
+            $plans[(int) $run->id] = person_generator::planned_count(run_registry::definition_for($run, $configs));
+        }
+        $checks = person_integrity::check_runs(array_keys($plans), $plans);
+        $persitting = $records === [] ? [] : $DB->get_records_sql_menu(
+            'SELECT a.runid, COUNT(1) FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid
+              WHERE r.experimentid = :experimentid GROUP BY a.runid',
+            ['experimentid' => $experimentid]
+        );
+        foreach ($records as $run) {
+            $expected = $plans[(int) $run->id];
+            $check = $checks[(int) $run->id];
+            $sittings = (int) ($persitting[(int) $run->id] ?? 0);
             $state = self::OK;
             if ($check['rows'] === 0 && $sittings === 0) {
                 $state = self::PENDING;

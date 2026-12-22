@@ -485,13 +485,25 @@ class mode_detection {
         $scalepoints = [];
         $pairable = 0;
         $seen = [];
+        // The mode's sittings by key too: a twin that sat the mode twice in the same conditions pairs with neither
+        // (re-audit 2026122200 AK04: the first one used to stay paired).
+        $times = [];
+        foreach ($own as $sitting) {
+            if ($sitting['pairkey'] !== '') {
+                $times[$sitting['pairkey']] = ($times[$sitting['pairkey']] ?? 0) + 1;
+            }
+        }
         foreach ($own as $sitting) {
             $key = $sitting['pairkey'];
             if ($key === '') {
                 continue;
             }
-            if (isset($seen[$key])) {
-                $ambiguous++;
+            if (($times[$key] ?? 0) > 1) {
+                if (!isset($seen[$key])) {
+                    $ambiguous += $times[$key];
+                    $excluded[] = ['attemptid' => $sitting['attemptid'], 'reason' => 'twin-sat-' . $times[$key] . '-times'];
+                }
+                $seen[$key] = true;
                 continue;
             }
             $seen[$key] = true;
@@ -591,21 +603,18 @@ class mode_detection {
         $all = new results_query(['validity' => result_validity::ALL] + $filter);
         $maps = $all->scale_maps();
         $reference = self::reference_of($filter, $rule, $threshold);
+        $wanted = [];
         foreach ($all->each_observation() as $observation) {
             $map = $maps[$observation['runid']] ?? [];
             if ($map === [] || self::role((string) $observation['strategy']) === null) {
                 continue;
             }
             $sitting = self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
-            if (
-                $sitting !== null && $reference !== null && in_array($sitting['role'], self::TARGETS, true)
-                    && isset($reference['sittings'][$sitting['pairkey']])
-            ) {
-                // The pair with the reference holds only where the items both answered carry the same scores (#198).
-                $problem = classic_reference::common_items_problem(
-                    classic_reference::target_scores($observation),
-                    $reference['itemscores'][$sitting['pairkey']] ?? []
-                );
+            if ($sitting !== null && $reference !== null && in_array($sitting['role'], self::TARGETS, true)) {
+                $wanted[(string) $sitting['pairkey']] = true;
+                // The pair with the reference holds only for a twin compatible in this run, whose answers are keyed
+                // once and whose common items carry the reference's scores (#198; the pair list's own rule).
+                $problem = classic_reference::pair_problem($reference, $sitting, $observation);
                 if ($problem !== null) {
                     $sitting['noclassic'] = $problem;
                 }
@@ -614,8 +623,12 @@ class mode_detection {
         }
         // The CLASSIC reference of another experiment, keyed as this experiment's twins (#198): its sittings are read
         // from the source, never copied; a target's own classical sitting of the same twin makes the pair ambiguous.
-        foreach ($reference['sittings'] ?? [] as $sitting) {
-            yield $sitting;
+        // Only those of the twins this selection holds a targeted sitting of (re-audit 2026122200 AK04): a filtered
+        // selection gets no reference sittings of conditions or twins it does not show.
+        foreach ($reference['sittings'] ?? [] as $key => $sitting) {
+            if (isset($wanted[(string) $key])) {
+                yield $sitting;
+            }
         }
     }
 
@@ -668,7 +681,7 @@ class mode_detection {
             'scalevalid', 'scalereasons', 'enginescalevalid', 'included',
             'truedelta', 'estdelta', 'error', 'localse', 'threshold',
             'truedeficit', 'estdeficit', 'truestrength', 'eststrength',
-            'baseline_allsubs', 'baseline_classic', 'baseline_classic_experiment',
+            'baseline_allsubs', 'baseline_classic', 'baseline_classic_experiment', 'baseline_classic_reason',
         ];
         $rows = (static function () use ($query, $threshold): \Generator {
             $filter = $query->get_filter();
@@ -687,8 +700,14 @@ class mode_detection {
                 $twins[$role][$key] = $attemptid;
                 $sources[$role][$key] = $experimentid;
             };
+            // A twin that sat a mode twice pairs with no baseline (the dashboard's rule, re-audit 2026122200 AK04).
+            $times = [];
             foreach ($all->each_observation() as $observation) {
                 $role = self::role((string) $observation['strategy']);
+                if (in_array($role, self::TARGETS, true) && $observation['valid']) {
+                    $slot = $role . '|' . self::pair_key($observation);
+                    $times[$slot] = ($times[$slot] ?? 0) + 1;
+                }
                 if (in_array($role, self::BASELINES, true) && $observation['valid']) {
                     $add(
                         $role,
@@ -715,6 +734,31 @@ class mode_detection {
                 }
                 $pairkey = self::pair_key($observation);
                 $full = $observation + results_query::detail($observation);
+                // The reference's CLASSIC sitting of this twin is its baseline only where the pair holds — the rule of
+                // the dashboard and the pair list (re-audit 2026122200 AK05: the export named it regardless).
+                $classic = $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null;
+                $allsubs = $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null;
+                $classicreason = '';
+                $twice = in_array($role, self::TARGETS, true) && $pairkey !== ''
+                    ? ($times[$role . '|' . $pairkey] ?? 0) : 0;
+                if ($twice > 1) {
+                    $classic = null;
+                    $allsubs = null;
+                    $classicreason = 'target-twin-sat-' . $twice . '-times';
+                } else if (
+                    $classic !== null && $reference !== null && in_array($role, self::TARGETS, true)
+                        && isset($reference['sittings'][$pairkey])
+                        && ($sources[self::CLASSIC][$pairkey] ?? 0) !== (int) $observation['experimentid']
+                ) {
+                    $classicreason = (string) classic_reference::pair_problem(
+                        $reference,
+                        ['pairkey' => $pairkey, 'runid' => $observation['runid'], 'twinid' => $observation['twinid']],
+                        $observation
+                    );
+                    if ($classicreason !== '') {
+                        $classic = null;
+                    }
+                }
                 foreach (local_analysis::subscale_rows($full, $map) as $row) {
                     $true = (float) $row['truedelta'];
                     $est = (float) $row['estdelta'];
@@ -748,11 +792,13 @@ class mode_detection {
                         'eststrength' => $row['estdelta'] === null ? null
                             : (int) self::is_target($est, self::STRENGTH, $threshold),
                         // The twin's sitting in each baseline, where it has a valid one.
-                        'baseline_allsubs' => $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null,
-                        'baseline_classic' => $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null,
+                        'baseline_allsubs' => $allsubs,
+                        'baseline_classic' => $classic,
                         // Where the CLASSIC sitting is from: this experiment, or the assigned reference (#198 AK05).
-                        'baseline_classic_experiment' => $pairkey !== '' && ($twins[self::CLASSIC][$pairkey] ?? null)
-                            !== null ? ($sources[self::CLASSIC][$pairkey] ?? null) : null,
+                        'baseline_classic_experiment' => $classic !== null ? ($sources[self::CLASSIC][$pairkey] ?? null)
+                            : null,
+                        // Why the reference's sitting of this twin is not its baseline (classic_reference::PAIR_REASONS).
+                        'baseline_classic_reason' => $classicreason,
                     ];
                 }
             }

@@ -29,8 +29,10 @@ detection_sittings <- function(p, threshold) {
   own <- detection_sittings_of(p, threshold)
   pairs <- p$tables$classic_reference_pairs
   if (is.null(pairs) || nrow(pairs) == 0) return(own)
+  # The reasons a target sitting with a reference sitting of its twin is still no pair with it — the same list as
+  # classic_reference::PAIR_REASONS (re-audit 2026122200 AK05: only common-item-score-differs was taken here).
   noclassic <- pairs$targetattemptid[!is.na(pairs$targetattemptid) &
-                                     startsWith(txt(pairs$pairreason), "common-item-score-differs")]
+                                     pair_reason_noclassic(txt(pairs$pairreason))]
   keyof <- list()
   for (st in own) keyof[[as.character(st$attemptid)]] <- st$pairkey
   for (j in seq_along(own)) {
@@ -54,6 +56,13 @@ detection_sittings <- function(p, threshold) {
     out[[length(out) + 1]] <- st
   }
   out
+}
+
+pair_reasons <- c("twin-not-compatible-in-run", "target-answer-without-item-key", "target-item-key-twice",
+                  "no-common-item", "common-item-score-differs")
+pair_reason_noclassic <- function(reason) {
+  base <- sub(":.*$", "", reason)
+  base %in% pair_reasons
 }
 
 detection_sittings_of <- function(p, threshold) {
@@ -168,8 +177,11 @@ compare_with <- function(own, baseline, target, threshold, baselinename = "") {
   seen <- character(0)
   modeside <- list(); baseside <- list(); common <- list(); differences <- c()
   pairable <- 0
+  # A twin that sat the mode twice pairs with neither (re-audit 2026122200 AK04: no first-wins, as the dashboard).
+  ownkeys <- vapply(own, function(st) st$pairkey, "")
+  twice <- unique(ownkeys[ownkeys != "" & duplicated(ownkeys)])
   for (st in own) {
-    if (st$pairkey == "" || st$pairkey %in% seen) next
+    if (st$pairkey == "" || st$pairkey %in% seen || st$pairkey %in% twice) next
     seen <- c(seen, st$pairkey)
     pairable <- pairable + 1
     twin <- bykey[[st$pairkey]]

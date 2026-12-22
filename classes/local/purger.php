@@ -470,7 +470,7 @@ class purger {
             }
             $DB->execute(
                 "UPDATE {local_catquizlab_classicref}
-                    SET status = :revoked, timerevoked = :now, revokereason = :reason
+                    SET status = :revoked, timerevoked = :now, revokereason = :reason, activetarget = NULL
                   WHERE sourceexperimentid = :source AND status = :active",
                 ['revoked' => classic_reference::REVOKED, 'now' => time(), 'reason' => 'source experiment deleted',
                     'source' => $experimentid, 'active' => classic_reference::ACTIVE]

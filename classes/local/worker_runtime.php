@@ -270,7 +270,10 @@ class worker_runtime {
         $ok = $errno === 0 && $status > 0;
         $error = $ok ? '' : ($curl->error !== '' ? $curl->error : 'HTTP ' . $status);
 
-        self::remember($key, (string) json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]));
+        if (!request_mode::read_only()) {
+            // Kept for its TTL by a request that may write; a view asks again next time (#199: a GET stores nothing).
+            self::remember($key, (string) json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]));
+        }
 
         return ['ok' => $ok, 'error' => $error];
     }

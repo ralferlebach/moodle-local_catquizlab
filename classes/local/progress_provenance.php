@@ -352,6 +352,35 @@ final class progress_provenance {
     }
 
     /**
+     * The sittings left out of the analyses, by run, in one grouped query (#199 AK02).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, int> Run => sittings excluded (runs without one absent).
+     */
+    public static function excluded_counts(array $runids): array {
+        global $DB;
+        $runids = array_values(array_unique(array_map('intval', $runids)));
+        if ($runids === [] || !$DB->get_manager()->table_exists(self::TABLE)) {
+            return [];
+        }
+        $out = [];
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            foreach (
+                $DB->get_records_sql_menu(
+                    'SELECT a.runid, COUNT(1) FROM {local_catquizlab_attempt} a WHERE a.runid ' . $insql . ' AND NOT ('
+                        . self::included_sql('a') . ') GROUP BY a.runid',
+                    $params
+                ) as $runid => $n
+            ) {
+                $out[(int) $runid] = (int) $n;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Record a sitting's verdict, and a decision: recorded (nothing else), or excluded (left out of the analyses).
      * A row added, never one changed: the history of decisions is the table (#168 AK3).
      *

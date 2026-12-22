@@ -890,6 +890,38 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026122200, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026122201) {
+        // At most one active CLASSIC reference per target, held by the database (#198 AK01, re-audit 2026122200):
+        // activetarget is the target while a row is active, null once revoked, under a unique index. Filled for the
+        // rows active now; a target with more than one active row (assign() refused that, but nothing held it) keeps
+        // none filled, stays refused by classic_reference::active() and is repaired by nobody but the operator.
+        $table = new xmldb_table('local_catquizlab_classicref');
+        $field = new xmldb_field('activetarget', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'revokereason');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $counts = $DB->get_records_sql_menu(
+            "SELECT targetexperimentid, COUNT(id) FROM {local_catquizlab_classicref} WHERE status = 1
+           GROUP BY targetexperimentid"
+        );
+        foreach ($counts as $target => $n) {
+            if ((int) $n === 1) {
+                $DB->execute(
+                    "UPDATE {local_catquizlab_classicref} SET activetarget = targetexperimentid
+                      WHERE targetexperimentid = :t AND status = 1",
+                    ['t' => (int) $target]
+                );
+            }
+        }
+        $index = new xmldb_index('activetarget', XMLDB_INDEX_UNIQUE, ['activetarget']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+        // The engine's validity measures of old sittings, written by a task now — a view writes nothing (#199).
+        \core\task\manager::queue_adhoc_task(new \local_catquizlab\task\backfill_engine_measures());
+        upgrade_plugin_savepoint(true, 2026122201, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.

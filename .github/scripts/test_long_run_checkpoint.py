@@ -176,6 +176,75 @@ def four_segment_cases():
             artifact(s2, here)
             todo, _exp = cp.verify(here, seg, line, ENV)
             case(f'finished in segment 2: segment {seg} plays nothing (a valid early end)', todo is False)
+    ended_cases()
+
+
+def ended_cases():
+    """A segment red without a checkpoint: its end handed on (ended.json), said by every later segment, never resumed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ev = os.path.join(tmp, 'evidence')
+        os.makedirs(ev)
+        line = 'd1-pgsql-labbase-2500-w30'
+        s2 = os.path.join(tmp, 's2')
+        site(s2, b'state after segment 1 ')
+        cp.write(s2, 1, line, summary(ev, 1, False, 0, 12000), ENV)
+        cp.verify(s2, 2, line, ENV)
+        cp.consume(s2)
+        # Segment 2 played, dumped part of its site and was red: the end, the site gone, nothing to resume.
+        site(s2, b'partial dump of segment 2 ')
+        e = cp.end(s2, 2, line, 'segment 2 red', ENV)
+        case('a red segment 2 hands on its end, not its partial site',
+             e['segment'] == 2 and sorted(os.listdir(s2)) == ['ended.json'])
+        s3 = os.path.join(tmp, 's3')
+        artifact(s2, s3)
+        why = refused(cp.verify, s3, 3, line, ENV)
+        case('segment 3 says the chain ended in segment 2 (not "artifact not found")',
+             why is not None and 'ended red in segment 2' in why and 'segment 2 red' in why, why or '')
+        carried = cp.end(s3, 3, line, 'segment 3: the chain had ended', ENV)
+        case('segment 3 carries the end of segment 2 on unchanged', carried['segment'] == 2
+             and carried['reason'] == 'segment 2 red')
+        s4 = os.path.join(tmp, 's4')
+        artifact(s3, s4)
+        why = refused(cp.verify, s4, 4, line, ENV)
+        case('segment 4 still names segment 2', why is not None and 'segment 2' in why, why or '')
+        case('an end of another line is refused', refused(cp.end, s4, 4, 'legacy', 'x', ENV) is not None)
+        case('an end of another run is refused',
+             refused(cp.end, s4, 4, line, 'x', {'GITHUB_SHA': 'a' * 40, 'GITHUB_RUN_ID': '1002'}) is not None)
+        s2b = os.path.join(tmp, 's2b')
+        site(s2b, b'state after segment 2 ')
+        cp.write(s2b, 2, line, summary(ev, 2, False, 12000, 24000), ENV)
+        case('a segment with its own checkpoint is no end (a report failed after it: the next one resumes)',
+             refused(cp.end, s2b, 2, line, 'x', ENV) is not None)
+        case('an end without its reason is refused', refused(cp.end, os.path.join(tmp, 'new'), 1, line, ' ', ENV)
+             is not None)
+        mixed = os.path.join(tmp, 'mixed')
+        artifact(s2b, mixed)
+        shutil.copy(os.path.join(s4, 'ended.json'), mixed)
+        case('ended.json beside a checkpoint: not one segment\'s state', refused(cp.verify, mixed, 3, line, ENV)
+             is not None)
+
+
+def d1_workflow_cases(path):
+    """d1-attribution.yml: every segment job before the last hands on a state or its end; the later ones say it."""
+    import yaml
+    with open(path, encoding='utf-8') as f:
+        jobs = yaml.safe_load(f)['jobs']
+    for n in (1, 2, 3, 4):
+        job = jobs.get(f'segment-{n}') or {}
+        steps = job.get('steps') or []
+        text = json.dumps(steps)
+        ends = [s for s in steps if 'long_run_checkpoint.py end ' in str(s.get('run', ''))]
+        case(f'd1 segment {n}: a red segment marks its end', len(ends) == 1 and 'failure()' in str(ends[0].get('if', '')),
+             str([s.get('if') for s in ends]))
+        if n < 4:
+            uploads = [s for s in steps if str(s.get('uses', '')).startswith('actions/upload-artifact')
+                       and 'd1-state-' in str(s.get('with', {}).get('name', ''))]
+            case(f'd1 segment {n}: the state is uploaded with an end too', len(uploads) == 1
+                 and "hashFiles('state/ended.json')" in str(uploads[0].get('if', '')), str([s.get('if') for s in uploads]))
+            ix = [i for i, s in enumerate(steps) if s in ends + uploads]
+            case(f'd1 segment {n}: the end is marked before the upload', len(ix) == 2 and steps[ix[0]] in ends)
+        if n > 1:
+            case(f'd1 segment {n}: an end of the chain kept as evidence', 'ended-earlier.json' in text)
 
 
 def workflow_cases(path):
@@ -231,6 +300,7 @@ def main(argv):
     chain_cases()
     workflow = argv[1] if len(argv) > 1 else os.path.join(HERE, '..', 'workflows', 'acceptance.yml')
     workflow_cases(workflow)
+    d1_workflow_cases(os.path.join(HERE, '..', 'workflows', 'd1-attribution.yml'))
     failed = RESULTS.count(False)
     print(f'{len(RESULTS) - failed} of {len(RESULTS)} cases as expected.')
     return 0 if failed == 0 and RESULTS else 1

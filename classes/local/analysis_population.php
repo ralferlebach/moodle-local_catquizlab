@@ -90,9 +90,15 @@ class analysis_population {
         $runs = $query->runs();
         $counts = $query->validity_counts();
         $perrun = [];
+        // The runs' rows in one read (#199 AK02: one get_record a run).
+        $records = [];
+        $configs = [];
+        foreach (array_chunk(array_map('intval', array_keys($runs)), 500) as $chunk) {
+            $records += $DB->get_records_list('local_catquizlab_run', 'id', $chunk);
+        }
         foreach ($runs as $runid => $run) {
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-            $definition = $record ? run_registry::definition_for($record) : [];
+            $record = $records[(int) $runid] ?? null;
+            $definition = $record ? run_registry::definition_for($record, $configs) : [];
             $perrun[(int) $runid] = [
                 'strategy' => (string) $run['strategy'],
                 'cellkey' => (string) $run['cellkey'],
@@ -152,8 +158,9 @@ class analysis_population {
                 $perrun[$runid] = $entry;
             }
             $rows->close();
+            $excludedbyrun = progress_provenance::excluded_counts(array_keys($perrun));
             foreach (array_keys($perrun) as $runid) {
-                $excluded = progress_provenance::excluded_count([$runid]);
+                $excluded = $excludedbyrun[(int) $runid] ?? 0;
                 $entry = $perrun[$runid];
                 $entry['excluded'] = $excluded;
                 $entry['collected'] -= $excluded;

@@ -316,6 +316,7 @@ $string['classicref:alreadyassigned'] = 'This experiment has a CLASSIC reference
 $string['classicref:assign'] = 'Assign as CLASSIC reference';
 $string['classicref:assigned'] = 'The CLASSIC reference was assigned. Nothing of either experiment was changed.';
 $string['classicref:assignedon'] = 'Assigned';
+$string['classicref:busy'] = 'Another assignment of this experiment\'s CLASSIC reference is being stored. Try again in a moment.';
 $string['classicref:cell'] = 'Condition (cell)';
 $string['classicref:check'] = 'Check compatibility';
 $string['classicref:compatible'] = 'compatible';

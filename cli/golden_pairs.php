@@ -21,8 +21,10 @@
  * key, score, θ and SE after the step) and its end (how it ended, its validity state, number of items, final θ and SE,
  * stop reason),
  * as the step export and the results give them. Run and attempt ids are left out: they differ between two plays of
- * one design. --compare reads two lists and fails on any difference — a sitting in one and not the other, another
- * item, another answer, another θ or SE at any step, another end — and on an empty list. How a sitting got there
+ * one design. Beside each list its manifest (FILE.manifest.json): the sittings the design planned, from the runs.
+ * --compare reads two lists and their manifests and fails on a list that cannot be read as written, a list that is
+ * not its manifest's, two different designs, and any difference — a sitting in one and not the other, another item,
+ * another answer, another θ or SE at any step, another end (local\golden_pairs). How a sitting got there
  * (executions, reconciliations) is not compared: that is what the second play varies.
  *
  *     php cli/golden_pairs.php --list --experimentid=N --out=FILE
@@ -38,6 +40,7 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../config.php');
 require_once($CFG->libdir . '/clilib.php');
 
+use local_catquizlab\local\golden_pairs;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 
@@ -45,8 +48,7 @@ use local_catquizlab\local\results_query;
     'help' => false], ['h' => 'help']);
 
 /** @var string[] The columns of a golden list. */
-const LOCAL_CATQUIZLAB_GOLDEN = ['strategy', 'twinid', 'step', 'itemkey', 'score', 'theta', 'se', 'status', 'valid',
-    'nitems', 'stopreason'];
+const LOCAL_CATQUIZLAB_GOLDEN = golden_pairs::COLUMNS;
 
 /**
  * A number as it is stored, exactly: the shortest form that reads back as the same double; '' for none.
@@ -100,6 +102,11 @@ if ($options['list'] && (int) $options['experimentid'] > 0 && (string) $options[
         fputcsv($handle, array_values($row), ',', '"', '');
     }
     fclose($handle);
+    // Beside the list: the sittings the design planned, from the runs (what --compare holds the list to).
+    file_put_contents((string) $options['out'] . '.manifest.json', json_encode(
+        golden_pairs::manifest($experimentid),
+        JSON_PRETTY_PRINT
+    ) . "\n");
     $sittings = count(array_filter($rows, static fn(array $r): bool => $r['step'] === 'end'));
     cli_writeln(sprintf(
         'Experiment %d: %d sitting(s), %d step(s) listed in %s.',
@@ -112,64 +119,22 @@ if ($options['list'] && (int) $options['experimentid'] > 0 && (string) $options[
 }
 
 if ($options['compare'] && count($unrecognised) === 2) {
-    $read = static function (string $file): array {
-        $out = [];
-        $handle = @fopen($file, 'r');
-        if ($handle === false) {
-            return [];
-        }
-        $header = fgetcsv($handle, null, ',', '"', '');
-        if (!is_array($header)) {
-            fclose($handle);
-            return [];
-        }
-        $header = array_map('strval', $header);
-        while (($line = fgetcsv($handle, null, ',', '"', '')) !== false) {
-            if (count($line) !== count($header)) {
-                continue;
-            }
-            $row = array_combine($header, array_map('strval', $line));
-            $out[$row['strategy'] . '|' . $row['twinid']][$row['step']] = $row;
-        }
-        fclose($handle);
-
-        return $out;
-    };
+    // Fail-closed against both lists' manifests (re-audit 2026122200, local\golden_pairs).
     $files = array_values(array_filter($unrecognised, 'is_string'));
-    $fa = $files[0] ?? '';
-    $fb = $files[1] ?? '';
-    $a = $read($fa);
-    $b = $read($fb);
-    $differences = [];
-    foreach (array_unique(array_merge(array_keys($a), array_keys($b))) as $sitting) {
-        if (!isset($a[$sitting]) || !isset($b[$sitting])) {
-            $differences[] = "$sitting: only in " . (isset($a[$sitting]) ? 'A' : 'B');
-            continue;
-        }
-        foreach (array_unique(array_merge(array_keys($a[$sitting]), array_keys($b[$sitting]))) as $step) {
-            $ra = $a[$sitting][$step] ?? null;
-            $rb = $b[$sitting][$step] ?? null;
-            if ($ra === null || $rb === null) {
-                $differences[] = "$sitting step $step: only in " . ($ra !== null ? 'A' : 'B');
-                break;
-            }
-            $fields = array_filter(LOCAL_CATQUIZLAB_GOLDEN, static fn(string $f): bool => $ra[$f] !== $rb[$f]);
-            if ($fields !== []) {
-                $differences[] = "$sitting step $step: " . implode(', ', array_map(static fn(string $f): string =>
-                    "$f A={$ra[$f]} B={$rb[$f]}", $fields));
-                break;
-            }
-        }
-    }
-    $steps = array_sum(array_map(static fn(array $s): int => count($s) - 1, $a));
-    cli_writeln(sprintf('A %s: %d sitting(s), %d step(s); B %s: %d sitting(s).', $fa, count($a), $steps, $fb, count($b)));
-    foreach ($differences as $line) {
+    $result = golden_pairs::compare($files[0] ?? '', $files[1] ?? '');
+    cli_writeln(sprintf(
+        'A %s: %d sitting(s), %d step(s); B %s.',
+        $files[0] ?? '',
+        $result['sittings'],
+        $result['steps'],
+        $files[1] ?? ''
+    ));
+    foreach ($result['problems'] as $line) {
         cli_writeln('DIFFERS ' . $line);
     }
-    $ok = $a !== [] && $differences === [];
-    cli_writeln($ok ? 'IDENTICAL: every sitting, every step (item, answer, θ, SE) and every end.'
-        : 'NOT IDENTICAL (' . count($differences) . ' sitting(s) differ' . ($a === [] ? ', A empty' : '') . ').');
-    exit($ok ? 0 : 1);
+    cli_writeln($result['ok'] ? 'IDENTICAL: every planned sitting, every step (item, answer, θ, SE) and every end.'
+        : 'NOT IDENTICAL (' . count($result['problems']) . ' problem(s)).');
+    exit($result['ok'] ? 0 : 1);
 }
 
 echo "php cli/golden_pairs.php --list --experimentid=N --out=FILE | --compare A.csv B.csv\n";

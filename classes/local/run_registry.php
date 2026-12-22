@@ -94,12 +94,13 @@ class run_registry {
      *
      * @param \stdClass $record The run record.
      * @param mixed[]|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
+     * @param mixed[][] $configs The experiments' definitions read so far (definition_for()).
      * @return array<mixed>
      */
-    public static function describe(\stdClass $record, ?array $known = null): array {
+    public static function describe(\stdClass $record, ?array $known = null, array &$configs = []): array {
         global $DB;
 
-        $definition = self::definition_for($record);
+        $definition = self::definition_for($record, $configs);
         $model = (string) ($definition['model'] ?? '');
         $strategy = (string) ($definition['strategy'] ?? '');
         if ($known !== null) {
@@ -198,10 +199,11 @@ class run_registry {
         [$in, $params] = $DB->get_in_or_equal($experimentids, SQL_PARAMS_NAMED, 'exp');
         $names = $DB->get_records_select_menu('local_catquizlab_experiment', 'id ' . $in, $params, '', 'id, name');
         $out = [];
+        $configs = [];
         foreach ($records as $record) {
             $facts = $known[(int) $record->id];
             $facts['experiment'] = (string) ($names[(int) $record->experimentid] ?? '');
-            $out[(int) $record->id] = self::describe($record, $facts);
+            $out[(int) $record->id] = self::describe($record, $facts, $configs);
         }
 
         return $out;
@@ -537,9 +539,11 @@ class run_registry {
      * The normalised definition a run was expanded from.
      *
      * @param \stdClass $record The run record.
+     * @param mixed[][] $configs The experiments' definitions read so far, by experiment (kept by a caller
+     *     that asks for many runs, so that each experiment is read once).
      * @return array<mixed>
      */
-    public static function definition_for(\stdClass $record): array {
+    public static function definition_for(\stdClass $record, array &$configs = []): array {
         global $DB;
 
         // The manifest holds the definition as it was at expansion time, which
@@ -550,16 +554,14 @@ class run_registry {
             return $manifest['config']['definition'];
         }
 
-        $configjson = (string) $DB->get_field(
-            'local_catquizlab_experiment',
-            'configjson',
-            ['id' => $record->experimentid]
-        );
-        if ($configjson === '') {
-            return [];
+        // Read once per experiment where the caller keeps $configs for its runs (#199 AK02: once a run before).
+        $experimentid = (int) $record->experimentid;
+        if (!array_key_exists($experimentid, $configs)) {
+            $configjson = (string) $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $experimentid]);
+            $configs[$experimentid] = $configjson === '' ? [] : experiment_definition::from_json($configjson)->get_normalised();
         }
 
-        return experiment_definition::from_json($configjson)->get_normalised();
+        return $configs[$experimentid];
     }
 
     /**

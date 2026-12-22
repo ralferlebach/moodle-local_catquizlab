@@ -51,11 +51,11 @@ final class se_check {
      *
      * @param int[] $runids The runs.
      * @return array{sittings: array<int, array<string, mixed>>, mismatches: int, checked: int, expected: int, matches: int,
-     *     unknown: int, unanswered: int, local: int}
+     *     unknown: int, unanswered: int, local: int, localknown: int}
      */
     public static function runs(array $runids): array {
         $out = ['sittings' => [], 'mismatches' => 0, 'checked' => 0, 'expected' => 0, 'matches' => 0, 'unknown' => 0,
-            'unanswered' => 0, 'local' => 0];
+            'unanswered' => 0, 'local' => 0, 'localknown' => 0];
         foreach ($runids as $runid) {
             $out['expected'] += count(self::expected((int) $runid));
             foreach (self::run((int) $runid) as $row) {
@@ -66,6 +66,8 @@ final class se_check {
                 $out['unknown'] += $row['verdict'] === self::UNKNOWN ? 1 : 0;
                 $out['unanswered'] += ($row['counts']['unanswered'] ?? 0) > 0 ? 1 : 0;
                 $out['local'] += count($row['local'] ?? []);
+                $out['localknown'] += count(array_filter((array) ($row['local'] ?? []), static fn(array $l): bool =>
+                    $l['engine'] !== null));
             }
         }
 
@@ -80,8 +82,9 @@ final class se_check {
      * @return bool
      */
     public static function passes(array $report): bool {
+        // Local scales too (re-audit 2026122200): where the design has subscales, unknowns alone prove nothing.
         return $report['expected'] > 0 && $report['checked'] === $report['expected'] && $report['mismatches'] === 0
-            && $report['matches'] > 0;
+            && $report['matches'] > 0 && ((int) ($report['local'] ?? 0) === 0 || (int) ($report['localknown'] ?? 0) > 0);
     }
 
     /**
@@ -424,22 +427,76 @@ final class se_check {
         ) : false;
         $json = $cat ? (json_decode((string) $cat->json, true) ?: []) : [];
         $engine = array_filter((array) ($json['se'] ?? []), static fn($v): bool => se_source::usable($v) !== null);
-        $traced = (array) ($trace['scalestandarderrors'] ?? []);
+
+        return self::compare_local(
+            $engine,
+            (array) ($trace['scalestandarderrors'] ?? []),
+            $root,
+            $map,
+            $csv[$sittingid] ?? [],
+            $profiles
+        );
+    }
+
+    /**
+     * The local scales of one sitting compared, against the design's expected set (re-audit 2026122200): every subscale
+     * the design maps is one entry — one the engine and the trace leave out is unknown, and a surface that shows a value
+     * for it is a problem —; a subscale with values under two of its engine scales is ambiguous; an engine scale with an
+     * SE that the design does not map, other than the root, is said, not left out.
+     *
+     * @param mixed[] $engine The engine's usable local SEs by engine scale.
+     * @param mixed[] $traced The trace's local SEs by engine scale.
+     * @param int $root The root scale.
+     * @param string[] $map Engine scale id => "category:subscale" (the design's subscales).
+     * @param string[] $csvrow The subscale CSV's local SEs of the sitting, by key.
+     * @param string[] $profiles The package's local SEs of the sitting, by key.
+     * @return array<array{scaleid: int, key: string, engine: ?float, trace: mixed, csv: mixed, research: mixed,
+     *     problems: string[]}>
+     */
+    public static function compare_local(
+        array $engine,
+        array $traced,
+        int $root,
+        array $map,
+        array $csvrow,
+        array $profiles
+    ): array {
+        $owners = [];
+        foreach ($map as $scaleid => $key) {
+            $owners[(string) $key][] = (int) $scaleid;
+        }
+        $has = static fn(int $id): bool => se_source::usable($engine[$id] ?? null) !== null
+            || is_numeric($traced[$id] ?? null);
         $out = [];
-        $scaleids = array_unique(array_merge(array_map('intval', array_keys($engine)), array_map('intval', array_keys($traced))));
-        foreach ($scaleids as $scaleid) {
-            if ($scaleid === $root || $scaleid <= 0) {
-                continue;
+        // Engine scales with a local SE outside the design's subscales (other than the root): said, not left out.
+        $mapped = array_map('intval', array_keys($map));
+        $outside = array_diff(array_unique(array_merge(
+            array_map('intval', array_keys($engine)),
+            array_map('intval', array_keys($traced))
+        )), $mapped, [$root]);
+        sort($outside);
+        foreach ($outside as $scaleid) {
+            if ($scaleid > 0 && $has($scaleid)) {
+                $out[] = ['scaleid' => $scaleid, 'key' => '', 'engine' => se_source::usable($engine[$scaleid] ?? null),
+                    'trace' => $traced[$scaleid] ?? null, 'csv' => null, 'research' => null,
+                    'problems' => ['local SE of a scale the design does not map']];
             }
-            $key = $map[$scaleid] ?? '';
-            if ($key === '') {
-                // The root's parent chain or a category: not a subscale of the design, not a local result.
-                continue;
-            }
+        }
+        // Every subscale of the design once (a key may stand for the scales of several generations): the one with the
+        // sitting's values; none of them with a value — unknown, and no surface may show one; two of them — ambiguous.
+        ksort($owners);
+        foreach ($owners as $key => $scaleids) {
+            sort($scaleids);
+            $with = array_values(array_filter($scaleids, $has));
+            $scaleid = $with[0] ?? $scaleids[0];
             $se = se_source::usable($engine[$scaleid] ?? null);
-            $values = ['trace' => $traced[$scaleid] ?? null, 'csv' => $csv[$sittingid][$key] ?? null,
+            $values = ['trace' => $traced[$scaleid] ?? null, 'csv' => $csvrow[$key] ?? null,
                 'research' => $profiles[$key] ?? null];
             $problems = [];
+            if (count($with) > 1) {
+                $problems[] = 'subscale ' . $key . ': values under ' . count($with) . ' engine scales (' . implode(',', $with)
+                    . '): ambiguous';
+            }
             foreach ($values as $where => $value) {
                 if ($se === null ? is_numeric($value) : (!is_numeric($value) || abs((float) $value - $se) > self::TOLERANCE)) {
                     $problems[] = "local SE $where " . var_export($value, true) . ($se === null ? ' without the engine\'s' : '');

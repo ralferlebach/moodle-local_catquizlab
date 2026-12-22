@@ -226,7 +226,21 @@ class results_query {
         global $DB;
 
         if (!array_key_exists($runid, $this->runrecords)) {
-            $this->runrecords[$runid] = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+            // The selection's runs in one read the first time one is asked for (#199 AK02: one get_record a run).
+            // Only where the selection's runs are known already: asking runs() for one record would cost more.
+            $wanted = $this->runscache === null ? [] : array_values(array_diff(
+                array_map('intval', array_keys($this->runscache)),
+                array_map('intval', array_keys($this->runrecords))
+            ));
+            if (!in_array($runid, $wanted, true)) {
+                $wanted[] = $runid;
+            }
+            foreach (array_chunk($wanted, 500) as $chunk) {
+                $rows = $DB->get_records_list('local_catquizlab_run', 'id', $chunk);
+                foreach ($chunk as $id) {
+                    $this->runrecords[$id] = $rows[$id] ?? false;
+                }
+            }
         }
 
         return $this->runrecords[$runid];
@@ -370,9 +384,11 @@ class results_query {
             if ($measure === null) {
                 $this->engineunknown[$id] = engine_validity::unmeasured_reason((int) ($attempt->engineattemptid ?? 0));
             }
-            if ($measure !== null) {
-                // Kept in the trace and its digest alike. The row in hand may carry only the digest (#147): the
-                // trace is read for this one sitting, once — the next pass finds the measure in the digest.
+            if ($measure !== null && !request_mode::read_only()) {
+                // Kept in the trace and its digest alike — by a request that may write (the export task, a CLI, the
+                // backfill task backfill_engine_measures); a view keeps it for itself (#199, re-audit 2026122200).
+                // The row in hand may carry only the digest (#147): the trace is read for this one sitting, once —
+                // the next pass finds the measure in the digest.
                 $stored = isset($attempt->tracejson)
                     ? (string) $attempt->tracejson
                     : (string) $DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $id]);
@@ -405,7 +421,7 @@ class results_query {
 
         if (!isset($this->runfacts[$runid])) {
             $record = $this->run_record($runid);
-            $definition = $record ? run_registry::definition_for($record) : [];
+            $definition = $record ? run_registry::definition_for($record, $this->configs) : [];
             if ($definition === []) {
                 $this->runfacts[$runid] = [];
             } else {
@@ -416,7 +432,7 @@ class results_query {
                     'minitems' => strategy_catalog::uses($strategy, 'globalmin') ? (int) $options['minquestions'] : 0,
                     'maxitems' => (int) $options['maxquestions'],
                     'semin' => strategy_catalog::uses_standard_error($strategy) ? (float) $options['se_min'] : null,
-                    'poolsize' => $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
+                    'poolsize' => $this->run_pool_size($runid),
                 ];
             }
         }
@@ -1478,6 +1494,43 @@ class results_query {
         return self::$detail = ['profile' => $profile, 'trace' => $trace];
     }
 
+    /** @var array<int, mixed[]> The experiments' definitions read for runs without their own (#199 AK02). */
+    protected array $configs = [];
+
+    /** @var array<int, int>|null The pool size of every selected run, read once (#199 AK02). */
+    protected ?array $poolsizes = null;
+
+    /**
+     * The number of items of a run's pool: the selection's runs counted in one grouped query.
+     *
+     * @param int $runid The run.
+     * @return int
+     */
+    protected function run_pool_size(int $runid): int {
+        global $DB;
+
+        if ($this->poolsizes === null || !array_key_exists($runid, $this->poolsizes)) {
+            $runids = array_values(array_unique(array_merge(
+                array_map('intval', array_keys($this->runscache ?? [])),
+                [$runid]
+            )));
+            $this->poolsizes = array_fill_keys($runids, 0);
+            foreach (array_chunk($runids, 500) as $chunk) {
+                [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+                foreach (
+                    $DB->get_records_sql_menu(
+                        "SELECT runid, COUNT(1) FROM {local_catquizlab_item} WHERE runid {$in} GROUP BY runid",
+                        $params
+                    ) as $id => $n
+                ) {
+                    $this->poolsizes[(int) $id] = (int) $n;
+                }
+            }
+        }
+
+        return $this->poolsizes[$runid];
+    }
+
     /**
      * The engine-scale to subscale-key map of every selected run.
      *
@@ -1487,21 +1540,28 @@ class results_query {
         global $DB;
 
         $maps = [];
-        foreach (array_keys($this->runs()) as $runid) {
-            // In a fixed order (by id: the generations as they were made), not as the database happens to list them.
-            $rows = $DB->get_records(
+        $runids = array_map('intval', array_keys($this->runs()));
+        foreach ($runids as $runid) {
+            $maps[$runid] = [];
+        }
+        // Every selected run's map in one query per chunk (#199 AK02: one a run), in a fixed order (by id: the
+        // generations as they were made), not as the database happens to list them.
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_recordset_select(
                 'local_catquizlab_scalemap',
-                ['runid' => $runid, 'level' => scale_provisioner::LEVEL_SUBSCALE],
-                'id ASC',
-                'id, catscaleid, categoryindex, subscaleindex'
+                "runid {$in} AND level = :level",
+                $params + ['level' => scale_provisioner::LEVEL_SUBSCALE],
+                'runid ASC, id ASC',
+                'id, runid, catscaleid, categoryindex, subscaleindex'
             );
-            $index = [];
             foreach ($rows as $row) {
                 if ($row->categoryindex !== null && $row->subscaleindex !== null) {
-                    $index[(int) $row->catscaleid] = (int) $row->categoryindex . ':' . (int) $row->subscaleindex;
+                    $maps[(int) $row->runid][(int) $row->catscaleid] = (int) $row->categoryindex . ':'
+                        . (int) $row->subscaleindex;
                 }
             }
-            $maps[$runid] = $index;
+            $rows->close();
         }
 
         return $maps;

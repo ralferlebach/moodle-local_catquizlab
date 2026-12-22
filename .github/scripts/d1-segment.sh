@@ -7,8 +7,8 @@
 #
 # Per segment the same telemetry as a step of load_matrix.sh, under the step name segN: the requests (request_report,
 # raw), the engine's traces and spans, the samples (load_sampler), the database (db_health, d1-db.sh statement
-# statistics), a matrix.jsonl row. The segment in which the last sitting ends checks the run (long_run_check.php) and
-# keeps its lifecycle. Anything missing ends the segment red (set -e, d1_telemetry_check.py).
+# statistics), a matrix.jsonl row. The segment in which the last sitting ends checks the run (long_run_check.php, as
+# check.json and check.txt) and keeps its lifecycle. Anything missing ends the segment red (set -e, d1_telemetry_check.py).
 #
 # Environment: DB (pgsql|mariadb), ANSWERS, WORKERS, SEG (1..4), LINE (the cell's checkpoint line), STATE (the state
 # directory: downloaded from the segment before, uploaded by this one once its checkpoint is written), OUT (evidence),
@@ -160,8 +160,17 @@ done="$(python3 "$SCRIPTS/d1_segment_row.py" row "$OUT/segment-$SEG.json" "$OUT/
     "${WEBLIMIT:-}")"
 python3 "$SCRIPTS/d1_telemetry_check.py" "$OUT" "$name" | tee "$OUT/$name-telemetry.txt"
 if [ "$done" = true ]; then
-    php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$EFFECTIVE" | tee "$OUT/check.txt"
+    # The end's proofs, structured (re-audit 2026122200 3.2: a text marker is no proof): the lifecycle first, so that
+    # it is kept also when the check fails; the check as JSON (check.json, read by d1_compare.py), then as text.
     php "$CLI/export_lifecycle.php" --experimentid="$experiment" > "$OUT/lifecycle.ndjson"
+    checkrc=0
+    php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$EFFECTIVE" --json > "$OUT/check.json" \
+        || checkrc=$?
+    php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$EFFECTIVE" | tee "$OUT/check.txt"
+    if [ "$checkrc" -ne 0 ]; then
+        echo "::error::the long run check (JSON) exit $checkrc" >&2
+        exit 1
+    fi
     python3 "$SCRIPTS/long_run_checkpoint.py" finish --state "$STATE" --segment "$SEG" --line "$LINE" \
         --summary "$OUT/segment-$SEG.json"
 elif [ "$played" != open ]; then

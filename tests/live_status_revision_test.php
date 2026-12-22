@@ -120,7 +120,6 @@ final class live_status_revision_test extends \advanced_testcase {
             'the run restarted' => ['runstatus'],
             'the experiment edited' => ['experiment'],
             'a setting changed' => ['setting'],
-            'a worker came' => ['worker'],
         ];
     }
 
@@ -161,15 +160,35 @@ final class live_status_revision_test extends \advanced_testcase {
             case 'setting':
                 set_config('loadguard_minfailures', 7, 'local_catquizlab');
                 break;
-            case 'worker':
-                $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('cqlrevision');
-                break;
         }
 
         [$after] = $this->poll($e, $first['revision']);
         $this->assertNotSame($first['revision'], $after['revision'], $change);
         $this->assertFalse($after['unchanged'], $change);
         $this->assertArrayHasKey('runs', $after);
+    }
+
+    /**
+     * Re-audit 2026122200: the workers serve other experiments; a finished experiment's view is not moved by them,
+     * stays settled and is answered "unchanged". The site's scope is moved by a worker that comes.
+     *
+     * @return void
+     */
+    public function test_workers_elsewhere_do_not_move_a_finished_experiment(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        ['experimentid' => $e] = $this->settled_experiment();
+        [$first] = $this->poll($e);
+        [$site] = $this->poll(0);
+        $worker = $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('cqlrevision');
+        global $DB;
+        $DB->set_field('local_catquizlab_worker', 'heartbeat', time(), ['id' => $worker->id]);
+        [$after] = $this->poll($e, $first['revision']);
+        $this->assertSame($first['revision'], $after['revision']);
+        $this->assertTrue($after['settled']);
+        $this->assertTrue($after['unchanged']);
+        [$siteafter] = $this->poll(0, $site['revision']);
+        $this->assertNotSame($site['revision'], $siteafter['revision'], 'the site scope sees the worker');
     }
 
     /**
