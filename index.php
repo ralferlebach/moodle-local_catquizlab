@@ -169,6 +169,9 @@ foreach ($listed as $row) {
             'url' => (new moodle_url('/local/catquizlab/results.php', ['experimentid' => $row['id']]))->out(false)],
         ['label' => get_string('manage:compare', $component), 'link' => true,
             'url' => (new moodle_url('/local/catquizlab/compare.php', ['experimentid' => $row['id']]))->out(false)],
+        // The CLASSIC reference from another campaign (#198): seen by everyone who sees the experiment.
+        ['label' => get_string('classicref:manage', $component), 'link' => true,
+            'url' => (new moodle_url('/local/catquizlab/classicref.php', ['experimentid' => $row['id']]))->out(false)],
     ];
     // A stopped experiment goes on from the library too (#165): the preview comes first.
     if ($state['phase'] === 'stopped' && $canexecute) {

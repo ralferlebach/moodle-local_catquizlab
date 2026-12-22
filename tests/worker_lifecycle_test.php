@@ -35,6 +35,17 @@ use local_catquizlab\local\worker_registry;
  */
 final class worker_lifecycle_test extends \advanced_testcase {
     /**
+     * A pid no process can have: above the kernel's pid_max (Linux), so that "its process is gone" holds on any host.
+     *
+     * @return int
+     */
+    protected static function free_pid(): int {
+        $max = (int) @file_get_contents('/proc/sys/kernel/pid_max');
+
+        return ($max > 0 ? $max : 4194304) + 1000;
+    }
+
+    /**
      * The installation's lifecycle events of one kind, their details decoded, in order.
      *
      * @param string $event The event.
@@ -59,21 +70,25 @@ final class worker_lifecycle_test extends \advanced_testcase {
         global $DB;
         $this->resetAfterTest();
 
-        $this->assertNotNull(worker_registry::acquire_slot(3, 'w-a', 4242));
+        // Pids no process can have on any host (above pid_max): pid 4242 was assumed free and a CI runner had a process
+        // of it (50873200366, Moodle 4.5 PHP 8.2 mariadb), so nothing was reaped.
+        $gonepid = self::free_pid();
+        $nextpid = $gonepid + 1;
+        $this->assertNotNull(worker_registry::acquire_slot(3, 'w-a', $gonepid));
         $first = $this->events(run_log::WORKER_REGISTERED);
         $this->assertCount(1, $first);
         $this->assertSame(['w-a', 3, false, null], [$first[0]['workerid'], $first[0]['slot'], $first[0]['restart'],
             $first[0]['replaces']]);
         $process = $first[0]['process'];
 
-        // The same identity again, its process before gone (pid 4242 exists nowhere on this host): the reaper, which
+        // The same identity again, its process before gone (the pid exists on no host): the reaper, which
         // every registration runs first, says that process gone — with its own generation —, then the restart is
         // registered and names the process before and the state the registry had it in.
         $DB->set_field('local_catquizlab_worker', 'timestarted', $process - 100, ['workerid' => 'w-a']);
-        $this->assertNotNull(worker_registry::acquire_slot(3, 'w-a', 4343));
+        $this->assertNotNull(worker_registry::acquire_slot(3, 'w-a', $nextpid));
         $gone = $this->events(run_log::WORKER_REAPED);
         $this->assertCount(1, $gone, json_encode($gone));
-        $this->assertSame(['w-a', 3, 'process-gone', 4242, $process - 100, 0], [$gone[0]['workerid'], $gone[0]['slot'],
+        $this->assertSame(['w-a', 3, 'process-gone', $gonepid, $process - 100, 0], [$gone[0]['workerid'], $gone[0]['slot'],
             $gone[0]['why'], $gone[0]['pid'], $gone[0]['process'], $gone[0]['leases']]);
         $restart = $this->events(run_log::WORKER_REGISTERED)[1];
         $this->assertTrue($restart['restart']);

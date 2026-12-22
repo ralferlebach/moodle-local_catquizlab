@@ -90,6 +90,7 @@ try {
             $queue[] = $base . 'results.php?experimentid=' . $experiment . '&tab=' . $tab;
         }
         $queue[] = $base . 'experiment.php?id=' . $experiment;
+        $queue[] = $base . 'classicref.php?experimentid=' . $experiment;
     }
     if ($run > 0) {
         $queue[] = $base . 'runs.php?runid=' . $run;

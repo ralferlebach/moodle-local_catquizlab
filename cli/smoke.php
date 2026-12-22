@@ -292,6 +292,10 @@ $definition['pool']['scales'] = [
     'subcategories'    => $subscales,
     'itemspersubscale' => $peritem,
 ];
+// The pool as made, in the summary before anything is played (re-audit 2026121800 5.3): a classical sitting answers all
+// of it, so a long run checks its traces against this, and D1 checks it against the effective count its plan
+// manifested (d1-segment.sh) — 2502 for 2500 nominal answers over three subscales, never the nominal count.
+smoke_summary(['poolitems' => $peritem * $subscales, 'subscales' => $subscales, 'minanswers' => $minanswers]);
 
 $definition['budgets']['global'] = [
     'minitems' => $minanswers,

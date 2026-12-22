@@ -301,6 +301,42 @@ final class se_consumers_test extends \advanced_testcase {
     }
 
     /**
+     * The engine scale of a subscale key is the one the sitting estimated, in whatever order the database lists a run's
+     * two generations of scales (CI 50873200366, Moodle 4.5 PHP 8.2 pgsql: array_flip() took the earlier generation in
+     * one cell, and T's engine verdict was null).
+     *
+     * @return void
+     */
+    public function test_the_engine_scale_is_the_sittings_own_in_any_order(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        [$runid, $kinds] = $this->fixture();
+        $t = (int) array_search('T', $kinds, true);
+        $observation = null;
+        foreach ((new results_query(['runid' => $runid, 'validity' => result_validity::ALL]))->each_observation() as $o) {
+            if ((int) $o['attemptid'] === $t) {
+                $observation = $o + results_query::detail($o);
+            }
+        }
+        $this->assertNotNull($observation);
+        $map = (new results_query(['runid' => $runid]))->scale_maps()[$runid];
+        // Both generations map onto the same keys: the database may list either first (CI 50873200366).
+        foreach (['as listed' => $map, 'reversed' => array_reverse($map, true)] as $order => $index) {
+            $rows = local_analysis::subscale_rows($observation, $index);
+            $this->assertCount(2, $rows, $order);
+            foreach ($rows as $row) {
+                $this->assertTrue($row['enginescalevalid'], "$order: the engine's verdict on the sitting's own scale");
+                $this->assertArrayHasKey($row['catscaleid'], (array) $observation['trace']['scaleabilities'], $order);
+            }
+        }
+        // And the map itself comes in one order, by id.
+        $ids = array_keys($DB->get_records('local_catquizlab_scalemap', ['runid' => $runid,
+            'level' => \local_catquizlab\local\scale_provisioner::LEVEL_SUBSCALE], 'id ASC', 'catscaleid'));
+        $this->assertSame($ids, array_keys($map));
+    }
+
+    /**
      * The local consumers (re-audit 2026121702): the sitting whose final θ contradicts the engine (T) keeps its
      * subscale estimates and the engine's verdict on them, but has no deviation — none in the rows, the spread, the
      * valid figures by either rule, or the deficit evaluation; counted apart with its reason. Not measured against 0,

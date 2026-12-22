@@ -217,6 +217,19 @@ class system_health {
                 ? get_string('health:workerslive', $component, $fleet['live'])
                 : get_string('health:workersnone', $component)
         );
+        // Registrations of before 2026122100 without a pid (#184 DoD04): said while there are any.
+        if ($fleet['legacylost'] + $fleet['legacydraining'] > 0) {
+            $checks[] = self::check(
+                'workerlegacy',
+                get_string('health:workerlegacy', $component),
+                $fleet['legacylost'] > 0 ? self::WARN : self::OK,
+                get_string(
+                    'health:workerlegacydetail',
+                    $component,
+                    (object) ['lost' => $fleet['legacylost'], 'draining' => $fleet['legacydraining']]
+                )
+            );
+        }
 
         return $checks;
     }

@@ -103,7 +103,46 @@ class research_codebook {
                     . 'subscale, also where the engine gave that subscale no estimate.',
                 'de' => 'Welche Engine-Skala welche Skala des Designs ist, je Lauf: verbindet ein gestelltes Item mit '
                     . 'seiner Subskala, auch wo die Engine für die Subskala keine Schätzung gab.'],
+            // The CLASSIC reference from another campaign (#198), when one is assigned (else the tables are empty).
+            'classic_reference' => ['key' => ['assignmentid'], 'joins' => ['targetexperimentid' =>
+                'experiments.experimentid'],
+                'en' => 'The CLASSIC reference of another experiment assigned to this one: which source, when, and the '
+                    . 'fingerprint of what its compatibility was checked on. Empty without an assignment.',
+                'de' => 'Die diesem Experiment zugeordnete CLASSIC-Referenz eines anderen Experiments: welche Quelle, '
+                    . 'wann, und der Fingerprint dessen, worauf die Kompatibilität geprüft wurde. Leer ohne Zuordnung.'],
+            'classic_reference_pairs' => ['key' => ['assignmentid', 'pairstatus', 'targetattemptid', 'twinid', 'pairreason'],
+                'joins' => ['assignmentid' => 'classic_reference.assignmentid', 'targetattemptid' => 'attempts.attemptid',
+                    'referenceattemptid' => 'reference_attempts.attemptid'],
+                'en' => 'The pair list: every targeted-mode sitting of this experiment with the CLASSIC sitting of the '
+                    . 'reference it is compared with, or why it is not; then every sitting, twin or cell of the source '
+                    . 'that is out, with why. One contrast per target experiment: the same reference sitting may appear '
+                    . 'in the pair list of another experiment, never twice in one figure.',
+                'de' => 'Die Paarliste: jede Testbearbeitung eines zielgerichteten Modus dieses Experiments mit der '
+                    . 'CLASSIC-Testbearbeitung der Referenz, mit der sie verglichen wird, oder warum nicht; danach jede '
+                    . 'Testbearbeitung, jeder Zwilling und jede Zelle der Quelle, die ausgeschlossen ist, mit Grund. Ein '
+                    . 'Kontrast je Zielexperiment: dieselbe Referenzbearbeitung kann in der Paarliste eines anderen '
+                    . 'Experiments stehen, nie zweimal in einer Kennzahl.'],
         ];
+    }
+
+    /**
+     * The tables and, for a CLASSIC reference of another campaign (#198), their reference_ counterparts: the same
+     * columns, restricted to the reference sittings the pair list names and to their runs; empty without one.
+     *
+     * @return array<string, array{key: string[], joins: array<string, string>, en: string, de: string}>
+     */
+    public static function all_tables(): array {
+        $out = self::tables();
+        foreach (research_package::REFERENCE_TABLES as $table) {
+            $meta = $out[$table];
+            $out['reference_' . $table] = ['key' => $meta['key'], 'joins' => ['runid' => 'reference_runs.runid'],
+                'en' => 'As ' . $table . ', for the CLASSIC reference sittings of another experiment that '
+                    . 'classic_reference_pairs names (read from that experiment, not copied there).',
+                'de' => 'Wie ' . $table . ', für die CLASSIC-Referenzbearbeitungen eines anderen Experiments, die '
+                    . 'classic_reference_pairs nennt (aus jenem Experiment gelesen, dort nicht kopiert).'];
+        }
+
+        return $out;
     }
 
     /**
@@ -120,6 +159,45 @@ class research_codebook {
             // Keys.
             'experimentid' => $c('integer', 'Experiment id.', 'Experiment-ID.'),
             'runid' => $c('integer', 'Run id.', 'Lauf-ID.'),
+            'assignmentid' => $c('integer', 'The CLASSIC reference assignment (#198).', 'Die Zuordnung der '
+                . 'CLASSIC-Referenz (#198).'),
+            'compathash' => $c('string', 'SHA-256 of the identities the compatibility was checked on (runs, pools, scale '
+                . 'maps, profiles, seeds, engine).', 'SHA-256 der Identitäten, auf die die Kompatibilität geprüft wurde '
+                . '(Läufe, Pools, Skalenkarten, Profile, Seeds, Engine).'),
+            'assignmentstatus' => $c('string', 'active, or revoked (the row stays, with who and why).', 'active oder '
+                . 'revoked (die Zeile bleibt, mit wer und warum).'),
+            'pairstatus' => $c('string', 'paired; excluded (a target sitting without a valid pair, see pairreason); '
+                . 'reference-excluded (a sitting, twin or cell of the source that is out).', 'paired; excluded (eine '
+                . 'Zielbearbeitung ohne gültiges Paar, siehe pairreason); reference-excluded (eine Bearbeitung, ein '
+                . 'Zwilling oder eine Zelle der Quelle, die ausgeschlossen ist).'),
+            'pairreason' => $c('string', 'Why there is no pair (a code: no-reference-for-twin, target-invalid, '
+                . 'twin-profile-differs, score-differs-from-oracle:ITEM, common-item-score-differs:ITEM, '
+                . 'no-collected-sitting, cell: …); empty for a pair.', 'Warum es kein Paar gibt (ein Code: '
+                . 'no-reference-for-twin, target-invalid, twin-profile-differs, score-differs-from-oracle:ITEM, '
+                . 'common-item-score-differs:ITEM, no-collected-sitting, cell: …); leer bei einem Paar.'),
+            'targetexperimentid' => $c('integer', 'The experiment compared with the reference.', 'Das Experiment, das '
+                . 'mit der Referenz verglichen wird.'),
+            'sourceexperimentid' => $c('integer', 'The experiment whose CLASSIC sittings are the reference.', 'Das '
+                . 'Experiment, dessen CLASSIC-Bearbeitungen die Referenz sind.'),
+            'contrast' => $c(
+                'string',
+                'The targeted mode compared with the reference (deficit, strength, relevant).',
+                'Der zielgerichtete Modus, der mit der Referenz verglichen wird (deficit, strength, relevant).'
+            ),
+            'targetrunid' => $c('integer', 'The run of the target sitting.', 'Der Lauf der Zielbearbeitung.'),
+            'targetattemptid' => $c('integer', 'The target sitting.', 'Die Zielbearbeitung.'),
+            'referenceexperimentid' => $c('integer', 'The experiment of the reference sitting.', 'Das Experiment der '
+                . 'Referenzbearbeitung.'),
+            'referencerunid' => $c('integer', 'The run of the reference sitting.', 'Der Lauf der Referenzbearbeitung.'),
+            'referenceattemptid' => $c('integer', 'The reference sitting (a CLASSIC sitting of the source); empty where '
+                . 'there is none.', 'Die Referenzbearbeitung (eine CLASSIC-Bearbeitung der Quelle); leer, wo es keine '
+                . 'gibt.'),
+            'timecreated' => $c(
+                'timestamp',
+                'When it was made (Unix time).',
+                'Wann es angelegt wurde (Unix-Zeit).',
+                's'
+            ),
             'personid' => $c(
                 'integer',
                 'Person row of the run: the twin as the run materialised it.',

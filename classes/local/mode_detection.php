@@ -225,6 +225,7 @@ class mode_detection {
             'pairkey' => self::pair_key($observation),
             'valid' => $valid,
             'attemptid' => (int) ($observation['attemptid'] ?? 0),
+            'runid' => (int) ($observation['runid'] ?? 0),
             // Who the point is (#144 AK6): the simulated person, the same in both sittings of a pair.
             'twinid' => (string) ($observation['twinid'] ?? ''),
             'withitems' => $withitems,
@@ -457,20 +458,25 @@ class mode_detection {
      *      figures, where nothing pairs).
      */
     public static function compare(array $own, array $baseline, string $target, float $threshold): array {
-        // The baseline's sittings by person. A second sitting of the same
-        // person in the same conditions is not a second twin: the first stands.
+        // The baseline's sittings by person. A second sitting of the same person in the same conditions is not a
+        // second twin, and which of the two is the one is not guessed (#198 AK04: no first- or last-wins): the person
+        // has no baseline sitting then, and the pair is counted as ambiguous.
         $bykey = [];
+        $doubled = [];
         $ambiguous = 0;
         foreach ($baseline as $sitting) {
             if ($sitting['pairkey'] === '') {
                 continue;
             }
-            if (isset($bykey[$sitting['pairkey']])) {
+            if (isset($bykey[$sitting['pairkey']]) || isset($doubled[$sitting['pairkey']])) {
                 $ambiguous++;
+                $doubled[$sitting['pairkey']] = true;
+                unset($bykey[$sitting['pairkey']]);
                 continue;
             }
             $bykey[$sitting['pairkey']] = $sitting;
         }
+        $excluded = [];
 
         $modeside = [];
         $baseside = [];
@@ -495,6 +501,11 @@ class mode_detection {
                 continue;
             }
             $twin = $bykey[$key];
+            if (($twin['role'] ?? '') === self::CLASSIC && !empty($sitting['noclassic'])) {
+                // The reference and this sitting disagree on an item both answered (#198): no pair, said.
+                $excluded[] = ['attemptid' => $sitting['attemptid'], 'reason' => (string) $sitting['noclassic']];
+                continue;
+            }
             $index = count($modeside);
             $modeside[] = $sitting;
             $baseside[] = $twin;
@@ -531,7 +542,8 @@ class mode_detection {
         $pairs = count($modeside);
         if ($pairs === 0) {
             return [
-                'paired' => false, 'pairs' => 0, 'pairable' => $pairable, 'ambiguous' => $ambiguous, 'commonscales' => 0,
+                'paired' => false, 'pairs' => 0, 'pairable' => $pairable, 'ambiguous' => $ambiguous,
+                'excluded' => $excluded, 'commonscales' => 0,
                 'points' => [], 'personpoints' => [], 'meandifference' => null,
                 // Nothing pairs: the baseline's own sittings, which are other people — and said to be.
                 'unpaired' => self::evaluate($baseline, $target, $threshold),
@@ -544,6 +556,7 @@ class mode_detection {
             'pairs' => $pairs,
             'pairable' => $pairable,
             'ambiguous' => $ambiguous,
+            'excluded' => $excluded,
             'commonscales' => array_sum(array_map('count', $common)),
             // What the mode's paired sittings had: every scale result with an administered item.
             'pairwithitems' => array_sum(array_column($modeside, 'withitems')),
@@ -577,13 +590,52 @@ class mode_detection {
         $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
         $all = new results_query(['validity' => result_validity::ALL] + $filter);
         $maps = $all->scale_maps();
+        $reference = self::reference_of($filter, $rule, $threshold);
         foreach ($all->each_observation() as $observation) {
             $map = $maps[$observation['runid']] ?? [];
             if ($map === [] || self::role((string) $observation['strategy']) === null) {
                 continue;
             }
-            yield self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
+            $sitting = self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
+            if (
+                $sitting !== null && $reference !== null && in_array($sitting['role'], self::TARGETS, true)
+                    && isset($reference['sittings'][$sitting['pairkey']])
+            ) {
+                // The pair with the reference holds only where the items both answered carry the same scores (#198).
+                $problem = classic_reference::common_items_problem(
+                    classic_reference::target_scores($observation),
+                    $reference['itemscores'][$sitting['pairkey']] ?? []
+                );
+                if ($problem !== null) {
+                    $sitting['noclassic'] = $problem;
+                }
+            }
+            yield $sitting;
         }
+        // The CLASSIC reference of another experiment, keyed as this experiment's twins (#198): its sittings are read
+        // from the source, never copied; a target's own classical sitting of the same twin makes the pair ambiguous.
+        foreach ($reference['sittings'] ?? [] as $sitting) {
+            yield $sitting;
+        }
+    }
+
+    /**
+     * The checked CLASSIC reference of a selection, or null: only a selection of exactly one experiment has one, so
+     * that two campaigns compared with one reference stay two contrasts and no CLASSIC sitting counts twice (#198).
+     *
+     * @param mixed[] $filter The selection's filter.
+     * @param string $rule The validity rule.
+     * @param float $threshold The threshold in logits.
+     * @return array<mixed>|null classic_reference::sittings() of the experiment, when it is active and current.
+     */
+    public static function reference_of(array $filter, string $rule, float $threshold): ?array {
+        $experimentid = (int) ($filter['experimentid'] ?? 0);
+        if ($experimentid <= 0) {
+            return null;
+        }
+        $reference = classic_reference::sittings($experimentid, $rule, $threshold);
+
+        return $reference['active'] && $reference['current'] ? $reference : null;
     }
 
     /**
@@ -616,20 +668,44 @@ class mode_detection {
             'scalevalid', 'scalereasons', 'enginescalevalid', 'included',
             'truedelta', 'estdelta', 'error', 'localse', 'threshold',
             'truedeficit', 'estdeficit', 'truestrength', 'eststrength',
-            'baseline_allsubs', 'baseline_classic',
+            'baseline_allsubs', 'baseline_classic', 'baseline_classic_experiment',
         ];
         $rows = (static function () use ($query, $threshold): \Generator {
             $filter = $query->get_filter();
             $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
             $all = new results_query(['validity' => result_validity::ALL] + $filter);
             $maps = $all->scale_maps();
-            // First the twins each baseline has a valid sitting of.
+            // First the twins each baseline has a valid sitting of: one, or none (two are ambiguous, #198 AK04 —
+            // the last one used to stand); and the CLASSIC reference of another experiment, where one is assigned.
             $twins = [self::ALLSUBS => [], self::CLASSIC => []];
+            $sources = [];
+            $add = static function (string $role, string $key, int $attemptid, int $experimentid) use (&$twins, &$sources): void {
+                if (array_key_exists($key, $twins[$role])) {
+                    $twins[$role][$key] = null;
+                    return;
+                }
+                $twins[$role][$key] = $attemptid;
+                $sources[$role][$key] = $experimentid;
+            };
             foreach ($all->each_observation() as $observation) {
                 $role = self::role((string) $observation['strategy']);
                 if (in_array($role, self::BASELINES, true) && $observation['valid']) {
-                    $twins[$role][self::pair_key($observation)] = (int) $observation['attemptid'];
+                    $add(
+                        $role,
+                        self::pair_key($observation),
+                        (int) $observation['attemptid'],
+                        (int) $observation['experimentid']
+                    );
                 }
+            }
+            $reference = self::reference_of($filter, $rule, $threshold);
+            foreach ($reference['sittings'] ?? [] as $key => $sitting) {
+                $add(
+                    self::CLASSIC,
+                    (string) $key,
+                    (int) $sitting['attemptid'],
+                    (int) $sitting['reference']['sourceexperimentid']
+                );
             }
             foreach ($all->each_observation() as $observation) {
                 $role = self::role((string) $observation['strategy']);
@@ -674,6 +750,9 @@ class mode_detection {
                         // The twin's sitting in each baseline, where it has a valid one.
                         'baseline_allsubs' => $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null,
                         'baseline_classic' => $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null,
+                        // Where the CLASSIC sitting is from: this experiment, or the assigned reference (#198 AK05).
+                        'baseline_classic_experiment' => $pairkey !== '' && ($twins[self::CLASSIC][$pairkey] ?? null)
+                            !== null ? ($sources[self::CLASSIC][$pairkey] ?? null) : null,
                     ];
                 }
             }

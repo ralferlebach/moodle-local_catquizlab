@@ -37,23 +37,69 @@ final class se_check {
     /** @var float Largest relative deviation of the engine's SE from the Fisher reference (θ rounded to 2 decimals). */
     public const FISHER = 0.02;
 
+    /** @var string Every surface shows the engine's SE, and it agrees with the Fisher reference. */
+    public const MATCH = 'MATCH';
+
+    /** @var string The engine kept no root SE and no surface shows one: unknown everywhere, said as such (#197 AK03). */
+    public const UNKNOWN = 'UNKNOWN';
+
+    /** @var string Anything else: a surface that differs, a value where the engine has none, no trace, no record. */
+    public const MISMATCH = 'MISMATCH';
+
     /**
      * Check the collected sittings of runs.
      *
      * @param int[] $runids The runs.
-     * @return array{sittings: array<int, array<string, mixed>>, mismatches: int, checked: int}
+     * @return array{sittings: array<int, array<string, mixed>>, mismatches: int, checked: int, expected: int, matches: int,
+     *     unknown: int, unanswered: int, local: int}
      */
     public static function runs(array $runids): array {
-        $out = ['sittings' => [], 'mismatches' => 0, 'checked' => 0];
+        $out = ['sittings' => [], 'mismatches' => 0, 'checked' => 0, 'expected' => 0, 'matches' => 0, 'unknown' => 0,
+            'unanswered' => 0, 'local' => 0];
         foreach ($runids as $runid) {
+            $out['expected'] += count(self::expected((int) $runid));
             foreach (self::run((int) $runid) as $row) {
                 $out['sittings'][] = $row;
                 $out['checked']++;
-                $out['mismatches'] += $row['verdict'] === 'MATCH' ? 0 : 1;
+                $out['mismatches'] += $row['verdict'] === self::MISMATCH ? 1 : 0;
+                $out['matches'] += $row['verdict'] === self::MATCH ? 1 : 0;
+                $out['unknown'] += $row['verdict'] === self::UNKNOWN ? 1 : 0;
+                $out['unanswered'] += ($row['counts']['unanswered'] ?? 0) > 0 ? 1 : 0;
+                $out['local'] += count($row['local'] ?? []);
             }
         }
 
         return $out;
+    }
+
+    /**
+     * Whether a report passes (#197 DoD02, re-audit 2026122100): every expected sitting checked — none skipped, also
+     * without a trace —, none a mismatch, at least one with the engine's SE (a check of only unknowns proves nothing).
+     *
+     * @param mixed[] $report runs().
+     * @return bool
+     */
+    public static function passes(array $report): bool {
+        return $report['expected'] > 0 && $report['checked'] === $report['expected'] && $report['mismatches'] === 0
+            && $report['matches'] > 0;
+    }
+
+    /**
+     * The sittings a run must be checked for: every one collected or validated since. Each of them has ended with its
+     * results; one without a trace is a finding, not a sitting to leave out.
+     *
+     * @param int $runid The run.
+     * @return int[] Their ids.
+     */
+    public static function expected(int $runid): array {
+        global $DB;
+
+        $ended = [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED];
+        [$insql, $params] = $DB->get_in_or_equal($ended, SQL_PARAMS_NAMED, 'st');
+        $select = "runid = :runid AND status {$insql}";
+        $ids = $DB->get_fieldset_select('local_catquizlab_attempt', 'id', $select, ['runid' => $runid] + $params);
+
+        return array_map('intval', $ids);
     }
 
     /**
@@ -81,17 +127,29 @@ final class se_check {
             'attempt'
         )));
         $research = self::research((int) $run->experimentid, $runid);
+        $subscales = self::subscales($runid);
+        $map = (new results_query(['runid' => $runid]))->scale_maps()[$runid] ?? [];
         $out = [];
-        $sittings = $DB->get_records_select(
+        $expected = self::expected($runid);
+        $sittings = $expected === [] ? [] : $DB->get_records_list(
             'local_catquizlab_attempt',
-            'runid = :runid AND tracejson IS NOT NULL',
-            ['runid' => $runid],
+            'id',
+            $expected,
             'id',
             'id, runid, engineattemptid, tracejson, digestjson'
         );
+        $none = ['theta' => null, 'se' => null, 'thetarow' => null, 'catattemptid' => 0, 'pilots' => null];
         foreach ($sittings as $sitting) {
-            $trace = trace_digest::decode($sitting);
+            $trace = $sitting->tracejson === null ? [] : trace_digest::decode($sitting);
             if ($trace === []) {
+                // An ended sitting without its trace: nothing to check it against, and not a sitting to leave out.
+                $out[] = ['sitting' => (int) $sitting->id, 'runid' => $runid, 'root' => 0, 'engine' => $none,
+                    'shown' => ['trace' => null, 'results' => $rows[(int) $sitting->id]['se'] ?? null,
+                        'csv' => $csv[(int) $sitting->id]['se'] ?? null, 'research' => $research[(int) $sitting->id]['se'] ?? null],
+                    'thetas' => [], 'fisher' => null, 'deviation' => null,
+                    'counts' => ['presented' => 0, 'answered' => 0, 'productive' => 0, 'pilot' => 0, 'unanswered' => 0,
+                        'withparams' => 0],
+                    'local' => [], 'problems' => ['no trace'], 'verdict' => self::MISMATCH];
                 continue;
             }
             $root = se_source::root_of($trace);
@@ -104,33 +162,64 @@ final class se_check {
                 'csv' => $csv[(int) $sitting->id]['esttheta'] ?? null,
                 'research' => $research[(int) $sitting->id]['esttheta'] ?? null];
             $problems = [];
+            $unknown = false;
             if ($engine['se'] === null) {
-                $problems[] = 'no engine root SE';
-            }
-            foreach ($shown as $where => $value) {
-                if ($engine['se'] !== null && (!is_numeric($value) || abs((float) $value - $engine['se']) > self::TOLERANCE)) {
-                    $problems[] = "SE $where " . var_export($value, true);
+                // Unknown is a result where it is unknown everywhere (#197 AK03): no surface may show a number then.
+                $unknown = true;
+                foreach ($shown as $where => $value) {
+                    if (is_numeric($value)) {
+                        $problems[] = "SE $where " . var_export($value, true) . ' without the engine\'s';
+                    }
                 }
-            }
-            foreach ($thetas as $where => $value) {
-                if ($engine['thetarow'] !== null && (!is_numeric($value) || abs((float) $value - $engine['thetarow']) > 0.001)) {
-                    $problems[] = "θ $where " . var_export($value, true);
+                if (!isset($rows[(int) $sitting->id])) {
+                    $problems[] = 'not in the results';
                 }
-            }
-            if (isset($trace['finalthetasource']) && $trace['finalthetasource'] !== se_source::ENGINE_ROOT) {
-                $problems[] = 'θ source ' . $trace['finalthetasource'];
-            }
-            if (($trace['finalsesource'] ?? '') !== se_source::ENGINE_ROOT) {
-                $problems[] = 'source ' . ($trace['finalsesource'] ?? 'none');
+            } else {
+                foreach ($shown as $where => $value) {
+                    if (!is_numeric($value) || abs((float) $value - $engine['se']) > self::TOLERANCE) {
+                        $problems[] = "SE $where " . var_export($value, true);
+                    }
+                }
+                foreach ($thetas as $where => $value) {
+                    $off = !is_numeric($value) || abs((float) $value - (float) $engine['thetarow']) > 0.001;
+                    if ($engine['thetarow'] !== null && $off) {
+                        $problems[] = "θ $where " . var_export($value, true);
+                    }
+                }
+                if (isset($trace['finalthetasource']) && $trace['finalthetasource'] !== se_source::ENGINE_ROOT) {
+                    $problems[] = 'θ source ' . $trace['finalthetasource'];
+                }
+                if (($trace['finalsesource'] ?? '') !== se_source::ENGINE_ROOT) {
+                    $problems[] = 'source ' . ($trace['finalsesource'] ?? 'none');
+                }
             }
             $deviation = $fisher !== null && $engine['se'] !== null ? ($fisher - $engine['se']) / $engine['se'] : null;
-            if ($deviation === null || abs($deviation) > self::FISHER) {
+            if (!$unknown && ($deviation === null || abs($deviation) > self::FISHER)) {
                 $problems[] = 'Fisher ' . var_export($fisher, true);
+            }
+            $profiles = $research['profiles'][(int) $sitting->id] ?? [];
+            $local = self::local((int) $sitting->id, (int) $sitting->engineattemptid, $root, $trace, $map, $subscales, $profiles);
+            foreach ($local as $scale) {
+                foreach ($scale['problems'] as $problem) {
+                    $problems[] = 'scale ' . $scale['key'] . ': ' . $problem;
+                }
             }
             $out[] = ['sitting' => (int) $sitting->id, 'runid' => $runid, 'root' => $root, 'engine' => $engine,
                 'shown' => $shown, 'thetas' => $thetas, 'fisher' => $fisher, 'deviation' => $deviation,
-                'counts' => $reference['counts'],
-                'problems' => $problems, 'verdict' => $problems === [] ? 'MATCH' : 'MISMATCH'];
+                'counts' => $reference['counts'], 'local' => $local, 'problems' => $problems,
+                'verdict' => $problems !== [] ? self::MISMATCH : ($unknown ? self::UNKNOWN : self::MATCH)];
+        }
+        // A row in a table for a sitting that has not ended with its results: shown as if it had (fail-closed).
+        $shownids = array_merge(array_keys($rows), array_keys($csv), array_keys(array_diff_key($research, ['profiles' => 1])));
+        $unexpected = array_diff(array_unique($shownids), $expected);
+        foreach ($unexpected as $id) {
+            $out[] = ['sitting' => (int) $id, 'runid' => $runid, 'root' => 0, 'engine' => $none,
+                'shown' => ['trace' => null, 'results' => $rows[$id]['se'] ?? null, 'csv' => $csv[$id]['se'] ?? null,
+                    'research' => $research[$id]['se'] ?? null],
+                'thetas' => [], 'fisher' => null, 'deviation' => null,
+                'counts' => ['presented' => 0, 'answered' => 0, 'productive' => 0, 'pilot' => 0, 'unanswered' => 0,
+                    'withparams' => 0],
+                'local' => [], 'problems' => ['shown, but not an ended sitting of the run'], 'verdict' => self::MISMATCH];
         }
 
         return $out;
@@ -213,7 +302,10 @@ final class se_check {
      * @return array<int, array<string, string>>
      */
     protected static function table(string $text): array {
-        $lines = array_map('str_getcsv', explode("\n", trim((string) preg_replace('/^\xEF\xBB\xBF/', '', $text))));
+        $lines = array_map(
+            static fn(string $l): array => str_getcsv($l, ',', '"', ''),
+            explode("\n", trim((string) preg_replace('/^\xEF\xBB\xBF/', '', $text)))
+        );
         $head = [];
         $out = [];
         foreach ($lines as $index => $line) {
@@ -232,11 +324,11 @@ final class se_check {
     }
 
     /**
-     * The research package's attempts table of a run.
+     * The research package's attempts table of a run, and its local SEs (estimated_profiles) under 'profiles'.
      *
      * @param int $experimentid The experiment.
      * @param int $runid The run.
-     * @return array<int, array<string, string>>
+     * @return array<int|string, array<mixed>>
      */
     protected static function research(int $experimentid, int $runid): array {
         $zip = make_request_directory() . '/research.zip';
@@ -244,14 +336,178 @@ final class se_check {
             'validity' => result_validity::ALL], $zip);
         $archive = new \ZipArchive();
         $out = [];
+        $profiles = [];
         if ($archive->open($zip) === true) {
             for ($i = 0; $i < $archive->numFiles; $i++) {
-                if (preg_match('~(^|/)attempts\.csv$~', (string) $archive->getNameIndex($i))) {
+                $name = (string) $archive->getNameIndex($i);
+                if (preg_match('~(^|/)attempts\.csv$~', $name) && !str_contains($name, 'reference_')) {
                     $out = self::table((string) $archive->getFromIndex($i));
+                } else if (preg_match('~(^|/)estimated_profiles\.csv$~', $name) && !str_contains($name, 'reference_')) {
+                    $profiles = self::scale_table((string) $archive->getFromIndex($i));
                 }
             }
             $archive->close();
         }
+
+        return $out + ['profiles' => $profiles];
+    }
+
+    /**
+     * Local SEs of a CSV of the subscale level, by sitting and "category:subscale".
+     *
+     * @param string $text The CSV (columns attemptid, category, subscale, localse).
+     * @return array<int, array<string, string>>
+     */
+    protected static function scale_table(string $text): array {
+        $out = [];
+        $lines = array_map(
+            static fn(string $l): array => str_getcsv($l, ',', '"', ''),
+            explode("\n", trim((string) preg_replace('/^\xEF\xBB\xBF/', '', $text)))
+        );
+        $head = array_map('strval', (array) array_shift($lines));
+        foreach ($lines as $line) {
+            if (count($line) !== count($head)) {
+                continue;
+            }
+            $row = array_combine($head, array_map('strval', $line));
+            $out[(int) ($row['attemptid'] ?? 0)][(int) ($row['category'] ?? 0) . ':' . (int) ($row['subscale'] ?? 0)] =
+                (string) ($row['localse'] ?? '');
+        }
+
+        return $out;
+    }
+
+    /**
+     * The local SEs of a run as the subscale CSV gives them.
+     *
+     * @param int $runid The run.
+     * @return array<int, array<string, string>>
+     */
+    protected static function subscales(int $runid): array {
+        return self::scale_table(results_export::to_csv(results_export::dataset(
+            new results_query(['runid' => $runid, 'validity' => result_validity::ALL]),
+            results_export::LEVEL_SUBSCALE
+        )));
+    }
+
+    /**
+     * Every local scale of a sitting the engine estimated (#197 DoD02, re-audit 2026122100): the engine's own SE of the
+     * scale in its attempt record, against the trace, the subscale CSV and the research package. A scale the design
+     * does not map is said, not left out; one with no SE at the engine must show none anywhere.
+     *
+     * @param int $sittingid The sitting.
+     * @param int $hostattemptid Its host attempt.
+     * @param int $root The root scale (not a local one).
+     * @param mixed[] $trace The trace.
+     * @param string[] $map Engine scale id => "category:subscale".
+     * @param string[][] $csv The subscale CSV's local SEs.
+     * @param string[] $profiles The package's local SEs of this sitting.
+     * @return array<array{scaleid: int, key: string, engine: ?float, trace: mixed, csv: mixed, research: mixed,
+     *     problems: string[]}>
+     */
+    protected static function local(
+        int $sittingid,
+        int $hostattemptid,
+        int $root,
+        array $trace,
+        array $map,
+        array $csv,
+        array $profiles
+    ): array {
+        global $DB;
+
+        $aq = $DB->get_record('adaptivequiz_attempt', ['id' => $hostattemptid], 'id, userid');
+        $cat = $aq ? $DB->get_record_select(
+            'local_catquiz_attempts',
+            "attemptid = :a AND userid = :u AND component IN ('adaptivequiz', 'mod_adaptivequiz')",
+            ['a' => $hostattemptid, 'u' => (int) $aq->userid]
+        ) : false;
+        $json = $cat ? (json_decode((string) $cat->json, true) ?: []) : [];
+        $engine = array_filter((array) ($json['se'] ?? []), static fn($v): bool => se_source::usable($v) !== null);
+        $traced = (array) ($trace['scalestandarderrors'] ?? []);
+        $out = [];
+        $scaleids = array_unique(array_merge(array_map('intval', array_keys($engine)), array_map('intval', array_keys($traced))));
+        foreach ($scaleids as $scaleid) {
+            if ($scaleid === $root || $scaleid <= 0) {
+                continue;
+            }
+            $key = $map[$scaleid] ?? '';
+            if ($key === '') {
+                // The root's parent chain or a category: not a subscale of the design, not a local result.
+                continue;
+            }
+            $se = se_source::usable($engine[$scaleid] ?? null);
+            $values = ['trace' => $traced[$scaleid] ?? null, 'csv' => $csv[$sittingid][$key] ?? null,
+                'research' => $profiles[$key] ?? null];
+            $problems = [];
+            foreach ($values as $where => $value) {
+                if ($se === null ? is_numeric($value) : (!is_numeric($value) || abs((float) $value - $se) > self::TOLERANCE)) {
+                    $problems[] = "local SE $where " . var_export($value, true) . ($se === null ? ' without the engine\'s' : '');
+                }
+            }
+            $out[] = ['scaleid' => $scaleid, 'key' => $key, 'engine' => $se] + $values + ['problems' => $problems];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The research package's R re-analysis of an experiment against the dashboard, fail-closed (#197 DoD02, re-audit
+     * 2026122100: the paired script ran no R comparison). Passes only when R ends without error, every figure it
+     * computes is the dashboard's, and the SE figures are among them: the global SE (overview), the coverage of the
+     * local SE (robustness: within one and two SE) and the SE after each step (test flow).
+     *
+     * @param int $experimentid The experiment.
+     * @param string $rscript The Rscript binary.
+     * @return array{ok: bool, status: int, figures: int, failed: int, se: array{global: int, local: int, steps: int},
+     *     output: string[]}
+     */
+    public static function reanalysis(int $experimentid, string $rscript): array {
+        $dir = make_request_directory();
+        $zip = $dir . '/package.zip';
+        research_package::write_file(['experimentid' => $experimentid, 'validity' => result_validity::ALL], $zip);
+        $archive = new \ZipArchive();
+        if ($archive->open($zip) === true) {
+            $archive->extractTo($dir . '/package');
+            $archive->close();
+        }
+        $root = $dir . '/package';
+        $command = escapeshellarg($rscript) . ' ' . escapeshellarg($root . '/reanalysis/run_all.R') . ' '
+            . escapeshellarg($root) . ' --out=' . escapeshellarg($root . '/out') . ' 2>&1';
+        $output = [];
+        $status = 1;
+        exec($command, $output, $status);
+        $out = ['ok' => false, 'status' => $status, 'figures' => 0, 'failed' => 0,
+            'se' => ['global' => 0, 'local' => 0, 'steps' => 0], 'output' => array_slice($output, -20)];
+        $file = $root . '/out/comparison.csv';
+        if (!is_readable($file)) {
+            return $out;
+        }
+        $handle = fopen($file, 'r');
+        if ($handle === false) {
+            return $out;
+        }
+        $head = fgetcsv($handle, null, ',', '"', '');
+        if (!is_array($head)) {
+            fclose($handle);
+            return $out;
+        }
+        $head = array_map('strval', $head);
+        while (($line = fgetcsv($handle, null, ',', '"', '')) !== false) {
+            if (count($line) !== count($head)) {
+                continue;
+            }
+            $row = array_combine($head, $line);
+            $out['figures']++;
+            $out['failed'] += $row['status'] === 'PASS' ? 0 : 1;
+            $out['se']['global'] += $row['tab'] === 'overview' && $row['metric'] === 'se' ? 1 : 0;
+            $out['se']['local'] += $row['tab'] === 'robustness' && in_array($row['metric'], ['within1se', 'within2se'], true)
+                ? 1 : 0;
+            $out['se']['steps'] += $row['tab'] === 'testflow' && $row['metric'] === 'se' ? 1 : 0;
+        }
+        fclose($handle);
+        $out['ok'] = $out['status'] === 0 && $out['figures'] > 0 && $out['failed'] === 0 && $out['se']['global'] > 0
+            && $out['se']['local'] > 0 && $out['se']['steps'] > 0;
 
         return $out;
     }

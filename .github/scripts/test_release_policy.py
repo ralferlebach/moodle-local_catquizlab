@@ -55,7 +55,7 @@ REAL_MANIFEST_JOBS = sorted(
     + [f'scheduler {d} {w}' for d in ('mariadb', 'pgsql') for w in (11, 25)]
     + [f'load {m}' for m in ('allsubs', 'classic', 'control', 'highestsub')]
     + [f'{k} {line}' for k in ('long-run-2500', 'long-run-twenty-1', 'long-run-twenty-2', 'long-run-twenty-3',
-                               'long-run-retry', 'worker-admission', 'long-run-paired', 'long-run-failure',
+                               'long-run-twenty-4', 'long-run-retry', 'worker-admission', 'long-run-paired', 'long-run-failure',
                                'setup-recovery') for line in ('legacy', 'moodle53')]
     + ['readiness-adapters', 'trace cold', 'trace warm'] + [f'engine-session {s} {p}' for s in STACKS
                                                             for p in ('release', 'candidate')]
@@ -293,10 +293,14 @@ class ExpectedCells(unittest.TestCase):
         e2e = cells_of('worker-e2e.yml', roles=('mandatory',))
         self.assertEqual(sorted(c['name'] for c in e2e if c['job'] == 'e2e'),
                          [f'Worker end-to-end ({s}, release engine set)' for s in STACKS])
+        # Four segments (re-audit 2026121800 6: the twenty of moodle53 need up to four).
         legacy = [c for c in cells_of('acceptance.yml', {'line': 'legacy'}, 'long-run-twenty')]
-        self.assertEqual(len(legacy), 3)
+        self.assertEqual(len(legacy), 4)
         self.assertTrue(all(c['moodle'] == 'MOODLE_405_STABLE' for c in legacy))
-        self.assertEqual(len(cells_of('acceptance.yml', {'line': 'both'}, 'long-run-twenty')), 6)
+        self.assertEqual(len(cells_of('acceptance.yml', {'line': 'both'}, 'long-run-twenty')), 8)
+        m53 = cells_of('acceptance.yml', {'line': 'moodle53'}, 'long-run-twenty')
+        self.assertEqual(sorted(c['job'] for c in m53), [f'long-run-twenty-{n}' for n in (1, 2, 3, 4)])
+        self.assertTrue(all(c['moodle'] == 'MOODLE_503_STABLE' for c in m53))
         readers = cells_of('ui-e2e.yml', {'screenreader': 'both', 'reader_stack': 'all'})
         self.assertEqual(sorted(c['name'] for c in readers if c['job'].startswith('screen-reader')),
                          ['Screen reader (nvda, legacy)', 'Screen reader (nvda, moodle5)',
@@ -718,9 +722,14 @@ class ReleaseReport(unittest.TestCase):
         self.assertEqual(judge(runs, manifests, 'long-run-twenty')['verdict'], rp.PASS)
         report = judge(runs, manifests, 'long-run-twenty')
         self.assertEqual(len([c for c in report['cells'] if c['workflow'] == 'acceptance.yml'
-                              and c['verdict'] == rp.PASS]), 6)
-        job_of(runs, 'acceptance.yml', 'Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 3 '
+                              and c['verdict'] == rp.PASS]), 8)
+        job_of(runs, 'acceptance.yml', 'Issue 172 — twenty classical sittings of 2502 items at once, segment 4 of 4 '
                                        '(moodle53')['conclusion'] = 'failure'
+        self.assertFails(judge(runs, manifests, 'long-run-twenty'))
+        # The fourth segment is a cell of its own: a run without it is not a PASS.
+        runs, manifests = green('long-run-twenty')
+        runs['acceptance.yml']['jobs'] = [j for j in runs['acceptance.yml']['jobs']
+                                          if 'segment 4 of 4 (moodle53' not in j['name']]
         self.assertFails(judge(runs, manifests, 'long-run-twenty'))
         runs, manifests = green()
         self.assertFails(judge(runs, manifests, 'long-run-twenty'), 'MISSING')
@@ -981,7 +990,8 @@ class Triggers(unittest.TestCase):
 
     def test_a_dispatch_runs_the_campaign_asked_for_and_nothing_beside_it(self):
         self.assertEqual(started('acceptance.yml', 'workflow_dispatch', {'campaign': 'long-run-twenty'}),
-                         ['long-run-twenty-1', 'long-run-twenty-2', 'long-run-twenty-3', 'manifest', 'precheck',
+                         ['long-run-twenty-1', 'long-run-twenty-2', 'long-run-twenty-3', 'long-run-twenty-4', 'manifest',
+                      'precheck',
                           'select'])
         self.assertEqual(started('acceptance.yml', 'workflow_dispatch', {'campaign': 'worker-admission'}),
                          ['manifest', 'precheck', 'select', 'worker-admission'])

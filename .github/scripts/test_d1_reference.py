@@ -71,9 +71,14 @@ def write_step(d1, step, slow, n=60):
         f.write('procs ---\n 1  0 0 100 0 0 0 0 0 0 1 1 1 1 98 0\n')
 
 
-def write_reference(refroot, ref, commit=None, pins=None):
-    """The accepted artefact as its run uploaded it: manifest.json, engine manifest and the job's d1/ directory."""
-    base = os.path.join(refroot, ref['name'])
+def write_reference(refroot, ref, commit=None, pins=None, flat=False):
+    """The accepted artefact as its run uploaded it: manifest.json, engine manifest and the job's d1/ directory.
+
+    flat: as download-artifact v5 and later extract a single artefact downloaded by id — straight into the path, not
+    into path/<name> (re-audit 2026121800 5.2: D1 50507193371 fetched its one reference so, and the comparison of
+    2026121800 said "not fetched"). The workflow downloads one reference: flat is what it gets.
+    """
+    base = refroot if flat else os.path.join(refroot, ref['name'])
     write_step(os.path.join(base, 'd1'), ref['step'], 3)
     listed = '\n'.join(f'component {v}' for v in (pins or ref['pins']).values())
     manifest = {'runid': ref['run'], 'catquizlab': {'commit': commit or ref['commit']},
@@ -89,7 +94,7 @@ class PlanToComparison(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         out = os.path.join(self.tmp.name, 'github-output')
-        code, text = run(os.path.join(HERE, 'd1_cells.py'), 'plan', '--cells', CELL, '--github-output', out)
+        code, text = run(os.path.join(HERE, 'd1_cells.py'), 'plan', '--cells', CELL, '--expect', '1', '--github-output', out)
         self.assertEqual(0, code, text)
         with open(out, encoding='utf-8') as f:
             self.plan = dict(line.rstrip('\n').split('=', 1) for line in f if '=' in line)
@@ -120,7 +125,58 @@ class PlanToComparison(unittest.TestCase):
         self.assertIn('median B/A', text)
         self.assertIn('sha256 ', text)
         self.assertIn('before/after of the commits', text)
-        self.assertIn('Every planned cell measured and paired.', text)
+        self.assertIn('Every planned cell measured, terminal and paired: PASS.', text)
+
+    def test_a_single_reference_as_download_artifact_extracts_it(self):
+        """v5+: one artefact by id lies at the top of ref/; it is found and checked, not "not fetched"."""
+        write_reference(self.refroot, self.refs[0], flat=True)
+        code, text = self.compare()
+        self.assertEqual(0, code, text)
+        self.assertNotIn('not fetched', text)
+        self.assertIn(f'(artefact at {self.refroot})', text)
+        self.assertIn('median B/A', text)
+        self.assertIn('PASS.', text)
+
+    def test_a_flat_reference_of_another_commit_is_still_a_gap(self):
+        write_reference(self.refroot, self.refs[0], commit='f' * 40, flat=True)
+        code, text = self.compare()
+        self.assertEqual(1, code, text)
+        self.assertIn('manifest names commit ffffff', text)
+
+    def test_both_layouts_at_once_are_a_gap(self):
+        write_reference(self.refroot, self.refs[0], flat=True)
+        write_reference(self.refroot, self.refs[0])
+        code, text = self.compare()
+        self.assertEqual(1, code, text)
+        self.assertIn('which one is the artefact is not clear', text)
+
+    def test_flat_files_with_two_references_are_a_gap(self):
+        refs = self.refs + [dict(self.refs[0], name='d1-pgsql-release-100', mate='pgsql:release:100:30')]
+        with open(self.reffile, 'w', encoding='utf-8') as f:
+            json.dump(refs, f)
+        write_reference(self.refroot, self.refs[0], flat=True)
+        code, text = self.compare()
+        self.assertEqual(1, code, text)
+        self.assertIn('whose they are is not clear', text)
+
+    def test_a_reference_listed_twice_is_a_gap(self):
+        with open(self.reffile, 'w', encoding='utf-8') as f:
+            json.dump(self.refs * 2, f)
+        write_reference(self.refroot, self.refs[0], flat=True)
+        code, text = self.compare()
+        self.assertEqual(1, code, text)
+        self.assertIn('listed 2 times in the plan', text)
+
+    def test_a_current_leg_that_failed_is_not_compared_as_valid(self):
+        write_reference(self.refroot, self.refs[0], flat=True)
+        matrix = os.path.join(self.d1, 'd1-pgsql-labbase-625', 'd1', 'matrix.jsonl')
+        with open(matrix, 'w', encoding='utf-8') as f:
+            f.write(json.dumps({'step': 'classic-w30', 'result': 'FAIL', 'seconds': 600, 'samples': 1,
+                                'requests': 60, 'verdict_reasons': ['2 sittings failed']}) + '\n')
+        code, text = self.compare()
+        self.assertEqual(1, code, text)
+        self.assertIn('GAP FAILED', text)
+        self.assertIn('NOT A PASS', text)
 
     def test_a_missing_reference_is_a_gap(self):
         code, text = self.compare()
@@ -175,13 +231,45 @@ class PlanToComparison(unittest.TestCase):
 
     def test_the_open_cells_plan_one_reference(self):
         out = os.path.join(self.tmp.name, 'missing-output')
-        code, text = run(os.path.join(HERE, 'd1_cells.py'), 'plan', '--cells', 'missing', '--github-output', out)
+        code, text = run(os.path.join(HERE, 'd1_cells.py'), 'plan', '--cells', 'missing', '--expect', '9', '--github-output', out)
         self.assertEqual(0, code, text)
         with open(out, encoding='utf-8') as f:
             plan = dict(line.rstrip('\n').split('=', 1) for line in f if '=' in line)
         self.assertEqual(['pgsql:labbase:625:30'], [r['cell'] for r in json.loads(plan['references'])])
         self.assertEqual(9, len(plan['cells'].split()))
 
+
+
+class AuditorNegativeProbe(unittest.TestCase):
+    """The re-audit's probe of 21.12.2026 (2026122100, section 4), as the auditor built it: two failed segments, one
+    per leg of PG 2500/20 (result FAIL, done false, one answer), each with a minimal request CSV and statistics JSON.
+    The comparison of 2026122100 read both, said A/B ['FAIL'], then "Every planned cell measured and paired." and
+    exit 0. It must not pass."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, 'd1')
+        for variant in ('labbase', 'release'):
+            d = os.path.join(self.root, f'd1-pgsql-{variant}-2500-w20-seg1', 'd1')
+            os.makedirs(d)
+            with open(os.path.join(d, 'seg1-requests.csv'), 'w', encoding='utf-8') as f:
+                f.write('unixms,page,durationms,wsfunction\n1,/webservice/rest/server.php,40,'
+                        'local_catquizlab_oracle_answer\n')
+            with open(os.path.join(d, 'seg1-sqlstats.json'), 'w', encoding='utf-8') as f:
+                json.dump({'statements': [{'calls': 1, 'rows': 1, 'total_ms': 1.0}]}, f)
+            with open(os.path.join(d, 'matrix.jsonl'), 'w', encoding='utf-8') as f:
+                f.write(json.dumps({'step': 'seg1', 'kind': 'segment', 'result': 'FAIL', 'done': False,
+                                    'answered_before': 0, 'answered_after': 1, 'seconds': 60}) + '\n')
+
+    def test_two_failed_segments_are_not_a_pass(self):
+        code, text = run(os.path.join(HERE, 'd1_compare.py'), self.root, 'pgsql:labbase:2500:20 pgsql:release:2500:20')
+        self.assertEqual(1, code, text)
+        self.assertNotIn('Every planned cell measured', text)
+        self.assertIn('GAP FAILED', text)
+        self.assertIn('GAP NOT TERMINAL', text)
+        self.assertIn('GAP MISSING', text)  # the telemetry a segment must carry: traces, spans, samples, vmstat
+        self.assertIn('NOT A PASS', text)
 
 if __name__ == '__main__':
     unittest.main()

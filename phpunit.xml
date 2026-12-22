@@ -50,6 +50,7 @@
       <file>renderer.php</file>
       <file>rsslib.php</file>
       <file>batch.php</file>
+      <file>classicref.php</file>
       <file>compare.php</file>
       <file>enginediagnosis.php</file>
       <file>experiment.php</file>

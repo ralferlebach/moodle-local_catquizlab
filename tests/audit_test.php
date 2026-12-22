@@ -562,7 +562,8 @@ final class audit_test extends \advanced_testcase {
         // A worker that crashed a second ago: heartbeat fresh, process gone.
         // It used to hold the only slot for five minutes, during which the page
         // said "1 worker running" and the pipeline said "all-slots-busy".
-        $registry::acquire_slot(1, 'crashed', 999999);
+        // A pid above pid_max: none on any host (999999 can exist where pid_max is 4194304).
+        $registry::acquire_slot(1, 'crashed', (((int) @file_get_contents('/proc/sys/kernel/pid_max')) ?: 4194304) + 1000);
         $DB->set_field('local_catquizlab_worker', 'status', $registry::STATUS_RUNNING, ['workerid' => 'crashed']);
         $DB->set_field('local_catquizlab_worker', 'heartbeat', time(), ['workerid' => 'crashed']);
         $this->assertSame(1, $registry::summary()['live']);

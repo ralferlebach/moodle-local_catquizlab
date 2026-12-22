@@ -17,6 +17,10 @@
 # as d1_cells.py), STEP_DEADLINE
 # (epoch seconds the step is stopped at, default now + 330 minutes), POST_MIN (minutes kept after play for the
 # checkpoint and the reports, default 45), WEBLIMIT.
+# EFFECTIVE (the cell's effective answers from the plan, d1_cells.py: a classical sitting answers its whole pool, 2502
+# for ANSWERS 2500) — required: segment 1 refuses a prepared pool of another size before anything is played and writes
+# $OUT/design.json; the segment that finishes checks the traces against EFFECTIVE (re-audit 2026121800 5.3: D1
+# 50507193371 checked complete traces of 2502 answers against the nominal 2500 and called them failed).
 # Writes "done=true|false" and "checkpoint=written|none" to $GITHUB_OUTPUT.
 #
 # Re-audits 2026121701/02 (#172/#177/#183): all eight segment-1 jobs of D1 49918437499 were red in "Play segment 1"
@@ -29,7 +33,7 @@
 # reports, so a report that fails still makes the segment red but its fresh state is handed on. The times of the
 # phases are written to $OUT/$name-phases.jsonl: the measured budget of the checkpoint and the reports.
 set -euo pipefail
-: "${DB:?}" "${ANSWERS:?}" "${WORKERS:?}" "${SEG:?}" "${LINE:?}" "${STATE:?}" "${OUT:?}" "${MOODLE_ROOT:?}" "${CORE_ROOT:?}" "${SCRIPTS:?}"
+: "${DB:?}" "${ANSWERS:?}" "${EFFECTIVE:?}" "${WORKERS:?}" "${SEG:?}" "${LINE:?}" "${STATE:?}" "${OUT:?}" "${MOODLE_ROOT:?}" "${CORE_ROOT:?}" "${SCRIPTS:?}"
 SEGMENT_MIN="${SEGMENT_MIN:-250}"
 STEP_DEADLINE="${STEP_DEADLINE:-$(( $(date +%s) + 330 * 60 ))}"
 POST_MIN="${POST_MIN:-45}"
@@ -76,6 +80,19 @@ else
     php "$CLI/smoke.php" --strategy=classic --persons="$WORKERS" --concurrency="$WORKERS" \
         --minanswers=$(( ANSWERS / 2 )) --prepare-only --keep --summary="$OUT/prepared.json" | tee "$OUT/prepared.txt"
     experiment="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["experimentid"]))' "$OUT/prepared.json")"
+    # The pool as prepared against the effective count the plan manifested: another size is a different design, and
+    # nothing is played (5.3). The design is written before the play, beside the evidence.
+    python3 - "$OUT/prepared.json" "$ANSWERS" "$EFFECTIVE" "$OUT/design.json" <<'PY'
+import json, sys
+prepared, nominal, effective, out = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+pool = json.load(open(prepared)).get('poolitems')
+if not isinstance(pool, int) or pool != effective:
+    print(f'::error::the prepared pool holds {pool} items, the plan manifests {effective} effective answers for '
+          f'{nominal} nominal: a different design, nothing played', file=sys.stderr)
+    sys.exit(1)
+json.dump({'nominal': nominal, 'effective': effective, 'poolitems': pool}, open(out, 'w'))
+print(f'Design: {nominal} nominal answers, {effective} effective (the prepared pool).')
+PY
 fi
 test "${experiment:-0}" -gt 0
 output "checkpoint=none"
@@ -143,7 +160,7 @@ done="$(python3 "$SCRIPTS/d1_segment_row.py" row "$OUT/segment-$SEG.json" "$OUT/
     "${WEBLIMIT:-}")"
 python3 "$SCRIPTS/d1_telemetry_check.py" "$OUT" "$name" | tee "$OUT/$name-telemetry.txt"
 if [ "$done" = true ]; then
-    php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$ANSWERS" | tee "$OUT/check.txt"
+    php "$CLI/long_run_check.php" --experimentid="$experiment" --answers="$EFFECTIVE" | tee "$OUT/check.txt"
     php "$CLI/export_lifecycle.php" --experimentid="$experiment" > "$OUT/lifecycle.ndjson"
     python3 "$SCRIPTS/long_run_checkpoint.py" finish --state "$STATE" --segment "$SEG" --line "$LINE" \
         --summary "$OUT/segment-$SEG.json"

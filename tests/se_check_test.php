@@ -16,6 +16,7 @@
 
 namespace local_catquizlab;
 
+use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\se_check;
 
 /**
@@ -107,5 +108,45 @@ final class se_check_test extends \advanced_testcase {
         $partial = se_check::reference($trace, 7, 0.0, $items, []);
         $this->assertNull($partial['fisher']);
         $this->assertSame(1, $partial['counts']['withparams']);
+    }
+
+    /**
+     * Exactly the sittings that must be there (#197 DoD02, re-audit 2026122100): an ended sitting without a trace is a
+     * mismatch, not a sitting left out; nothing to check, or only unknowns, is no pass; a sitting still in play is not
+     * expected, and shown as a result it would be a mismatch.
+     */
+    public function test_the_expected_set_is_checked_exactly(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $runid = (int) $generator->create_run()->id;
+        $this->assertFalse(se_check::passes(se_check::runs([$runid])), 'nothing to check is no pass');
+
+        $notrace = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => 0,
+            'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1, 'nextruntime' => 0, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => 0,
+            'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'nextruntime' => 0, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $this->assertSame([$notrace], se_check::expected($runid));
+
+        $report = se_check::runs([$runid]);
+        $this->assertSame(1, $report['expected']);
+        $this->assertSame(1, $report['checked']);
+        $this->assertSame(1, $report['mismatches']);
+        $this->assertSame(['no trace'], $report['sittings'][0]['problems']);
+        $this->assertSame(se_check::MISMATCH, $report['sittings'][0]['verdict']);
+        $this->assertFalse(se_check::passes($report));
+
+        // The pass rule on its own: complete, no mismatch, at least one with the engine's SE.
+        $report = static fn(int $expected, int $checked, int $matches): array =>
+            ['expected' => $expected, 'checked' => $checked, 'mismatches' => 0, 'matches' => $matches];
+        $this->assertTrue(se_check::passes($report(2, 2, 1)));
+        $this->assertFalse(se_check::passes($report(3, 2, 2)), 'one not checked');
+        $this->assertFalse(se_check::passes($report(2, 3, 3)), 'one shown that is not an ended sitting');
+        $this->assertFalse(se_check::passes($report(2, 2, 0)), 'only unknowns');
     }
 }

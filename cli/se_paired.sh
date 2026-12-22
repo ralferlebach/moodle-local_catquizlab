@@ -34,7 +34,7 @@ for i in $(seq 1 60); do
     [ "$left" = 0 ] && [ "$workers" = 0 ] && break
     sleep 10
 done
-php "$CLI/se_check.php" --experimentid="$E" | tee "$OUT/se-check.txt"
+php "$CLI/se_check.php" --experimentid="$E" ${RSCRIPT:+--rscript="$RSCRIPT"} | tee "$OUT/se-check.txt"
 status=${PIPESTATUS[0]}
 # The pilots must have been played as pilots: a regression that never meets one proves nothing about them.
 awk '{ for (f = 1; f <= NF; f++) if ($f ~ /^[0-9]+\/[0-9]+\/[0-9]+\/[0-9]+$/) { split($f, c, "/"); if (c[3] > 0) found = 1 } }

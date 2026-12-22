@@ -69,7 +69,7 @@
     "scheduler": ["scheduler"],
     "load": ["load"],
     "long-run-2500": ["long-run-2500"],
-    "long-run-twenty": ["long-run-twenty-1", "long-run-twenty-2", "long-run-twenty-3"],
+    "long-run-twenty": ["long-run-twenty-1", "long-run-twenty-2", "long-run-twenty-3", "long-run-twenty-4"],
     "long-run-retry": ["long-run-retry"],
     "worker-admission": ["worker-admission"],
     "long-run-paired": ["long-run-paired"],

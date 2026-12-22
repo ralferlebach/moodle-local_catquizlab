@@ -512,11 +512,22 @@ jobs:
           MINUTES: 4
         run: bash local/catquizlab/cli/smoke_all.sh
 
+      # R for the research package's re-analysis in the steps of #197 and #198, as in moodle-ci.yml: pinned to the version
+      # of Ubuntu 24.04 (4.3.3); another one fails the install instead of passing unnoticed. Base R only.
+      - name: Install R for the re-analysis of the SE and CLASSIC reference steps (pinned)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends r-base-core=4.3.3-2build2
+          Rscript --version
+
       # Issue 197 DoD02 (re-audit 2026121700): the global θ and SE of real sittings everywhere they are shown. CLASSIC,
       # CAT (fastest) and ALLSUBS on the same persons and seeded pool, four pilot questions per run set before any
       # worker; then, per sitting, the engine's root θ/SE against trace, results row (pages), attempt CSV and research
       # package, and the Fisher reference 1/sqrt(I) at the engine's θ over the productive root items (pilots by the
       # engine's own record and unanswered questions out). Fails on any mismatch and when no pilot was played as one.
+      # Re-audit 2026122100: exactly the expected sittings (every one collected, also one without a trace), every local
+      # scale the engine estimated (engine, trace, subscale CSV, package), and the package's R re-analysis must
+      # reproduce the dashboard's SE figures.
       - name: Issue 197 — SE regression, paired CLASSIC/CAT/ALLSUBS with pilots, engine to trace, pages, CSV and R
         working-directory: ${{ matrix.dirroot }}
         timeout-minutes: 20
@@ -524,7 +535,57 @@ jobs:
           MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
           CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
           OUT: /tmp/catquizlab-se
+          RSCRIPT: Rscript
         run: bash local/catquizlab/cli/se_paired.sh
+
+      # Issue 198 DoD03: the CLASSIC reference across campaigns with real workers. Three experiments of one design
+      # (seed, 2PL, pool, persons): Short plays CLASSIC once beside lowestsub, Middle and Long play lowestsub with larger
+      # budgets, Long has one twin more than Short. Short is assigned as the reference of both, then checked: CLASSIC
+      # played once, every valid target sitting paired with the same Short sittings in both contrasts, the items both
+      # answered scored the same by the real stored scores, Long's extra twin said as without a reference, a pooled
+      # selection pairing nothing across the campaigns, Short's sittings unchanged; results page, reference page,
+      # pair list CSV and research package alike, and the package's R re-analysis reproducing the dashboard. The SE
+      # check of #197 runs over the same real sittings. R as in moodle-ci.yml, pinned.
+      - name: Issue 198 — CLASSIC played once, two target campaigns of other budgets, pages, CSV, package and R
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 25
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-classicref
+          RSCRIPT: Rscript
+        run: bash local/catquizlab/cli/classic_reference_e2e.sh
+
+      # Issue 183 DoD02: golden pairs of real sittings. One design (smoke.php's, seed 42), CLASSIC and an adaptive
+      # strategy, two twins, played twice: A one sitting at a time and undisturbed; B four at once, every sitting's
+      # execution ended at its fifteenth answer and resumed by a retry, and its seventh answer's response held back past
+      # the worker's waits and reconciled (a late completion). Both kept; then every sitting of A against B — each step's
+      # item, answer, θ and SE and each end (how, validity, items, θ, SE, stop reason) — must be identical.
+      - name: Issue 183 — golden pairs, one sitting at a time against four in parallel with retry and late completion
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 30
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          cfg --component=local_catquizlab --name=loadguard_minfailures --set=0
+          trap 'cfg --component=local_catquizlab --name=retry_spread --unset;
+                cfg --component=local_catquizlab --name=loadguard_minfailures --unset' EXIT
+          mkdir -p /tmp/catquizlab-golden
+          php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=2 --minanswers=30 \
+            --concurrency=1 --minutes=12 --no-navigation-failures --keep | tee /tmp/catquizlab-golden/a.log
+          a=$(sed -n 's/.*Defined experiment \([0-9]*\)\..*/\1/p' /tmp/catquizlab-golden/a.log | head -1)
+          CATQUIZLAB_FAULTS=endexecution@15,slowresponse@7 php local/catquizlab/cli/smoke.php \
+            --strategies=classic,fastest --persons=2 --minanswers=30 --concurrency=4 --minutes=15 \
+            --no-navigation-failures --expect-injected-ends=4 --keep | tee /tmp/catquizlab-golden/b.log
+          b=$(sed -n 's/.*Defined experiment \([0-9]*\)\..*/\1/p' /tmp/catquizlab-golden/b.log | head -1)
+          test -n "$a" && test -n "$b"
+          php local/catquizlab/cli/golden_pairs.php --list --experimentid="$a" --out=/tmp/catquizlab-golden/a.csv
+          php local/catquizlab/cli/golden_pairs.php --list --experimentid="$b" --out=/tmp/catquizlab-golden/b.csv
+          php local/catquizlab/cli/golden_pairs.php --compare /tmp/catquizlab-golden/a.csv /tmp/catquizlab-golden/b.csv \
+            | tee /tmp/catquizlab-golden/compare.txt
 
 
       # Issue 138 AK3: the order engine attempt → trace → collected under real
@@ -836,6 +897,9 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
           cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
           cp -r /tmp/catquizlab-se evidence/se-regression 2>/dev/null || true
+          cp -r /tmp/catquizlab-classicref evidence/classic-reference 2>/dev/null || true
+          cp -r /tmp/catquizlab-golden evidence/golden-pairs 2>/dev/null || true
+          rm -rf evidence/classic-reference/package-middle
 
       - name: Upload the evidence
         if: always()

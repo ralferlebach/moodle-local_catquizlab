@@ -66,6 +66,9 @@ class research_package {
             'designstopreached', 'stopreached', 'contractviolations', 'terminalreasoncode'],
         'analysis_population' => ['attemptid', 'runid', 'inpopulation', 'reason'],
         'scale_maps' => ['runid', 'catscaleid', 'parentcatscaleid', 'level', 'category', 'subscale', 'nodekey'],
+        'classic_reference' => ['assignmentid', 'targetexperimentid', 'sourceexperimentid', 'assignmentstatus',
+            'compathash', 'timecreated'],
+        'classic_reference_pairs' => classic_reference::PAIR_COLUMNS,
     ];
 
     /** @var array<string, array<mixed>> Open table streams while a package is written. */
@@ -78,8 +81,10 @@ class research_package {
      */
     public static function columns(): array {
         $out = [];
-        foreach (array_keys(research_codebook::tables()) as $table) {
-            switch ($table) {
+        foreach (array_keys(research_codebook::all_tables()) as $table) {
+            $base = str_starts_with($table, 'reference_') && in_array(substr($table, 10), self::REFERENCE_TABLES, true)
+                ? substr($table, 10) : $table;
+            switch ($base) {
                 case 'items':
                     $out[$table] = export_dataset::ITEM_COLUMNS;
                     break;
@@ -96,11 +101,83 @@ class research_package {
                     $out[$table] = results_export::SUBSCALE_COLUMNS;
                     break;
                 default:
-                    $out[$table] = self::OWN_COLUMNS[$table];
+                    $out[$table] = self::OWN_COLUMNS[$base];
             }
         }
 
         return $out;
+    }
+
+    /** @var string[] The tables a reference repeats for the source sittings it names (#198), in package order. */
+    public const REFERENCE_TABLES = ['runs', 'items', 'attempts', 'steps', 'truth_profiles', 'estimated_profiles',
+        'scale_maps'];
+
+    /**
+     * The tables of the CLASSIC reference (#198): its assignment, its pair list, and for the reference sittings the
+     * pair list names the same tables as for this experiment's own (reference_runs, …), restricted to those
+     * sittings and their runs — what an external re-analysis pairs from, with the same code as for the own sittings.
+     *
+     * @param int $experimentid The target experiment.
+     * @param string $rule The validity rule.
+     * @param \core_files\archive_writer $zip The archive.
+     * @param mixed[] $manifest The manifest.
+     * @return void
+     */
+    protected static function reference_tables(
+        int $experimentid,
+        string $rule,
+        \core_files\archive_writer $zip,
+        array &$manifest
+    ): void {
+        global $DB;
+
+        $row = $experimentid > 0 ? classic_reference::active($experimentid) : null;
+        $pairs = $row === null ? [] : iterator_to_array(classic_reference::pair_rows($experimentid, $rule), false);
+        self::table('classic_reference', $row === null ? [] : [['assignmentid' => (int) $row->id,
+            'targetexperimentid' => (int) $row->targetexperimentid, 'sourceexperimentid' => (int) $row->sourceexperimentid,
+            'assignmentstatus' => (int) $row->status === classic_reference::ACTIVE ? 'active' : 'revoked',
+            'compathash' => (string) $row->compathash, 'timecreated' => (int) $row->timecreated]], $zip, $manifest);
+        self::table('classic_reference_pairs', $pairs, $zip, $manifest);
+        $named = [];
+        foreach ($pairs as $pair) {
+            if ($pair['referenceattemptid'] !== null && $pair['pairstatus'] === 'paired') {
+                $named[(int) $pair['referencerunid']][(int) $pair['referenceattemptid']] = true;
+            }
+        }
+        ksort($named);
+        $runids = array_keys($named);
+        $only = static function (string $level) use ($named): \Generator {
+            foreach ($named as $runid => $ids) {
+                $query = new results_query(['runid' => $runid, 'validity' => result_validity::ALL]);
+                foreach (results_export::iterate($query, $level)['rows'] as $r) {
+                    if (isset($ids[(int) $r['attemptid']])) {
+                        yield $r;
+                    }
+                }
+            }
+        };
+        $runs = [];
+        $schemas = [];
+        foreach ($runids as $runid) {
+            $runs += (new results_query(['runid' => $runid]))->runs();
+            $manifestjson = (string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]);
+            $schemas[$runid] = seed_domains::rng_schema(json_decode($manifestjson, true) ?: []);
+        }
+        // The reference runs' manifest entries stay out of this experiment's manifest: these are not its runs.
+        $aside = ['runs' => []];
+        self::table('reference_runs', $runs === [] ? [] : self::runs($runs, $schemas, $aside), $zip, $manifest);
+        self::table('reference_items', self::per_run(
+            $runids,
+            static fn(int $id): array => export_dataset::items([$id])['rows']
+        ), $zip, $manifest);
+        self::table('reference_attempts', $only(results_export::LEVEL_ATTEMPT), $zip, $manifest);
+        self::table('reference_steps', $only(results_export::LEVEL_STEP), $zip, $manifest);
+        self::table('reference_truth_profiles', self::per_run(
+            $runids,
+            static fn(int $id): array => export_dataset::ground_truth([$id])['rows']
+        ), $zip, $manifest);
+        self::table('reference_estimated_profiles', $only(results_export::LEVEL_SUBSCALE), $zip, $manifest);
+        self::table('reference_scale_maps', self::scale_maps($runids), $zip, $manifest);
     }
 
     /**
@@ -151,7 +228,7 @@ class research_package {
 
         $runs = (new results_query($filter))->runs();
         /** @var array<string, int> $tables */
-        $tables = array_fill_keys(array_keys(research_codebook::tables()), 0);
+        $tables = array_fill_keys(array_keys(research_codebook::all_tables()), 0);
         $exact = array_fill_keys(array_keys($tables), true);
         $exact['steps'] = false;
         $exact['estimated_profiles'] = false;
@@ -356,6 +433,14 @@ class research_package {
             // administered item (items.assignedcatscaleid) to its subscale, also where the engine gave that subscale no
             // estimate (#157).
             self::table('scale_maps', self::scale_maps($runids), $zip, $manifest);
+            // The CLASSIC reference of another campaign (#198 AK05): the assignment, the pair list, and the reference
+            // sittings it names — what an external re-analysis pairs from. Empty tables without an assignment.
+            self::reference_tables(
+                $experimentid,
+                (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM),
+                $zip,
+                $manifest
+            );
             // The dashboard's figures, under the same engine information setting as the steps table (the flows).
             $reference = research_reference::figures($filter);
         } finally {
@@ -501,7 +586,7 @@ class research_package {
         $columns = self::columns();
         $definitions = research_codebook::columns();
         $tables = [];
-        foreach (research_codebook::tables() as $table => $meta) {
+        foreach (research_codebook::all_tables() as $table => $meta) {
             $tables[$table] = $meta + ['file' => 'data/' . $table . '.csv', 'columns' => array_map(
                 static fn(string $column): array => ['name' => $column] + ($definitions[$column]
                     ?? ['type' => 'string', 'unit' => '', 'en' => '', 'de' => '']),

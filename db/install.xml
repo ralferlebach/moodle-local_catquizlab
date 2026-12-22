@@ -517,5 +517,29 @@
         <INDEX NAME="experimentid" UNIQUE="false" FIELDS="experimentid"/>
       </INDEXES>
     </TABLE>
+    <TABLE NAME="local_catquizlab_classicref" COMMENT="Explicit CLASSIC references across campaigns (#198): one row per assignment of a source experiment's CLASSIC sittings to a target experiment, kept when revoked. Neither experiment's own data is changed or copied; pairing without an active row stays within the experiment.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="targetexperimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment whose targeted modes are compared with the reference."/>
+        <FIELD NAME="sourceexperimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment whose CLASSIC sittings are the reference; read, never written."/>
+        <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="1 active, 0 revoked. At most one active row per target."/>
+        <FIELD NAME="compatjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The compatibility verdict at assignment: per cell the source and target runs, what was compared and why a cell is out (classic_reference::compatibility())."/>
+        <FIELD NAME="compathash" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of the identities compared (runs, pools, scale maps, profiles, seeds, engine): a later check that differs says the source or the target changed."/>
+        <FIELD NAME="note" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the reference was assigned, as the operator wrote it."/>
+        <FIELD NAME="usercreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="userrevoked" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timerevoked" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="revokereason" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="targetexperimentid" TYPE="foreign" FIELDS="targetexperimentid" REFTABLE="local_catquizlab_experiment" REFFIELDS="id"/>
+        <KEY NAME="sourceexperimentid" TYPE="foreign" FIELDS="sourceexperimentid" REFTABLE="local_catquizlab_experiment" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="targetstatus" UNIQUE="false" FIELDS="targetexperimentid, status"/>
+      </INDEXES>
+    </TABLE>
   </TABLES>
 </XMLDB>

@@ -3,8 +3,8 @@
 
 The case of 0.7.97 (run 47519877490): segment 1 green and not finished, segment 2 red, segment 3 must not play
 segment 1's state again. Checked twice: the checkpoint script on a simulated chain, and the wiring of
-acceptance.yml's three segment jobs (the state uploaded only after a green segment, verified before the restore,
-consumed after it). Usage: test_long_run_checkpoint.py [acceptance.yml]; exit 1 on any case not as expected.
+acceptance.yml's four segment jobs (the state uploaded only after a green segment, verified before the restore,
+consumed after it; re-audit 2026121800 6: up to four segments for the twenty of moodle53, policy and jobs in step). Usage: test_long_run_checkpoint.py [acceptance.yml]; exit 1 on any case not as expected.
 """
 import json
 import os
@@ -118,13 +118,81 @@ def chain_cases():
         shutil.copy(os.path.join(s2, 'done.json'), os.path.join(s3, 'done.json'))
         case('checkpoint and done.json together: refused', refused(cp.verify, s3, 3, 'legacy', ENV) is not None)
         case('segment 1 loads nothing', refused(cp.verify, s1, 1, 'legacy', ENV) is not None)
+    four_segment_cases()
+
+
+def four_segment_cases():
+    """The chain over four segments (moodle53): resumed segment by segment, finished in the fourth or earlier."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ev = os.path.join(tmp, 'evidence')
+        os.makedirs(ev)
+        line = 'moodle53'
+        up = {}
+        state = os.path.join(tmp, 's1')
+        site(state, b'state after segment 1 ')
+        cp.write(state, 1, line, summary(ev, 1, False, 0, 12000), ENV)
+        up[1] = os.path.join(tmp, 'artifact-1')
+        artifact(state, up[1])
+        answered = 12000
+        for seg in (2, 3):
+            here = os.path.join(tmp, f's{seg}')
+            artifact(up[seg - 1], here)
+            todo, exp = cp.verify(here, seg, line, ENV)
+            case(f'four segments: segment {seg} resumes the checkpoint of segment {seg - 1}', todo is True and exp == 7)
+            cp.consume(here)
+            site(here, f'state after segment {seg} '.encode())
+            c = cp.write(here, seg, line, summary(ev, seg, False, answered, answered + 12000), ENV)
+            answered += 12000
+            case(f'four segments: segment {seg} green and open hands on its own checkpoint',
+                 c['segment'] == seg and c['answeredafter'] == answered)
+            up[seg] = os.path.join(tmp, f'artifact-{seg}')
+            artifact(here, up[seg])
+        s4 = os.path.join(tmp, 's4')
+        artifact(up[3], s4)
+        todo, exp = cp.verify(s4, 4, line, ENV)
+        case('four segments: segment 4 resumes the checkpoint of segment 3', todo is True and exp == 7)
+        cp.consume(s4)
+        d = cp.finish(s4, 4, line, summary(ev, 4, True, answered, 50040), ENV)
+        case('four segments: finished in segment 4, done.json of segment 4', d['segment'] == 4
+             and sorted(os.listdir(s4)) == ['done.json'])
+        # Segment 4 offered segment 2's checkpoint (the 0.7.97 mix-up one segment on), or nothing, or another line's.
+        artifact(up[2], s4)
+        why = refused(cp.verify, s4, 4, line, ENV)
+        case('segment 4 offered the checkpoint of segment 2: refused', why is not None, why or '')
+        empty = os.path.join(tmp, 'empty')
+        os.makedirs(empty)
+        case('segment 4 without any state (segment 3 red): refused', refused(cp.verify, empty, 4, line, ENV) is not None)
+        artifact(up[3], s4)
+        case('segment 4 offered another line\'s checkpoint: refused',
+             refused(cp.verify, s4, 4, 'legacy', ENV) is not None)
+        # Finished early (segment 2): segments 3 and 4 play nothing, the done.json carried on unchanged.
+        s2 = os.path.join(tmp, 's2-early')
+        artifact(up[1], s2)
+        cp.verify(s2, 2, line, ENV)
+        cp.consume(s2)
+        cp.finish(s2, 2, line, summary(ev, 2, True, 12000, 50040), ENV)
+        for seg in (3, 4):
+            here = os.path.join(tmp, f's{seg}-early')
+            artifact(s2, here)
+            todo, _exp = cp.verify(here, seg, line, ENV)
+            case(f'finished in segment 2: segment {seg} plays nothing (a valid early end)', todo is False)
 
 
 def workflow_cases(path):
     import yaml
     with open(path, encoding='utf-8') as f:
         jobs = yaml.safe_load(f)['jobs']
-    for n in (1, 2, 3):
+    segments = sorted(int(k.rsplit('-', 1)[1]) for k in jobs if k.startswith('long-run-twenty-'))
+    case('long-run-twenty: four segment jobs, 1 to 4', segments == [1, 2, 3, 4], str(segments))
+    with open(os.path.join(os.path.dirname(os.path.abspath(path)), '..', 'release-policy.json'), encoding='utf-8') as f:
+        policy = json.load(f)
+    case('the release policy names exactly these segment jobs',
+         policy['campaigns']['long-run-twenty'] == [f'long-run-twenty-{n}' for n in segments])
+    report = jobs.get('manifest') or {}
+    case('the manifest job (the release report) waits for every segment',
+         all(f'long-run-twenty-{n}' in (report.get('needs') or []) for n in segments))
+    last = segments[-1] if segments else 0
+    for n in segments:
         job = jobs.get(f'long-run-twenty-{n}')
         if job is None:
             case(f'long-run-twenty-{n} exists', False)
@@ -137,8 +205,17 @@ def workflow_cases(path):
         case(f'segment {n}: state uploaded only after a green segment', not bad, '; '.join(map(str, bad)))
         case(f'segment {n}: no unverified state files (state/done, state/experimentid)',
              'state/done"' not in text and 'state/done ' not in text and 'state/experimentid' not in text)
-        if n < 3:
+        if n < last:
             case(f'segment {n}: writes its checkpoint', 'long_run_checkpoint.py write' in text)
+            case(f'segment {n}: an open end is no failure here (the next segment resumes)',
+                 'did not reach their end' not in text)
+        else:
+            case(f'segment {n} (the last): not finished is red', 'did not reach their end in four segments' in text)
+            case(f'segment {n} (the last): writes no checkpoint', 'long_run_checkpoint.py write' not in text)
+        if n > 1:
+            case(f'segment {n}: loads the state of segment {n - 1}', f'long-run-twenty-state-${{{{ matrix.line }}}}-{n - 1}'
+                 in text and f'long-run-twenty-{n - 1}' in (job.get('needs') or []))
+            case(f'segment {n}: verifies as segment {n}', f'verify --state state --segment {n} ' in text)
         case(f'segment {n}: done.json only through finish',
              'long_run_checkpoint.py finish' in text or 'long_run_checkpoint.py\\" finish' in text)
         if n > 1:

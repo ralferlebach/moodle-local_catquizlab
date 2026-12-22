@@ -55,7 +55,7 @@ class worker_registry {
     /**
      * Inject a fault, for a test. Refused outside PHPUnit and Behat.
      *
-     * @param string $fault 'afterread', 'deadafterread', 'registerwait', 'beforeregisterlock' or 'afterregister'.
+     * @param string $fault 'afterread', 'deadafterread', 'registerwait', 'beforeregisterlock', 'afterregister' or 'boottime'.
      * @param callable|null $fn What happens there; null takes the fault away.
      * @return void
      */
@@ -94,6 +94,15 @@ class worker_registry {
      *     its own stop report or a process check on its host (reap_dead_processes()) says so.
      */
     public const STATE_LOST = 'lost:heartbeat';
+
+    /** @var string The end of a lost process proven by its host's boot after its last sign of life (#184 DoD04). */
+    public const STATE_HOST_REBOOTED = 'stopped:host-rebooted';
+
+    /** @var string The end of a lost process without a pid, confirmed by an operator on the command line (#184 DoD04). */
+    public const STATE_OPERATOR_CONFIRMED = 'stopped:operator-confirmed';
+
+    /** @var int Seconds a last sign of life has to lie before the boot to count as before it (clock steps at boot). */
+    public const BOOT_MARGIN = 120;
 
     /**
      * Whether this worker has reported since it was started.
@@ -658,6 +667,7 @@ class worker_registry {
                 'heartbeatage' => time() - (int) $row->heartbeat, 'leases' => 0]);
         }
         self::confirm_lost($host);
+        self::confirm_rebooted($host);
 
         return $released;
     }
@@ -728,6 +738,223 @@ class worker_registry {
         }
 
         return $confirmed;
+    }
+
+    /**
+     * The rows of this host the heartbeat reaper marked (STATE_LOST) whose last sign of life lies before the host's
+     * last boot: their end proven, pid or none (#184 DoD04). A process does not outlive its kernel; every process alive
+     * now was started after the boot. This is the one proof of an end that a registration of before 2026122100 —
+     * started by the launcher, no pid recorded — can get without a person: confirm_lost() needs a pid, and a pid of
+     * before a boot may now name an unrelated process. No boot time readable (no /proc/stat), or a sign of life within
+     * BOOT_MARGIN of it: nothing proven, nothing changed. Only the row as read: same process start, generation and
+     * heartbeat, still lost.
+     *
+     * @param string $host This host.
+     * @return int Rows confirmed.
+     */
+    protected static function confirm_rebooted(string $host): int {
+        global $DB;
+
+        $boot = self::boot_time();
+        if ($boot <= 0) {
+            return 0;
+        }
+        $rows = $DB->get_records_select(
+            'local_catquizlab_worker',
+            'status = :crashed AND workerstate = :lost AND hostname = :host AND heartbeat < :before AND timestarted < :since',
+            ['crashed' => self::STATUS_CRASHED, 'lost' => self::STATE_LOST, 'host' => $host,
+                'before' => $boot - self::BOOT_MARGIN, 'since' => $boot - self::BOOT_MARGIN],
+            '',
+            'id, workerid, slot, pid, heartbeat, timestarted, generation'
+        );
+        $confirmed = 0;
+        foreach ($rows as $row) {
+            $DB->execute(
+                "UPDATE {local_catquizlab_worker}
+                    SET workerstate = :state, timemodified = :now
+                  WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started
+                        AND COALESCE(generation, '') = :generation AND status = :crashed AND workerstate = :lost",
+                ['state' => self::STATE_HOST_REBOOTED, 'now' => time(), 'id' => $row->id,
+                    'heartbeat' => (int) $row->heartbeat, 'started' => (int) $row->timestarted,
+                    'generation' => (string) ($row->generation ?? ''), 'crashed' => self::STATUS_CRASHED,
+                    'lost' => self::STATE_LOST]
+            );
+            $state = (string) $DB->get_field('local_catquizlab_worker', 'workerstate', ['id' => $row->id]);
+            if ($state !== self::STATE_HOST_REBOOTED) {
+                continue;
+            }
+            $confirmed++;
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => (string) $row->workerid, 'slot' => (int) $row->slot,
+                'process' => (int) $row->timestarted, 'generation' => self::fingerprint((string) ($row->generation ?? '')),
+                'why' => 'host-rebooted', 'pid' => $row->pid === null ? null : (int) $row->pid, 'boot' => $boot,
+                'heartbeatage' => time() - (int) $row->heartbeat, 'leases' => 0]);
+        }
+
+        return $confirmed;
+    }
+
+    /**
+     * When this host last booted (Unix time, /proc/stat "btime"); 0 where it cannot be read.
+     *
+     * @return int
+     */
+    public static function boot_time(): int {
+        if (isset(self::$faults['boottime'])) {
+            return (int) (self::$faults['boottime'])();
+        }
+        $stat = @file_get_contents('/proc/stat');
+        if (is_string($stat) && preg_match('/^btime\s+(\d+)$/m', $stat, $m)) {
+            return (int) $m[1];
+        }
+
+        return 0;
+    }
+
+    /**
+     * The registrations of before 2026122100 that hold an identity the registry cannot release on its own (#184 DoD04):
+     * a generation, no pid, not ended. Started by the launcher before spawn() recorded the process, they are given no
+     * pid afterwards — not from a process list, not from a name: nothing proves which process is theirs. Each in one
+     * state: "draining" (up, heartbeat fresh: it plays on and ends by its own report — the slot stays its own, nothing
+     * is changed), "lost" (marked lost or about to be: its slot is refused to every new process until its end is
+     * proven — the host's boot after its last sign of life, automatically, or an operator's confirmation, cli/
+     * worker_legacy.php).
+     *
+     * @param int|null $now The clock.
+     * @param \stdClass[]|null $rows The registry's rows when the caller has read them already (summary()).
+     * @return array<array{workerid: string, slot: int, hostname: string, generation: string, state: string,
+     *     heartbeatage: int, currentattempt: int, stoprequested: bool}>
+     */
+    public static function legacy_rows(?int $now = null, ?array $rows = null): array {
+        global $DB;
+
+        $now = $now ?? time();
+        $rows = $rows ?? $DB->get_records_select(
+            'local_catquizlab_worker',
+            "(pid IS NULL OR pid = 0) AND COALESCE(generation, '') <> '' AND status IN (:starting, :running, :crashed)",
+            ['starting' => self::STATUS_STARTING, 'running' => self::STATUS_RUNNING, 'crashed' => self::STATUS_CRASHED],
+            'slot ASC, workerid ASC'
+        );
+        $out = [];
+        foreach ($rows as $row) {
+            if (
+                (int) ($row->pid ?? 0) > 0 || (string) ($row->generation ?? '') === '' || self::ended($row)
+                || !in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING, self::STATUS_CRASHED], true)
+            ) {
+                continue;
+            }
+            $up = in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true);
+            $fresh = $up && (int) $row->heartbeat >= $now - self::HEARTBEAT_TIMEOUT;
+            if (!$up && (string) ($row->workerstate ?? '') !== self::STATE_LOST) {
+                // Crashed by its own report without "stopped": not a lost process, nothing for this path.
+                continue;
+            }
+            $out[] = ['workerid' => (string) $row->workerid, 'slot' => (int) $row->slot,
+                'hostname' => (string) ($row->hostname ?? ''), 'generation' => self::fingerprint((string) $row->generation),
+                'state' => $fresh ? 'draining' : 'lost', 'heartbeatage' => $now - (int) $row->heartbeat,
+                'currentattempt' => (int) ($row->currentattempt ?? 0), 'stoprequested' => (int) ($row->stoprequested ?? 0) > 0];
+        }
+
+        return $out;
+    }
+
+    /**
+     * An operator's confirmation that a lost registration without a pid has ended (#184 DoD04): its identity and slot
+     * given again. Only the process the operator saw: named by its worker id and generation fingerprint (cli/
+     * worker_legacy.php --list); refused when its heartbeat is fresh, a pid is recorded (the registry decides those
+     * itself), it has ended already, or another process holds the identity now. Audited: who, when, why, in the run log.
+     * Nothing else of the row changes; what it held was given back when it was marked lost (reap()).
+     *
+     * @param string $workerid The worker.
+     * @param string $fingerprint Its generation's fingerprint, as listed.
+     * @param int $userid Who confirms.
+     * @param string $note Why (required).
+     * @param int|null $now The clock.
+     * @return string '' when confirmed, else why not: missing, pid-recorded, generation-changed, heartbeat-fresh,
+     *     already-ended, not-lost, note-missing.
+     */
+    public static function confirm_legacy_end(
+        string $workerid,
+        string $fingerprint,
+        int $userid,
+        string $note,
+        ?int $now = null
+    ): string {
+        global $DB;
+
+        $now = $now ?? time();
+        if (trim($note) === '') {
+            return 'note-missing';
+        }
+        $why = 'missing';
+        $done = self::fenced($workerid, null, static function (\stdClass $row) use ($DB, $fingerprint, $now, &$why): bool {
+            if ((int) ($row->pid ?? 0) > 0) {
+                $why = 'pid-recorded';
+            } else if ((string) ($row->generation ?? '') === '' || self::fingerprint((string) $row->generation) !== $fingerprint) {
+                $why = 'generation-changed';
+            } else if (self::ended($row)) {
+                $why = 'already-ended';
+            } else if (
+                in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
+                && (int) $row->heartbeat >= $now - self::HEARTBEAT_TIMEOUT
+            ) {
+                $why = 'heartbeat-fresh';
+            } else if ((int) $row->status !== self::STATUS_CRASHED || (string) ($row->workerstate ?? '') !== self::STATE_LOST) {
+                // Up with a stale heartbeat: the reaper marks it lost (and gives back what it held) first.
+                $why = 'not-lost';
+            } else {
+                $DB->update_record('local_catquizlab_worker', (object) ['id' => $row->id,
+                    'workerstate' => self::STATE_OPERATOR_CONFIRMED, 'timemodified' => $now]);
+                $why = '';
+            }
+
+            return $why === '';
+        });
+        $row = $done ? $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]) : false;
+        if ($row) {
+            run_log::record(0, run_log::WORKER_REAPED, ['workerid' => $workerid, 'slot' => (int) $row->slot,
+                'process' => (int) $row->timestarted, 'generation' => $fingerprint, 'why' => 'operator-confirmed',
+                'pid' => null, 'user' => $userid, 'note' => trim($note), 'heartbeatage' => $now - (int) $row->heartbeat,
+                'leases' => 0]);
+        }
+
+        return $why;
+    }
+
+    /**
+     * Ask a live registration without a pid to finish its sitting and stop (#184 DoD04): the drain an operator may
+     * choose for a legacy process instead of waiting for its own end. Named by worker id and generation fingerprint;
+     * only while it is up with a fresh heartbeat. It is asked, not killed: its claim stays its own until it reports.
+     *
+     * @param string $workerid The worker.
+     * @param string $fingerprint Its generation's fingerprint, as listed.
+     * @param int|null $now The clock.
+     * @return string '' when asked, else why not: missing, pid-recorded, generation-changed, not-live, already-asked.
+     */
+    public static function drain_legacy(string $workerid, string $fingerprint, ?int $now = null): string {
+        global $DB;
+
+        $now = $now ?? time();
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+        if (!$row) {
+            return 'missing';
+        }
+        if ((int) ($row->pid ?? 0) > 0) {
+            return 'pid-recorded';
+        }
+        if ((string) ($row->generation ?? '') === '' || self::fingerprint((string) $row->generation) !== $fingerprint) {
+            return 'generation-changed';
+        }
+        if (
+            !in_array((int) $row->status, [self::STATUS_STARTING, self::STATUS_RUNNING], true)
+            || (int) $row->heartbeat < $now - self::HEARTBEAT_TIMEOUT
+        ) {
+            return 'not-live';
+        }
+        if ((int) $row->stoprequested > 0) {
+            return 'already-asked';
+        }
+
+        return self::ask_to_stop($row, $now) ? '' : 'generation-changed';
     }
 
     /**
@@ -1256,7 +1483,7 @@ class worker_registry {
      * @param int|null $now The clock (default: now).
      * @return array{live: int, starting: int, waiting: int, crashed: int, stopped: int, jobsdone: int, lasterror: ?string,
      *     playing: int, ready: int, guardwaiting: int, draining: int, stale: int, nextadmission: int, heartbeatage: int,
-     *     lastplanned: int, playingdraining: int, early: int, orphanleases: int}
+     *     lastplanned: int, playingdraining: int, early: int, orphanleases: int, legacydraining: int, legacylost: int}
      */
     public static function summary(?int $now = null): array {
         global $DB;
@@ -1298,6 +1525,10 @@ class worker_registry {
             // Sittings in play whose lease holder is no live worker: held by a process the registry no longer knows
             // (CLARA 30.11.2026: 18); the reaper or the lease's end hands them back.
             'orphanleases' => 0,
+            // Registrations of before 2026122100 without a pid (#184 DoD04): live and left to end by themselves, and
+            // lost ones whose slot stays refused until their end is proven (legacy_rows()).
+            'legacydraining' => 0,
+            'legacylost' => 0,
         ];
         foreach ($rows as $row) {
             $summary['jobsdone'] += (int) $row->jobsdone;
@@ -1343,6 +1574,9 @@ class worker_registry {
             if (!empty($row->lasterror) && $summary['lasterror'] === null) {
                 $summary['lasterror'] = (string) $row->lasterror;
             }
+        }
+        foreach (self::legacy_rows($now, $rows) as $legacy) {
+            $summary[$legacy['state'] === 'draining' ? 'legacydraining' : 'legacylost']++;
         }
         $live = [];
         foreach ($rows as $row) {

@@ -6,15 +6,123 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-21 — Version 2026122100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-22 — Version 2026122200. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twelve builds, newest first: 2026122100 (this one), 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of thirteen builds, newest first: 2026122200 (this one), 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122200 — 2026-12-22 (re-audit 2026122100, closing order of 21.12.2026)
+
+#### Fixed (P0, #177/#183: the D1 comparison could report PASS with nothing measured)
+
+- `d1_compare.py` reads the reference where the CI puts it: a single artifact downloaded by id is extracted flat into
+  its path, several go below their names. The comparison looked only below the name, found no reference, and the
+  auditor's probe of 22418aa — two FAIL segments, done=false, one answer — still ended with exit 0. Every gap is now
+  named and none is a PASS: a failed or missing leg, missing samples, a sitting not terminal, an incomplete chain, a
+  missing or ambiguous reference (mixed layouts, two references, a duplicated cell). The summary says "N gap(s) — NOT
+  A PASS" or, only when every planned cell is measured, terminal and paired, PASS. Self-test 19/19; the regression
+  tests are red against the comparison of 22418aa (7 failures, the probe exit 0) and green now.
+- `d1_cells.py`: the selection is required (`--cells` has no default) and its size is stated (`--expect N`); every
+  cell carries its nominal and its effective answer count (25/36, 100/102, 625/624, 2500/2502: the pool is made of
+  whole subscales). `d1-segment.sh` checks in segment 1 that the prepared pool has the effective count before anything
+  is played, writes `design.json`, and checks the end against the effective count. A chain of 2500 that played 2502
+  answers per sitting is its design, not a deviation; the original CI status of earlier chains is left as it was.
+
+#### Changed (#172: the long run of twenty sittings in up to four segments)
+
+- `acceptance.yml` long-run-twenty-1 … -4; segment 3 hands over, segment 4 carries the final "finished within four
+  segments" error; the manifest job waits for all four; release policy: four jobs.
+
+#### Fixed (Moodle CI 50873200366 on 4.5/PHP 8.2)
+
+- `local_analysis`: the engine scale of a sitting is the one the sitting estimated, not the last of the run's scale
+  maps (`array_flip` kept whichever map came last; the maps are now read by id). New test with the maps in either order.
+- Worker lifecycle and audit tests used fixed pids (4242, 4343, 999999) that may exist on a runner; they use a pid
+  above pid_max.
+
+#### Added (#198: CLASSIC as a reference across campaigns)
+
+- Table `local_catquizlab_classicref` (upgrade step 2026122200): one active assignment of a CLASSIC source experiment
+  per target experiment, with its compatibility and a hash of it; revoked assignments are kept as history.
+- `classic_reference`: compatibility per condition (tier, model, variant, strength, stratum, severity, replication;
+  strategy and budget are the contrasts), runs (RNG schema 2, master seed and response seeds, engine and plugin
+  versions, the pool item by item, the scale keys one to one), twins (id and profile). Per sitting: one per twin,
+  valid, every stored score the drawn one, no item twice, the items both answered scored alike in the target.
+  Everything that does not fit is out with its reason. The reference is used only for a selection of exactly one
+  target experiment and is suspended when the compatibility changed since the assignment.
+- `classicref.php`: view, check, assign and revoke (local/catquizlab:edit, sesskey), pair list as CSV (export).
+  Results page: the provenance of the CLASSIC baseline, or why it is suspended.
+- `mode_detection`: reference sittings join the comparison; a twin with two baseline sittings is ambiguous and out,
+  not first-wins; the attempt CSV names the baseline's experiment.
+- Research package: `classic_reference`, `classic_reference_pairs` and the paired reference sittings as `reference_*`
+  tables; the R re-analysis builds the same comparison from them.
+- Purger: deleting the target deletes its assignments, deleting the source revokes them. Privacy provider: the
+  assigning and revoking users.
+- `classic_reference_test` (20 tests, PostgreSQL and MariaDB) and a real worker end-to-end step (`worker-e2e.yml`,
+  `cli/classic_reference_e2e.sh`): CLASSIC played once in a source, two targets of other budgets, one twin without
+  partner; pairs, pages, CSV, package, R and the SE check of #197 over the same sittings.
+
+#### Added (#184 DoD04: worker registrations of before 2026122100 without a pid)
+
+- A registration started by the launcher before `spawn()` recorded the process has a generation and no pid. No pid is
+  given to it afterwards: not from a process list, not by name. While its heartbeat is fresh it plays on untouched.
+  Once lost, its slot stays refused until its end is proven: by the host's boot after its last sign of life (the
+  reaper, automatically, also for a pid of before the boot that may now name another process), or by an operator who
+  confirms it with `cli/worker_legacy.php --confirm-ended` naming its generation fingerprint and a note (kept in the
+  run log). `--drain` asks a live one to finish its sitting and stop. The system status says how many there are.
+- `worker_legacy_test` (8 tests, PostgreSQL and MariaDB); red with the registry of 22418aa.
+
+#### Added (#183 DoD02: golden pairs of real sittings)
+
+- `cli/golden_pairs.php` lists an experiment's sittings canonically (each step's item, answer, θ and SE; each end) and
+  compares two lists exactly. Worker end-to-end step: the same design played one sitting at a time and undisturbed,
+  and four at once with a forced retry and a late completion in every sitting; both lists must be identical.
+
+#### Changed (#197 DoD02: the SE check of real sittings, re-audit 2026122100)
+
+- `se_check` checks exactly the sittings that must be there: every one of the runs collected or validated, also one
+  without a trace (a mismatch, until now left out), and a row shown for a sitting that has not ended is a mismatch.
+  "Unknown" is a verdict of its own only where it is unknown everywhere: the engine kept no root SE and no surface
+  shows a number. It passes only when every expected sitting was checked, none is a mismatch and at least one has the
+  engine's SE (until now: more than none checked).
+- Every local scale the engine estimated: its own SE in the engine's attempt record against the trace, the subscale
+  CSV and the research package (`estimated_profiles`).
+- `cli/se_check.php --rscript=…`: the package's R re-analysis must end without error, reproduce every figure of the
+  dashboard and contain its SE figures (global, coverage of the local SE, per step); used by the worker end-to-end
+  step of #197, with R installed before it. Locally on real sittings (#198 and #183 experiments, 21 sittings, 50
+  local scale results, R 490–825 figures each): all match; with R missing the check fails.
+- Not reached: real sittings with a question left unanswered (none of these runs had one).
+
+#### Changed (#199 AK06, first part: the live poll of the operations view)
+
+- One poll at a time (`amd/src/poller.js`, used by `livestatus.js`): the next request is planned when the one before
+  has ended, an answer for a scope or a moment no longer shown is discarded, failures back off (4 s, 8 s, then the
+  interruption notice with its reconnect button), a hidden tab is not polled, and coming back asks once — there were
+  two visibility listeners, and every return asked twice. Until now a fixed two-second interval sent requests whether
+  the one before had come back or not.
+- A settled scope (no sitting queued, playing or waiting for its trace, no run moving, no worker reporting in, no
+  deadline of the load guard ahead) is asked every 30 s with its revision, and `local_catquizlab_live_status` answers
+  "unchanged" for a few grouped counts instead of computing the whole view (`live_revision`). Any change of what the
+  view is drawn from — sittings, runs, run log, execution history, workers, experiments, settings — gives another
+  revision and the full answer; a scope in play is always answered in full, so forecasts, guard and recovery states
+  are not lost. The view's own caches (the load guard's last check, the preflight results) are not counted as a change.
+- Tests: `worker/test/livestatus_poller.test.js` (5, a clock and a server of the test's own; 0 of 5 with the schedule
+  of 2026122100) and `live_status_revision_test` (12; 11 errors against the endpoint of 2026122100).
+- Not yet done of #199: the profiling (AK01), the N+1 paths (AK02), lazy loading (AK03), the completion snapshots and
+  their invalidation (AK04/AK05), the benchmark (DoD01). Found on the way: computing the view writes the load guard's
+  state and the preflight results into the plugin's settings on every request — a write on a normal GET (AK05).
+
+#### Fixed (found by the gate of this build)
+
+- `local_catquizlab_classicref.compathash` was CHAR NOT NULL with an empty default, which XMLDB rejects (a debugging
+  message on every schema read); it has no default now (install.xml and the upgrade step).
+- Type and null safety in `classic_reference`, `worker_registry`, `results_page` and `classicref.php` (PHPStan,
+  Psalm); `classicref.php` in the coverage configuration; CSV written and read with the escape given (PHP 8.4).
 
 ### Build 2026122100 — 2026-12-21 (Worker CI of 2026121800, Ralf's approvals)
 

@@ -49,7 +49,10 @@ if script.replace('.php', '') in fail:
     print(script + ': stand-in failure', file=sys.stderr)
     sys.exit(3)
 if script == 'smoke.php':
-    json.dump({'experimentid': 7}, open(opts['summary'], 'w'))
+    # As smoke.php sizes a classical pool: three subscales of max(12, ceil(2 * minanswers / 3)) items.
+    minanswers = int(opts.get('minanswers', '0'))
+    pool = int(os.environ.get('STUB_POOL') or 3 * max(12, -(-(2 * minanswers) // 3)))
+    json.dump({'experimentid': 7, 'verdict': 'prepared', 'poolitems': pool}, open(opts['summary'], 'w'))
 elif script == 'db_health.php':
     print('{}')
 elif script == 'load_sampler.php':
@@ -69,6 +72,11 @@ elif script == 'trace_report.php':
         f.write('{"span": "strategy:select_question"}\n')
     print(json.dumps({'traces': 2, 'selector': {'p50': 1}}))
 elif script == 'long_run_check.php':
+    # As the real check: every trace holds --answers answers; the stand-in's sittings answered the whole pool.
+    pool = int(os.environ.get('STUB_TRACE') or 2502)
+    if int(opts.get('answers', '0')) != pool:
+        print(f"long run check: FAIL — trace holds {pool} answers, {opts.get('answers')} expected")
+        sys.exit(1)
     print('long run check: PASS')
 elif script == 'export_lifecycle.php':
     print('{}')
@@ -119,7 +127,7 @@ class SegmentContract(unittest.TestCase):
         t = self.tmp.name
         output = os.path.join(t, f'output-{seg}-{time.time_ns()}')
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], HOME=os.path.join(t, 'home'),
-                   DB='pgsql', ANSWERS='2500', WORKERS='2', SEG=str(seg), LINE='d1-pgsql-labbase-2500-w20',
+                   DB='pgsql', ANSWERS='2500', EFFECTIVE=os.environ.get('TEST_EFFECTIVE', '2502'), WORKERS='2', SEG=str(seg), LINE='d1-pgsql-labbase-2500-w20',
                    STATE=self.state, OUT=self.out, MOODLE_ROOT=os.path.join(t, 'moodle'),
                    CORE_ROOT=os.path.join(t, 'core'), SCRIPTS=self.scripts, INITD=os.path.join(t, 'initd'),
                    GITHUB_OUTPUT=output, GITHUB_SHA='a' * 40, GITHUB_RUN_ID='42', SEGMENT_MIN='250', POST_MIN='45')
@@ -178,6 +186,37 @@ class SegmentContract(unittest.TestCase):
         self.assertEqual(0, code, log)
         self.assertEqual('true', out.get('done'))
         self.assertIn('nothing to play', log)
+
+    def test_the_design_is_manifested_before_the_play(self):
+        """Nominal and effective answers beside the evidence of segment 1, written before the play (5.3)."""
+        code, out, log = self.play(1, done='false')
+        self.assertEqual(0, code, log)
+        with open(os.path.join(self.out, 'design.json'), encoding='utf-8') as f:
+            self.assertEqual({'nominal': 2500, 'effective': 2502, 'poolitems': 2502}, json.load(f))
+        self.assertIn('2500 nominal answers, 2502 effective', log)
+
+    def test_a_pool_of_another_size_plays_nothing(self):
+        code, out, log = self.play(1, done='false', pool='2500')
+        self.assertNotEqual(0, code, log)
+        self.assertIn('the prepared pool holds 2500 items, the plan manifests 2502', log)
+        self.assertNotIn('played', self.phases(1))
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'checkpoint.json')))
+
+    def test_the_finished_traces_are_checked_against_the_effective_count(self):
+        """D1 50507193371: complete traces of 2502 answers were checked against the nominal 2500 and failed."""
+        self.assertEqual(0, self.play(1, done='false')[0])
+        code, out, log = self.play(2, done='true', before='40', after='80')
+        self.assertEqual(0, code, log)
+        with open(os.path.join(self.out, 'check.txt'), encoding='utf-8') as f:
+            self.assertIn('PASS', f.read())
+
+    def test_a_trace_short_of_the_effective_count_is_red(self):
+        """The effective count is the target, not whatever the run holds: a short trace stays a failure."""
+        self.assertEqual(0, self.play(1, done='false')[0])
+        code, out, log = self.play(2, done='true', before='40', after='80', trace='2499')
+        self.assertNotEqual(0, code, log)
+        self.assertIn('trace holds 2499 answers, 2502 expected', log)
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'done.json')))
 
     def test_a_checkpoint_of_no_progress_is_red(self):
         code, out, log = self.play(1, done='false', before='0', after='0')

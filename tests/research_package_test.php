@@ -102,7 +102,7 @@ final class research_package_test extends \advanced_testcase {
 
         // The manifest: schema, every table, its rows, its columns, its checksum; the forecast said the same.
         $this->assertSame(research_package::SCHEMA, $p['manifest']['schema']);
-        $this->assertSame(array_keys(research_codebook::tables()), array_keys($p['manifest']['tables']));
+        $this->assertSame(array_keys(research_codebook::all_tables()), array_keys($p['manifest']['tables']));
         foreach ($p['manifest']['tables'] as $table => $entry) {
             $this->assertSame($entry['rows'], count($t[$table]), $table);
             $this->assertSame($entry['columns'], $p['tables'][$table]['header'], $table);
@@ -283,7 +283,7 @@ final class research_package_test extends \advanced_testcase {
                 $this->assertNotSame('', $definitions[$column]['en']);
                 $this->assertNotSame('', $definitions[$column]['de']);
             }
-            foreach (research_codebook::tables()[$table]['key'] as $key) {
+            foreach (research_codebook::all_tables()[$table]['key'] as $key) {
                 $this->assertContains($key, $columns, $table . ' key');
             }
         }

@@ -577,7 +577,7 @@ class results_export {
      * @param int $runid The run.
      * @return array{replication: int, rngschema: int, items: array<mixed>, run: ?\stdClass, truth: array<int, \stdClass>}
      */
-    protected static function run_pairing(int $runid): array {
+    public static function run_pairing(int $runid): array {
         global $DB;
 
         if (!isset(self::$pairing[$runid])) {
@@ -614,7 +614,7 @@ class results_export {
      * @param int $questionid The question.
      * @return array<mixed> rngseed, uniform, trueability, trueprobs, responsecategory, oraclefraction.
      */
-    protected static function drawn(array $pairing, \stdClass $person, array $profile, int $questionid): array {
+    public static function drawn(array $pairing, \stdClass $person, array $profile, int $questionid): array {
         $truth = $pairing['truth'][$questionid] ?? null;
         // Lab items always know their true category; without it the oracle would look the scale up, a query a step.
         if (

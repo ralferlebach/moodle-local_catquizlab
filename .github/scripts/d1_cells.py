@@ -17,13 +17,22 @@ the evidence that carries it (re-audit 16.12.2026: the 20 MariaDB cells of run 1
 job, both legs of each pair); "missing" plays only the others.
 
 Selection (the dispatch's `cells` input): "missing" (the original matrix without COVERED), "all", or a list of cells,
-each part may be "*" (pgsql:*:2500:30). Unknown values end the plan red, nothing is guessed.
+each part may be "*" (pgsql:*:2500:30). Unknown values end the plan red, nothing is guessed. The selection is named
+before anything is measured, and it must hold exactly as many cells as the dispatch's `expect` input says (re-audit
+2026121800 5.2: D1 50507193371 was asked for one cell and measured nine — the input's default was "missing"); there is
+no default and no fallback to the missing cells.
+
+Answers (re-audit 2026121800 5.3): ANSWERS is the nominal count of a cell. A classical sitting answers its whole pool,
+which smoke.php makes of three subscales of max(12, ceil(2 * floor(ANSWERS / 2) / 3)) items — 36, 102, 624 and 2502
+for 25, 100, 625 and 2500. The plan manifests both counts per cell before anything is played (`nominal`,
+`effective`); d1-segment.sh refuses a prepared pool of another size and checks the finished traces against the
+effective count, never against the nominal one nor against whatever the run happened to hold.
 
 Plan: cells of up to 625 answers, and of 2500 answers at 1 or 5 workers, are steps of one job per DB, variant and
 answer count (load_matrix.sh plays the steps one after another); a cell of 2500 answers at 20 or 30 workers does not
 fit one job (estimate below) and is played in segments, as the long run of #172 is (d1-segment.sh, up to 4 segments).
 
-    d1_cells.py plan --cells "missing" [--manifest d1-manifest.json] [--github-output FILE]
+    d1_cells.py plan --cells "missing" --expect N [--manifest d1-manifest.json] [--github-output FILE]
                                                                  the jobs, as JSON for the workflow's matrices; with
                                                                  the merged manifest (d1_manifest.py) its covered cells
                                                                  are not played again
@@ -173,6 +182,18 @@ def cell_minutes(answers, workers):
     return cell_seconds(answers, workers) * MARGIN / 60.0
 
 
+# smoke.php's sizing of a classical pool (cli/smoke.php, "Enough items to answer $minanswers of them"): the D1 steps and
+# segments prepare with --minanswers = ANSWERS / 2, three subscales, at least 12 items each.
+SUBSCALES = 3
+
+
+def effective_answers(answers):
+    """The answers a classical sitting of a cell of ANSWERS nominal answers really gives: its whole pool."""
+    minanswers = int(answers) // 2
+    peritem = max(12, -(-(minanswers * 2) // SUBSCALES))
+    return peritem * SUBSCALES
+
+
 def segmented(answers, workers):
     return answers == 2500 and workers >= 20
 
@@ -247,6 +268,7 @@ def plan(cells):
                 raise ValueError(f'{key(c)}: about {minutes:.0f} min, more than {SEGMENTS} segments')
             chains.append({'db': d, 'variant': v, 'answers': a, 'workers': w, 'cell': key(c),
                            'line': f'd1-{d}-{v}-{a}-w{w}', 'estimate': round(minutes), 'segments': segments,
+                           'nominal': a, 'effective': effective_answers(a),
                            # The play of each segment the plan counts on: d1-segment.sh takes it (re-audit 2026121702).
                            'segmentmin': SEGMENT_MIN})
             continue
@@ -262,6 +284,7 @@ def plan(cells):
             raise ValueError(f'{d}:{v}:{a}: about {total:.0f} min for workers {ws}, more than one job takes')
         steps.append({'db': d, 'variant': v, 'answers': a, 'workers': ' '.join(str(w) for w in ws),
                       'cells': ' '.join(key((d, v, a, w)) for w in ws), 'minutes': steplimit,
+                      'nominal': a, 'effective': effective_answers(a),
                       'estimate': round(total)})
     # Every leg's pair must be in the plan, or accepted already as a compatible measurement (re-audit 2026121702,
     # D1 50053782633: the nine open cells were refused, as pgsql labbase 625/30's release leg is accepted, not
@@ -363,14 +386,34 @@ def self_test():
               select('pgsql:labbase:625:30') == [('pgsql', 'labbase', 625, 30)])
     finally:
         del COVERED['pgsql:labbase:625:30']
-    # The CLI path as D1 50053782633 took it (plan, default "missing"), with the 55 accepted cells.
+    # The CLI path (re-audit 2026121800 5.2): no default selection, the count expected given, the selection named.
     import contextlib
     import io
-    err = io.StringIO()
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-        code = main(['d1_cells.py', 'plan'])
-    check('CLI plan of "missing" with 55 accepted cells: exit 0, no unpaired cell', code == 0 and 'without' not in
-          err.getvalue())
+
+    def cli(*args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(['d1_cells.py', 'plan', *args])
+        return code, out.getvalue(), err.getvalue()
+
+    code, _out, err = cli()
+    check('CLI plan without --cells: red, no fallback to "missing"', code == 1 and 'no default' in err)
+    code, _out, err = cli('--cells', 'pgsql:labbase:625:30')
+    check('CLI plan without --expect: red', code == 1 and '--expect' in err)
+    code, out, err = cli('--cells', 'pgsql:labbase:625:30', '--expect', '9')
+    check('one cell asked, nine expected: red, nothing planned', code == 1 and 'holds 1 cell(s), 9 expected' in err)
+    code, out, err = cli('--cells', 'pgsql:labbase:625:30', '--expect', '1')
+    check('one cell asked and expected: exactly that cell, no chain', code == 0
+          and '= 1 cell(s): pgsql:labbase:625:30' in out and '"chains": "[]"' in out)
+    code, out, err = cli('--cells', 'missing', '--expect', '9')
+    check('CLI plan of "missing" expecting its nine cells: exit 0, no unpaired cell', code == 0 and 'without' not in
+          err)
+    code, out, err = cli('--cells', 'pgsql:labbase:625:3O', '--expect', '1')
+    check('a typo is refused, not widened', code == 1 and 'unknown worker count' in err)
+    check('nominal and effective answers: 25/36, 100/102, 625/624, 2500/2502',
+          [effective_answers(a) for a in ANSWERS] == [36, 102, 624, 2502])
+    check('every chain manifests nominal 2500 and effective 2502', all(
+        c['nominal'] == 2500 and c['effective'] == 2502 for c in plan(select('missing'))['chains']))
     pm = plan(select('missing'))
     check('pgsql labbase 625/30 pairs with the accepted release leg of run 49918437499',
           pm['unpaired'] == [] and list(pm['partners']) == ['pgsql:labbase:625:30']
@@ -404,10 +447,21 @@ def main(argv):
             if entry.get('verdict') == 'COVERED' and name not in COVERED:
                 COVERED[name] = 'd1_manifest.py: ' + ', '.join(str(s.get('name')) for s in entry.get('sources') or [])
     try:
-        cells = select(args.get('--cells', 'missing'))
+        if not str(args.get('--cells', '')).strip():
+            raise ValueError('no cells given (--cells): there is no default selection')
+        cells = select(args['--cells'])
         if argv[1] == 'estimate':
             print(estimate_text(cells))
             return 0
+        # The selection, named before anything is measured, and held to the count the dispatch expects.
+        print(f'D1 plan: selection "{" ".join(args["--cells"].split())}" = {len(cells)} cell(s): '
+              + ' '.join(key(c) for c in cells))
+        expect = str(args.get('--expect', '')).strip()
+        if not expect.isdigit():
+            raise ValueError('the number of cells expected is not given (--expect N): a selection is never taken '
+                             'unseen')
+        if int(expect) != len(cells):
+            raise ValueError(f'the selection holds {len(cells)} cell(s), {expect} expected: nothing is measured')
         p = plan(cells)
     except ValueError as e:
         print(f'D1 plan: {e}', file=sys.stderr)
@@ -423,8 +477,12 @@ def main(argv):
            # The accepted legs the comparison fetches from their own run and checks (re-audit 2026121703, 5.1).
            'references': json.dumps(p['references']),
            'refids': ','.join(sorted({str(r['artifact']) for r in p['references']})),
-           'refrun': ','.join(sorted({r['run'] for r in p['references']}))}
+           'refrun': ','.join(sorted({r['run'] for r in p['references']})),
+           # Nominal and effective answers per cell, manifested before anything is played (5.3).
+           'design': json.dumps({'design': DESIGN, 'cells': {key(c): {'nominal': c[2], 'effective':
+                                 effective_answers(c[2])} for c in cells}})}
     print(estimate_text(cells))
+    print('D1 design (before anything is played): ' + out['design'])
     if args.get('--github-output'):
         with open(args['--github-output'], 'a', encoding='utf-8') as f:
             for k, v in out.items():

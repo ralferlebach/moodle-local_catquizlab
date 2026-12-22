@@ -1488,10 +1488,11 @@ class results_query {
 
         $maps = [];
         foreach (array_keys($this->runs()) as $runid) {
+            // In a fixed order (by id: the generations as they were made), not as the database happens to list them.
             $rows = $DB->get_records(
                 'local_catquizlab_scalemap',
                 ['runid' => $runid, 'level' => scale_provisioner::LEVEL_SUBSCALE],
-                '',
+                'id ASC',
                 'id, catscaleid, categoryindex, subscaleindex'
             );
             $index = [];

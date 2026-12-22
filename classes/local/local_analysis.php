@@ -80,7 +80,18 @@ class local_analysis {
         // The engine's measures, or none: what is not an array has none of them.
         $measure = is_array($measure) ? $measure : [];
         $thresholds = engine_validity::thresholds($runid);
-        $scaleids = array_flip($scalemapindex);
+        // The engine scale of each subscale key: the one this sitting estimated, where a run has two generations of
+        // scales (CI 50873200366, Moodle 4.5 PHP 8.2 pgsql: array_flip() took whichever row the database listed last,
+        // the earlier generation in one cell, and the engine's verdict on the sitting's own scale was lost). Without
+        // such a choice, the last listed as before — scale_maps() lists by id, the later generation last.
+        $used = (array) ($trace['scaleabilities'] ?? []);
+        $scaleids = [];
+        foreach ($scalemapindex as $mapped => $mappedkey) {
+            $current = $scaleids[$mappedkey] ?? null;
+            if ($current === null || !array_key_exists($current, $used) || array_key_exists($mapped, $used)) {
+                $scaleids[$mappedkey] = $mapped;
+            }
+        }
         // More than one engine scale for one subscale of the design: whose
         // estimate would it be?
         $keycounts = array_count_values($scalemapindex);

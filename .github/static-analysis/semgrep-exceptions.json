@@ -516,6 +516,18 @@
             "file": "worker/run_attempt.js",
             "match": "return require(resolved.path);",
             "reason": "Not user input: the path is require.resolve('puppeteer') within the released runtime's node_modules (CATQUIZLAB_RUNTIME, set by the launcher and the installer), realpath-checked to lie inside that runtime; anything else is refused before require() (#196 AK02)."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/classic_reference_e2e.php",
+            "match": "exec($command",
+            "reason": "A command-line test script (#198 DoD03, worker E2E), not reachable from the web: it runs the R re-analysis of a package it wrote itself. The Rscript path comes from its own --rscript option and every part of the command is quoted with escapeshellarg() where it is built."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "classes/local/se_check.php",
+            "match": "exec($command, $output, $status);",
+            "reason": "Called only by cli/se_check.php --rscript (#197 DoD02), never from a page: it runs the R re-analysis of a package it wrote itself into its own request directory. The Rscript path comes from that command-line option, and every part of the command is quoted with escapeshellarg() where it is built."
         }
     ],
     "replaced": [

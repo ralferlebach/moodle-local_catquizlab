@@ -135,6 +135,12 @@ class purger {
                 }
             }
         }
+        if ($DB->get_manager()->table_exists('local_catquizlab_classicref')) {
+            $count = $DB->count_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
+            if ($count > 0) {
+                $left['local_catquizlab_classicref'] = $count;
+            }
+        }
         foreach (array_chunk($runids, 500) as $chunk) {
             [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
             foreach (self::RUN_TABLES as $table => $label) {
@@ -451,6 +457,25 @@ class purger {
                 $DB->delete_records($table, ['experimentid' => $experimentid]);
                 $totals[$label] = ($totals[$label] ?? 0) + $count;
             }
+        }
+
+        // Its CLASSIC references (#198): its own assignments go with it; an assignment that names it as the source of
+        // another experiment is revoked — said, with when and why, not left pointing at data that is gone (the target
+        // pairs nothing with it either way: classic_reference checks the source each time).
+        if ($DB->get_manager()->table_exists('local_catquizlab_classicref')) {
+            $count = $DB->count_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
+            if ($count > 0) {
+                $DB->delete_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
+                $totals['classicref'] = ($totals['classicref'] ?? 0) + $count;
+            }
+            $DB->execute(
+                "UPDATE {local_catquizlab_classicref}
+                    SET status = :revoked, timerevoked = :now, revokereason = :reason
+                  WHERE sourceexperimentid = :source AND status = :active",
+                ['revoked' => classic_reference::REVOKED, 'now' => time(), 'reason' => 'source experiment deleted',
+                    'source' => $experimentid, 'active' => classic_reference::ACTIVE]
+            );
+            classic_reference::reset_caches();
         }
 
         // The experiment goes last, and only when nothing of it is left (#145, AK1): "gone" in the list is the end of

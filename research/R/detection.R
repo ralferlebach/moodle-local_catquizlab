@@ -21,7 +21,42 @@ is_target <- function(delta, target, threshold) {
 oriented <- function(delta, target) if (target == "strength") -delta else delta
 
 # The sittings in the order the dashboard reads them (the attempts table's order), each with what detection needs.
+# The sittings of a package: its own, and the CLASSIC reference of another campaign where one is assigned (#198) —
+# built by the same code from the reference_ tables, each keyed as the target twin it is paired with in the pair list
+# (classic_reference_pairs), never by a key of its own. A target sitting whose common items carry other scores than its
+# reference's is no pair with it (pairreason common-item-score-differs), as on the dashboard.
 detection_sittings <- function(p, threshold) {
+  own <- detection_sittings_of(p, threshold)
+  pairs <- p$tables$classic_reference_pairs
+  if (is.null(pairs) || nrow(pairs) == 0) return(own)
+  noclassic <- pairs$targetattemptid[!is.na(pairs$targetattemptid) &
+                                     startsWith(txt(pairs$pairreason), "common-item-score-differs")]
+  keyof <- list()
+  for (st in own) keyof[[as.character(st$attemptid)]] <- st$pairkey
+  for (j in seq_along(own)) {
+    if (own[[j]]$attemptid %in% noclassic) own[[j]]$noclassic <- TRUE
+  }
+  paired <- pairs[txt(pairs$pairstatus) == "paired", , drop = FALSE]
+  if (nrow(paired) == 0) return(own)
+  rp <- list(tables = list(attempts = p$tables$reference_attempts, runs = p$tables$reference_runs,
+                           truth_profiles = p$tables$reference_truth_profiles,
+                           estimated_profiles = p$tables$reference_estimated_profiles,
+                           steps = p$tables$reference_steps, items = p$tables$reference_items,
+                           scale_maps = p$tables$reference_scale_maps))
+  reference <- detection_sittings_of(rp, threshold)
+  out <- own
+  for (st in reference) {
+    rows <- paired[paired$referenceattemptid == st$attemptid, , drop = FALSE]
+    keys <- unique(unlist(lapply(as.character(rows$targetattemptid), function(a) keyof[[a]] %||% character(0))))
+    if (length(keys) != 1) next
+    st$pairkey <- keys[1]
+    st$reference <- TRUE
+    out[[length(out) + 1]] <- st
+  }
+  out
+}
+
+detection_sittings_of <- function(p, threshold) {
   a <- p$tables$attempts
   runs <- p$tables$runs
   a <- a[!is.na(match(a$strategy, names(roles))), , drop = FALSE]
@@ -116,11 +151,18 @@ evaluate_sittings <- function(sittings, target, threshold, only = NULL) {
        top1 = mean6(topk[["1"]]$agreement), top3 = mean6(topk[["3"]]$agreement), ndcg3 = mean6(topk[["3"]]$ndcg))
 }
 
-# A mode against a baseline: the same twin in the same conditions; a person's second sitting is not a second twin.
-compare_with <- function(own, baseline, target, threshold) {
+# A mode against a baseline: the same twin in the same conditions; a person's second sitting is not a second twin, and
+# which of the two is the baseline sitting is not guessed: the person has none then (#198 AK04, as the dashboard).
+compare_with <- function(own, baseline, target, threshold, baselinename = "") {
   bykey <- list()
+  doubled <- character(0)
   for (st in baseline) {
-    if (st$pairkey == "" || !is.null(bykey[[st$pairkey]])) next
+    if (st$pairkey == "") next
+    if (!is.null(bykey[[st$pairkey]]) || st$pairkey %in% doubled) {
+      doubled <- c(doubled, st$pairkey)
+      bykey[[st$pairkey]] <- NULL
+      next
+    }
     bykey[[st$pairkey]] <- st
   }
   seen <- character(0)
@@ -132,6 +174,7 @@ compare_with <- function(own, baseline, target, threshold) {
     pairable <- pairable + 1
     twin <- bykey[[st$pairkey]]
     if (is.null(twin)) next
+    if (baselinename == "classic" && isTRUE(st$noclassic)) next
     modeside[[length(modeside) + 1]] <- st
     baseside[[length(baseside) + 1]] <- twin
     shared <- st$keys[st$keys %in% twin$keys]
@@ -192,7 +235,7 @@ detection_figures <- function(p, threshold = detection_threshold) {
         out[[length(out) + 1]] <- row(target, baseline, baseline, "notavailable", list(), list())
         next
       }
-      cmp <- compare_with(own, byrole[[baseline]] %||% list(), target, threshold)
+      cmp <- compare_with(own, byrole[[baseline]] %||% list(), target, threshold, baseline)
       if (!cmp$paired) {
         out[[length(out) + 1]] <- row(target, baseline, baseline, "unpaired", cmp$unpaired,
                                       list(pairs = 0, pairable = cmp$pairable, sittingsall = counts[[baseline]]$sittings))

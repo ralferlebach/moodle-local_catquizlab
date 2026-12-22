@@ -864,6 +864,32 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026120902, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026122200) {
+        // Explicit CLASSIC references across campaigns (#198). A new table, empty after the upgrade: no experiment is
+        // paired with another one by the upgrade, and no existing result changes.
+        $table = new xmldb_table('local_catquizlab_classicref');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('targetexperimentid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('sourceexperimentid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('status', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, '1');
+        $table->add_field('compatjson', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('compathash', XMLDB_TYPE_CHAR, '64', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('note', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('usercreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('userrevoked', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timerevoked', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('revokereason', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('targetexperimentid', XMLDB_KEY_FOREIGN, ['targetexperimentid'], 'local_catquizlab_experiment', ['id']);
+        $table->add_key('sourceexperimentid', XMLDB_KEY_FOREIGN, ['sourceexperimentid'], 'local_catquizlab_experiment', ['id']);
+        $table->add_index('targetstatus', XMLDB_INDEX_NOTUNIQUE, ['targetexperimentid', 'status']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+        upgrade_plugin_savepoint(true, 2026122200, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.

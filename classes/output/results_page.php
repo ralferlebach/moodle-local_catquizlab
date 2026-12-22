@@ -1431,7 +1431,7 @@ class results_page {
         $table->attributes['data-region'] = 'catquizlab-package-forecast';
         $table->head = [get_string('package:table', $component), get_string('export:rowmeaning', $component),
             get_string('package:rowsforecast', $component)];
-        foreach (\local_catquizlab\local\research_codebook::tables() as $name => $meta) {
+        foreach (\local_catquizlab\local\research_codebook::all_tables() as $name => $meta) {
             // An upper bound is said to be one: steps and subscale estimates are bounded, not counted (#156 AK6).
             $table->data[] = [\html_writer::tag('code', 'data/' . $name . '.csv'), s($meta[$language]),
                 ($forecast['exact'][$name] ? '' : get_string('package:atmost', $component) . ' ')
@@ -3528,6 +3528,56 @@ class results_page {
     }
 
     /**
+     * Where the CLASSIC baseline of the selected experiment comes from, when another campaign's is assigned (#198 AK05):
+     * the source, when, how many reference sittings, how many out — and that this experiment is one contrast of its own.
+     *
+     * @return string
+     */
+    protected function render_classic_reference(): string {
+        global $DB;
+
+        $component = 'local_catquizlab';
+        $filter = $this->query->get_filter();
+        $targetid = (int) ($filter['experimentid'] ?? 0);
+        if ($targetid <= 0 || \local_catquizlab\local\classic_reference::active($targetid) === null) {
+            return '';
+        }
+        $reference = \local_catquizlab\local\classic_reference::sittings(
+            $targetid,
+            (string) ($filter['validityrule'] ?? \local_catquizlab\local\engine_validity::RULE_UNIFORM)
+        );
+        $row = $reference['assignment'];
+        if ($row === null) {
+            return '';
+        }
+        $source = (int) $row->sourceexperimentid;
+        $a = (object) ['source' => format_string((string) $DB->get_field(
+            'local_catquizlab_experiment',
+            'name',
+            ['id' => $source]
+        )) . ' (#' . $source . ')', 'time' => userdate((int) $row->timecreated),
+            'sittings' => count($reference['sittings']), 'excluded' => count($reference['excluded'])];
+        $link = \html_writer::link(
+            new \moodle_url('/local/catquizlab/classicref.php', ['experimentid' => $targetid]),
+            get_string('classicref:manage', $component)
+        );
+        if (!$reference['current']) {
+            return \html_writer::div(
+                get_string('classicref:suspended', $component) . ' ' . $link,
+                'alert alert-warning',
+                ['data-region' => 'catquizlab-classicref']
+            );
+        }
+
+        return \html_writer::div(
+            get_string('classicref:inuse', $component, $a) . ' '
+            . get_string('classicref:contrast', $component) . ' ' . $link,
+            'alert alert-info small',
+            ['data-region' => 'catquizlab-classicref']
+        );
+    }
+
+    /**
      * Mode-specific detection (#114): each targeted mode for what it is after, beside the baselines.
      *
      * @return string
@@ -3537,7 +3587,8 @@ class results_page {
         $modes = \local_catquizlab\local\mode_detection::class;
 
         $out = \html_writer::tag('h3', get_string('mode:heading', $component), ['class' => 'h5'])
-            . \html_writer::tag('p', get_string('mode:explain', $component), ['class' => 'text-muted']);
+            . \html_writer::tag('p', get_string('mode:explain', $component), ['class' => 'text-muted'])
+            . $this->render_classic_reference();
         $unassigned = $modes::unassigned($this->query);
         if ($unassigned !== []) {
             $out .= \html_writer::div(get_string('mode:unassigned', $component, implode(', ', array_map(
@@ -3856,6 +3907,7 @@ class results_page {
                 'withitems'
             ),
             $comparison['ambiguous'] > 0 ? get_string('mode:ambiguous', $component, $comparison['ambiguous']) : '',
+            !empty($comparison['excluded']) ? get_string('mode:excluded', $component, count($comparison['excluded'])) : '',
         ])), 'small mb-2', ['data-region' => 'catquizlab-mode-pairs']);
         if ($comparison['points'] === []) {
             return $out . \html_writer::div(get_string('mode:nocommon', $component), 'alert alert-info');

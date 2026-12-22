@@ -35,7 +35,11 @@ on:
           Cells to play: "missing" (the original matrix without the cells already measured, d1_cells.py), "all", or a
           list of DB:VARIANT:ANSWERS:WORKERS (pgsql|mariadb, labbase|release|engprev, 25|100|625|2500, 1|5|20|30; * for
           any) — every leg with its pair
-        default: 'missing'
+        required: true
+      expect:
+        description: >-
+          How many cells the selection holds (the plan names them first and stops red on any other count — re-audit
+          2026121800 5.2: one cell asked, nine measured). No default.
         required: true
 
 permissions:
@@ -80,9 +84,11 @@ jobs:
         id: plan
         env:
           CELLS: ${{ inputs.cells }}
+          EXPECT: ${{ inputs.expect }}
         run: |
           set -euo pipefail
-          python3 plugin/.github/scripts/d1_cells.py plan --cells "$CELLS" --github-output "$GITHUB_OUTPUT" \
+          python3 plugin/.github/scripts/d1_cells.py plan --cells "$CELLS" --expect "$EXPECT" \
+            --github-output "$GITHUB_OUTPUT" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
   measure:
@@ -233,6 +239,7 @@ jobs:
         env:
           DB: ${{ matrix.db }}
           ANSWERS: ${{ matrix.answers }}
+          EFFECTIVE: ${{ matrix.effective }}
           WORKERS: ${{ matrix.workers }}
           SEG: '1'
           LINE: ${{ matrix.line }}
@@ -348,6 +355,7 @@ jobs:
         env:
           DB: ${{ matrix.db }}
           ANSWERS: ${{ matrix.answers }}
+          EFFECTIVE: ${{ matrix.effective }}
           WORKERS: ${{ matrix.workers }}
           SEG: '2'
           LINE: ${{ matrix.line }}
@@ -460,6 +468,7 @@ jobs:
         env:
           DB: ${{ matrix.db }}
           ANSWERS: ${{ matrix.answers }}
+          EFFECTIVE: ${{ matrix.effective }}
           WORKERS: ${{ matrix.workers }}
           SEG: '3'
           LINE: ${{ matrix.line }}
@@ -572,6 +581,7 @@ jobs:
         env:
           DB: ${{ matrix.db }}
           ANSWERS: ${{ matrix.answers }}
+          EFFECTIVE: ${{ matrix.effective }}
           WORKERS: ${{ matrix.workers }}
           SEG: '4'
           SEG_MAX: '4'

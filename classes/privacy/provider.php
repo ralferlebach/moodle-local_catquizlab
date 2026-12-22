@@ -74,6 +74,12 @@ class provider implements
             'path' => 'privacy:metadata:local_catquizlab_importlog:path',
             'timecreated' => 'privacy:metadata:local_catquizlab_importlog:timecreated',
         ], 'privacy:metadata:local_catquizlab_importlog');
+        $collection->add_database_table('local_catquizlab_classicref', [
+            'usercreated' => 'privacy:metadata:local_catquizlab_classicref:usercreated',
+            'userrevoked' => 'privacy:metadata:local_catquizlab_classicref:userrevoked',
+            'note' => 'privacy:metadata:local_catquizlab_classicref:note',
+            'timecreated' => 'privacy:metadata:local_catquizlab_classicref:timecreated',
+        ], 'privacy:metadata:local_catquizlab_classicref');
         return $collection;
     }
 
@@ -95,9 +101,11 @@ class provider implements
                          FROM {local_catquizlab_person} p
                         WHERE p.moodleuserid = :userid
                    ) OR EXISTS (SELECT 1 FROM {local_catquizlab_globalop} g WHERE g.userid = :userid2)
-                     OR EXISTS (SELECT 1 FROM {local_catquizlab_importlog} i WHERE i.userid = :userid3))";
+                     OR EXISTS (SELECT 1 FROM {local_catquizlab_importlog} i WHERE i.userid = :userid3)
+                     OR EXISTS (SELECT 1 FROM {local_catquizlab_classicref} c
+                                 WHERE c.usercreated = :userid4 OR c.userrevoked = :userid5))";
         $contextlist->add_from_sql($sql, ['level' => \CONTEXT_SYSTEM, 'userid' => $userid, 'userid2' => $userid,
-            'userid3' => $userid]);
+            'userid3' => $userid, 'userid4' => $userid, 'userid5' => $userid]);
 
         return $contextlist;
     }
@@ -119,6 +127,16 @@ class provider implements
         $userlist->add_from_sql('moodleuserid', $sql, []);
         $userlist->add_from_sql('userid', 'SELECT userid FROM {local_catquizlab_globalop} WHERE userid > 0', []);
         $userlist->add_from_sql('userid', 'SELECT userid FROM {local_catquizlab_importlog} WHERE userid > 0', []);
+        $userlist->add_from_sql(
+            'usercreated',
+            'SELECT usercreated FROM {local_catquizlab_classicref} WHERE usercreated > 0',
+            []
+        );
+        $userlist->add_from_sql(
+            'userrevoked',
+            'SELECT userrevoked FROM {local_catquizlab_classicref} WHERE userrevoked > 0',
+            []
+        );
     }
 
     /**
@@ -145,10 +163,24 @@ class provider implements
             'time' => \core_privacy\local\request\transform::datetime($r->timecreated)],
             $DB->get_records('local_catquizlab_importlog', ['userid' => $userid], 'id')
         ));
-        if ($operations !== [] || $imports !== []) {
+        $references = array_values(array_map(
+            static fn($r): array => ['targetexperimentid' => $r->targetexperimentid,
+                'sourceexperimentid' => $r->sourceexperimentid, 'note' => (int) $r->usercreated === (int) $userid
+                    ? $r->note : null, 'assigned' => (int) $r->usercreated === (int) $userid
+                    ? \core_privacy\local\request\transform::datetime($r->timecreated) : null,
+                'revoked' => (int) $r->userrevoked === (int) $userid
+                    ? \core_privacy\local\request\transform::datetime($r->timerevoked) : null],
+            $DB->get_records_select(
+                'local_catquizlab_classicref',
+                'usercreated = ? OR userrevoked = ?',
+                [$userid, $userid],
+                'id'
+            )
+        ));
+        if ($operations !== [] || $imports !== [] || $references !== []) {
             writer::with_context(context_system::instance())->export_data(
                 [get_string('pluginname', 'local_catquizlab'), get_string('privacy:path:operations', 'local_catquizlab')],
-                (object) ['operations' => $operations, 'imports' => $imports]
+                (object) ['operations' => $operations, 'imports' => $imports, 'classicreferences' => $references]
             );
         }
         $rows = $DB->get_records('local_catquizlab_person', ['moodleuserid' => $userid]);
@@ -189,6 +221,7 @@ class provider implements
             // The audits stay as records of what happened; who did it is no longer said.
             $DB->execute('UPDATE {local_catquizlab_globalop} SET userid = 0');
             $DB->execute('UPDATE {local_catquizlab_importlog} SET userid = 0');
+            $DB->execute('UPDATE {local_catquizlab_classicref} SET usercreated = 0, userrevoked = 0');
         }
     }
 
@@ -209,6 +242,8 @@ class provider implements
         ]);
         $DB->set_field('local_catquizlab_globalop', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
         $DB->set_field('local_catquizlab_importlog', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
+        $DB->set_field('local_catquizlab_classicref', 'usercreated', 0, ['usercreated' => $contextlist->get_user()->id]);
+        $DB->set_field('local_catquizlab_classicref', 'userrevoked', 0, ['userrevoked' => $contextlist->get_user()->id]);
     }
 
     /**
@@ -231,6 +266,8 @@ class provider implements
         $DB->delete_records_select('local_catquizlab_person', "moodleuserid $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_globalop} SET userid = 0 WHERE userid $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_importlog} SET userid = 0 WHERE userid $insql", $params);
+        $DB->execute("UPDATE {local_catquizlab_classicref} SET usercreated = 0 WHERE usercreated $insql", $params);
+        $DB->execute("UPDATE {local_catquizlab_classicref} SET userrevoked = 0 WHERE userrevoked $insql", $params);
     }
 
     /**

@@ -614,13 +614,13 @@ jobs:
   # #172 DoD02 (R2-P0-3): twenty classical sittings of 2502 items at once — the whole 2500-item test, as on CLARA — on both
   # engine lines. They take a runner's four cores longer than the 360 minutes a GitHub job may have (0.7.92: twenty of
   # 1101 took 181 minutes, the engine's time per answer growing with the answers given), so they are played in up to
-  # three segments, each a job: played until the segment's time is up, then stopped as "Stop experiment" stops it; the
+  # four segments, each a job: played until the segment's time is up, then stopped as "Stop experiment" stops it; the
   # site's database and data directory go to the next segment, which restores them and resumes as "Resume experiment"
   # does — every sitting continues its own engine attempt from the engine's count (cli/long_run_segment.php). The same
   # twenty sittings, in parallel, to their 2502nd answer: nothing substituted, every stop and resume in the run's log.
   # The segment in which the last sitting ends checks the run (cli/long_run_check.php) and keeps its lifecycle.
   long-run-twenty-1:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 4 (${{ matrix.line }})"
     needs: [select]
     if: ${{ inputs.campaign == 'long-run-twenty' }}
     runs-on: ubuntu-24.04
@@ -738,7 +738,7 @@ jobs:
           retention-days: 30
 
   long-run-twenty-2:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 4 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
     needs: [select, long-run-twenty-1]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
@@ -891,7 +891,7 @@ jobs:
           retention-days: 30
 
   long-run-twenty-3:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 4 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
     needs: [select, long-run-twenty-2]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
@@ -992,11 +992,33 @@ jobs:
           php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
           python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
             --segment 3 --line "${{ matrix.line }}" --summary "$out/segment-3.json"
-      - name: Finished within three segments
-        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done != 'true'
+      # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
+      - name: The site for segment 4
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
         run: |
-          echo "::error::The twenty sittings did not reach their end in three segments."
-          exit 1
+          set -euo pipefail
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
+          sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
+            --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
+          sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 3 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-3.json
+          ls -la state
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success()
+        with:
+          overwrite: true
+          name: long-run-twenty-state-${{ matrix.line }}-3
+          path: state
+          if-no-files-found: error
+          retention-days: 7
       - name: Release manifest of this job
         if: always()
         env:
@@ -1018,6 +1040,137 @@ jobs:
         with:
           overwrite: true
           name: manifest-long-run-twenty-3-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-twenty-4:
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 4 of 4 (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    needs: [select, long-run-twenty-3]
+    # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-3.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 358
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: long-run-twenty-state-${{ matrix.line }}-3
+          path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 3 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
+      - name: Anything left to play
+        id: todo
+        run: |
+          set -euo pipefail
+          mkdir -p state evidence/long
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 4 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        if: steps.todo.outputs.todo == 'true'
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      # The site as the segment before left it: its database (pg_restore in the service container, whose client
+      # matches the server) and its data directory; the code and the engine are the same commits (this checkout,
+      # the release pins), set up above.
+      - name: The site of the segment before
+        if: steps.todo.outputs.todo == 'true'
+        run: |
+          set -euo pipefail
+          sudo service apache2 stop || true
+          sudo service php8.3-fpm stop || true
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
+          docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
+          sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
+          sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
+          sudo chmod -R a+rwX "$HOME/moodledata"
+          sudo service php8.3-fpm start
+          sudo service apache2 start
+          (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
+      - name: Play segment 4
+        id: play
+        if: steps.todo.outputs.todo == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          e="${{ steps.todo.outputs.experiment }}"
+          resume="--resume"
+          php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
+            --summary="$out/segment-4.json" | tee "$out/segment-4.txt"
+          stopworkers
+          done=$(python3 -c 'import json,sys; print("true" if json.load(open(sys.argv[1]))["done"] else "false")' \
+            "$out/segment-4.json")
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          echo "experiment=$e" >> "$GITHUB_OUTPUT"
+      - name: The run checked (the segment in which the last sitting ended)
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/long"
+          e="${{ steps.play.outputs.experiment }}"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=2502 --allow-transient \
+            | tee "$out/twenty-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 4 --line "${{ matrix.line }}" --summary "$out/segment-4.json"
+      - name: Finished within four segments
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done != 'true'
+        run: |
+          echo "::error::The twenty sittings did not reach their end in four segments."
+          exit 1
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-twenty-4 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-4-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-twenty-4-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-twenty-4-${{ matrix.line }}
           path: manifest
           retention-days: 30
 
@@ -2145,7 +2298,7 @@ jobs:
   manifest:
     name: "Release report (every mandatory cell of this commit, one file)"
     runs-on: ubuntu-24.04
-    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
+    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, long-run-twenty-4, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     # Nothing here waits for a run (#188 AK05): every call is bounded, and the job as a whole as well.
     timeout-minutes: 20
