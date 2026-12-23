@@ -159,8 +159,9 @@ class engine_validity {
     /**
      * @var array{last?: array{0: int, 1: array<mixed>|null}, questionscales?: array<int, array<int, int[]>>,
      *     thresholds?: array<int, array{nmintest: int, nminscale: int, semax: ?float, rootscaleid: int,
-     *     source: string}>} Thresholds, question scales and the last measure, for this request only: static for speed,
-     *     emptied by begin().
+     *     source: string}>, batch?: int[], settings?: array<int, array<mixed>>, design?: array<int, array{0: ?\stdClass, 1: int}>,
+     *     configs?: array<int, array<mixed>>} Thresholds, question scales, the last measure and what was read ahead for the
+     *     batch in hand, for this request only: static for speed, emptied by begin().
      */
     protected static array $memo = [];
 
@@ -435,34 +436,91 @@ class engine_validity {
         if (isset(self::$memo['questionscales'][$runid])) {
             return self::$memo['questionscales'][$runid];
         }
-        $parents = $DB->get_records_menu(
+        // With the other runs of the batch in hand, once: each run's scales and items were two queries of their own.
+        $batch = self::$memo['batch'] ?? [];
+        $runids = array_values(array_filter(
+            in_array($runid, $batch, true) ? $batch : [$runid],
+            static fn(int $id): bool => !isset(self::$memo['questionscales'][$id])
+        ));
+        $scalesof = array_fill_keys($runids, []);
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
+        $parents = [];
+        $scales = $DB->get_records_select(
             'local_catquizlab_scalemap',
-            ['runid' => $runid],
-            '',
-            'catscaleid, parentcatscaleid'
+            'runid ' . $insql,
+            $params,
+            'id ASC',
+            'id, runid, catscaleid, parentcatscaleid'
         );
-        $map = [];
-        foreach (
-            $DB->get_records(
-                'local_catquizlab_item',
-                ['runid' => $runid],
-                '',
-                'id, questionid, assignedcatscaleid, truecatscaleid'
-            ) as $item
-        ) {
+        foreach ($scales as $scale) {
+            $parents[(int) $scale->runid][(int) $scale->catscaleid] = (int) $scale->parentcatscaleid;
+        }
+        $items = $DB->get_recordset_select(
+            'local_catquizlab_item',
+            'runid ' . $insql,
+            $params,
+            'id ASC',
+            'id, runid, questionid, assignedcatscaleid, truecatscaleid'
+        );
+        foreach ($items as $item) {
             $scaleid = (int) ($item->assignedcatscaleid ?: $item->truecatscaleid);
             $chain = [];
             for ($guard = 0; $scaleid > 0 && $guard < 20; $guard++) {
                 $chain[] = $scaleid;
-                $scaleid = (int) ($parents[$scaleid] ?? 0);
+                $scaleid = $parents[(int) $item->runid][$scaleid] ?? 0;
             }
             if ((int) $item->questionid > 0 && $chain !== []) {
-                $map[(int) $item->questionid] = $chain;
+                $scalesof[(int) $item->runid][(int) $item->questionid] = $chain;
             }
         }
-        self::$memo['questionscales'][$runid] = $map;
+        $items->close();
 
-        return $map;
+        foreach ($scalesof as $id => $scales) {
+            self::$memo['questionscales'][$id] = $scales;
+        }
+
+        return $scalesof[$runid] ?? [];
+    }
+
+    /**
+     * Read what the rules need of several runs at once, for a pass that is about to go through their sittings (#199 AK02).
+     *
+     * @param int[] $runids The runs of the batch in hand.
+     * @return void
+     */
+    public static function preload(array $runids): void {
+        global $DB;
+
+        $missing = array_values(array_filter($runids, static fn(int $id): bool => !isset(self::$memo['thresholds'][$id])
+            && !isset(self::$memo['settings'][$id])));
+        self::$memo['batch'] = $runids;
+        if ($missing === []) {
+            return;
+        }
+        $found = provisioning_check::engine_settings_of($missing);
+        foreach ($missing as $id) {
+            self::$memo['settings'][$id] = $found[$id] ?? [];
+        }
+        $without = array_values(array_diff($missing, array_keys($found)));
+        if ($without !== []) {
+            // Their values come from the design: the runs' rows and roots, read together.
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $without);
+            [$insql, $params] = $DB->get_in_or_equal($without, SQL_PARAMS_NAMED, 'run');
+            $roots = [];
+            $rows = $DB->get_records_select(
+                'local_catquizlab_scalemap',
+                "runid $insql AND parentcatscaleid = 0",
+                $params,
+                'generation ASC, id DESC',
+                'id, runid, catscaleid'
+            );
+            foreach ($rows as $row) {
+                $roots[(int) $row->runid] = (int) $row->catscaleid;
+            }
+            foreach ($without as $id) {
+                self::$memo['design'][$id] = [$records[$id] ?? null, $roots[$id] ?? 0];
+            }
+        }
     }
 
     /**
@@ -475,7 +533,7 @@ class engine_validity {
         if (isset(self::$memo['thresholds'][$runid])) {
             return self::$memo['thresholds'][$runid];
         }
-        $settings = provisioning_check::engine_settings($runid) ?? [];
+        $settings = self::$memo['settings'][$runid] ?? provisioning_check::engine_settings($runid) ?? [];
         $semax = $settings['catquiz_standarderrorgroup']['catquiz_standarderror_max'] ?? null;
         $thresholds = [
             'nmintest' => (int) ($settings['maxquestionsgroup']['catquiz_minquestions'] ?? 0),
@@ -505,14 +563,18 @@ class engine_validity {
     protected static function thresholds_from_design(int $runid): ?array {
         global $DB;
 
-        $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $definition = $record ? run_registry::definition_for($record) : [];
+        $ahead = self::$memo['design'][$runid] ?? null;
+        $record = $ahead !== null ? $ahead[0] : $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+        $root = $ahead !== null ? $ahead[1] : null;
+        $configs = self::$memo['configs'] ?? [];
+        $definition = $record ? run_registry::definition_for($record, $configs) : [];
+        self::$memo['configs'] = $configs;
         if ($definition === []) {
             return null;
         }
         $options = test_provisioner::options_from_definition($definition);
         $strategy = (string) ($definition['strategy'] ?? '');
-        $root = (int) $DB->get_field_sql('SELECT catscaleid FROM {local_catquizlab_scalemap}
+        $root ??= (int) $DB->get_field_sql('SELECT catscaleid FROM {local_catquizlab_scalemap}
             WHERE runid = ? AND parentcatscaleid = 0 ORDER BY generation DESC', [$runid], IGNORE_MULTIPLE);
 
         return [

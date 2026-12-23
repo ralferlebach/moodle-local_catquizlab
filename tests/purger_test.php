@@ -547,8 +547,10 @@ final class purger_test extends \advanced_testcase {
 
         // A row of a run that no longer exists is still found by the run's id.
         $DB->delete_records('local_catquizlab_run', ['id' => $runid]);
-        $this->assertSame(['local_catquizlab_attempt' => 3], purger::left_of($experimentid, [$runid]));
+        $left = ['local_catquizlab_attempt' => 3, 'local_catquizlab_revision' => 1];
+        $this->assertSame($left, purger::left_of($experimentid, [$runid]));
         $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+        $DB->delete_records('local_catquizlab_revision', ['runid' => $runid]);
         $this->assertSame([], purger::left_of($experimentid, [$runid]));
 
         // The whole path: deleted, and nothing left of it.

@@ -34,7 +34,10 @@
  *
  * Prints every step; exit 0 with PASS, 1 with FAIL.
  *
- *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5]
+ *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] [--no-recovery]
+ *
+ * With --no-recovery it ends after step 2: the closed attempt stays what the sitting is, with its last question presented
+ * and not answered — the unanswered case of the SE regression (#197, cli/se_unanswered.sh).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -53,7 +56,8 @@ use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\sitting_integrity;
 use local_catquizlab\local\sitting_recovery;
 
-[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5], ['h' => 'help']);
+[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5,
+    'no-recovery' => false], ['h' => 'help']);
 $experimentid = (int) $options['experimentid'];
 if ($options['help'] || $experimentid <= 0) {
     cli_writeln('php timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] (see the file header)');
@@ -211,6 +215,19 @@ $counts = (new \local_catquizlab\local\results_query(['experimentid' => $experim
 $say('timed run before the recovery, evaluated: ' . (int) $counts['total'] . ', valid: ' . (int) $counts['valid']);
 if ((int) $counts['valid'] !== 0) {
     $problems[] = 'the technical end counts as a valid result';
+}
+
+if ($options['no-recovery']) {
+    $check = sitting_integrity::check($host);
+    $say("engine attempt {$host}: {$check['answered']} answered, {$check['presented']} presented");
+    if ($check['presented'] !== $check['answered'] + 1) {
+        $problems[] = 'the closed attempt has no question left unanswered';
+    }
+    foreach ($problems as $problem) {
+        $say('PROBLEM: ' . $problem);
+    }
+    cli_writeln($problems === [] ? 'PASS (closed mid-question, not recovered)' : 'FAIL');
+    exit($problems === [] ? 0 : 1);
 }
 
 // 3. A person's explicit recovery: a new generation, the sitting put back as the run page does.

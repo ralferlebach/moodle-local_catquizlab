@@ -44,6 +44,9 @@ namespace local_catquizlab\local;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class setup_wizard {
+    /** @var string Asks a PHP binary what it is. */
+    protected const PHP_PROBE = '-r "echo PHP_SAPI, \" \", PHP_VERSION;"';
+
     /** @var string The scheduled task that moves the pipeline along. */
     public const TASK = '\local_catquizlab\task\pipeline_tick';
 
@@ -320,9 +323,7 @@ class setup_wizard {
         // Being executable is not being the right thing: a path to the FPM or
         // CGI binary runs and then behaves differently enough that a task using
         // it fails in ways nobody traces back to here.
-        $probe = [];
-        @exec(escapeshellarg($php) . ' -r "echo PHP_SAPI, \" \", PHP_VERSION;" 2>/dev/null', $probe);
-        $reported = trim((string) ($probe[0] ?? ''));
+        $reported = system_health::answer_of($php, self::PHP_PROBE);
 
         if ($reported === '') {
             return get_string('health:phpclinoanswer', $component, $php);
@@ -378,9 +379,7 @@ class setup_wizard {
                 continue;
             }
 
-            $probe = [];
-            @exec(escapeshellarg($path) . ' -r "echo PHP_SAPI, \" \", PHP_VERSION;" 2>/dev/null', $probe);
-            $reported = trim((string) ($probe[0] ?? ''));
+            $reported = system_health::answer_of($path, self::PHP_PROBE);
             if ($reported === '') {
                 continue;
             }

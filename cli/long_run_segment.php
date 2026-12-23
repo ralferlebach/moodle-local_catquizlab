@@ -168,6 +168,11 @@ if (!$summary['done'] && $summary['problems'] === []) {
 }
 
 $after = long_run_segment_sittings($experimentid);
+// The last sittings may end while the time runs out: then the segment ended the cell, whatever the last look said.
+if (!$summary['done'] && $summary['problems'] === [] && array_filter($after, $open) === []) {
+    $cancelled = array_filter($after, static fn(array $s): bool => $s['status'] === attempt_scheduler::STATUS_CANCELLED);
+    $summary['done'] = $cancelled === [];
+}
 $summary['after'] = $after;
 $summary['counts'] = array_count_values(array_map(static fn(array $s): int => $s['status'], $after));
 $failed = array_filter($after, static fn(array $s): bool => $s['status'] === attempt_scheduler::STATUS_FAILED);

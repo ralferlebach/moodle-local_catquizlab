@@ -87,7 +87,11 @@ class worker_runtime {
 
         // The runtime this release requires, prepared and released (#196): otherwise no worker is started.
         // Released and intact on disk (re-audit 16.12.2026, #196 AK02): a damaged one is revoked here and shown pending.
-        runtime_installer::verify_released('check');
+        // Not by a page view (#199 AK06): it hashes the whole runtime, an eighth of a second twice at every poll, and what it
+        // revokes is a write. The minute's tick asks here too, and every start by itself; a view shows what they found.
+        if (!request_mode::read_only()) {
+            runtime_installer::verify_released('check');
+        }
         $generation = runtime_installer::status();
         $steps[] = self::step(
             'generation',

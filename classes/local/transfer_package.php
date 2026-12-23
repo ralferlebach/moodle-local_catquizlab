@@ -80,7 +80,7 @@ class transfer_package {
         $now = time();
         $experimentid = (int) ($options['experimentid'] ?? self::ingest_experiment());
         $run = $data['run'];
-        $runid = $DB->insert_record('local_catquizlab_run', (object) [
+        $runid = run_revision::start((int) $DB->insert_record('local_catquizlab_run', (object) [
             'experimentid' => $experimentid,
             'cellkey'      => $run['cellkey'] ?? 'ingested',
             'seed'         => (int) ($run['seed'] ?? 0),
@@ -90,7 +90,7 @@ class transfer_package {
             'usermodified' => 0,
             'timecreated'  => $now,
             'timemodified' => $now,
-        ]);
+        ]));
 
         $personids = self::ingest_persons($runid, $data['persons'] ?? [], $now);
         self::ingest_attempts($runid, $data['attempts'] ?? [], $personids, $now);

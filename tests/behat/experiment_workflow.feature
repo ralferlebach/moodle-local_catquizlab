@@ -423,6 +423,8 @@ Feature: Defining and running CAT experiments from the web interface
     And the experiment "Behat stop rules" has been expanded into runs
     And the runs of "Behat stop rules" have 3 collected sittings each
     When I open the results of "Behat stop rules"
+    # The analysis basis is read when it is opened; without JavaScript, as here, by its link (#199 AK03).
+    And I follow "Analysis basis"
     Then I should see "Stop rules in force"
     # The adaptive strategies stop at the shared maximum; the classical test
     # plays every item unless given its own maximum (#104).

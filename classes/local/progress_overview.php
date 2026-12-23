@@ -45,35 +45,14 @@ class progress_overview {
         $component = 'local_catquizlab';
         $now = $now ?? time();
         // Every experiment not being deleted, A–Z as the library lists them (#153), case and accents folded.
-        $experiments = $DB->get_records_select(
+        $experiments = experiment_order::sort($DB->get_records_select(
             'local_catquizlab_experiment',
-            'timedeleting IS NULL OR timedeleting = 0',
-            null,
-            '',
-            'id, name, status'
-        );
-        $experiments = experiment_order::sort($experiments);
-
-        $runs = $experiments === [] ? [] : $DB->get_records_list(
-            'local_catquizlab_run',
-            'experimentid',
-            array_keys($experiments),
-            'id ASC'
-        );
-        $byexperiment = [];
-        foreach ($runs as $run) {
-            $byexperiment[(int) $run->experimentid][(int) $run->id] = $run;
-        }
-        $runids = array_map('intval', array_keys($runs));
-        $figures = run_figures::read($runids, $now);
-        $forecast = eta::forecast($runids, $now, $figures);
+            'timedeleting IS NULL OR timedeleting = 0'
+        ));
+        [$snapshots, $forecast] = self::read($experiments, $now);
         $queue = self::queue_positions();
-        // The planned runs whose rows are missing, for all at once (each snapshot asks for its own; #186 AK01).
-        experiment_service::missing_sittings(array_keys($experiments));
-
-        $snapshots = [];
         foreach ($experiments as $id => $experiment) {
-            $snapshot = live_progress::build((int) $id, $byexperiment[(int) $id] ?? [], $figures, $forecast, $now);
+            $snapshot = $snapshots[(int) $id];
             // Unescaped: the template escapes it, once (#152).
             $snapshot['name'] = format_string((string) $experiment->name, true, ['escape' => false]);
             $snapshot['url'] = (new \moodle_url('/local/catquizlab/runs.php', ['experimentid' => (int) $id]))->out(false);
@@ -103,6 +82,149 @@ class progress_overview {
                 (object) ['done' => $totals['done'], 'total' => $totals['total']]
             ),
         ];
+    }
+
+    /**
+     * Every experiment's snapshot and the forecast they rest on: the experiments that have ended from what was stored of
+     * them, the others from one reading of their runs (#199 AK02/AK04: opening the page used to read and add up every
+     * sitting of every experiment there ever was).
+     *
+     * @param \stdClass[] $experiments The experiments' records, by id.
+     * @param int $now The clock.
+     * @return array{0: array<int, array<mixed>>, 1: array<mixed>} Snapshots in the order given; the forecast, with the
+     *     questions of the stored experiments' runs.
+     */
+    protected static function read(array $experiments, int $now): array {
+        global $DB;
+
+        $runids = [];
+        if ($experiments !== []) {
+            $rows = $DB->get_records_list(
+                'local_catquizlab_run',
+                'experimentid',
+                array_keys($experiments),
+                'id ASC',
+                'id, experimentid'
+            );
+            foreach ($rows as $row) {
+                $runids[(int) $row->experimentid][] = (int) $row->id;
+            }
+        }
+        $stored = result_snapshots::of_experiments('progress', result_snapshots::experiment_tokens($runids, $experiments));
+        $stored = self::usable($stored, $now);
+        $read = array_diff_key($experiments, $stored);
+        $byexperiment = [];
+        $wanted = array_merge([], ...array_values(array_intersect_key($runids, $read)));
+        foreach ($wanted === [] ? [] : $DB->get_records_list('local_catquizlab_run', 'id', $wanted, 'id ASC') as $run) {
+            $byexperiment[(int) $run->experimentid][(int) $run->id] = $run;
+        }
+        $figures = run_figures::read($wanted, $now);
+        $forecast = eta::forecast($wanted, $now, $figures);
+        // The planned runs whose rows are missing, for all at once (each snapshot asks for its own; #186 AK01).
+        experiment_service::missing_sittings(array_map('intval', array_keys($read)));
+
+        $snapshots = [];
+        foreach (array_keys($experiments) as $id) {
+            if (isset($stored[$id])) {
+                // The site's workers and capacity are of now, not of the experiment that ended.
+                $snapshots[(int) $id] = $stored[$id]['snapshot'];
+                $snapshots[(int) $id]['time']['capacity'] = $forecast['capacity'] ?? null;
+                $snapshots[(int) $id]['time']['computed'] = $now;
+                $forecast['questions'] += $stored[$id]['questions'];
+                continue;
+            }
+            $snapshots[(int) $id] = live_progress::build((int) $id, $byexperiment[(int) $id] ?? [], $figures, $forecast, $now);
+        }
+
+        return [$snapshots, $forecast];
+    }
+
+    /**
+     * The stored snapshot of one experiment, with the site's workers of now, or null where there is none to use.
+     *
+     * @param int $experimentid The experiment.
+     * @param int[] $runids Its runs.
+     * @param int $now The clock.
+     * @return array<mixed>|null
+     */
+    public static function stored(int $experimentid, array $runids, int $now): ?array {
+        global $DB;
+
+        $tokens = result_snapshots::experiment_tokens(
+            [$experimentid => $runids],
+            $DB->get_records('local_catquizlab_experiment', ['id' => $experimentid])
+        );
+        $stored = self::usable(result_snapshots::of_experiments('progress', $tokens), $now)[$experimentid] ?? null;
+        if ($stored === null) {
+            return null;
+        }
+        $snapshot = $stored['snapshot'];
+        $snapshot['now'] = live_progress::workers_now(worker_registry::summary()) + $snapshot['now'];
+        $snapshot['time']['computed'] = $now;
+
+        return $snapshot;
+    }
+
+    /**
+     * Of stored snapshots those that may stand for the experiment: not one that ended just now, which still is part of
+     * what the site's capacity is measured on (eta::capacity(), over its window) and is read as the playing ones are until
+     * the window has passed over it.
+     *
+     * @param mixed[] $stored result_snapshots::of_experiments().
+     * @param int $now The clock.
+     * @return array<int, mixed>
+     */
+    protected static function usable(array $stored, int $now): array {
+        return array_filter($stored, static function (mixed $s) use ($now): bool {
+            $finish = (int) ($s['snapshot']['time']['finish'] ?? 0);
+
+            return $finish > 0 && $finish < $now - 2 * run_figures::WINDOW;
+        });
+    }
+
+    /**
+     * Store the progress of an experiment that has ended (background build only).
+     *
+     * @param int $experimentid The experiment.
+     * @return void
+     */
+    public static function store(int $experimentid): void {
+        global $DB;
+
+        $now = static fn(): array => [
+            $DB->get_records('local_catquizlab_experiment', ['id' => $experimentid]),
+            array_map('intval', $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$experimentid])),
+        ];
+        $token = static function () use ($now, $experimentid): ?string {
+            [$experiments, $runids] = $now();
+            result_snapshots::forget_states();
+
+            return result_snapshots::experiment_tokens([$experimentid => $runids], $experiments)[$experimentid] ?? null;
+        };
+        result_snapshots::store_experiment('progress', $experimentid, $token, static function () use ($now, $experimentid): array {
+            [$experiments, $runids] = $now();
+            [$snapshots, $forecast] = self::read($experiments, time());
+
+            $snapshot = $snapshots[$experimentid];
+            unset($snapshot['now']['workers'], $snapshot['now']['starting'], $snapshot['now']['workerstates']);
+
+            return ['snapshot' => $snapshot,
+                'questions' => array_intersect_key($forecast['questions'], array_flip($runids))];
+        });
+    }
+
+    /**
+     * The runs of one experiment as its card shows them, for a card opened after the page was drawn (#199 AK03).
+     *
+     * @param int $experimentid The experiment.
+     * @return array<mixed> What progress_runs.mustache takes.
+     */
+    public static function runs_of(int $experimentid): array {
+        global $DB;
+
+        $experiments = $DB->get_records('local_catquizlab_experiment', ['id' => $experimentid]);
+
+        return $experiments === [] ? ['hasruns' => false, 'runs' => []] : self::read($experiments, time())[0][$experimentid];
     }
 
     /**

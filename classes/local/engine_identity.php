@@ -383,6 +383,7 @@ class engine_identity {
             ['shown' => (int) $shown->id, 'id' => $sittingid, 'execution' => $execution, 'owner' => $workerid,
                 'running' => attempt_scheduler::STATUS_RUNNING]
         );
+        run_revision::bump_attempts($sittingid);
         $writing = false;
         $after = $DB->get_record(
             'local_catquizlab_attempt',

@@ -161,7 +161,7 @@ class run_figures {
 
         // Sittings per run and status, in one GROUP BY; in flight is a running sitting whose lease holds; on hold a failed
         // sitting whose persisted disposition holds it (the rule the progress, the queue and the sittings table read).
-        $held = attempt_scheduler::held_sql('a');
+        $held = attempt_scheduler::held_of_sql('a', $all);
         $verdict = static fn(string $class): string => "COALESCE(a.completionjson, '') LIKE '%\"class\":\"{$class}\"%'";
         $rows = $DB->get_recordset_sql(
             "SELECT x.runid, x.status, x.live, x.held, x.verdict, COUNT(1) AS n

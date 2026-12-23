@@ -271,10 +271,13 @@ echo $page->render_tabs();
 // Held until complete (#147, AK8): a page that runs out of memory half way through a table or a plot shows the
 // message in its place instead of half of it.
 \local_catquizlab\local\resource_guard::buffer();
+// The tab is made before the basis that stands above it: its pass over the sittings counts what the basis says of them,
+// and a selection without a snapshot is read once instead of twice (#199 AK02).
+\local_catquizlab\local\resource_guard::phase('tab');
+$tabcontent = $page->render_tab();
 \local_catquizlab\local\resource_guard::phase('basis');
 echo $page->render_provenance($reproexperiment);
-\local_catquizlab\local\resource_guard::phase('tab');
-echo $page->render_tab();
+echo $tabcontent;
 \local_catquizlab\local\resource_guard::phase('done');
 \local_catquizlab\local\resource_guard::release();
 
@@ -340,5 +343,12 @@ $PAGE->requires->js_amd_inline('
         document.documentElement.setAttribute("data-catquizlab-png", "ready");
     });
 ');
+
+// The folded parts are made when they are opened, and a finished selection that had to be computed asks — by a call of its
+// own, this page wrote nothing — for its snapshot, so that the next opening reads it (#199 AK03/AK04).
+$PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
+if ($reproexperiment > 0 && \local_catquizlab\local\result_snapshots::$figures['miss'] > 0) {
+    $PAGE->requires->js_call_amd('local_catquizlab/section', 'prepare', [$reproexperiment, array_map('strval', $filter)]);
+}
 
 echo $OUTPUT->footer();

@@ -20,6 +20,7 @@
  * admitted. Two steps around the line's own preparation (cli/se_paired.sh runs them in order):
  *
  *     php cli/se_paired.php --define [--name=…]           the experiment, accepted into the line ("Defined experiment N.")
+ *         [--persons=2] [--strategies=classic,fastest,allsubs]
  *     php cli/se_paired.php --pilots=K --experimentid=N   after preparation, before any worker: the K lowest question ids
  *                                                         of each run set to the engine's pilot status, caches purged
  *
@@ -41,7 +42,8 @@ use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
 
 [$options] = cli_get_params(
-    ['define' => false, 'name' => '', 'pilots' => 0, 'experimentid' => 0, 'help' => false],
+    ['define' => false, 'name' => '', 'persons' => 2, 'strategies' => 'classic,fastest,allsubs', 'pilots' => 0,
+        'experimentid' => 0, 'help' => false],
     ['h' => 'help']
 );
 $admin = get_admin();
@@ -56,9 +58,9 @@ if ($options['define']) {
     $d['model'] = '2pl';
     $d['modelparams'] = ['discrimination' => experiment_definition::study_item_parameters()['discrimination']];
     $d['replications'] = 1;
-    $d['persons']['count'] = 2;
+    $d['persons']['count'] = max(1, (int) $options['persons']);
     $d['strategy'] = 'classic';
-    $d['sweep']['factors']['strategy'] = ['classic', 'fastest', 'allsubs'];
+    $d['sweep']['factors']['strategy'] = explode(',', (string) $options['strategies']);
     $d['pilot'] = ['include' => true, 'ratio' => 50];
     $d['pool']['scales'] = ['categories' => 1, 'subcategories' => 2, 'itemspersubscale' => 8];
     $d['budgets'] = ['global' => ['minitems' => 8, 'maxitems' => 12], 'subscale' => ['minitems' => 3, 'maxitems' => 6],

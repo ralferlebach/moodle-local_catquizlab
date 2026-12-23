@@ -472,6 +472,7 @@ class experiment_continue {
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
         $manifest['lifecycle'][self::MARK] = time();
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        run_revision::bump($runid);
         if (isset(self::$faults['beforereset'])) {
             (self::$faults['beforereset'])($runid);
         }

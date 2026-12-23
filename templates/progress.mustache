@@ -579,12 +579,12 @@
                     {{#haserror}}
                         <p class="small text-danger mb-1">{{lasterror}}</p>
                     {{/haserror}}
-                    {{#log}}
-                        <details class="ms-4">
-                            <summary class="small">{{#str}}ops:workerlog, local_catquizlab{{/str}}</summary>
-                            <pre class="small mb-0" tabindex="0">{{.}}</pre>
-                        </details>
-                    {{/log}}
+                    <details class="ms-4" data-region="catquizlab-worker-tail">
+                        <summary class="small">{{#str}}ops:workerlog, local_catquizlab{{/str}}</summary>
+                        <div data-section="workerlog" data-section-id="{{id}}" aria-live="polite">
+                            <noscript><a href="{{logurl}}">{{#str}}worker:openlog, local_catquizlab{{/str}}</a></noscript>
+                        </div>
+                    </details>
                 </div>
             {{/workers.rows}}
             </details>

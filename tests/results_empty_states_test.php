@@ -216,6 +216,9 @@ final class results_empty_states_test extends \advanced_testcase {
         $this->assertStringContainsString('data-region="catquizlab-coverage"', $basis);
         // Folded: population, funnel, stop rules, completeness, package.
         $details = substr($basis, strpos($basis, 'data-region="catquizlab-analysis-basis"'));
+        // The rest of it is asked for when it is opened (#199 AK03): the same content, by the section service.
+        $this->assertStringContainsString('data-section="resultsbasis"', $details);
+        $details .= $this->page()->render_basis($this->experimentid);
         foreach (['catquizlab-analysis-population', 'catquizlab-completeness', 'value="package"'] as $inside) {
             $this->assertStringContainsString($inside, $details);
         }

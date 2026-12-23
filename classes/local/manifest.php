@@ -151,7 +151,8 @@ class manifest {
      * @return array<mixed> Map of component name to version string (or null when absent).
      */
     protected static function plugin_versions(): array {
-        $components = ['local_catquizlab', 'local_catquiz', 'mod_adaptivequiz', 'local_wunderbyte_table'];
+        $components = ['local_catquizlab', 'local_catquiz', 'mod_adaptivequiz', 'adaptivequizcatmodel_catquiz',
+            'local_wunderbyte_table'];
         $versions = [];
         foreach ($components as $component) {
             $version = get_config($component, 'version');

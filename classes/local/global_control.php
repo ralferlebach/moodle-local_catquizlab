@@ -665,6 +665,7 @@ class global_control {
             'id' => $row->id, 'status' => attempt_scheduler::STATUS_QUEUED, 'leaseowner' => null, 'leaseexpires' => 0,
             'nextruntime' => 0, 'lasterror' => '[global:interrupted] ' . self::REASON, 'timemodified' => time(),
         ]);
+        run_revision::bump_attempts((int) $row->id);
         attempt_history::record((int) $row->id, attempt_history::INTERRUPTED, [
             'workerid' => $row->leaseowner, 'executionid' => (int) $row->executionid, 'reasoncode' => self::REASON,
             'detail' => get_string('history:globalinterrupted', 'local_catquizlab'),

@@ -132,6 +132,13 @@ final class se_check {
         $research = self::research((int) $run->experimentid, $runid);
         $subscales = self::subscales($runid);
         $map = (new results_query(['runid' => $runid]))->scale_maps()[$runid] ?? [];
+        $categories = $DB->get_records_select_menu(
+            'local_catquizlab_scalemap',
+            'runid = :r AND level = :l',
+            ['r' => $runid, 'l' => scale_provisioner::LEVEL_CATEGORY],
+            'id',
+            'catscaleid, nodekey'
+        );
         $out = [];
         $expected = self::expected($runid);
         $sittings = $expected === [] ? [] : $DB->get_records_list(
@@ -141,7 +148,7 @@ final class se_check {
             'id',
             'id, runid, engineattemptid, tracejson, digestjson'
         );
-        $none = ['theta' => null, 'se' => null, 'thetarow' => null, 'catattemptid' => 0, 'pilots' => null];
+        $none = ['theta' => null, 'se' => null, 'scalethetas' => [], 'thetarow' => null, 'catattemptid' => 0, 'pilots' => null];
         foreach ($sittings as $sitting) {
             $trace = $sitting->tracejson === null ? [] : trace_digest::decode($sitting);
             if ($trace === []) {
@@ -201,8 +208,33 @@ final class se_check {
                 $problems[] = 'Fisher ' . var_export($fisher, true);
             }
             $profiles = $research['profiles'][(int) $sitting->id] ?? [];
-            $local = self::local((int) $sitting->id, (int) $sitting->engineattemptid, $root, $trace, $map, $subscales, $profiles);
-            foreach ($local as $scale) {
+            $local = self::local(
+                (int) $sitting->id,
+                (int) $sitting->engineattemptid,
+                $root,
+                $trace,
+                $map,
+                $subscales,
+                $profiles,
+                $categories
+            );
+            foreach ($local as $index => $scale) {
+                // The same reference for each local SE (#197 DoD02): 1/√I at the scale's own θ over its productive items.
+                $at = self::reference(
+                    $trace,
+                    $scale['scaleid'],
+                    $engine['scalethetas'][$scale['scaleid']] ?? null,
+                    $items,
+                    $engine['pilots']
+                );
+                $off = $at['fisher'] !== null && $scale['engine'] !== null
+                    ? ($at['fisher'] - $scale['engine']) / $scale['engine'] : null;
+                $local[$index] += ['theta' => $engine['scalethetas'][$scale['scaleid']] ?? null, 'fisher' => $at['fisher'],
+                    'deviation' => $off, 'productive' => $at['counts']['productive']];
+                if ($scale['engine'] !== null && ($off === null || abs($off) > self::FISHER)) {
+                    $scale['problems'][] = 'Fisher ' . var_export($at['fisher'], true);
+                    $local[$index]['problems'] = $scale['problems'];
+                }
                 foreach ($scale['problems'] as $problem) {
                     $problems[] = 'scale ' . $scale['key'] . ': ' . $problem;
                 }
@@ -279,7 +311,8 @@ final class se_check {
      *
      * @param int $hostattemptid The adaptivequiz attempt.
      * @param int $root The root scale.
-     * @return array{theta: ?float, se: ?float, thetarow: ?float, catattemptid: int, pilots: ?int[]}
+     * @return array{theta: ?float, se: ?float, scalethetas: array<int, float>, thetarow: ?float, catattemptid: int,
+     *     pilots: ?int[]}
      */
     protected static function engine(int $hostattemptid, int $root): array {
         global $DB;
@@ -294,6 +327,7 @@ final class se_check {
 
         return ['theta' => is_numeric($json['personabilities'][$root] ?? null) ? (float) $json['personabilities'][$root] : null,
             'se' => se_source::usable($json['se'][$root] ?? null),
+            'scalethetas' => array_map('floatval', array_filter((array) ($json['personabilities'] ?? []), 'is_numeric')),
             'thetarow' => $cat ? (float) $cat->personability_after_attempt : null,
             'catattemptid' => $cat ? (int) $cat->id : 0, 'pilots' => attempt_collector::read_engine_pilots($cat)];
     }
@@ -405,6 +439,7 @@ final class se_check {
      * @param string[] $map Engine scale id => "category:subscale".
      * @param string[][] $csv The subscale CSV's local SEs.
      * @param string[] $profiles The package's local SEs of this sitting.
+     * @param string[] $categories The run's categories by engine scale id.
      * @return array<array{scaleid: int, key: string, engine: ?float, trace: mixed, csv: mixed, research: mixed,
      *     problems: string[]}>
      */
@@ -415,7 +450,8 @@ final class se_check {
         array $trace,
         array $map,
         array $csv,
-        array $profiles
+        array $profiles,
+        array $categories
     ): array {
         global $DB;
 
@@ -434,7 +470,8 @@ final class se_check {
             $root,
             $map,
             $csv[$sittingid] ?? [],
-            $profiles
+            $profiles,
+            $categories
         );
     }
 
@@ -450,6 +487,7 @@ final class se_check {
      * @param string[] $map Engine scale id => "category:subscale" (the design's subscales).
      * @param string[] $csvrow The subscale CSV's local SEs of the sitting, by key.
      * @param string[] $profiles The package's local SEs of the sitting, by key.
+     * @param string[] $categories The design's categories by engine scale id.
      * @return array<array{scaleid: int, key: string, engine: ?float, trace: mixed, csv: mixed, research: mixed,
      *     problems: string[]}>
      */
@@ -459,7 +497,8 @@ final class se_check {
         int $root,
         array $map,
         array $csvrow,
-        array $profiles
+        array $profiles,
+        array $categories = []
     ): array {
         $owners = [];
         foreach ($map as $scaleid => $key) {
@@ -473,8 +512,20 @@ final class se_check {
         $outside = array_diff(array_unique(array_merge(
             array_map('intval', array_keys($engine)),
             array_map('intval', array_keys($traced))
-        )), $mapped, [$root]);
+        )), $mapped, [$root], array_map('intval', array_keys($categories)));
         sort($outside);
+        // The design's categories, between root and subscales: the engine estimates them, the trace keeps them, and no
+        // table shows them by design (they have no column) — engine against trace.
+        foreach ($categories as $scaleid => $key) {
+            $se = se_source::usable($engine[$scaleid] ?? null);
+            $value = $traced[$scaleid] ?? null;
+            if ($se === null && !is_numeric($value)) {
+                continue;
+            }
+            $off = $se === null || !is_numeric($value) || abs((float) $value - $se) > self::TOLERANCE;
+            $out[] = ['scaleid' => (int) $scaleid, 'key' => (string) $key, 'engine' => $se, 'trace' => $value, 'csv' => null,
+                'research' => null, 'problems' => $off ? ['local SE trace ' . var_export($value, true)] : []];
+        }
         foreach ($outside as $scaleid) {
             if ($scaleid > 0 && $has($scaleid)) {
                 $out[] = ['scaleid' => $scaleid, 'key' => '', 'engine' => se_source::usable($engine[$scaleid] ?? null),

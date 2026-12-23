@@ -96,6 +96,36 @@ final class se_source {
         return [self::ENGINE_ROOT, self::VERIFIED_ROOT, self::CORRECTED_ROOT];
     }
 
+    /** @var array<int, bool> Scales of the maps read ahead => whether one is a root. */
+    protected static array $known = [];
+
+    /**
+     * Read the scale maps of runs ahead, for root_of() of their sittings (#199 AK02: a query a run).
+     *
+     * @param int[] $runids The runs.
+     * @return void
+     */
+    public static function preload(array $runids): void {
+        global $DB;
+
+        if ($runids === []) {
+            return;
+        }
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
+        self::$known = [];
+        $rows = $DB->get_records_select(
+            'local_catquizlab_scalemap',
+            'runid ' . $insql,
+            $params,
+            '',
+            'id, catscaleid, parentcatscaleid'
+        );
+        foreach ($rows as $row) {
+            $id = (int) $row->catscaleid;
+            self::$known[$id] = (self::$known[$id] ?? false) || (int) $row->parentcatscaleid === 0;
+        }
+    }
+
     /**
      * The root scale of the test a sitting was played on — of that sitting, not of the run's newest provisioning.
      *
@@ -127,6 +157,13 @@ final class se_source {
         $key = implode(',', $ids);
         if (array_key_exists($key, self::$roots)) {
             return self::$roots[$key];
+        }
+        if (array_diff_key(array_flip($ids), self::$known) === []) {
+            // Every scale of it is in the maps read ahead (preload()): no query of its own.
+            $roots = array_keys(array_filter(array_intersect_key(self::$known, array_flip($ids))));
+            if ($roots !== []) {
+                return self::$roots[$key] = count($roots) === 1 ? $roots[0] : 0;
+            }
         }
         [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'sc');
         $roots = array_map('intval', $DB->get_fieldset_select(

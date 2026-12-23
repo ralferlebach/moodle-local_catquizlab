@@ -82,6 +82,30 @@ class robustness_analysis {
     protected static string $rule = engine_validity::RULE_UNIFORM;
 
     /**
+     * cells() of a selection, from its snapshot where its runs have finished (#199 AK04).
+     *
+     * @param results_query $query The selection.
+     * @return array<mixed>|null Null where the selection has no observation.
+     */
+    public static function cells_of(results_query $query): ?array {
+        return $query->snapshot('robustness', [], static function () use ($query): ?array {
+            // Without their item lists, which no figure here reads (#147): six hundred items of nine thousand sittings
+            // were most of what this tab held.
+            $observations = [];
+            foreach ($query->each_observation() as $observation) {
+                unset($observation['items']);
+                $observations[] = $observation;
+            }
+
+            return $observations === [] ? null : self::cells(
+                $observations,
+                $query->scale_maps(),
+                (string) ($query->get_filter()['validityrule'] ?? engine_validity::RULE_UNIFORM)
+            );
+        });
+    }
+
+    /**
      * Compute the outcomes of every cell, and the deltas against its reference.
      *
      * @param mixed[] $observations Rows from {@see results_query::observations()}.

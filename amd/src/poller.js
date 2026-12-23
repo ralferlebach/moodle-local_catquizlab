@@ -44,7 +44,8 @@
  * @param {number} [o.maxBackoff=60000] The longest wait after failures.
  * @param {number} [o.maxFailures=3] Failures in a row after which polling stops (and is resumed by start()).
  * @param {number} [o.maxIdle=1800000] Polling stops after this long since start().
- * @returns {object} start(), stop(), visible(), setScope(scope) and state() (for tests and the page).
+ * @returns {object} start(), stop(), visible(), setScope(scope, known) and state() (for tests and the page); known: the
+ *     revision the page was drawn at, where its scope was settled.
  */
 export const createPoller = (o) => {
     const interval = o.interval || 2000;
@@ -161,11 +162,11 @@ export const createPoller = (o) => {
         plan(0);
     };
 
-    const setScope = (next) => {
+    const setScope = (next, known = '') => {
         scope = Object.assign({}, next);
         scopekey = JSON.stringify(scope);
-        revision = '';
-        quiet = false;
+        revision = known;
+        quiet = known !== '';
         // An answer still out is for the scope before: stale when it comes, and it plans the next poll.
         latest++;
         if (running && !inflight) {

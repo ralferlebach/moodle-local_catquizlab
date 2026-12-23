@@ -181,7 +181,8 @@ class population_plan {
      */
     public static function describe(int $experimentid): array {
         $component = 'local_catquizlab';
-        $actual = self::actual($experimentid);
+        $actual = (new results_query(['experimentid' => $experimentid]))
+            ->snapshot('population', [], static fn(): array => self::actual($experimentid));
         $problems = [];
         foreach ($actual['runs'] as $run) {
             if (!in_array($run['state'], [self::OK, self::PENDING], true)) {

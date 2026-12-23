@@ -450,6 +450,7 @@ final class progress_provenance {
         $id = self::add($attemptid, $verdict, self::REDERIVED, (string) $row->tracejson, $note);
         $DB->update_record('local_catquizlab_attempt', (object) (trace_digest::fields($json) + ['id' => $attemptid,
             'tracejson' => $json, 'tracebytes' => strlen($json), 'timemodified' => time()]));
+        run_revision::bump_attempts($attemptid);
         $transaction->allow_commit();
         return ['done' => true, 'reason' => 'progress replaced by the sitting\'s own', 'row' => $id];
     }
@@ -479,6 +480,7 @@ final class progress_provenance {
         $json = (string) $latest->previoustrace;
         $DB->update_record('local_catquizlab_attempt', (object) (trace_digest::fields($json) + ['id' => $attemptid,
             'tracejson' => $json, 'tracebytes' => strlen($json), 'timemodified' => time()]));
+        run_revision::bump_attempts($attemptid);
         $transaction->allow_commit();
         return true;
     }

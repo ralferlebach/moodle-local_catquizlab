@@ -198,6 +198,31 @@ class attempt_scheduler {
     }
 
     /**
+     * held_sql() for runs in hand, decided beforehand: the sittings of these runs on hold, by id.
+     *
+     * The condition itself looks into the history for each row. A planner prices that for every sitting, although only the
+     * failed ones ask: PostgreSQL then compiled the statement first (JIT), 0.6 s for a result of 10 ms, at every poll.
+     *
+     * @param string $alias The sitting's alias.
+     * @param int[] $runids The runs the statement is about.
+     * @return string
+     */
+    public static function held_of_sql(string $alias, array $runids): string {
+        global $DB;
+
+        $held = [];
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'held');
+            $held = array_merge($held, $DB->get_fieldset_sql(
+                "SELECT a.id FROM {local_catquizlab_attempt} a WHERE a.runid {$insql} AND " . self::held_sql('a'),
+                $params
+            ));
+        }
+
+        return $held === [] ? '1 = 0' : $alias . '.id IN (' . implode(', ', array_map('intval', $held)) . ')';
+    }
+
+    /**
      * How the queue breaks down for an operator, not for the database.
      *
      * `QUEUED` is a storage state and was being read as "waiting for a worker",
@@ -794,6 +819,7 @@ class attempt_scheduler {
             'nextruntime' => 0,
             'timemodified' => time(),
         ]);
+        run_revision::bump_attempts($attemptid);
         attempt_history::record($attemptid, attempt_history::HELD, [
             'tryno' => $tries,
             'reasoncode' => $code,
@@ -830,6 +856,7 @@ class attempt_scheduler {
               WHERE runid = :runid AND status $insql",
             $params + ['cancelled' => self::STATUS_CANCELLED, 'reason' => 'aborted_by_operator', 'now' => time()]
         );
+        run_revision::bump($runid);
         attempt_history::record_many(
             $ids,
             attempt_history::CANCELLED,
@@ -949,6 +976,7 @@ class attempt_scheduler {
             $update->nextruntime = $now + self::RETRY_BACKOFF * max(1, $counted) + $spread;
         }
         $DB->update_record('local_catquizlab_attempt', $update);
+        run_revision::bump_attempts((int) $update->id);
 
         // Every retry decision is recorded (#90): requeued — after which
         // backoff, when — or given up, and why. The failure itself is recorded
@@ -1037,6 +1065,7 @@ class attempt_scheduler {
             ];
         }
         $DB->insert_records('local_catquizlab_attempt', $rows);
+        run_revision::bump($runid);
         $created = count($rows);
 
         if ($created > 0) {
@@ -1115,6 +1144,7 @@ class attempt_scheduler {
                 . engine_validity::unmeasured_reason($engine), 0, 1000),
             'timemodified' => time(),
         ] + ($engine > 0 ? ['engineattemptid' => $engine] : []) + $set));
+        run_revision::bump_attempts($attemptid);
 
         return false;
     }
@@ -1208,6 +1238,7 @@ class attempt_scheduler {
             $provenance = self::trace_provenance((int) $attempt->id, $looks + 1, $defects, $now);
             $DB->update_record('local_catquizlab_attempt', (object) (['id' => $attempt->id,
                 'status' => self::STATUS_FAILED, 'timemodified' => $now] + $lasterror));
+            run_revision::bump_attempts((int) $attempt->id);
             attempt_history::record((int) $attempt->id, attempt_history::ABANDONED, [
                 'tryno' => (int) $attempt->tries,
                 'engineattemptid' => $provenance['engineattemptid'] ?: null,
@@ -1330,6 +1361,7 @@ class attempt_scheduler {
             $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid,
                 'status' => self::STATUS_TRACEPENDING, 'nextruntime' => $now, 'leaseowner' => null, 'leaseexpires' => 0,
                 'timemodified' => $now]);
+            run_revision::bump_attempts($attemptid);
             attempt_history::record($attemptid, attempt_history::REQUEUED, [
                 'tryno' => (int) $row->tries,
                 'detail' => get_string('history:tracereopened', 'local_catquizlab', $by !== '' ? $by : '-'),

@@ -474,42 +474,8 @@ class results_page {
             ['data-region' => 'catquizlab-basis-line']
         );
 
-        // What the ground truth was drawn from, named (#105): mean and
-        // standard deviation, distribution and range of the selected runs.
-        \local_catquizlab\local\resource_guard::step('abilities');
-        $more = $population . $funnel;
-        $abilities = [];
-        foreach ($this->query->ability_distributions() as $text => $runs) {
-            $abilities[] = s($text) . ' (' . get_string('results:stoprulesruns', $component, $runs) . ')';
-        }
-        if ($abilities !== []) {
-            $more .= \html_writer::div(
-                get_string('results:abilities', $component) . ': ' . implode('; ', $abilities),
-                'small text-muted mb-1',
-                ['data-region' => 'catquizlab-abilities']
-            );
-        }
-
-        // The stop rules the engine applied, per strategy — only those in
-        // force (#101). A result read without them can be read as the effect
-        // of a strategy when it was the effect of a limit.
-        $items = '';
-        foreach ($this->query->stop_rules() as $group) {
-            $items .= \html_writer::tag('li', \html_writer::tag('strong', s($group['label'])) . ': '
-                . s(implode('; ', $group['rules']))
-                . ' (' . get_string('results:stoprulesruns', $component, $group['runs']) . ')', ['data-strategy' => $group['key']]);
-        }
-        if ($items !== '') {
-            $more .= \html_writer::div(
-                \html_writer::tag('span', get_string('results:stoprules', $component), [
-                    'title' => get_string('results:stoprulesexplain', $component),
-                ]) . \html_writer::tag('ul', $items, ['class' => 'mb-0']),
-                'small text-muted mb-2',
-                ['data-region' => 'catquizlab-stoprules']
-            );
-        }
-
-        return $problems . $warnings . $losses . $line . $this->render_coverage() . $this->basis_details($experimentid, $more);
+        return $problems . $warnings . $losses . $line . $this->render_coverage()
+            . $this->basis_details($experimentid, $population . $funnel);
     }
 
     /**
@@ -590,16 +556,98 @@ class results_page {
     }
 
     /**
-     * "Analysis basis ▸": everything needed to reproduce the figures, folded.
+     * The folded part of the analysis basis: said to be there, made when it is opened (#199 AK03). What must be seen —
+     * an inconsistent population, a design the results do not cover, an incomplete experiment — stands above it.
      *
      * @param int $experimentid The experiment, or 0.
-     * @param string $content The population, funnel, abilities and stop rules.
+     * @param string $content What the page has at hand anyway.
      * @return string
      */
     protected function basis_details(int $experimentid, string $content): string {
+        $component = 'local_catquizlab';
+        $full = optional_param('full', 0, PARAM_BOOL);
+        $url = $this->with_filter(['tab' => $this->tab, 'full' => 1]);
+        $rest = $full ? $this->render_basis($experimentid) : \html_writer::div(
+            \html_writer::tag('noscript', \html_writer::link($url, get_string('basis:heading', $component))),
+            '',
+            ['data-section' => 'resultsbasis', 'data-section-id' => $experimentid, 'aria-live' => 'polite',
+                'data-section-filter' => json_encode(array_map('strval', $this->filter))]
+        );
+
+        return \html_writer::tag(
+            'details',
+            \html_writer::tag('summary', get_string('basis:heading', $component), ['class' => 'small'])
+                . \html_writer::div($content . $rest, 'mt-2'),
+            ['class' => 'mb-3', 'data-region' => 'catquizlab-analysis-basis'] + ($full ? ['open' => 'open'] : [])
+        );
+    }
+
+    /**
+     * What the ground truth of the selection was drawn from.
+     *
+     * @return string
+     */
+    protected function render_abilities(): string {
+        // What the ground truth was drawn from, named (#105): mean and
+        // standard deviation, distribution and range of the selected runs.
+        $component = 'local_catquizlab';
+        $more = '';
+        $abilities = [];
+        foreach ($this->query->ability_distributions() as $text => $runs) {
+            $abilities[] = s($text) . ' (' . get_string('results:stoprulesruns', $component, $runs) . ')';
+        }
+        if ($abilities !== []) {
+            $more .= \html_writer::div(
+                get_string('results:abilities', $component) . ': ' . implode('; ', $abilities),
+                'small text-muted mb-1',
+                ['data-region' => 'catquizlab-abilities']
+            );
+        }
+
+        return $more;
+    }
+
+    /**
+     * The stop rules in force, per strategy.
+     *
+     * @return string
+     */
+    protected function render_stop_rules(): string {
+        $component = 'local_catquizlab';
+        // The stop rules the engine applied, per strategy — only those in
+        // force (#101). A result read without them can be read as the effect
+        // of a strategy when it was the effect of a limit.
+        $items = '';
+        foreach ($this->query->stop_rules() as $group) {
+            $items .= \html_writer::tag('li', \html_writer::tag('strong', s($group['label'])) . ': '
+                . s(implode('; ', $group['rules']))
+                . ' (' . get_string('results:stoprulesruns', $component, $group['runs']) . ')', ['data-strategy' => $group['key']]);
+        }
+        if ($items !== '') {
+            return \html_writer::div(
+                \html_writer::tag('span', get_string('results:stoprules', $component), [
+                    'title' => get_string('results:stoprulesexplain', $component),
+                ]) . \html_writer::tag('ul', $items, ['class' => 'mb-0']),
+                'small text-muted mb-2',
+                ['data-region' => 'catquizlab-stoprules']
+            );
+        }
+
+        return '';
+    }
+
+    /**
+     * What the folded analysis basis holds: the ground truth's distribution, the stop rules in force, the completeness
+     * and the identity of the item pools.
+     *
+     * @param int $experimentid The experiment, or 0.
+     * @return string
+     */
+    public function render_basis(int $experimentid): string {
         global $OUTPUT;
 
         $component = 'local_catquizlab';
+        $content = $this->render_abilities() . $this->render_stop_rules();
         if ($experimentid > 0) {
             $completeness = \local_catquizlab\local\reproducibility::completeness($experimentid);
             $content .= \html_writer::div(
@@ -608,7 +656,8 @@ class results_page {
                 ['data-region' => 'catquizlab-completeness']
             );
             // The item pools (#154): which runs share theirs, and whether they really do.
-            $identity = \local_catquizlab\local\item_identity::compare($experimentid);
+            $identity = $this->query->snapshot('identity', [], static fn(): array =>
+                \local_catquizlab\local\item_identity::compare($experimentid));
             $groups = array_filter($identity['groups'], static fn(array $g): bool => count($g['runs']) > 1);
             $line = get_string('identity:summary', $component, (object) [
                 'groups' => count($groups),
@@ -626,16 +675,8 @@ class results_page {
                 'post'
             );
         }
-        if (trim($content) === '') {
-            return '';
-        }
 
-        return \html_writer::tag(
-            'details',
-            \html_writer::tag('summary', get_string('basis:heading', $component), ['class' => 'small'])
-                . \html_writer::div($content, 'mt-2'),
-            ['class' => 'mb-3', 'data-region' => 'catquizlab-analysis-basis']
-        );
+        return $content;
     }
 
     /**
@@ -1233,16 +1274,9 @@ class results_page {
         // dataset used to be built so that a hundred rows could be cut out of
         // it — at the item level, fifty thousand sittings of thirty-five items
         // each, to show a hundred (#99).
-        $dataset = results_export::iterate($this->query, $level);
-        $first = max(0, $page) * $perpage;
-        $slice = [];
-        $total = 0;
-        foreach ($dataset['rows'] as $row) {
-            if ($total >= $first && count($slice) < $perpage) {
-                $slice[] = $row;
-            }
-            $total++;
-        }
+        $dataset = results_export::page($this->query, $level, max(0, $page) * $perpage, $perpage);
+        $slice = $dataset['rows'];
+        $total = $dataset['total'];
         if ($total === 0) {
             return $out . \html_writer::div(
                 get_string('results:noobservations', $component),
@@ -3193,25 +3227,13 @@ class results_page {
         $out = \html_writer::tag('h3', get_string('results:robustnessgroup', $component), ['class' => 'h5']);
         $out .= \html_writer::tag('p', get_string('results:robustnessexplain', $component), ['class' => 'text-muted']);
 
-        // Without their item lists, which no figure here reads (#147): six hundred items of nine thousand sittings
-        // were most of what this tab held.
-        $observations = [];
-        foreach ($this->query->each_observation() as $observation) {
-            unset($observation['items']);
-            $observations[] = $observation;
-        }
-        if ($observations === []) {
+        $cells = robustness_analysis::cells_of($this->query);
+        if ($cells === null) {
             return $out . \html_writer::div(
                 get_string('results:noobservations', $component),
                 'alert alert-info'
             );
         }
-
-        $cells = robustness_analysis::cells(
-            $observations,
-            $this->query->scale_maps(),
-            (string) ($this->filter['validityrule'] ?? \local_catquizlab\local\engine_validity::RULE_UNIFORM)
-        );
         $variants = robustness_analysis::variants($cells);
 
         if ($variants === []) {
@@ -3597,7 +3619,7 @@ class results_page {
             ))), 'small text-muted mb-2', ['data-region' => 'catquizlab-mode-unassigned']);
         }
 
-        $analysis = $modes::analyse($modes::sittings($this->query));
+        $analysis = $modes::analysis_of($this->query);
         if ($analysis['targets'] === []) {
             return $out . \html_writer::div(
                 get_string('mode:notargets', $component),

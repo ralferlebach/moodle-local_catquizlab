@@ -100,13 +100,43 @@ class live_progress {
             return self::empty_snapshot($experimentid);
         }
 
-        // Every count from one reading, the same the forecast reads (#160 AK09): no query per run (#160 AK12).
+        // One that has ended from what was stored of it (#199 AK04): the same figures, none of its sittings read.
         $now = time();
+        $stored = progress_overview::stored($experimentid, array_map('intval', array_keys($runs)), $now);
+        if ($stored !== null) {
+            return $stored;
+        }
+
+        // Every count from one reading, the same the forecast reads (#160 AK09): no query per run (#160 AK12).
         $runids = array_map('intval', array_keys($runs));
         $figures = run_figures::read($runids, $now);
         $forecast = eta::forecast($runids, $now, $figures);
 
         return self::build($experimentid, $runs, $figures, $forecast, $now);
+    }
+
+    /**
+     * The site's workers as every experiment's card says them: of this moment, whatever the experiment's own state.
+     *
+     * @param mixed[] $workers worker_registry::summary().
+     * @return array{workers: int, starting: int, workerstates: string}
+     */
+    public static function workers_now(array $workers): array {
+        return [
+            'workers'   => (int) $workers['live'],
+            'starting'  => (int) $workers['starting'],
+            // The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for their planned start
+            // (and when the next may claim), draining, stale.
+            'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
+                'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
+                'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
+                'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0),
+                'guardwaiting' => (int) ($workers['guardwaiting'] ?? 0)])
+                . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
+                'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
+                'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)])
+                . ' ' . self::admission_text($workers),
+        ];
     }
 
     /**
@@ -302,20 +332,7 @@ class live_progress {
             'runs'         => $rows,
             // What is happening this second, which is the part somebody watches
             // rather than reads.
-            'now'          => [
-                'workers'   => (int) $workers['live'],
-                'starting'  => (int) $workers['starting'],
-                // The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for their planned start
-                // (and when the next may claim), draining, stale.
-                'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
-                    'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
-                    'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0),
-                    'guardwaiting' => (int) ($workers['guardwaiting'] ?? 0)])
-                    . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
-                    'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)])
-                    . ' ' . self::admission_text($workers),
+            'now'          => self::workers_now($workers) + [
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],

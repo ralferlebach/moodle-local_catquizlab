@@ -626,6 +626,7 @@ class attempt_collector {
             'paramcleanup'    => self::FINALISE_ALL,
             'timemodified'    => time(),
         ] + $set));
+        run_revision::bump_attempts($attemptid);
 
         // The engine's person parameters for this person have done their work:
         // the numbers are in this plugin's tables now. They go, so the next

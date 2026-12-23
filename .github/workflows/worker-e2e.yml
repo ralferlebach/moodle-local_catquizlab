@@ -114,15 +114,18 @@ jobs:
                   files.setdefault(cur, [0, 0])[0] = int(line[3:])
               elif line.startswith('LH:'):
                   files.setdefault(cur, [0, 0])[1] = int(line[3:])
+          # A productive script no test loads counts with all its lines, uncovered (#190 AK05: the whole denominator).
+          missing = sorted(f for f in glob.glob('*.js') if f not in files)
+          for name in missing:
+              files[name] = [sum(1 for text in open(name, encoding='utf-8') if text.strip()), 0]
           found = sum(v[0] for v in files.values())
           hit = sum(v[1] for v in files.values())
           print('### Worker JavaScript coverage (Node test runner, LCOV)\n')
-          print(f'{hit} of {found} lines in {len(files)} files loaded by the tests: '
+          print(f'{hit} of {found} lines in {len(files)} productive scripts, untested ones included: '
                 f'{round(100.0 * hit / found, 2) if found else 0} % (not part of the PHP coverage)\n')
           for name, (lf, lh) in sorted(files.items()):
               print(f'- {name}: {lh}/{lf}')
-          missing = sorted(f for f in glob.glob('*.js') if f not in files)
-          print(f'\nProductive scripts no test loads (not in the figure): {", ".join(missing) or "none"}')
+          print(f'\nProductive scripts no test loads (in the figure, uncovered): {", ".join(missing) or "none"}')
           PY
 
       - name: Keep the worker JavaScript coverage
@@ -538,6 +541,16 @@ jobs:
           RSCRIPT: Rscript
         run: bash local/catquizlab/cli/se_paired.sh
 
+      - name: Issue 197 — SE with a presented question left unanswered (closed by the time limit), pilots, root and subscales
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 20
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-se-unanswered
+          RSCRIPT: Rscript
+        run: bash local/catquizlab/cli/se_unanswered.sh
+
       # Issue 198 DoD03: the CLASSIC reference across campaigns with real workers. Three experiments of one design
       # (seed, 2PL, pool, persons): Short plays CLASSIC once beside lowestsub, Middle and Long play lowestsub with larger
       # budgets, Long has one twin more than Short. Short is assigned as the reference of both, then checked: CLASSIC
@@ -709,9 +722,19 @@ jobs:
           cfg --component=local_catquizlab --name=loadguard_minfailures --set=0
           trap 'cfg --component=local_catquizlab --name=retry_spread --unset;
                 cfg --component=local_catquizlab --name=loadguard_minfailures --unset' EXIT
+          # Beside it one CLASSIC sitting on hold (#181 DoD04): its identity in doubt while it waits for its retry, held by
+          # the worker's report, forty seconds on hold while the others are played, then a person's decision and the
+          # same engine attempt played to its end (cli/hold_sitting_check.php). Its verdict counts as the step's. Put
+          # back with its tries at zero, as the run page does, its next execution is a first one and ends once more by
+          # the fault: seven injected ends.
+          php local/catquizlab/cli/hold_sitting_check.php --strategy=classic --hold=40 --minutes=24 \
+            > /tmp/hold-sitting.txt 2>&1 &
+          hold=$!
           php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=3 \
-            --minanswers=60 --concurrency=4 --minutes=25 --no-navigation-failures --expect-injected-ends=6 \
+            --minanswers=60 --concurrency=4 --minutes=25 --no-navigation-failures --expect-injected-ends=7 \
             --eta-probe=/tmp/eta-probe.jsonl --watch-page=/tmp/watch-page.jsonl --pairs=/tmp/pairs.csv
+          wait "$hold" || { cat /tmp/hold-sitting.txt; exit 1; }
+          cat /tmp/hold-sitting.txt
 
       - name: AK 6 — one long ALLSUBS sitting, 100+ questions, at the production memory limit
         working-directory: ${{ matrix.dirroot }}
@@ -883,7 +906,7 @@ jobs:
               /tmp/eta-probe.jsonl /tmp/eta-probe.jsonl.summary.json /tmp/watch-page.jsonl /tmp/watch-page.jsonl.log \
               /tmp/pairs.csv /tmp/pairs-recovery.csv /tmp/log-secrets.txt /tmp/race-collect.json \
               /tmp/deep-delete-before.json /tmp/deep-delete-check.txt /tmp/one-start.txt /tmp/resume-check.txt \
-              /tmp/claim-bench.txt /tmp/line-order.txt \
+              /tmp/claim-bench.txt /tmp/line-order.txt /tmp/hold-sitting.txt \
               evidence/ 2>/dev/null || true
           if [ "${{ steps.web.outcome }}" != "success" ]; then
             # Said in the artefact itself, so that nobody reads an empty report as a clean one.
@@ -897,6 +920,7 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
           cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
           cp -r /tmp/catquizlab-se evidence/se-regression 2>/dev/null || true
+          cp -r /tmp/catquizlab-se-unanswered evidence/se-unanswered 2>/dev/null || true
           cp -r /tmp/catquizlab-classicref evidence/classic-reference 2>/dev/null || true
           cp -r /tmp/catquizlab-golden evidence/golden-pairs 2>/dev/null || true
           rm -rf evidence/classic-reference/package-middle

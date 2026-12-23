@@ -1031,10 +1031,14 @@ if ($runid === 0) {
     // The interrupted-updating message, so the module can show it without a
     // second round trip at the moment the round trips are failing.
     $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect', 'eta:asof', 'eta:stale'], $component);
+    $PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
+    $live = \local_catquizlab\local\live_revision::of(optional_param('experimentid', 0, PARAM_INT));
     $PAGE->requires->js_call_amd('local_catquizlab/livestatus', 'init', [
         \local_catquizlab\external\live_status::current_shape(),
         optional_param('experimentid', 0, PARAM_INT),
         optional_param('xpage', 0, PARAM_INT),
+        // Read before the view below is made: a change in between is another revision, and the first poll shows it.
+        $live['settled'] ? $live['revision'] : '',
     ]);
 
     echo $OUTPUT->render_from_template(

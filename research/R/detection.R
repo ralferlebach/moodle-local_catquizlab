@@ -58,7 +58,8 @@ detection_sittings <- function(p, threshold) {
   out
 }
 
-pair_reasons <- c("twin-not-compatible-in-run", "target-answer-without-item-key", "target-item-key-twice",
+pair_reasons <- c("twin-not-compatible-in-run", "target-twin-sat-again-in-run", "target-engine-attempt",
+                  "target-answer-without-item-key", "target-item-key-twice", "target-score-differs-from-oracle",
                   "no-common-item", "common-item-score-differs")
 pair_reason_noclassic <- function(reason) {
   base <- sub(":.*$", "", reason)

@@ -143,7 +143,12 @@
                         <dd class="col-12 col-md-9" data-region="catquizlab-exp-{{experimentid}}-own">{{text.own}}</dd>
                     </dl>
                 {{/time}}
-                {{> local_catquizlab/progress_runs }}
+                {{#open}}{{> local_catquizlab/progress_runs }}{{/open}}
+                {{^open}}
+                    <div data-section="experimentruns" data-section-id="{{experimentid}}" aria-live="polite">
+                        <noscript><a href="{{url}}">{{#str}}eta:rundetails, local_catquizlab{{/str}}</a></noscript>
+                    </div>
+                {{/open}}
             </div>
         </details>
     {{/experiments}}

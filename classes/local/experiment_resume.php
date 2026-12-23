@@ -363,6 +363,7 @@ class experiment_resume {
                     'status' => attempt_scheduler::STATUS_TRACEPENDING, 'engineattemptid' => $attempt['id'],
                     'nextruntime' => time(), 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
                     'timemodified' => time()]);
+                run_revision::bump_attempts((int) $sittingid);
                 attempt_history::record($sittingid, attempt_history::RESUMED, [
                     'detail' => get_string('history:resumedcollect', 'local_catquizlab'),
                     'engineattemptid' => $attempt['id'], 'reasoncode' => self::REASON]);
@@ -385,6 +386,7 @@ class experiment_resume {
                     $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => time(),
                         'cancelled' => attempt_scheduler::STATUS_CANCELLED]
                 );
+                run_revision::bump($runid);
                 attempt_history::record_many(
                     $chunk,
                     attempt_history::RESUMED,

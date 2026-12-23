@@ -64,6 +64,24 @@ class worker_access {
      * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
+        // A page says it in several places and asked eight queries for each (#199 AK02); a view changes nothing of it.
+        if (!request_mode::read_only()) {
+            self::$verified = [];
+            return self::check();
+        }
+
+        return self::$verified[current_language()] ??= self::check();
+    }
+
+    /** @var array<string, array{ok: bool, steps: array<array<mixed>>, missing: string[]}> verify() of this view. */
+    protected static array $verified = [];
+
+    /**
+     * verify(), asked.
+     *
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
+     */
+    protected static function check(): array {
         global $DB;
 
         $component = 'local_catquizlab';

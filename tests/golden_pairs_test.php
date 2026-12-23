@@ -43,7 +43,8 @@ final class golden_pairs_test extends \advanced_testcase {
                 $rows[] = [$strategy, 'r001-t00001', sprintf('%04d', $i), "i$i", '1.0', (string) (0.1 * $i), '0.5', '', '',
                     '', ''];
             }
-            $rows[] = [$strategy, 'r001-t00001', 'end', '', '', '0.3', '0.5', 'stop', 'valid', (string) $n, 'se'];
+            $rows[] = [$strategy, 'r001-t00001', 'end', '', '', '0.3', '0.5',
+                $strategy === 'classic' ? 'fixed_form_complete' : 'max_items_reached', 'valid', (string) $n, 'se'];
         }
 
         return $rows;
@@ -79,7 +80,9 @@ final class golden_pairs_test extends \advanced_testcase {
      */
     protected static function manifest(): array {
         return ['experimentid' => 1, 'sittings' => ['classic|r001-t00001', 'fastest|r001-t00001'],
-            'planned' => ['classic' => 1, 'fastest' => 1]];
+            'planned' => ['classic' => 1, 'fastest' => 1], 'design' => [['strategy' => 'classic', 'masterseed' => 42]],
+            'states' => ['classic|r001-t00001' => ['lab' => 'collected', 'engine' => 'complete', 'answers' => 3],
+                'fastest|r001-t00001' => ['lab' => 'collected', 'engine' => 'complete', 'answers' => 2]]];
     }
 
     /**
@@ -102,6 +105,20 @@ final class golden_pairs_test extends \advanced_testcase {
             'another design' => ['design', false, 'other sittings'],
             'an unplanned sitting on both sides' => ['extra', true, 'not planned'],
             'another score' => ['score', false, 'score A='],
+            'the same failed end on both sides' => ['failed', true, 'not a regular end'],
+            'the same timeout on both sides' => ['timeout', true, 'not a regular end'],
+            'an end of another kind of test on both sides' => ['otherend', true, 'not an end of classic'],
+            'the same invalid sitting on both sides' => ['invalid', true, 'a golden sitting is valid'],
+            'no question played on both sides' => ['empty', true, 'without a question played'],
+            'no stop reason on both sides' => ['nostop', true, 'without its stop reason'],
+            'no standard error on both sides' => ['nose', true, 'without an ability and its standard error'],
+            'an item twice on both sides' => ['itemtwice', true, 'again'],
+            'a step without its score on both sides' => ['noscore', true, 'without its item or its score'],
+            'the engine attempt still open on both sides' => ['open', true, 'did not end'],
+            'a cancelled sitting on both sides' => ['cancelled', true, 'did not end'],
+            'the engine counted other answers on both sides' => ['answers', true, 'the engine counted'],
+            'no design in the manifests' => ['nodesign', true, 'does not carry the design'],
+            'another seed' => ['seed', false, 'other designs'],
         ];
     }
 
@@ -163,6 +180,50 @@ final class golden_pairs_test extends \advanced_testcase {
                 break;
             case 'extra':
                 $rows[] = ['allsubs', 'r001-t00001', 'end', '', '', '0.3', '0.5', 'stop', 'valid', '0', 'se'];
+                break;
+            case 'failed':
+                $rows[3][7] = 'engine_error';
+                break;
+            case 'timeout':
+                $rows[3][7] = 'timeout';
+                break;
+            case 'otherend':
+                $rows[3][7] = 'max_items_reached';
+                break;
+            case 'invalid':
+                $rows[3][8] = 'invalid';
+                break;
+            case 'empty':
+                $rows = array_values(array_filter($rows, static fn(array $r): bool => $r[0] !== 'classic' || $r[2] === 'end'));
+                $rows[0][9] = '0';
+                $manifest['states']['classic|r001-t00001']['answers'] = 0;
+                break;
+            case 'nostop':
+                $rows[3][10] = '';
+                break;
+            case 'nose':
+                $rows[3][6] = '';
+                break;
+            case 'itemtwice':
+                $rows[1][3] = $rows[0][3];
+                break;
+            case 'noscore':
+                $rows[1][4] = '';
+                break;
+            case 'open':
+                $manifest['states']['classic|r001-t00001']['engine'] = 'inprogress';
+                break;
+            case 'cancelled':
+                $manifest['states']['classic|r001-t00001']['lab'] = 'cancelled';
+                break;
+            case 'answers':
+                $manifest['states']['classic|r001-t00001']['answers'] = 4;
+                break;
+            case 'nodesign':
+                unset($manifest['design']);
+                break;
+            case 'seed':
+                $manifest['design'][0]['masterseed'] = 43;
                 break;
             case 'score':
                 $rows[0][4] = '0.0';

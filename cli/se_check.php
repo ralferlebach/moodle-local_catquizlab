@@ -100,14 +100,18 @@ if ($options['json']) {
     foreach ($report['sittings'] as $s) {
         foreach ($s['local'] as $scale) {
             printf(
-                "  sitting %d scale %d (%s): engine %s trace %s csv %s research %s%s\n",
+                "  sitting %d scale %d (%s): θ %s engine %s trace %s csv %s research %s fisher %s (%d productive, %s)%s\n",
                 $s['sitting'],
                 $scale['scaleid'],
                 $scale['key'],
+                $f($scale['theta'] ?? null),
                 $f($scale['engine']),
                 $f($scale['trace']),
                 $f($scale['csv']),
                 $f($scale['research']),
+                $f($scale['fisher'] ?? null),
+                $scale['productive'] ?? 0,
+                ($scale['deviation'] ?? null) === null ? '-' : sprintf('%+.2f%%', 100 * $scale['deviation']),
                 $scale['problems'] ? ' ' . implode('; ', $scale['problems']) : ''
             );
         }

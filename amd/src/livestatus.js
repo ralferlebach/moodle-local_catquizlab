@@ -29,6 +29,7 @@
 
 import Ajax from 'core/ajax';
 import {createPoller} from 'local_catquizlab/poller';
+import {stale as markStale} from 'local_catquizlab/section';
 
 /** @var {number} How often to ask while something is in play. */
 const INTERVAL = 2000;
@@ -274,6 +275,12 @@ const applyOverview = (overview) => {
         ['started', 'elapsed', 'finish', 'remaining', 'own'].forEach((key) => setRegion(`${prefix}-${key}`, e.time.text[key]));
         const section = document.querySelector(`[data-region="${prefix}"]`);
         if (section) {
+            // Its folded runs are of the state they were loaded at (#199 AK03): changed, they are asked for again.
+            const figures = [e.state, e.done, e.total, e.percent].join('|');
+            if (section.dataset.figures !== undefined && section.dataset.figures !== figures) {
+                markStale(section);
+            }
+            section.dataset.figures = figures;
             section.setAttribute('data-state', e.state);
         }
         applyRunRows(e.runs);
@@ -431,8 +438,10 @@ const applySnapshot = (status) => {
  * @param {string} shape The shape the page was rendered with.
  * @param {number} experimentid The experiment the page is showing, or 0.
  * @param {number} page The page of the overview's sections, with experiment 0.
+ * @param {string} known The revision the page was drawn at, where nothing was in play: the first poll asks only whether it
+ *     still holds.
  */
-export const init = (shape, experimentid, page) => {
+export const init = (shape, experimentid, page, known) => {
     renderedShape = shape || null;
     experimentId = parseInt(experimentid, 10) || 0;
     overviewPage = parseInt(page, 10) || 0;
@@ -461,7 +470,7 @@ export const init = (shape, experimentid, page) => {
         settled: SETTLED_INTERVAL,
         maxIdle: MAX_IDLE,
     });
-    poller.setScope({experimentid: experimentId, page: overviewPage});
+    poller.setScope({experimentid: experimentId, page: overviewPage}, known || '');
     poller.start();
 
     // Coming back to the tab shows the current state once, not a state up to an interval old; leaving it stops the

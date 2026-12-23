@@ -48,6 +48,7 @@ and with legs of one answer each):
 import csv
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -149,6 +150,91 @@ def read_json(path):
         return None
 
 
+def number(v):
+    """A finite, non-negative number of a measurement, or None (empty, text, nan, inf, negative)."""
+    if isinstance(v, bool):
+        return None
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and v >= 0 else None
+
+
+# What every request and every sample carries (request_log, load_sampler.php): one without is no measurement of it.
+REQUEST_FIELDS = ('unixms', 'peakmb', 'queries', 'dbms', 'dbreads', 'dbwrites')
+SAMPLE_FIELDS = ('time', 'webprocs', 'webrssmb', 'workerslive', 'dbconnections', 'load1', 'memavailablemb')
+# The engine's components as the manifest lists them, by the pin that names each (engine-pins.env).
+COMPONENTS = {'CATQUIZ': 'local_catquiz', 'ADAPTIVEQUIZ': 'mod_adaptivequiz', 'CATMODEL': 'adaptivequizcatmodel_catquiz',
+              'TABLE': 'local_wunderbyte_table'}
+
+
+def component_of(pin):
+    """The component a pin (LEGACY_CATQUIZ_SHA, WUNDERBYTE_TABLE_SHA) belongs to."""
+    return COMPONENTS[pin[:-len('_SHA')].split('_', 1)[1]]
+
+
+def terminal(v, effective):
+    """Whether a sitting of a segment summary ended as it must: collected, played, its attempt complete at the count."""
+    return (isinstance(v, dict) and v.get('status') in (STATUS_COLLECTED, STATUS_VALIDATED)
+            and v.get('answered') == effective and v.get('hoststate') == 'complete'
+            and number(v.get('engineattemptid')) not in (None, 0) and number(v.get('tries')) not in (None, 0))
+
+
+def segment_agrees(d, step, row, workers, effective, where):
+    """The matrix row of a segment and its summary say the same, in both directions (re-audit 2026122201 4.1).
+
+    The probe there: matrix row done, summary not done, every sitting cancelled with its attempt in progress, no
+    check.json, no lifecycle - a PASS, because the end was only proven where the summary itself said done. The end is
+    now a claim of either file, and each must carry it: row, summary, the sittings' states and their number.
+    """
+    summary = read_json(os.path.join(d, f'segment-{step[3:]}.json'))
+    if not isinstance(summary, dict):
+        return []
+    problems = []
+    for name, value in (('matrix row', row.get('done')), ('segment summary', summary.get('done'))):
+        if not isinstance(value, bool):
+            problems.append(f'{NONTERMINAL}: {where}: the {name} says done={value!r}, neither true nor false')
+    if row.get('done') != summary.get('done'):
+        problems.append(f"{NONTERMINAL}: {where}: the matrix row says done={row.get('done')!r}, the segment summary "
+                        f"done={summary.get('done')!r}: they contradict each other")
+    if summary.get('problems') != []:
+        problems.append(f"{FAILED}: {where}: the segment summary names problems {summary.get('problems')!r}")
+    pair = (row.get('answered_before'), row.get('answered_after'))
+    if pair != (summary.get('answeredbefore'), summary.get('answeredafter')):
+        problems.append(f"{INCOMPLETE}: {where}: the matrix row counts {pair[0]} -> {pair[1]} answers, the segment "
+                        f"summary {summary.get('answeredbefore')} -> {summary.get('answeredafter')}")
+    if row.get('workers') != workers or row.get('persons') != workers:
+        problems.append(f"{INCOMPLETE}: {where}: the matrix row played {row.get('workers')} worker(s) and "
+                        f"{row.get('persons')} person(s), {workers} each planned")
+    after = summary.get('after')
+    if isinstance(after, dict):
+        states = {}
+        for v in after.values():
+            k = str(v.get('status')) if isinstance(v, dict) else '?'
+            states[k] = states.get(k, 0) + 1
+        if summary.get('counts') != states:
+            problems.append(f"{INCOMPLETE}: {where}: the segment summary counts {summary.get('counts')} by status, its "
+                            f'sittings are {states}')
+        ended = bool(after) and all(terminal(v, effective) for v in after.values())
+        claimed = row.get('done') is True or summary.get('done') is True
+        if claimed and not ended:
+            wrong = sorted((k for k, v in after.items() if not terminal(v, effective)), key=str)
+            problems.append(f"{NONTERMINAL}: {where}: said to end the cell, but sitting(s) {', '.join(wrong[:10])} not "
+                            f'collected at {effective} answers with the engine attempt complete')
+        if ended and not claimed:
+            problems.append(f'{NONTERMINAL}: {where}: every sitting has ended, but neither the matrix row nor the '
+                            'segment summary says done')
+        if not claimed:
+            open_ = [k for k, v in after.items() if not isinstance(v, dict)
+                     or v.get('status') not in (STATUS_CANCELLED, STATUS_COLLECTED, STATUS_VALIDATED)
+                     or (v.get('status') != STATUS_CANCELLED and not terminal(v, effective))]
+            if open_:
+                problems.append(f"{INCOMPLETE}: {where}: sitting(s) {', '.join(sorted(open_)[:10])} neither stopped for "
+                                'the next segment nor collected')
+    return problems
+
+
 def pins_of(variant):
     """The engine set a variant plays and the pins of this checkout it must carry (Moodle 4.5: the legacy line)."""
     if variant == 'engprev':
@@ -188,9 +274,15 @@ def manifest_identity(d, db, variant, where, expect_pins=True):
     if ident['set'] != want:
         problems.append(f"{MANIFEST}: {where}: engine set {ident['set'] or '?'}, the variant {variant} plays {want}")
     if expect_pins:
+        listed = {}
+        for bits in (line.split() for line in ident['engine'].splitlines()):
+            if bits and not bits[0].startswith('#'):
+                listed.setdefault(bits[0], []).extend(b for b in bits[1:] if re.fullmatch(r'[0-9a-f]{40}', b))
         for k, v in sorted(pins.items()):
-            if v not in ident['engine']:
-                problems.append(f'{MANIFEST}: {where}: its engine manifest does not carry {k} {v[:8]} of this checkout')
+            component = component_of(k)
+            if listed.get(component) != [v]:
+                problems.append(f'{MANIFEST}: {where}: its engine manifest does not carry {k} {v[:8]} of this checkout '
+                                f"for {component} ({', '.join(x[:8] for x in listed.get(component) or []) or 'not listed'})")
     lab = os.path.isfile(os.path.join(base, 'labbase.diff')) and os.path.getsize(os.path.join(base, 'labbase.diff')) > 0
     if (variant == 'labbase') != lab:
         problems.append(f'{MANIFEST}: {where}: ' + ('no labbase.diff: not the lab before #183 AK01' if variant == 'labbase'
@@ -214,7 +306,7 @@ def request_problems(d, step, where, row):
     # The samples: every line a JSON object, as many as the matrix row counts. The one exception, named: the last
     # line "Terminated: 15" is the shell's notice of the sampler stopped at the step's end (load_matrix.sh,
     # d1-segment.sh kill it), not a sample (D1 50507193371 and 49918437499 end so).
-    samples, bad, stopped = 0, 0, False
+    samples, bad, lacking, stopped = 0, 0, 0, False
     try:
         with open(os.path.join(d, f'{step}-samples.jsonl'), encoding='utf-8') as f:
             lines = [x for x in f if x.strip()]
@@ -224,12 +316,18 @@ def request_problems(d, step, where, row):
         lines, stopped = lines[:-1], True
     for line in lines:
         try:
-            if isinstance(json.loads(line), dict):
+            sample = json.loads(line)
+            if isinstance(sample, dict):
                 samples += 1
+                if any(number(sample.get(k)) is None for k in SAMPLE_FIELDS):
+                    lacking += 1
                 continue
         except ValueError:
             pass
         bad += 1
+    if lacking:
+        problems.append(f"{SAMPLES}: {where}: {lacking} sample(s) in {step}-samples.jsonl without a finite "
+                        f"{'/'.join(SAMPLE_FIELDS)}")
     if bad:
         problems.append(f'{SAMPLES}: {where}: {bad} unreadable sample line(s) in {step}-samples.jsonl')
     if samples == 0:
@@ -265,7 +363,7 @@ def job_end(d, step, workers, effective, oracle, where):
     return problems
 
 
-def lifecycle_problems(path, sittings, where):
+def lifecycle_problems(path, sittings, where, experiment=None):
     """The lifecycle of a chain's end: meta first, its end complete, every sitting collected."""
     try:
         with open(path, encoding='utf-8') as f:
@@ -279,6 +377,18 @@ def lifecycle_problems(path, sittings, where):
         problems.append(f'{NONTERMINAL}: {where}: lifecycle.ndjson without its meta line')
     if not lines or not ((lines[-1].get('end') or {}).get('complete') is True):
         problems.append(f'{NONTERMINAL}: {where}: lifecycle.ndjson not complete (no end line, or cut)')
+    of = (((lines[0].get('meta') or {}).get('filter') or {}).get('experimentid')) if lines else None
+    if experiment is None or of != experiment:
+        problems.append(f'{NONTERMINAL}: {where}: lifecycle.ndjson is of experiment {of}, the segment of {experiment}')
+    end = (lines[-1].get('end') or {}) if lines else {}
+    entries = sum(1 for x in lines if 'meta' not in x and 'end' not in x)
+    if end and end.get('count') != entries:
+        problems.append(f"{NONTERMINAL}: {where}: lifecycle.ndjson holds {entries} entries, its end counts "
+                        f"{end.get('count')}")
+    foreign = sorted({str(x.get('attemptid')) for x in lines if x.get('attemptid')} - set(sittings))
+    if foreign:
+        problems.append(f"{NONTERMINAL}: {where}: lifecycle.ndjson names sitting(s) {', '.join(foreign[:10])} the "
+                        'segment did not play')
     collected = {str(x.get('attemptid')) for x in lines if x.get('action') == 'attempt_collected'}
     lacking = sorted(set(sittings) - collected, key=lambda k: int(k) if k.isdigit() else 0)
     if lacking:
@@ -291,12 +401,10 @@ def chain_end(d, summary, workers, effective, where):
     """The proofs of the segment that ends a chain, structured: summary, check.json, lifecycle (no text marker)."""
     problems = []
     after = summary.get('after') or {}
-    wrong = [k for k, v in after.items() if not isinstance(v, dict)
-             or int(v.get('status', -1)) not in (STATUS_COLLECTED, STATUS_VALIDATED)
-             or v.get('answered') != effective or v.get('hoststate') != 'complete']
-    if wrong:
-        problems.append(f"{NONTERMINAL}: {where}: done, but sitting(s) {', '.join(sorted(wrong)[:10])} not collected at "
-                        f"{effective} answers with the engine attempt complete")
+    engines = [v.get('engineattemptid') for v in after.values() if isinstance(v, dict)]
+    if len(after) != workers or len(set(engines)) != workers:
+        problems.append(f'{NONTERMINAL}: {where}: {len(after)} sitting(s) on {len(set(engines))} engine attempt(s) ended, '
+                        f'{workers} on an attempt of its own each expected')
     if summary.get('answeredafter') != workers * effective:
         problems.append(f"{NONTERMINAL}: {where}: done at {summary.get('answeredafter')} answers, {workers} x {effective}"
                         f" = {workers * effective} expected")
@@ -310,11 +418,26 @@ def chain_end(d, summary, workers, effective, where):
                             f"problem(s) over {check.get('sittings')} sitting(s), {workers} without a problem expected")
         if not runs or any((r or {}).get('expected') != effective for r in runs.values()):
             problems.append(f'{NONTERMINAL}: {where}: the long run check did not hold the traces to {effective} answers')
-    problems += lifecycle_problems(os.path.join(d, 'lifecycle.ndjson'), after.keys(), where)
+        # The check is of these sittings, not of some that ended well (re-audit 2026122201 4.1): experiment, sitting
+        # and engine attempt ids, states and counts, one by one (long_run_check.php --json).
+        if summary.get('experimentid') is None or check.get('experimentid') != summary.get('experimentid'):
+            problems.append(f"{NONTERMINAL}: {where}: check.json is of experiment {check.get('experimentid')}, the "
+                            f"segment of {summary.get('experimentid')}")
+        checked = check.get('attempts')
+        checked = checked if isinstance(checked, dict) else {}
+        want = {k: tuple(v.get(x) for x in ('status', 'engineattemptid', 'answered', 'hoststate'))
+                for k, v in after.items() if isinstance(v, dict)}
+        have = {k: tuple(v.get(x) for x in ('status', 'engineattemptid', 'answered', 'enginestate'))
+                for k, v in checked.items() if isinstance(v, dict)}
+        if want != have:
+            differ = sorted((k for k in set(want) | set(have) if want.get(k) != have.get(k)), key=str)
+            problems.append(f"{NONTERMINAL}: {where}: check.json did not check the segment's sittings as they ended "
+                            f"(sitting(s) {', '.join(differ[:10])}: status, engine attempt, answers or state)")
+    problems += lifecycle_problems(os.path.join(d, 'lifecycle.ndjson'), after.keys(), where, summary.get('experimentid'))
     return problems
 
 
-def chain_problems(parts, workers, effective, design_cell):
+def chain_problems(parts, workers, effective, design_cell, claimed=()):
     """The state chain of a segmented leg: identities, counters before and after, its end."""
     problems = []
     previous = None
@@ -369,17 +492,21 @@ def chain_problems(parts, workers, effective, design_cell):
             want = {'nominal': design_cell.get('nominal'), 'effective': effective, 'poolitems': effective}
             if design != want:
                 problems.append(f'{INCOMPLETE}: {where}: design.json {design}, the plan manifests {want}')
+            started = [k for k, v in before.items() if count(v) != 0 or (isinstance(v, dict) and v.get('engineattemptid'))]
+            if started:
+                problems.append(f"{INCOMPLETE}: {where}: sitting(s) {', '.join(sorted(started)[:10])} started before "
+                                'segment 1')
         if previous is not None:
             pwhere, pafter = previous
             if set(pafter) != set(before):
                 problems.append(f'{INCOMPLETE}: {where}: its sittings are not those {pwhere} ended with')
             moved = [k for k in before if isinstance(pafter.get(k), dict) and isinstance(before.get(k), dict)
-                     and (count(before[k]) != count(pafter[k])
+                     and (count(before[k]) != count(pafter[k]) or before[k].get('tries') != pafter[k].get('tries')
                           or before[k].get('engineattemptid') != pafter[k].get('engineattemptid'))]
             if moved:
                 problems.append(f"{INCOMPLETE}: {where}: sitting(s) {', '.join(sorted(moved)[:10])} do not start where "
                                 f'{pwhere} ended them (answers or engine attempt)')
-        if summary.get('done') is True:
+        if summary.get('done') is True or seg in claimed:
             ended = seg
             problems += chain_end(d, summary, workers, effective, where)
         previous = (where, after)
@@ -414,11 +541,13 @@ def leg(root, db, variant, answers, workers, only=None, effective=None, design_c
         problems.append(f'{DESIGN}: the plan gives no effective answers for this cell: nothing to hold it to')
         effective = -1
     ended = None
+    claimed = []
     idents = []
     for d, step in parts:
         where = os.path.basename(os.path.dirname(d))
         unreadable = 0
         invalid = 0
+        lacking = 0
         here_oracle = oracle
         ident, mproblems = manifest_identity(d, db, variant, where, expect_pins=not reference)
         problems += mproblems
@@ -433,9 +562,11 @@ def leg(root, db, variant, answers, workers, only=None, effective=None, design_c
                 except (TypeError, ValueError, KeyError):
                     unreadable += 1
                     continue
-                if not ms >= 0 or ms == float('inf'):
+                if number(ms) is None:
                     invalid += 1
                     continue
+                if any(number(r.get(k)) is None for k in REQUEST_FIELDS):
+                    lacking += 1
                 p['ms'].append(ms)
                 for col, key in (('dbms', 'db'), ('dbreads', 'reads'), ('peakmb', 'peak'), ('queries', 'queries')):
                     try:
@@ -448,6 +579,9 @@ def leg(root, db, variant, answers, workers, only=None, effective=None, design_c
             problems.append(f'{SAMPLES}: {where}: {unreadable} request(s) of {step} without a duration')
         if invalid:
             problems.append(f'{SAMPLES}: {where}: {invalid} request(s) of {step} with a negative or impossible duration')
+        if lacking:
+            problems.append(f"{SAMPLES}: {where}: {lacking} request(s) of {step} without a finite "
+                            f"{'/'.join(REQUEST_FIELDS)}")
         here_oracle = oracle - here_oracle
         # The step's matrix row: exactly one, and a PASS (a step without its row, run 134224899386, is a named gap).
         rows, bad = rows_of(d, step)
@@ -482,7 +616,10 @@ def leg(root, db, variant, answers, workers, only=None, effective=None, design_c
                                         ' oracle answers asked')
             else:
                 problems += job_end(d, step, workers, effective, here_oracle, where)
+            if step.startswith('seg'):
+                problems += segment_agrees(d, step, row, workers, effective, where)
             if step.startswith('seg') and row.get('done') is True:
+                claimed.append(int(step[3:]))
                 if ended is not None:
                     problems.append(f'{INCOMPLETE}: {where}: a second segment ending the cell (seg{ended} ended it)')
                 ended = int(step[3:])
@@ -512,7 +649,7 @@ def leg(root, db, variant, answers, workers, only=None, effective=None, design_c
     if segments and only is None and ended is None:
         problems.append(f'{NONTERMINAL}: segments 1–{len(segments)} played, none ended the cell (no done segment)')
     if segments:
-        problems += chain_problems(segments, workers, effective, design_cell or {})
+        problems += chain_problems(segments, workers, effective, design_cell or {}, claimed)
         if ended is not None and persisted != workers * effective:
             problems.append(f'{INCOMPLETE}: the chain persisted {persisted} answers in its segments, {workers} x '
                             f'{effective} = {workers * effective} expected')
@@ -787,6 +924,12 @@ def compare(root, cells, references=None, refroot=None, pins=None, design=None, 
     return lines, missing
 
 
+def _sample(t):
+    """A line of load_sampler.php (the fields a sample must have)."""
+    return json.dumps({'time': t, 'webprocs': 68, 'webrssmb': 1340.3, 'workerslive': 1, 'dbconnections': 2, 'load1': 1.1,
+                       'memavailablemb': 13791, 'cpupercent': None}) + '\n'
+
+
 def _telemetry(d, step, requests, slow=1):
     """A step's whole telemetry as load_matrix.sh and d1-segment.sh leave it (for the fixtures)."""
     with open(os.path.join(d, f'{step}-requests.json'), 'w', encoding='utf-8') as f:
@@ -796,7 +939,7 @@ def _telemetry(d, step, requests, slow=1):
     with open(os.path.join(d, f'{step}-spans.ndjson'), 'w', encoding='utf-8') as f:
         f.write('{"span": "strategy:select_question", "ms": 4}\n')
     with open(os.path.join(d, f'{step}-samples.jsonl'), 'w', encoding='utf-8') as f:
-        f.write('{"t": 1, "workerslive": 1}\n')
+        f.write(_sample(1))
     with open(os.path.join(d, f'{step}-db.json'), 'w', encoding='utf-8') as f:
         json.dump({'connections': 3}, f)
     with open(os.path.join(d, f'{step}-sqlstats.json'), 'w', encoding='utf-8') as f:
@@ -827,7 +970,8 @@ def _manifest(base, db, variant, run='9001', commit='c' * 40, pins=None):
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump({'runid': run, 'catquizlab': {'commit': commit}, 'moodle': {'branch': 'MOODLE_405_STABLE'},
-                   'engine': {'set': setname, 'manifest': '\n'.join(f'{k} {v}' for k, v in sorted(pins.items()))},
+                   'engine': {'set': setname, 'manifest': '\n'.join(f'{component_of(k)}  ref  {v} 2026120401'
+                                                                      for k, v in sorted(pins.items()))},
                    'database': 'postgres 16.16' if db == 'pgsql' else 'mysql 10.11.20-MariaDB'}, f)
     if variant == 'labbase':
         with open(os.path.join(base, 'labbase.diff'), 'w', encoding='utf-8') as f:
@@ -955,12 +1099,12 @@ def self_test():
         lines, missing = _run(cell, root)
         expect('the sampler\'s stop notice as its last line is no sample and no gap', missing == [])
         with open(os.path.join(rel, 'classic-w1-samples.jsonl'), 'a', encoding='utf-8') as f:
-            f.write('{"t": 2, "workerslive": 1}\n')
+            f.write(_sample(2))
         lines, missing = _run(cell, root)
         expect('a line after the stop notice is a gap', has(missing, 'MISSING SAMPLES', 'unreadable sample'))
         make('release', 1)
         with open(os.path.join(rel, 'classic-w1-samples.jsonl'), 'a', encoding='utf-8') as f:
-            f.write('{"t": 2, "workerslive": 1}\n')
+            f.write(_sample(2))
         lines, missing = _run(cell, root)
         expect('more samples than the matrix row counts is a gap', has(missing, 'MISSING SAMPLES', 'the matrix row counts'))
         make('release', 1)
@@ -1018,6 +1162,12 @@ def self_test():
                              'answered': answered, 'hoststate': 'complete' if done else 'inprogress'}
                     for i in range(1, workers + 1)}
 
+        def checked(after, expected=eff, problems=()):
+            return {'experimentid': 1, 'runs': {'1': {'pool': eff, 'expected': expected, 'sittings': workers}},
+                    'sittings': workers, 'problems': list(problems),
+                    'attempts': {k: {'status': v['status'], 'engineattemptid': v['engineattemptid'],
+                                     'answered': v['answered'], 'enginestate': v['hoststate']} for k, v in after.items()}}
+
         def segment(variant, seg, done, a0, a1, result='PASS', proofs=True, oracle=None, run='9001'):
             base = os.path.join(root, f'd1-pgsql-{variant}-2500-w{workers}-seg{seg}')
             d = os.path.join(base, 'd1')
@@ -1035,9 +1185,11 @@ def self_test():
                           for k in before}
             with open(os.path.join(d, f'segment-{seg}.json'), 'w', encoding='utf-8') as f:
                 json.dump({'experimentid': 1, 'done': done, 'problems': [], 'before': before, 'after': after,
+                           'counts': {str(STATUS_COLLECTED if done else STATUS_CANCELLED): workers},
                            'answeredbefore': workers * a0, 'answeredafter': workers * a1}, f)
             with open(os.path.join(d, 'matrix.jsonl'), 'w', encoding='utf-8') as f:
                 f.write(json.dumps({'step': f'seg{seg}', 'kind': 'segment', 'seconds': 60, 'result': result,
+                                    'workers': workers, 'persons': workers,
                                     'samples': 1, 'requests': n, 'answered_before': workers * a0,
                                     'answered_after': workers * a1, 'done': done}) + '\n')
             if seg == 1:
@@ -1045,8 +1197,7 @@ def self_test():
                     json.dump({'nominal': 2500, 'effective': eff, 'poolitems': eff}, f)
             if done and proofs:
                 with open(os.path.join(d, 'check.json'), 'w', encoding='utf-8') as f:
-                    json.dump({'runs': {'1': {'pool': eff, 'expected': eff, 'sittings': workers}}, 'sittings': workers,
-                               'problems': []}, f)
+                    json.dump(checked(after), f)
                 with open(os.path.join(d, 'check.txt'), 'w', encoding='utf-8') as f:
                     f.write('PASS\n')
                 with open(os.path.join(d, 'lifecycle.ndjson'), 'w', encoding='utf-8') as f:
@@ -1160,6 +1311,119 @@ def self_test():
         shutil.rmtree(os.path.join(root, f'd1-pgsql-release-2500-w{workers}-seg1'))
         lines, missing = _run(cell, root)
         expect('a chain without segment 1 is INCOMPLETE', has(missing, 'INCOMPLETE', 'not a chain'))
+        # Re-audit 2026122201 4.1: row, summary, states, check and lifecycle must say the same, in every direction.
+        def edited(name, change, seg=2):
+            chain('labbase')
+            d = chain('release')
+            d = d if seg == 2 else os.path.join(root, f'd1-pgsql-release-2500-w{workers}-seg{seg}', 'd1')
+            path = os.path.join(d, name)
+            if name.endswith('.ndjson'):
+                with open(path, encoding='utf-8') as f:
+                    data = [json.loads(x) for x in f]
+                change(data)
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(''.join(json.dumps(x) + '\n' for x in data))
+            elif name == 'matrix.jsonl':
+                with open(path, encoding='utf-8') as f:
+                    data = json.loads(f.read())
+                change(data)
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(json.dumps(data) + '\n')
+            else:
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f)
+                change(data)
+                with open(path, 'w', encoding='utf-8') as f:
+                    json.dump(data, f)
+            return _run(cell, root)[1]
+
+        def put(*path, value):
+            def change(data):
+                for k in path[:-1]:
+                    data = data[k]
+                data[path[-1]] = value
+            return change
+
+        expect('GREEN: the rewritten chain without a change has no gap', edited('check.json', lambda x: None) == [])
+        negatives = (
+            ('the row says done, the summary not', 'segment-2.json', put('done', value=False), 'contradict'),
+            ('the summary says done, the row not', 'matrix.jsonl', put('done', value=False), 'contradict'),
+            ('done as text is neither true nor false', 'matrix.jsonl', put('done', value='true'), 'neither true nor false'),
+            ('the row counts other answers than the summary', 'matrix.jsonl', put('answered_after', value=5000),
+             'the matrix row counts'),
+            ('a summary with a problem', 'segment-2.json', put('problems', value=['x']), 'names problems'),
+            ('the row of another number of workers', 'matrix.jsonl', put('workers', value=1), 'worker(s)'),
+            ('the counts by status are not the sittings', 'segment-2.json', put('counts', value={'20': 1}), 'by status'),
+            ('a cancelled sitting in the end segment', 'segment-2.json', put('after', '1', 'status', value=45),
+             'said to end the cell'),
+            ('an attempt in progress in the end segment', 'segment-2.json', put('after', '1', 'hoststate', value='inprogress'),
+             'said to end the cell'),
+            ('two sittings on one engine attempt', 'segment-2.json', put('after', '1', 'engineattemptid', value=3),
+             'an attempt of its own'),
+            ('a check of another experiment', 'check.json', put('experimentid', value=2), 'check.json is of experiment'),
+            ('a check that names no sitting', 'check.json', put('attempts', value=[]), 'did not check'),
+            ('a check of another engine attempt', 'check.json', put('attempts', '1', 'engineattemptid', value=77),
+             'did not check'),
+            ('a lifecycle of another experiment', 'lifecycle.ndjson', lambda x: x[0]['meta']['filter'].update(experimentid=2),
+             'lifecycle.ndjson is of experiment'),
+            ('a lifecycle whose end counts other entries', 'lifecycle.ndjson', lambda x: x[-1]['end'].update(count=9),
+             'its end counts'),
+            ('a lifecycle with a foreign sitting', 'lifecycle.ndjson', lambda x: x[1].update(attemptid=99), 'did not play'),
+        )
+        for label, name, change, words in negatives:
+            expect(f'RED: {label}', has(edited(name, change), words))
+        expect('RED: a middle segment with a failed sitting', has(
+            edited('segment-1.json', lambda x: (x['after']['1'].update(status=40), x.update(counts={'40': 1, '45': 1})), 1),
+            'neither stopped'))
+        expect('RED: a middle segment whose sittings all ended says so', has(
+            edited('segment-1.json', lambda x: x.update(after=sittings(eff, True), counts={'20': workers}), 1),
+            'every sitting has ended'))
+        expect('RED: a sitting losing a try between two segments', has(
+            edited('segment-2.json', put('before', '1', 'tries', value=1)), 'do not start where'))
+        # Four segments, the planned most, and one segment that ends the cell alone: both are measurements.
+        for v in ('labbase', 'release'):
+            for seg, (a0, a1) in enumerate(((0, 700), (700, 1400), (1400, 2100), (2100, eff)), 1):
+                segment(v, seg, seg == 4, a0, a1)
+        expect('GREEN: a chain of four segments, the last one ends it', _run(cell, root)[1] == [])
+        for v in ('labbase', 'release'):
+            for seg in (2, 3, 4):
+                shutil.rmtree(os.path.join(root, f'd1-pgsql-{v}-2500-w{workers}-seg{seg}'))
+            segment(v, 1, True, 0, eff)
+        expect('GREEN: one segment that ends the cell alone', _run(cell, root)[1] == [])
+        # The auditor's probe itself, both legs: row done, summary not, all cancelled in progress, no check, no lifecycle.
+        for v in ('labbase', 'release'):
+            d = segment(v, 1, False, 0, eff)
+            with open(os.path.join(d, 'matrix.jsonl'), encoding='utf-8') as f:
+                row = json.loads(f.read())
+            with open(os.path.join(d, 'matrix.jsonl'), 'w', encoding='utf-8') as f:
+                f.write(json.dumps(dict(row, done=True)) + '\n')
+        missing = _run(cell, root)[1]
+        expect('RED probe 23.12.: done by the row alone on both legs is NOT TERMINAL', all(
+            has(missing, 'NOT TERMINAL', side, words) for side in ('A:', 'B:')
+            for words in ('contradict', 'said to end', 'check.json', 'lifecycle.ndjson')))
+        # Telemetry fields: a request or a sample without its figures is no measurement of it.
+        segment('release', 1, True, 0, eff)
+        d = segment('labbase', 1, True, 0, eff)
+        path = os.path.join(d, 'seg1-requests.csv')
+        with open(path, encoding='utf-8') as f:
+            lines = f.read().split('\n')
+        lines[1] = lines[1].replace(',9,', ',nan,')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        with open(os.path.join(d, 'seg1-samples.jsonl'), 'w', encoding='utf-8') as f:
+            f.write('{"time": 1}\n')
+        missing = _run(cell, root)[1]
+        expect('RED: a request without a finite figure', has(missing, 'MISSING SAMPLES', 'request(s) of seg1 without a finite'))
+        expect('RED: a sample without its fields', has(missing, 'MISSING SAMPLES', 'sample(s) in seg1-samples'))
+        d = segment('labbase', 1, True, 0, eff)
+        path = os.path.join(os.path.dirname(d), 'manifest.json')
+        with open(path, encoding='utf-8') as f:
+            m = json.load(f)
+        m['engine']['manifest'] = m['engine']['manifest'].replace('local_catquiz ', 'X ').replace(
+            'mod_adaptivequiz ', 'local_catquiz ').replace('X ', 'mod_adaptivequiz ')
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(m, f)
+        expect('RED: the pins at each other\'s components', has(_run(cell, root)[1], 'MANIFEST', 'does not carry'))
     print(f'{cases - failed} of {cases} cases as expected.')
     return 0 if failed == 0 else 1
 

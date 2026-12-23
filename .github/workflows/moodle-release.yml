@@ -137,6 +137,11 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 .github/scripts/test_long_run_checkpoint.py 2>&1 | tee gate-selftest/long-run-checkpoint.txt
 
+      # The same D1 contract as the regular CI and the local gate (ci-gate-selftest.sh): segment parser, plan, the
+      # fail-closed comparison and its negative cases, the accepted reference leg.
+      - name: "Issue 177/183 — D1 segment parser, plan and comparison with the reference leg (synthetic)"
+        run: bash .github/scripts/ci-gate-selftest.sh d1 gate-selftest
+
       # #190 AK04/AK05: the static analysis gate and the coverage check fail closed — synthetic reports and stand-in
       # tools (a missing or empty report, a tool that fails or ends 0 without a report or with its own errors, a finding,
       # a fixture whose finding is missing, a coverage report of other code, without a file, of another commit or an

@@ -395,10 +395,7 @@ class results_query {
                 $trace = json_decode($stored, true);
                 if (is_array($trace)) {
                     $trace['enginevalidity'] = $measure;
-                    $json = (string) json_encode($trace);
-                    $DB->update_record('local_catquizlab_attempt', (object) ([
-                        'id' => $id, 'tracejson' => $json, 'tracebytes' => strlen($json),
-                    ] + trace_digest::fields($json)));
+                    trace_digest::replace_if_unchanged($id, $stored, (string) json_encode($trace));
                 }
             }
             $this->enginemeasures[$id] = $measure;
@@ -475,10 +472,14 @@ class results_query {
      */
     public function validity_counts(): array {
         if ($this->validitycounts['total'] === 0) {
-            foreach ($this->each_observation() as $unused) {
-                // A pass for its counts.
-                continue;
-            }
+            $this->snapshot('counts', [], function (): bool {
+                foreach ($this->each_observation() as $unused) {
+                    // A pass for its counts.
+                    continue;
+                }
+
+                return true;
+            });
         }
 
         return $this->validitycounts;
@@ -597,6 +598,16 @@ class results_query {
      *     outside and n.
      */
     public function overview(int $maxpoints = 2000): array {
+        return $this->snapshot('overview', [$maxpoints], fn(): array => $this->compute_overview($maxpoints));
+    }
+
+    /**
+     * overview(), computed.
+     *
+     * @param int $maxpoints Most points of a sample.
+     * @return array<mixed>
+     */
+    protected function compute_overview(int $maxpoints): array {
         $all = new stream_summary();
         $bystrategy = [];
         $bycell = [];
@@ -707,8 +718,6 @@ class results_query {
             return;
         }
 
-        [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'run');
-
         // People are fetched as they are needed and kept in a small cache.
         // Every person of every run used to be held at once, profile JSON
         // included: nine thousand people at roughly three kilobytes each is
@@ -737,15 +746,43 @@ class results_query {
         // Batches bounded by sittings and by bytes of trace (#147): a fixed five hundred sittings of several
         // hundred questions each were more than a web request's memory, and on MySQL/MariaDB the driver holds the
         // whole result of a query in PHP's memory before the first row is read. See {@see trace_reader}.
+        $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
+        // A finished run from its stored observations (#199 AK04): no trace, no digest, nothing decided again. Not where
+        // a few sittings or whole traces are asked for. The runs in their order; consecutive runs of one kind together.
+        $stored = $this->onlyattempts === null && !$this->wholetraces && !$this->keep
+            ? result_snapshots::stored(array_keys($runs), $rule) : [];
+        $groups = [];
+        $kinds = [];
+        $n = -1;
         foreach (array_keys($runs) as $runid) {
-            $persons = [];
+            $kind = isset($stored[$runid]);
+            if ($n < 0 || $kinds[$n] !== $kind || count($groups[$n]) >= 500) {
+                $n++;
+                $kinds[$n] = $kind;
+                $groups[$n] = [];
+            }
+            $groups[$n][] = (int) $runid;
+        }
+        foreach ($groups as $n => $group) {
+            $kind = $kinds[$n];
+            if ($kind) {
+                foreach ($this->stored_rows($stored, $group, $runs) as $row) {
+                    $pass['attempts']++;
+                    $pass['replications'][$row['replication']] = true;
+                    $pass['people'][self::unit_key($row)] = true;
+                    $pass['cells'][self::cell_key($row)] = true;
+                    yield $row;
+                }
+                continue;
+            }
+            self::$batchattempts = [];
             // Restricted to given sittings where asked (#99): a twin family
             // of a few tests is fetched as itself, not found by reading all.
             // Without the sittings left out for their provenance (#168 AK3: another sitting's progress, not re-derived).
-            $where = 'a.runid = :runid AND a.status IN (:collected, :validated) AND a.tracejson IS NOT NULL AND '
+            [$inruns, $runparams] = $DB->get_in_or_equal($group, SQL_PARAMS_NAMED, 'run');
+            $where = 'a.runid ' . $inruns . ' AND a.status IN (:collected, :validated) AND a.tracejson IS NOT NULL AND '
                 . progress_provenance::included_sql('a');
-            $batchparams = [
-                'runid'     => $runid,
+            $batchparams = $runparams + [
                 'collected' => attempt_scheduler::STATUS_COLLECTED,
                 'validated' => attempt_scheduler::STATUS_VALIDATED,
             ];
@@ -762,9 +799,21 @@ class results_query {
                 'a.id, a.runid, a.personid, a.runtimems, a.engineattemptid, '
                     . ($this->wholetraces ? 'NULL AS digestjson, a.tracejson' : trace_reader::digest_fields('a')),
                 '',
-                !$this->wholetraces
+                !$this->wholetraces,
+                true
             );
+            $window = [];
             foreach ($batches as $batch) {
+                // Only the people of the batch are held; what the rules need of its runs is read together.
+                $persons = [];
+                $batchruns = array_values(array_unique(array_map(static fn($a): int => (int) $a->runid, $batch)));
+                if (array_diff($batchruns, $window) !== []) {
+                    // For the next runs too: a run of five hundred sittings is a batch of its own.
+                    $at = (int) array_search($batchruns[0] ?? 0, $group, true);
+                    $window = array_values(array_unique(array_merge($batchruns, array_slice($group, $at, self::AHEAD))));
+                    engine_validity::preload($window);
+                    se_source::preload($window);
+                }
                 // The end reason of every sitting in the batch, in one query
                 // (#106): the latest code each one's history carries.
                 $this->endreasons = [];
@@ -838,9 +887,7 @@ class results_query {
                 self::$batchprofiles = null;
                 $wanted = [];
                 foreach ($batch as $attempt) {
-                    if (!array_key_exists((int) $attempt->personid, $persons)) {
-                        $wanted[(int) $attempt->personid] = true;
-                    }
+                    $wanted[(int) $attempt->personid] = true;
                 }
                 if ($wanted !== []) {
                     [$inpeople, $peopleparams] = $DB->get_in_or_equal(array_keys($wanted), SQL_PARAMS_NAMED, 'person');
@@ -878,6 +925,216 @@ class results_query {
         if ($this->onlyattempts === null) {
             $this->lastpass = $pass;
         }
+    }
+
+    /**
+     * The observations of stored blocks: each counted and filtered as the pass does it, with the run as it is described
+     * now (a renamed experiment is said by its new name).
+     *
+     * @param mixed[][] $stored result_snapshots::stored().
+     * @param int[] $group The runs of them wanted, in their order.
+     * @param mixed[] $runs The runs' rows.
+     * @return \Generator<array<mixed>>
+     */
+    protected function stored_rows(array $stored, array $group, array $runs): \Generator {
+        $mode = (string) ($this->filter['validity'] ?? result_validity::VALID);
+        $given = [];
+        $computed = [];
+        foreach (result_snapshots::blocks($stored, $group) as $runid => $block) {
+            if (isset($computed[$runid])) {
+                continue;
+            }
+            $run = $runs[$runid];
+            if ($block === null) {
+                // Damaged: the rest of the run's rows computed, in the same order, after those already handed out.
+                $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
+                $rows = iterator_to_array(self::rows_for_blocks($runid, $rule), false);
+                $block = array_slice($rows, $given[$runid] ?? 0);
+                $computed[$runid] = true;
+            }
+            $given[$runid] = ($given[$runid] ?? 0) + count($block);
+            self::$batchpeople = array_values(array_unique(array_map(static fn(array $r): int => (int) $r['personid'], $block)));
+            self::$batchprofiles = null;
+            self::$batchattempts = array_map(static fn(array $r): int => (int) $r['attemptid'], $block);
+            foreach ($block as $row) {
+                engine_validity::remember((int) $row['attemptid'], $row['_measure']);
+                $counted = $row['_counted'];
+                unset($row['_measure'], $row['_counted']);
+                foreach (self::RUN_FIELDS as $field) {
+                    $row[$field] = $run[$field] ?? ($field === 'budget' ? '' : null);
+                }
+                $row['endreasonlabel'] = $row['endreasoncode'] !== '' ? reason_catalog::label($row['endreasoncode']) : '';
+                $this->count_validity($row, $counted, $run);
+                if ($mode === result_validity::ALL || $mode === $row['validitystate']) {
+                    yield $row;
+                }
+            }
+        }
+    }
+
+    /** @var string[] The fields of an observation that are its run's. */
+    protected const RUN_FIELDS = ['experimentid', 'experiment', 'cellkey', 'replication', 'tier', 'strategy', 'model',
+        'variant', 'strength', 'budget', 'stratum', 'severity'];
+
+    /**
+     * The observations of one run with what the blocks need beside them, every validity (background build only).
+     *
+     * @param int $runid The run.
+     * @param string $rule The validity rule.
+     * @return \Generator<array<mixed>>
+     */
+    public static function rows_for_blocks(int $runid, string $rule): \Generator {
+        $query = new self(['runid' => $runid, 'validityrule' => $rule, 'validity' => result_validity::ALL]);
+        $query->keep = true;
+        yield from $query->each_observation();
+    }
+
+    /** @var int Runs whose settings and scales a pass reads ahead. */
+    protected const AHEAD = 20;
+
+    /** @var bool Whether the rows carry their measure and their count data (rows_for_blocks()). */
+    protected bool $keep = false;
+
+    /** @var int[] The sittings of the stored block a pass is yielding from: their digests come in one query. */
+    protected static array $batchattempts = [];
+
+    /**
+     * Count a sitting for the validity figures of this pass, whatever the filter shows of it.
+     *
+     * @param mixed[] $row The observation.
+     * @param mixed[] $counted What the row does not say itself.
+     * @param mixed[] $run The run's row.
+     * @return void
+     */
+    protected function count_validity(array $row, array $counted, array $run): void {
+        if ($this->onlyattempts !== null) {
+            return;
+        }
+        $this->validitycounts['total']++;
+        self::plus($this->validitycounts['sesources'], $counted['sestatus']);
+        // Valid, invalid or unknown — unknown is not counted as invalid (AK 7).
+        $this->validitycounts[$row['validitystate']]++;
+        $this->validitycounts['uniformvalid'] += $row['uniformvalid'] ? 1 : 0;
+        $this->validitycounts['enginevalid'] += $row['enginevalid'] === true ? 1 : 0;
+        $this->validitycounts['engineinvalid'] += $row['enginevalid'] === false ? 1 : 0;
+        $this->validitycounts['engineunknown'] += $row['enginevalid'] === null ? 1 : 0;
+        if ($row['engineunknownreason'] !== null) {
+            $why = $row['engineunknownreason'];
+            self::plus($this->validitycounts['unknownreasons'], $why);
+        }
+        if ($row['validitystate'] === result_validity::INVALID) {
+            foreach ($counted['reasons'] as $reason) {
+                self::plus($this->validitycounts['invalidreasons'], $reason);
+            }
+        }
+        $runid = (int) $row['runid'];
+        $this->validitycounts['byrun'][$runid] ??= ['total' => 0, 'valid' => 0];
+        self::plus($this->validitycounts['byrun'][$runid], 'total');
+        self::plus($this->validitycounts['byrun'][$runid], 'valid', $row['valid'] ? 1 : 0);
+        // The simulated person, whatever the strategy: for what is paired (#115).
+        if ($row['twinid'] !== '') {
+            $twin = mode_detection::pair_key(['twinid' => $row['twinid'], 'tier' => $this->tier_of_run($run)] + $run);
+            $this->alltwins[$twin] = true;
+            if ($row['valid']) {
+                $this->validtwins[(string) $run['strategy']][$twin] = true;
+            }
+        }
+        $this->validitycounts['designstops'] += $row['stopreached'] ? 1 : 0;
+        self::plus($this->validitycounts['reasons'], $row['endreasoncode']);
+        // Per strategy and per cell as well: the success of the stop rules is
+        // a share of all sittings, invalid ones included, at every level.
+        // The cell as the overview keys it: tier, strategy, model, variant, stratum, severity.
+        $cell = implode('|', [$this->tier_of_run($run), $run['strategy'], $run['model'], $run['variant'],
+            $run['stratum'], $run['severity']]);
+        foreach (['bystrategy' => (string) $run['strategy'], 'bycell' => $cell] as $level => $key) {
+            $this->validitycounts[$level][$key] ??= ['total' => 0, 'designstops' => 0];
+            self::plus($this->validitycounts[$level][$key], 'total');
+            self::plus($this->validitycounts[$level][$key], 'designstops', $row['stopreached'] ? 1 : 0);
+        }
+    }
+
+    /**
+     * Raise a figure of a tally.
+     *
+     * @param int[] $tally The figures.
+     * @param string|int $key Which one, new or there.
+     * @param int $by By how much.
+     * @return void
+     */
+    private static function plus(array &$tally, string|int $key, int $by = 1): void {
+        $tally[$key] = ($tally[$key] ?? 0) + $by;
+    }
+
+    /**
+     * An aggregate of this selection from its snapshot, or computed (result_snapshots::view()).
+     *
+     * What a pass leaves in this object beside its result — the validity counts, the twins, the provenance — is part of
+     * the entry and put back, so that a view reads the same whichever way it came.
+     *
+     * @param string $name What.
+     * @param mixed[] $args What it depends on beside the filter.
+     * @param callable $build Computes it.
+     * @return mixed
+     */
+    public function snapshot(string $name, array $args, callable $build): mixed {
+        $experimentid = (int) ($this->filter['experimentid'] ?? 0);
+        if ($this->onlyattempts !== null || $this->wholetraces || $experimentid <= 0 && empty($this->filter['runid'])) {
+            // A selection of the whole site is of no experiment: computed (from the blocks of the runs that have ended).
+            return $build();
+        }
+        // The whole scope, not only the runs the filter leaves: what a selection says of the others is part of it.
+        $scope = $this->scope_run_ids();
+        $filter = $this->filter + ['validity' => result_validity::VALID, 'validityrule' => engine_validity::RULE_UNIFORM];
+        ksort($filter);
+        $built = false;
+        $entry = result_snapshots::view(
+            $name,
+            ['filter' => array_map('strval', $filter), 'args' => $args],
+            $scope,
+            $experimentid,
+            function () use ($build, &$built): array {
+                $built = true;
+                $result = $build();
+
+                return ['result' => $result, 'state' => [$this->validitycounts, $this->validtwins, $this->alltwins,
+                    $this->lastpass, $this->scalecoverage]];
+            }
+        );
+        if (!$built) {
+            [$counts, $valid, $all, $last, $coverage] = $entry['state'];
+            if (($counts['total'] ?? 0) > 0) {
+                [$this->validitycounts, $this->validtwins, $this->alltwins] = [$counts, $valid, $all];
+            }
+            $this->lastpass = $last ?? $this->lastpass;
+            $this->scalecoverage = $coverage ?? $this->scalecoverage;
+        }
+
+        return $entry['result'];
+    }
+
+    /** @var int[]|null Every run of the experiment (or the one run) this selection is of. */
+    protected ?array $scopeids = null;
+
+    /**
+     * Every run of the scope the filter selects from.
+     *
+     * @return int[]
+     */
+    protected function scope_run_ids(): array {
+        global $DB;
+
+        if ($this->scopeids === null) {
+            $where = !empty($this->filter['experimentid']) ? ['experimentid' => (int) $this->filter['experimentid']]
+                : ['id' => (int) $this->filter['runid']];
+            $this->scopeids = array_map('intval', array_keys($DB->get_records(
+                'local_catquizlab_run',
+                $where,
+                'id ASC',
+                'id'
+            )));
+        }
+
+        return $this->scopeids;
     }
 
     /** @var array<array<mixed>>|null The runs of the selection, once read. */
@@ -1049,58 +1306,24 @@ class results_query {
         $enginevalid = $validity['enginevalid'];
         $valid = $validity['valid'];
         $validity['reason'] = implode(',', $reasons);
-        if ($this->onlyattempts === null) {
-            $this->validitycounts['total']++;
-            $sestatus = $sesource['status'];
-            $this->validitycounts['sesources'][$sestatus] = ($this->validitycounts['sesources'][$sestatus] ?? 0) + 1;
-            // Valid, invalid or unknown — unknown is not counted as invalid (AK 7).
-            $this->validitycounts[$validity['state']]++;
-            $this->validitycounts['uniformvalid'] += $uniformvalid ? 1 : 0;
-            $this->validitycounts['enginevalid'] += $enginevalid === true ? 1 : 0;
-            $this->validitycounts['engineinvalid'] += $enginevalid === false ? 1 : 0;
-            $this->validitycounts['engineunknown'] += $enginevalid === null ? 1 : 0;
-            if ($validity['engineunknownreason'] !== null) {
-                $why = $validity['engineunknownreason'];
-                $this->validitycounts['unknownreasons'][$why] = ($this->validitycounts['unknownreasons'][$why] ?? 0) + 1;
-            }
-            if ($validity['state'] === result_validity::INVALID) {
-                foreach ($reasons as $reason) {
-                    $this->validitycounts['invalidreasons'][$reason] = ($this->validitycounts['invalidreasons'][$reason] ?? 0)
-                        + 1;
-                }
-            }
-            $runid = (int) $attempt->runid;
-            $this->validitycounts['byrun'][$runid]['total'] = ($this->validitycounts['byrun'][$runid]['total'] ?? 0) + 1;
-            $this->validitycounts['byrun'][$runid]['valid'] = ($this->validitycounts['byrun'][$runid]['valid'] ?? 0)
-                + ($valid ? 1 : 0);
-            // The simulated person, whatever the strategy: for what is paired (#115).
-            if ((string) ($person->twinid ?? '') !== '') {
-                $twin = mode_detection::pair_key(['twinid' => (string) $person->twinid, 'tier' => $this->tier_of_run($run)]
-                    + $run);
-                $this->alltwins[$twin] = true;
-                if ($valid) {
-                    $this->validtwins[(string) $run['strategy']][$twin] = true;
-                }
-            }
-            $this->validitycounts['designstops'] += $validity['criterionstop'] ? 1 : 0;
-            $this->validitycounts['reasons'][$endcode] = ($this->validitycounts['reasons'][$endcode] ?? 0) + 1;
-            // Per strategy and per cell as well: the success of the stop rules is
-            // a share of all sittings, invalid ones included, at every level.
-            // The cell as the overview keys it: tier, strategy, model, variant, stratum, severity.
-            $cell = implode('|', [$this->tier_of_run($run), $run['strategy'], $run['model'], $run['variant'],
-                $run['stratum'], $run['severity']]);
-            foreach (['bystrategy' => (string) $run['strategy'], 'bycell' => $cell] as $level => $key) {
-                $this->validitycounts[$level][$key]['total'] = ($this->validitycounts[$level][$key]['total'] ?? 0) + 1;
-                $this->validitycounts[$level][$key]['designstops'] = ($this->validitycounts[$level][$key]['designstops'] ?? 0)
-                    + ($validity['criterionstop'] ? 1 : 0);
-            }
-        }
+        $counted = ['sestatus' => $sesource['status'], 'reasons' => $reasons];
         $mode = (string) ($this->filter['validity'] ?? result_validity::VALID);
+        // Every sitting is counted; only one the filter keeps gets its row, which costs more than the count.
+        $this->count_validity([
+            'validitystate' => $validity['state'],
+            'uniformvalid' => $uniformvalid,
+            'enginevalid' => $enginevalid,
+            'engineunknownreason' => $validity['engineunknownreason'] ?? null,
+            'runid' => (int) $attempt->runid,
+            'valid' => $valid,
+            'twinid' => (string) ($person->twinid ?? ''),
+            'stopreached' => $validity['criterionstop'] ?? null,
+            'endreasoncode' => $endcode,
+        ], $counted, $run);
         if ($mode !== result_validity::ALL && $mode !== $validity['state']) {
             return;
         }
-
-        yield [
+        $row = [
             'nscales'     => count((array) ($trace['scaleabilities'] ?? [])),
             'attemptid'   => (int) $attempt->id,
             'runid'       => (int) $attempt->runid,
@@ -1168,6 +1391,8 @@ class results_query {
                 : null,
             'items'       => (array) ($trace['items'] ?? []),
         ];
+
+        yield $this->keep ? $row + ['_measure' => $measure, '_counted' => $counted] : $row;
     }
 
     /**
@@ -1400,6 +1625,15 @@ class results_query {
      * @return array<mixed> The exposure statistics, including the concentration block.
      */
     public function exposure(): array {
+        return $this->snapshot('exposure', [], fn(): array => $this->compute_exposure());
+    }
+
+    /**
+     * exposure(), computed.
+     *
+     * @return array<mixed>
+     */
+    protected function compute_exposure(): array {
         // Counted as the sittings pass (#99): what metrics::exposure() does,
         // without holding every sitting and a copy of every item list — that
         // was most of the global tab's 230 MB for 50,000 sittings.
@@ -1449,6 +1683,13 @@ class results_query {
         $trace = [];
         $profile = [];
 
+        if (self::$inhand === null && !$whole && in_array($attemptid, self::$batchattempts, true)) {
+            // A pass over stored observations whose reader wants the traces after all: the block's digests in one query.
+            [$in, $params] = $DB->get_in_or_equal(self::$batchattempts, SQL_PARAMS_NAMED, 'blk');
+            self::$prefetched = $DB->get_records_sql('SELECT a.id, ' . trace_reader::digest_fields('a')
+                . ' FROM {local_catquizlab_attempt} a WHERE a.id ' . $in, $params);
+            self::$batchattempts = [];
+        }
         $inhand = self::$inhand !== null && (int) self::$inhand->id === $attemptid ? self::$inhand
             : (self::$prefetched[$attemptid] ?? null);
         if ($attemptid > 0 && !$whole && $inhand !== null) {
@@ -1574,11 +1815,15 @@ class results_query {
      */
     public function subscale_store(): subscale_store {
         if ($this->scalestore === null) {
-            $store = new subscale_store();
-            foreach ($this->each_subscale_observation() as $row) {
-                $store->add($row);
-            }
-            $this->scalestore = $store;
+            $store = $this->snapshot('scales', [], function (): subscale_store {
+                $store = new subscale_store();
+                foreach ($this->each_subscale_observation() as $row) {
+                    $store->add($row);
+                }
+
+                return $store;
+            });
+            $this->scalestore = $store instanceof subscale_store ? $store : new subscale_store();
         }
 
         return $this->scalestore;
@@ -2007,27 +2252,20 @@ class results_query {
         // it used to materialise every observation to get them — the reason
         // the export tab and the JSON download still peaked above 150 MB on
         // fifty thousand sittings after everything else streamed.
-        $rows = $this->each_observation();
-        $attempts = 0;
-        $replications = [];
-        $people = [];
-        $cells = [];
-        foreach ($rows as $row) {
-            $attempts++;
-            $replications[$row['replication']] = true;
-            $people[self::unit_key($row)] = true;
-            $cells[self::cell_key($row)] = true;
-        }
+        $figures = $this->snapshot('provenance', [], function (): array {
+            foreach ($this->each_observation() as $unused) {
+                // A pass for what it counts; read to its end it leaves its figures.
+                continue;
+            }
+            $pass = $this->lastpass ?? ['attempts' => 0, 'replications' => [], 'people' => [], 'cells' => []];
 
-        return [
-            'runs'         => count($this->runs()),
-            'attempts'     => $attempts,
-            'replications' => count($replications),
-            'people'       => count($people),
-            'cells'        => count($cells),
-            'dispersion'   => self::DISPERSION_CI95,
-            'computed'     => time(),
-        ];
+            return ['attempts' => $pass['attempts'], 'replications' => count($pass['replications']),
+                'people' => count($pass['people']), 'cells' => count($pass['cells'])];
+        });
+
+        return ['runs' => count($this->runs()), 'attempts' => (int) $figures['attempts'],
+            'replications' => (int) $figures['replications'], 'people' => (int) $figures['people'],
+            'cells' => (int) $figures['cells'], 'dispersion' => self::DISPERSION_CI95, 'computed' => time()];
     }
 
     /**

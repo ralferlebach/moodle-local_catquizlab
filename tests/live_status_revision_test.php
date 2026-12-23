@@ -113,7 +113,7 @@ final class live_status_revision_test extends \advanced_testcase {
      */
     public static function changes(): array {
         return [
-            'a sitting changed (timemodified)' => ['sittingtime'],
+            'a sitting changed within the same second' => ['sittingtime'],
             'a sitting queued again (resume)' => ['requeue'],
             'an execution event (history)' => ['history'],
             'a run event (run log)' => ['runlog'],
@@ -139,7 +139,8 @@ final class live_status_revision_test extends \advanced_testcase {
 
         switch ($change) {
             case 'sittingtime':
-                $DB->set_field('local_catquizlab_attempt', 'timemodified', time(), ['id' => $sittings[0]]);
+                // No clock and no count moves: the counter does, and it is what every write of a sitting raises.
+                \local_catquizlab\local\run_revision::bump_attempts($sittings[0]);
                 break;
             case 'requeue':
                 $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_QUEUED, ['id' => $sittings[0]]);

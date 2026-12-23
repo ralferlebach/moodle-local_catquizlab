@@ -39,44 +39,39 @@ class live_revision {
      *
      * @param int $experimentid The experiment, or 0 for the site.
      * @param int|null $now The clock.
-     * @return array{revision: string, settled: bool, sittings: array<int, int>}
+     * @return array{revision: string, settled: bool}
      */
     public static function of(int $experimentid, ?int $now = null): array {
         global $DB;
 
         $now = $now ?? time();
         $scope = $experimentid > 0 ? 'WHERE r.experimentid = :experimentid' : '';
+        $and = $experimentid > 0 ? 'AND r.experimentid = :experimentid' : '';
         $params = $experimentid > 0 ? ['experimentid' => $experimentid] : [];
-        $sittings = $DB->get_records_sql(
-            "SELECT a.status, COUNT(1) AS n, MAX(a.timemodified) AS changed
-               FROM {local_catquizlab_attempt} a
-               JOIN {local_catquizlab_run} r ON r.id = a.runid
-               {$scope}
-           GROUP BY a.status
-           ORDER BY a.status",
-            $params
-        );
+        // The runs with their revision counters (#199 AK05/AK06): every change of a sitting, of its trace or of a run
+        // raises one, in the change's own transaction — two within one second are two. It used to be the count and the
+        // latest second of every sitting there is.
         $runs = $DB->get_records_sql(
-            "SELECT r.status, COUNT(1) AS n, MAX(r.timemodified) AS changed
+            "SELECT r.status, COUNT(1) AS n, MAX(r.timemodified) AS changed, SUM(COALESCE(v.revision, 0)) AS revisions
                FROM {local_catquizlab_run} r
+          LEFT JOIN {local_catquizlab_revision} v ON v.runid = r.id
                {$scope}
            GROUP BY r.status
            ORDER BY r.status",
             $params
         );
-        $lastlog = (int) $DB->get_field_sql(
-            "SELECT MAX(l.id) FROM {local_catquizlab_runlog} l"
-                . ($experimentid > 0 ? ' JOIN {local_catquizlab_run} r ON r.id = l.runid WHERE r.experimentid = :experimentid'
-                    : ''),
-            $params
+        // Whether anything is open: answered at the first one found, by the index over run and status.
+        $openstatuses = [attempt_scheduler::STATUS_QUEUED, attempt_scheduler::STATUS_RUNNING,
+            attempt_scheduler::STATUS_TRACEPENDING];
+        [$insql, $openparams] = $DB->get_in_or_equal($openstatuses, SQL_PARAMS_NAMED, 'open');
+        $open = $DB->record_exists_sql(
+            "SELECT 1 FROM {local_catquizlab_run} r
+              WHERE EXISTS (SELECT 1 FROM {local_catquizlab_attempt} a WHERE a.runid = r.id AND a.status {$insql}) {$and}",
+            $params + $openparams
         );
-        // Every execution event of the scope's sittings (append-only): a change that leaves timemodified as it was.
-        $lasthistory = (int) $DB->get_field_sql(
-            "SELECT MAX(h.id) FROM {local_catquizlab_attemptlog} h"
-                . ($experimentid > 0 ? ' JOIN {local_catquizlab_run} r ON r.id = h.runid WHERE r.experimentid = :experimentid'
-                    : ''),
-            $params
-        );
+        // The last line of the run log and the last execution event (both append-only): the end of each run's index.
+        $lastlog = self::last_of('local_catquizlab_runlog', $experimentid);
+        $lasthistory = self::last_of('local_catquizlab_attemptlog', $experimentid);
         $workers = $DB->get_record_sql(
             'SELECT COUNT(1) AS n, MAX(timemodified) AS changed,
                     SUM(CASE WHEN status IN (:starting, :running) AND heartbeat >= :cutoff THEN 1 ELSE 0 END) AS live
@@ -98,21 +93,8 @@ class live_revision {
         $guard = json_decode((string) ($settings['loadguard'] ?? ''), true);
         $guard = is_array($guard) ? $guard : [];
         $deadlines = [(int) ($guard['until'] ?? 0), (int) ($guard['noreleaseuntil'] ?? 0)];
-        $settings = array_filter($settings, static fn(string $key): bool => $key !== 'loadguard'
-            && !str_starts_with($key, 'preflight_'), ARRAY_FILTER_USE_KEY);
-        ksort($settings);
-        $settings['loadguard'] = ['deadlines' => $deadlines, 'released' => $guard['released'] ?? []];
+        $guardstate = ['deadlines' => $deadlines, 'released' => $guard['released'] ?? []];
 
-        $bystatus = [];
-        $open = 0;
-        foreach ($sittings as $row) {
-            $bystatus[(int) $row->status] = (int) $row->n;
-            $openstatuses = [attempt_scheduler::STATUS_QUEUED, attempt_scheduler::STATUS_RUNNING,
-                attempt_scheduler::STATUS_TRACEPENDING];
-            if (in_array((int) $row->status, $openstatuses, true)) {
-                $open += (int) $row->n;
-            }
-        }
         $moving = 0;
         foreach ($runs as $row) {
             $moving += registry::is_terminal((int) $row->status) ? 0 : (int) $row->n;
@@ -120,24 +102,74 @@ class live_revision {
         // An aggregate without GROUP BY gives one row; none would be a database that cannot count.
         $workers = $workers ?: (object) ['n' => 0, 'changed' => 0, 'live' => 0];
         $experiments = $experiments ?: (object) ['n' => 0, 'changed' => 0];
-        $triple = static fn(\stdClass $r): array => [(int) $r->status, (int) $r->n, (int) $r->changed];
+        $triple = static fn(\stdClass $r): array => [(int) $r->status, (int) $r->n, (int) $r->changed,
+            (int) $r->revisions];
         // An experiment with nothing in play (no sitting open, every run at its end) is not moved by the workers:
         // they serve other experiments (re-audit 2026122200: the global worker state kept a finished experiment's
         // view unsettled and recomputed). The site's scope, and an experiment in play, keep them.
-        $finished = $experimentid > 0 && $open === 0 && $moving === 0 && $bystatus !== [];
+        $finished = $experimentid > 0 && !$open && $moving === 0 && $runs !== [];
         $parts = [
-            'sittings' => array_map($triple, array_values($sittings)),
             'runs' => array_map($triple, array_values($runs)),
             'log' => $lastlog,
             'history' => $lasthistory,
             'workers' => $finished ? [] : [(int) $workers->n, (int) $workers->changed, (int) $workers->live],
             'experiments' => [(int) $experiments->n, (int) $experiments->changed],
-            'settings' => hash('sha256', (string) json_encode($settings)),
+            'settings' => hash('sha256', self::settings_fingerprint() . (string) json_encode($guardstate)),
         ];
 
         return ['revision' => substr(hash('sha256', (string) json_encode($parts)), 0, 20),
-            'settled' => $open === 0 && $moving === 0 && ($finished || (int) $workers->live === 0)
-                && max($deadlines) <= $now,
-            'sittings' => $bystatus];
+            'settled' => !$open && $moving === 0 && ($finished || (int) $workers->live === 0)
+                && max($deadlines) <= $now];
+    }
+
+    /**
+     * The newest line of a log of the scope: per run the end of its index, not the log read through.
+     *
+     * @param string $table The log.
+     * @param int $experimentid The experiment, or 0 for the site.
+     * @return int
+     */
+    protected static function last_of(string $table, int $experimentid): int {
+        global $DB;
+
+        if ($experimentid <= 0) {
+            return (int) $DB->get_field_sql('SELECT MAX(id) FROM {' . $table . '}');
+        }
+
+        return (int) $DB->get_field_sql(
+            'SELECT MAX(last.id)
+               FROM (SELECT (SELECT MAX(l.id) FROM {' . $table . '} l WHERE l.runid = r.id) AS id
+                       FROM {local_catquizlab_run} r WHERE r.experimentid = :experimentid) last',
+            ['experimentid' => $experimentid]
+        );
+    }
+
+    /**
+     * The settings a results view reads (#199 AK05). By name, not "all but what the plugin notes there itself": it keeps
+     * its own state beside the settings (the database's facts, the reconciliation's cursor, telemetry), and each note
+     * ended every snapshot of the site. A new setting a result reads belongs here; tests/result_snapshots_test.php reads
+     * the code for it.
+     *
+     * @var string[]
+     */
+    public const RESULT_SETTINGS = ['coverage_warning', 'axisprofiles_exp'];
+
+    /** @var string[] The settings the live view shows or its figures depend on, beside those. */
+    public const LIVE_SETTINGS = ['enabled', 'globalcontrol', 'worker_exec_enabled', 'worker_concurrency', 'worker_safety_cap',
+        'worker_start_stagger', 'worker_max_jobs', 'loadguard_window', 'loadguard_minfailures', 'loadguard_share',
+        'loadguard_cooldown', 'retry_spread'];
+
+    /**
+     * Settings as one figure: those a view reads, by name.
+     *
+     * @param bool $results Only what results depend on.
+     * @return string
+     */
+    public static function settings_fingerprint(bool $results = false): string {
+        $names = array_merge(self::RESULT_SETTINGS, $results ? [] : self::LIVE_SETTINGS);
+        $settings = array_intersect_key((array) get_config('local_catquizlab'), array_flip($names));
+        ksort($settings);
+
+        return hash('sha256', (string) json_encode($settings));
     }
 }

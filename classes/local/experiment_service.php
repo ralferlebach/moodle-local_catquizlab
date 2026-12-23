@@ -41,6 +41,9 @@ class experiment_service {
     /** @var array<int, int> missing_sittings() of this request, per experiment. */
     protected static array $missingmemo = [];
 
+    /** @var array<int, array{ok: bool, cells: array<mixed>}> The plans read with them (planned_runs()). */
+    protected static array $planmemo = [];
+
     /** @var array<int, array{sittings: int, runs: int, rows: bool}> absent() of this request, per experiment. */
     protected static array $absentmemo = [];
 
@@ -423,6 +426,9 @@ class experiment_service {
     public static function planned_runs(int $experimentid): array {
         global $DB;
 
+        if (isset(self::$planmemo[$experimentid])) {
+            return self::$planmemo[$experimentid];
+        }
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, configjson');
         if (!$experiment) {
             return ['ok' => false, 'cells' => []];
@@ -509,6 +515,8 @@ class experiment_service {
             foreach ($ask as $id) {
                 $runs = $byexperiment[$id] ?? [];
                 $plan = isset($configs[$id]) ? self::plan_of((string) $configs[$id]) : ['ok' => false, 'cells' => []];
+                // Read for all of them here: whoever says what an experiment without a run plans asks one by one.
+                self::$planmemo[$id] = $plan;
                 $missing = $runs === [] ? [] : self::missing_of($plan, $runs);
                 self::$missingmemo[$id] = (int) array_sum(array_column($missing, 'sittings'));
                 // Before the first row (#186 AK05, re-audit 08.12.2026): every planned cell is planned, not yet created.
@@ -571,6 +579,7 @@ class experiment_service {
      */
     public static function reset_caches(): void {
         self::$missingmemo = [];
+        self::$planmemo = [];
         self::$absentmemo = [];
     }
 
@@ -620,6 +629,7 @@ class experiment_service {
         global $DB;
 
         self::$missingmemo = [];
+        self::$planmemo = [];
         self::$absentmemo = [];
 
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $experimentid, 10);
@@ -660,13 +670,13 @@ class experiment_service {
                 if (!isset($missing[$key])) {
                     continue;
                 }
-                $created[] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
+                $created[] = run_revision::start((int) $DB->insert_record('local_catquizlab_run', self::run_row(
                     $experimentid,
                     $run,
                     $normalised,
                     $master,
                     $now
-                ));
+                )));
                 unset($missing[$key]);
             }
             if ($created !== []) {
@@ -694,6 +704,7 @@ class experiment_service {
         global $DB;
 
         self::$missingmemo = [];
+        self::$planmemo = [];
         self::$absentmemo = [];
 
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $experimentid, 10);
@@ -742,13 +753,13 @@ class experiment_service {
                     $runids[] = $existing[$key];
                     continue;
                 }
-                $existing[$key] = (int) $DB->insert_record('local_catquizlab_run', self::run_row(
+                $existing[$key] = run_revision::start((int) $DB->insert_record('local_catquizlab_run', self::run_row(
                     $experimentid,
                     $run,
                     $normalised,
                     $master,
                     $now
-                ));
+                )));
                 $runids[] = $existing[$key];
                 $created++;
             }
@@ -823,6 +834,10 @@ class experiment_service {
         global $DB;
 
         $rows = [];
+        // The runs of all of them counted once (#199 AK02: a query an experiment).
+        $counts = $DB->get_records_sql_menu(
+            'SELECT experimentid, COUNT(1) FROM {local_catquizlab_run} GROUP BY experimentid'
+        );
         foreach ($DB->get_records('local_catquizlab_experiment', $conditions, 'timemodified DESC') as $record) {
             $definition = json_decode((string) $record->configjson, true) ?: [];
             $normalised = (new experiment_definition($definition))->get_normalised();
@@ -846,7 +861,7 @@ class experiment_service {
                 'severity'     => (string) ($normalised['persons']['severity'] ?? 'none'),
                 'replications' => (int) ($normalised['replications'] ?? 1),
                 'cells'        => self::cell_count($normalised),
-                'runs'         => self::run_count((int) $record->id),
+                'runs'         => (int) ($counts[$record->id] ?? 0),
                 'timemodified' => (int) $record->timemodified,
             ];
         }

@@ -61,6 +61,9 @@ test('collected but none valid: said with the reasons, never "nothing collected"
     await expect(page.locator('body')).not.toContainText('Nothing has been collected');
     await expect(page.locator('body')).not.toContainText('No sitting collected yet');
     // The title comes before anything else of the page.
+    // The button stands in the folded basis, made when it is opened (#199).
+    await page.locator('[data-region="catquizlab-analysis-basis"] > summary').click();
+    await expect(page.locator('[data-section="resultsbasis"] form')).toHaveCount(1);
     const order = await page.evaluate(() => {
         const heading = [...document.querySelectorAll('h2')].find((h) => /Results/.test(h.textContent));
         const pkg = document.querySelector('form input[name="action"][value="package"]');

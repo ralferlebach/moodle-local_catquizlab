@@ -61,7 +61,11 @@ $allowed = array_filter(array_map('trim', explode(',', (string) $options['allowe
 if ($options['allow-transient']) {
     $allowed = array_merge($allowed, \local_catquizlab\local\circuit_breaker::CAPACITY_CAUSES, ['login_failed']);
 }
-$report = ['runs' => [], 'sittings' => 0, 'problems' => [], 'retried' => 0, 'baselines' => [], 'allowedfailures' => []];
+$report = ['experimentid' => 0, 'runs' => [], 'sittings' => 0, 'attempts' => [], 'problems' => [], 'retried' => 0,
+    'baselines' => [], 'allowedfailures' => []];
+// The identities checked, so that a reader can hold this check to the sittings it is said to be of (D1, d1_compare.py).
+$report['experimentid'] = (int) $options['experimentid'] > 0 ? (int) $options['experimentid']
+    : (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => (int) $options['runid']]);
 $personparams = $DB->get_manager()->table_exists('local_catquiz_personparams');
 
 foreach ($runids as $runid) {
@@ -95,6 +99,9 @@ foreach ($runids as $runid) {
             $say("trace holds $answered answers, $want expected");
         }
         $engine = engine_identity::resolve((int) $s->id);
+        $report['attempts'][(int) $s->id] = ['runid' => (int) $runid, 'status' => (int) $s->status, 'tries' => (int) $s->tries,
+            'engineattemptid' => (int) ($engine['engineattemptid'] ?? 0), 'answered' => $answered,
+            'enginestate' => (string) ($engine['state'] ?? '')];
         if (!$engine['found'] || !$engine['bound']) {
             $say('engine attempt not bound or not found (' . $engine['reason'] . ')');
         } else if ($engine['state'] !== 'complete') {

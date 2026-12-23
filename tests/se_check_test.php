@@ -171,6 +171,10 @@ final class se_check_test extends \advanced_testcase {
                 $csv, ['1:2' => 'ambiguous']],
             'an SE of a scale the design does not map' => [$map, $engine + [33 => 0.7], $traced, $csv, $csv,
                 ['' => 'does not map']],
+            'a category of the design: estimated by the engine, in no table' => [$map, $engine + [30 => 0.35],
+                $traced + [30 => 0.35], $csv, $csv, [], [30 => 'c1']],
+            'a category the trace has otherwise' => [$map, $engine + [30 => 0.35], $traced + [30 => 0.36], $csv, $csv,
+                ['c1' => 'local SE trace'], [30 => 'c1']],
             'a subscale unknown everywhere: an entry, no problem' => [$map, [11 => 0.41], [11 => 0.41], ['1:1' => '0.41'],
                 ['1:1' => '0.41'], []],
         ];
@@ -186,6 +190,7 @@ final class se_check_test extends \advanced_testcase {
      * @param string[] $csv The CSV's.
      * @param string[] $research The package's.
      * @param string[] $problems Key => what must be said ([] none).
+     * @param string[] $categories The design's categories.
      * @return void
      */
     public function test_the_local_scales_against_the_design(
@@ -194,16 +199,17 @@ final class se_check_test extends \advanced_testcase {
         array $traced,
         array $csv,
         array $research,
-        array $problems
+        array $problems,
+        array $categories = []
     ): void {
-        $local = se_check::compare_local($engine, $traced, 10, $map, $csv, $research);
+        $local = se_check::compare_local($engine, $traced, 10, $map, $csv, $research, $categories);
         $bykey = [];
         foreach ($local as $entry) {
             $bykey[$entry['key']] = $entry;
         }
         $this->assertArrayHasKey('1:1', $bykey);
         $this->assertArrayHasKey('1:2', $bykey, 'every subscale of the design is an entry, once');
-        $this->assertCount(count(array_unique($map)) + (isset($problems['']) ? 1 : 0), $local);
+        $this->assertCount(count(array_unique($map)) + (isset($problems['']) ? 1 : 0) + count($categories), $local);
         foreach ($bykey as $key => $entry) {
             if (isset($problems[$key])) {
                 $this->assertStringContainsString($problems[$key], implode('; ', $entry['problems']), (string) $key);

@@ -69,9 +69,10 @@ class engine_information {
      * @param int $runid The run.
      * @param int $scaleid The catscale.
      * @param string $model The engine's model name, such as "raschbirnbaum".
+     * @param int|null $contextid The scale's context, where it is at hand.
      * @return mixed A model_item_param_list, or null where there is none.
      */
-    public static function pool(int $runid, int $scaleid, string $model) {
+    public static function pool(int $runid, int $scaleid, string $model, ?int $contextid = null) {
         global $DB;
 
         $key = $runid . '|' . $scaleid . '|' . $model;
@@ -82,7 +83,7 @@ class engine_information {
         if (!self::available() || $scaleid <= 0 || $model === '') {
             return null;
         }
-        $contextid = (int) $DB->get_field_sql(
+        $contextid ??= (int) $DB->get_field_sql(
             'SELECT contextid FROM {local_catquizlab_scalemap} WHERE runid = ? AND catscaleid = ? ORDER BY generation DESC',
             [$runid, $scaleid],
             IGNORE_MULTIPLE

@@ -1864,7 +1864,8 @@ class smoke_eta_probe {
         foreach ($time['runs'] as $run) {
             $row = array_column($snapshot['runs'], null, 'runid')[$run['runid']];
             $runs[] = ['runid' => $run['runid'], 'done' => $row['done'], 'total' => $row['total'],
-                'failed' => $row['failed'], 'inflight' => $row['inflight'], 'tracepending' => $row['tracepending'],
+                'failed' => $row['failed'], 'held' => $row['heldsittings'], 'inflight' => $row['inflight'],
+                'tracepending' => $row['tracepending'],
                 'questions' => $row['questions']['done'], 'expected' => $row['questions']['expected'],
                 'own' => $run['own']['workseconds'], 'ownsittings' => $run['own']['sittings'],
                 'ownquestions' => $run['own']['questions'], 'reliability' => $run['reliability'],
@@ -1925,8 +1926,9 @@ class smoke_eta_probe {
         $open = 0;
         $latest = null;
         foreach ($s['runs'] as $r) {
-            if ($r['ownsittings'] !== $r['total'] - $r['done'] - $r['failed']) {
-                $this->violations[] = $at . 'run ' . $r['runid'] . ': own sittings are not total - done - failed';
+            // Those on hold apart from the failed since 0.7.90 (#181 AK06): neither done nor left to play.
+            if ($r['ownsittings'] !== $r['total'] - $r['done'] - $r['failed'] - $r['held']) {
+                $this->violations[] = $at . 'run ' . $r['runid'] . ': own sittings are not total - done - failed - on hold';
             }
             if ($r['remaining'] !== null && $r['remaining'] < 0) {
                 $this->violations[] = $at . 'run ' . $r['runid'] . ': negative remaining time';

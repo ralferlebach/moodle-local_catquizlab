@@ -26,7 +26,11 @@ namespace local_catquizlab\local;
  * sitting without its end, one not planned, an end without its reason, steps with a gap or not as many as the end
  * says), for two manifests of different designs, and for any difference of item, answer, θ, SE or end. The 2026122200
  * comparison skipped rows it could not read, let the last of two rows of one key stand, and passed any two identical
- * subsets — two lists that missed the same sitting were "identical".
+ * subsets — two lists that missed the same sitting were "identical". The 2026122201 comparison still passed two lists
+ * whose sittings had failed alike, were invalid alike or had not played a question (re-audit 2026122201 section 8): a
+ * golden sitting is one that ended as designed, so its end must be a regular one of its strategy, valid, with its
+ * questions, ability, standard error and stop reason; and the manifest carries the design (runs, seeds, pool, people)
+ * and the end state of every sitting in the lab and in the engine, which must be collected and complete.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -38,27 +42,102 @@ class golden_pairs {
         'stopreason'];
 
     /**
-     * The manifest of an experiment: the sittings its runs planned, by strategy and twin.
+     * The manifest of an experiment: its design, the sittings its runs planned, by strategy and twin, and how each
+     * ended in the lab and in the engine.
      *
      * @param int $experimentid The experiment.
-     * @return array{experimentid: int, sittings: string[], planned: array<string, int>}
+     * @return array{experimentid: int, sittings: string[], planned: array<string, int>, design: array<array<mixed>>,
+     *     states: array<string, array<string, mixed>>}
      */
     public static function manifest(int $experimentid): array {
         global $DB;
 
         $sittings = [];
         $planned = [];
+        $design = [];
+        $states = [];
         foreach ((new results_query(['experimentid' => $experimentid, 'validity' => 'all']))->runs() as $runid => $run) {
             $strategy = (string) $run['strategy'];
             foreach ($DB->get_fieldset_select('local_catquizlab_person', 'twinid', 'runid = ?', [(int) $runid]) as $twin) {
                 $sittings[] = $strategy . '|' . (string) $twin;
                 $planned[$strategy] = ($planned[$strategy] ?? 0) + 1;
             }
+            $design[] = self::design((int) $runid, $strategy);
+            $states += self::states((int) $runid, $strategy);
         }
         sort($sittings);
         ksort($planned);
+        ksort($states);
+        usort($design, static fn(array $a, array $b): int => [$a['strategy'], $a['replication'], $a['definition']]
+            <=> [$b['strategy'], $b['replication'], $b['definition']]);
 
-        return ['experimentid' => $experimentid, 'sittings' => $sittings, 'planned' => $planned];
+        return ['experimentid' => $experimentid, 'sittings' => $sittings, 'planned' => $planned, 'design' => $design,
+            'states' => $states];
+    }
+
+    /**
+     * What makes a run the same design as another: strategy, seeds, definition, pool and people, without the ids of this
+     * play.
+     *
+     * @param int $runid The run.
+     * @param string $strategy Its strategy.
+     * @return array<string, mixed>
+     */
+    protected static function design(int $runid, string $strategy): array {
+        global $DB;
+
+        /** @var \stdClass $run */
+        $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, masterseed, replication, manifestjson', MUST_EXIST);
+        $definition = (array) (json_decode((string) $run->manifestjson, true)['config'] ?? []);
+        // The name of the experiment and the cell are this play's, not the design's.
+        unset($definition['cellkey'], $definition['definition'], $definition['experiment']);
+        $pool = [];
+        foreach (item_identity::for_runs([$runid])[$runid] ?? [] as $row) {
+            $pool[(string) $row['itemkey']] = (string) $row['fingerprint'];
+        }
+        $people = [];
+        foreach ($DB->get_records('local_catquizlab_person', ['runid' => $runid], '', 'id, twinid, profilejson') as $person) {
+            $people[(string) $person->twinid] = classic_reference::canonical(json_decode((string) $person->profilejson, true));
+        }
+        ksort($people);
+
+        return ['strategy' => $strategy, 'masterseed' => (int) $run->masterseed, 'replication' => (int) $run->replication,
+            'definition' => hash('sha256', json_encode(classic_reference::canonical($definition), JSON_THROW_ON_ERROR)),
+            'items' => count($pool), 'pool' => item_identity::pool_fingerprint($pool),
+            'people' => hash('sha256', json_encode($people, JSON_THROW_ON_ERROR))];
+    }
+
+    /**
+     * How every sitting of a run ended, in the lab and in the engine: what a list of results alone does not show.
+     *
+     * @param int $runid The run.
+     * @param string $strategy Its strategy.
+     * @return array<string, array<string, mixed>> Sitting => lab, engine, answers.
+     */
+    protected static function states(int $runid, string $strategy): array {
+        global $DB;
+
+        $out = [];
+        $rows = $DB->get_records_sql(
+            "SELECT a.id, a.status, p.twinid, aa.attemptstate, aa.questionsattempted
+               FROM {local_catquizlab_attempt} a
+               JOIN {local_catquizlab_person} p ON p.id = a.personid
+          LEFT JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid
+              WHERE a.runid = :run
+           ORDER BY a.id",
+            ['run' => $runid]
+        );
+        foreach ($rows as $row) {
+            $key = $strategy . '|' . (string) $row->twinid;
+            // A twin with two sittings has no one end.
+            $out[$key] = isset($out[$key]) ? ['lab' => 'twice', 'engine' => 'twice', 'answers' => 0]
+                : ['lab' => in_array((int) $row->status, [attempt_scheduler::STATUS_COLLECTED,
+                    attempt_scheduler::STATUS_VALIDATED], true) ? 'collected'
+                        : attempt_scheduler::status_label((int) $row->status),
+                    'engine' => (string) $row->attemptstate, 'answers' => (int) $row->questionsattempted];
+        }
+
+        return $out;
     }
 
     /**
@@ -133,6 +212,17 @@ class golden_pairs {
         foreach (array_diff(array_keys($rows), $planned) as $sitting) {
             $problems[] = "$label: $sitting in the list, not planned";
         }
+        $design = $manifest['design'] ?? null;
+        if (!is_array($design) || $design === []) {
+            $problems[] = "$label: the manifest does not carry the design (runs, seeds, pool, people)";
+        }
+        foreach ($planned as $sitting) {
+            $state = (array) ($manifest['states'][$sitting] ?? []);
+            if (($state['lab'] ?? '') !== 'collected' || ($state['engine'] ?? '') !== 'complete') {
+                $problems[] = "$label: $sitting did not end: lab " . (string) ($state['lab'] ?? '?') . ', engine '
+                    . (string) ($state['engine'] ?? '?') . ' (collected and complete expected)';
+            }
+        }
         foreach ($rows as $sitting => $steps) {
             $end = $steps['end'] ?? null;
             if ($end === null) {
@@ -141,6 +231,44 @@ class golden_pairs {
             }
             if ($end['status'] === '' || $end['valid'] === '') {
                 $problems[] = "$label: $sitting ends without its reason or validity";
+            }
+            $strategy = explode('|', (string) $sitting)[0];
+            $regular = array_diff(reason_catalog::OUTCOMES, reason_catalog::INVALID_OUTCOMES, ['timeout', 'finished_other']);
+            if (!in_array($end['status'], $regular, true)) {
+                $problems[] = "$label: $sitting ended {$end['status']}: not a regular end";
+            } else if (
+                strategy_catalog::has($strategy)
+                    && strategy_catalog::fixed_form($strategy) !== ($end['status'] === 'fixed_form_complete')
+            ) {
+                $problems[] = "$label: $sitting ended {$end['status']}: not an end of $strategy";
+            }
+            if ($end['valid'] !== result_validity::VALID) {
+                $problems[] = "$label: $sitting is {$end['valid']}: a golden sitting is valid";
+            }
+            if ($end['stopreason'] === '') {
+                $problems[] = "$label: $sitting without its stop reason";
+            }
+            if (!is_numeric($end['theta']) || !is_numeric($end['se']) || (float) $end['se'] <= 0) {
+                $problems[] = "$label: $sitting ends without an ability and its standard error";
+            }
+            if (!ctype_digit($end['nitems']) || (int) $end['nitems'] < 1) {
+                $problems[] = "$label: $sitting ended without a question played";
+            }
+            $keys = [];
+            foreach ($steps as $step => $row) {
+                if ($step === 'end') {
+                    continue;
+                }
+                if ($row['itemkey'] === '' || !is_numeric($row['score'])) {
+                    $problems[] = "$label: $sitting step $step without its item or its score";
+                } else if (isset($keys[$row['itemkey']])) {
+                    $problems[] = "$label: $sitting step $step plays {$row['itemkey']} again";
+                }
+                $keys[$row['itemkey']] = true;
+            }
+            $answers = $manifest['states'][$sitting]['answers'] ?? null;
+            if ($answers !== null && (string) $answers !== $end['nitems']) {
+                $problems[] = "$label: $sitting has {$end['nitems']} item(s), the engine counted $answers answer(s)";
             }
             $played = array_values(array_filter(array_keys($steps), static fn($s): bool => $s !== 'end'));
             sort($played);
@@ -179,6 +307,9 @@ class golden_pairs {
                 || ($ma['planned'] ?? null) !== ($mb['planned'] ?? null))
         ) {
             $problems[] = 'A and B planned other sittings: not two plays of one design';
+        }
+        if (is_array($ma) && is_array($mb) && json_encode($ma['design'] ?? null) !== json_encode($mb['design'] ?? null)) {
+            $problems[] = 'A and B are of other designs (seeds, definition, pool or people)';
         }
         foreach (array_unique(array_merge(array_keys($a['rows']), array_keys($b['rows']))) as $sitting) {
             if (!isset($a['rows'][$sitting], $b['rows'][$sitting])) {

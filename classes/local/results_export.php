@@ -284,7 +284,10 @@ class results_export {
             case self::LEVEL_STEP:
                 return ['columns' => self::STEP_COLUMNS, 'rows' => self::step_rows($query)];
             case self::LEVEL_ATTEMPT:
-                return ['columns' => self::ATTEMPT_COLUMNS, 'rows' => self::attempt_rows($query->each_observation())];
+                return ['columns' => self::ATTEMPT_COLUMNS, 'rows' => self::attempt_rows(
+                    $query->each_observation(),
+                    array_map('intval', array_keys($query->runs()))
+                )];
             case self::LEVEL_SUBSCALE:
                 return self::subscales($query, true);
             case self::LEVEL_DETECTION:
@@ -448,7 +451,7 @@ class results_export {
             return null;
         }
         if (!array_key_exists($runid, self::$finalpools)) {
-            $root = (int) $DB->get_field_sql(
+            $root = self::$roots[$runid][0] ?? (int) $DB->get_field_sql(
                 'SELECT catscaleid FROM {local_catquizlab_scalemap}
                   WHERE runid = ? AND parentcatscaleid = 0 ORDER BY generation DESC',
                 [$runid],
@@ -458,7 +461,7 @@ class results_export {
             $model = model_catalog::has((string) ($observation['model'] ?? ''))
                 ? model_catalog::engine_key((string) $observation['model']) : '';
             self::$finalpools[$runid] = $root > 0 && $model !== ''
-                ? engine_information::pool($runid, $root, $model) : null;
+                ? engine_information::pool($runid, $root, $model, self::$roots[$runid][1] ?? null) : null;
         }
 
         $pool = self::$finalpools[$runid];
@@ -469,6 +472,88 @@ class results_export {
     /** @var array<int, mixed> Item pools by run, for TI@n at the end. */
     protected static array $finalpools = [];
 
+    /** @var array<int, array{0: int, 1: int}> By run read ahead: its newest root scale and that scale's context. */
+    protected static array $roots = [];
+
+    /** @var int Runs whose settings are read together: their items are in memory at once. */
+    protected const AHEAD = 20;
+
+    /**
+     * What the rows of a run need of the run, read for it and the next ones together (#199 AK02): nine queries a run before.
+     *
+     * @param int $runid The run in hand.
+     * @param int[] $runids The runs of the selection, in their order; empty: this one only.
+     * @return void
+     */
+    protected static function ahead(int $runid, array $runids): void {
+        global $DB;
+
+        if (isset(self::$roots[$runid])) {
+            return;
+        }
+        $at = array_search($runid, $runids, true);
+        $chunk = $at === false ? [$runid] : array_slice($runids, (int) $at, self::AHEAD);
+        // The items' scales for all of them, when the first is asked for.
+        engine_validity::preload($chunk);
+        [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+        $records = $DB->get_records_list('local_catquizlab_run', 'id', $chunk);
+        $counts = $DB->get_records_sql_menu(
+            "SELECT runid, COUNT(1) AS n FROM {local_catquizlab_item} WHERE runid {$insql} GROUP BY runid",
+            $params
+        );
+        $found = array_fill_keys($chunk, [0, 0]);
+        $scales = $DB->get_records_select(
+            'local_catquizlab_scalemap',
+            "runid {$insql} AND parentcatscaleid = 0",
+            $params,
+            'generation ASC, id DESC',
+            'id, runid, catscaleid, contextid'
+        );
+        foreach ($scales as $scale) {
+            $found[(int) $scale->runid] = [(int) $scale->catscaleid, (int) $scale->contextid];
+        }
+        self::$roots = $found + self::$roots;
+        foreach ($records as $id => $record) {
+            self::run_ability((int) $id, $record);
+            run_contract::remember((int) $id, $record, (int) ($counts[$id] ?? 0));
+        }
+    }
+
+    /**
+     * One page of a level's rows, and how many there are.
+     *
+     * Of the sittings only those of the page are made into rows: the others are counted, and nothing is looked up for them.
+     *
+     * @param results_query $query The selection.
+     * @param string $level The level.
+     * @param int $first The first row.
+     * @param int $count How many.
+     * @return array{columns: string[], rows: array<array<mixed>>, total: int}
+     */
+    public static function page(results_query $query, string $level, int $first, int $count): array {
+        $rows = [];
+        $total = 0;
+        if ($level === self::LEVEL_ATTEMPT) {
+            foreach ($query->each_observation() as $observation) {
+                if ($total >= $first && $total < $first + $count) {
+                    array_push($rows, ...iterator_to_array(self::attempt_rows([$observation]), false));
+                }
+                $total++;
+            }
+
+            return ['columns' => self::ATTEMPT_COLUMNS, 'rows' => $rows, 'total' => $total];
+        }
+        $dataset = self::iterate($query, $level);
+        foreach ($dataset['rows'] as $row) {
+            if ($total >= $first && $total < $first + $count) {
+                $rows[] = $row;
+            }
+            $total++;
+        }
+
+        return ['columns' => $dataset['columns'], 'rows' => $rows, 'total' => $total];
+    }
+
     /**
      * Forget what this request has looked up — for tests, which reuse run ids.
      *
@@ -476,6 +561,7 @@ class results_export {
      */
     public static function reset_caches(): void {
         self::$abilities = [];
+        self::$roots = [];
         self::$finalpools = [];
         self::$pairing = [];
         test_flow::reset_caches();
@@ -485,13 +571,14 @@ class results_export {
      * A run's ability distribution and scale range, as its definition sets them (#102).
      *
      * @param int $runid The run.
+     * @param \stdClass|null $record Its row, where it is at hand.
      * @return array{distribution: string, mean: float, sd: ?float, min: float, max: float}
      */
-    public static function run_ability(int $runid): array {
+    public static function run_ability(int $runid, ?\stdClass $record = null): array {
         global $DB;
 
         if (!isset(self::$abilities[$runid])) {
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+            $record ??= $DB->get_record('local_catquizlab_run', ['id' => $runid]);
             $d = ability_distribution::of($record ? run_registry::definition_for($record) : []);
             self::$abilities[$runid] = [
                 'distribution' => (string) $d['distribution'],
@@ -640,10 +727,12 @@ class results_export {
      * Sitting-level export rows from observations.
      *
      * @param iterable $observations Rows or a stream of rows. (Shape: iterable<mixed>.)
+     * @param int[] $runids The runs of the selection, in their order: what a run's rows need is read for several at once.
      * @return \Generator<array<mixed>>
      */
-    protected static function attempt_rows(iterable $observations): \Generator {
+    protected static function attempt_rows(iterable $observations, array $runids = []): \Generator {
         foreach ($observations as $observation) {
+            self::ahead((int) $observation['runid'], $runids);
             $row = [];
             foreach (self::ATTEMPT_COLUMNS as $column) {
                 $value = $observation[$column] ?? null;
@@ -706,9 +795,9 @@ class results_export {
                 $detection = mode_detection::export($query);
                 return ['columns' => $detection['columns'], 'rows' => iterator_to_array($detection['rows'], false)];
             case self::LEVEL_DETECTIONSUMMARY:
-                return mode_detection::summary_rows(mode_detection::analyse(mode_detection::sittings($query)));
+                return mode_detection::summary_rows(mode_detection::analysis_of($query));
             case self::LEVEL_DETECTIONPOINTS:
-                return mode_detection::point_rows(mode_detection::analyse(mode_detection::sittings($query)));
+                return mode_detection::point_rows(mode_detection::analysis_of($query));
             case self::LEVEL_EXECUTION:
                 return ['columns' => self::EXECUTION_COLUMNS, 'rows' => iterator_to_array(self::execution_rows($query), false)];
             default:
@@ -780,7 +869,10 @@ class results_export {
         // it drifted the first time a column was added (#106).
         return [
             'columns' => self::ATTEMPT_COLUMNS,
-            'rows'    => iterator_to_array(self::attempt_rows($query->each_observation()), false),
+            'rows'    => iterator_to_array(self::attempt_rows(
+                $query->each_observation(),
+                array_map('intval', array_keys($query->runs()))
+            ), false),
         ];
     }
 

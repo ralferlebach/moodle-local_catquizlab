@@ -265,6 +265,7 @@ class run_lifecycle {
             'manifestjson' => json_encode($manifest, JSON_UNESCAPED_SLASHES),
             'timemodified' => time(),
         ]);
+        run_revision::bump($runid);
         run_log::record(
             $runid,
             $paused ? run_log::RUN_AUTOPAUSED : run_log::RUN_RESUMED,
@@ -358,6 +359,7 @@ class run_lifecycle {
                 'now'    => time(),
             ]
         );
+        run_revision::bump($runid);
 
         // The run has work again, so it may not stay finished.
         self::reopen_for_work($runid);
@@ -460,6 +462,7 @@ class run_lifecycle {
                 'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
                 'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => $now,
             ]);
+            run_revision::bump($runid);
             $done[$status === attempt_scheduler::STATUS_RUNNING ? 'released' : 'requeued']++;
         }
 
@@ -604,6 +607,7 @@ class run_lifecycle {
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
         $manifest['lifecycle']['aggregationgeneration'] = $generation;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        run_revision::bump($runid);
         \local_catquizlab\task\aggregate_results::queue($runid, null, $generation);
         $transaction->allow_commit();
         self::refresh_experiment($runid);
@@ -638,6 +642,12 @@ class run_lifecycle {
         self::set_status($runid, registry::STATUS_FINISHED, 'aggregated');
         $DB->set_field('local_catquizlab_run', 'timemodified', time(), ['id' => $runid]);
         self::refresh_experiment($runid);
+        // Finished: its observations are made once, in the background (#199 AK04); queued once for the experiment.
+        \local_catquizlab\task\build_snapshots::queue((int) $DB->get_field(
+            'local_catquizlab_run',
+            'experimentid',
+            ['id' => $runid]
+        ));
         // The experiment's last run: its place in the line is closed and the next one begins at once, not at the next
         // scheduled tick (#151 AK12).
         if ($notify) {
@@ -738,6 +748,7 @@ class run_lifecycle {
                 'leaseexpires' => 0,
                 'timemodified' => time(),
             ]);
+            run_revision::bump_attempts((int) $attempt->id);
         }
 
         return count($queued);
@@ -1104,6 +1115,7 @@ class run_lifecycle {
                 'lasterror'    => null,
                 'timemodified' => time(),
             ]);
+            run_revision::bump_attempts((int) $attempt->id);
             $reopened++;
         }
 
@@ -1371,7 +1383,7 @@ class run_lifecycle {
         $copy['timecreated'] = $now;
         $copy['timemodified'] = $now;
 
-        return (int) $DB->insert_record('local_catquizlab_run', $copy);
+        return run_revision::start((int) $DB->insert_record('local_catquizlab_run', $copy));
     }
 
     /**
@@ -1456,6 +1468,7 @@ class run_lifecycle {
 
         $from = $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         $DB->update_record('local_catquizlab_run', (object) (['id' => $runid, 'status' => $to] + $fields));
+        run_revision::bump($runid);
         self::record_status($runid, $from === false ? null : (int) $from, $to, $why);
     }
 
@@ -1494,6 +1507,7 @@ class run_lifecycle {
             $params['f_' . $name] = $value;
         }
         $DB->execute('UPDATE {local_catquizlab_run} SET ' . implode(', ', $sets) . ' WHERE id = :id', $params);
+        run_revision::bump($runid);
         self::record_status($runid, $from, $to, $why);
         $transaction->allow_commit();
 
@@ -1514,6 +1528,7 @@ class run_lifecycle {
             ? $DB->get_field('local_catquizlab_run', 'status', ['id' => $record->id])
             : false;
         $DB->update_record('local_catquizlab_run', $record);
+        run_revision::bump((int) $record->id);
         if (isset($record->status)) {
             self::record_status((int) $record->id, $from === false ? null : (int) $from, (int) $record->status, $why);
         }

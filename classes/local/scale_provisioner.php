@@ -319,6 +319,7 @@ class scale_provisioner {
             // actually use, rather than adding a second one beside a broken
             // first.
             $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
+            run_revision::bump($runid);
 
             return null;
         }
@@ -339,6 +340,7 @@ class scale_provisioner {
 
         if ($broken !== []) {
             $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
+            run_revision::bump($runid);
 
             run_log::record($runid, run_log::STAGE_FAILED, [
                 'reason' => 'stale-scale-tree-rebuilt',

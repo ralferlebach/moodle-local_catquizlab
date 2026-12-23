@@ -192,4 +192,55 @@ final class results_memory_test extends \advanced_testcase {
         }
         trace_reader::reset();
     }
+
+    /**
+     * Runs of several sizes, their sittings interleaved: read once each, run by run, whatever the window and the budget.
+     *
+     * @return void
+     */
+    public function test_every_sitting_is_read_once_by_run(): void {
+        global $DB;
+        $this->resetAfterTest();
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $experiment = $generator->create_experiment();
+        $left = [];
+        foreach ([3, 1, 5, 0, 2, 4] as $sittings) {
+            $left[(int) $generator->create_run(['experimentid' => $experiment->id])->id] = $sittings;
+        }
+        $runids = array_keys($left);
+        $person = (int) $generator->create_person(['runid' => $runids[0]])->id;
+        while (array_sum($left) > 0) {
+            foreach (array_reverse($runids) as $runid) {
+                if ($left[$runid]-- > 0) {
+                    $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => $person,
+                        'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1, 'timecreated' => time(),
+                        'timemodified' => time(), 'tracejson' => '{"a":1}', 'tracebytes' => 7]);
+                }
+                $left[$runid] = max(0, $left[$runid]);
+            }
+        }
+        [$in, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED);
+        $expected = array_map('intval', array_keys($DB->get_records_select(
+            'local_catquizlab_attempt',
+            'runid ' . $in,
+            $params,
+            'runid ASC, id ASC',
+            'id'
+        )));
+        $this->assertCount(15, $expected);
+        foreach ([1, 2, 3, 4, 5, 6, 15, null] as $window) {
+            foreach ([1, 14, 21, null] as $budget) {
+                trace_reader::reset();
+                [trace_reader::$window, trace_reader::$budget] = [$window, $budget];
+                $seen = [];
+                foreach (trace_reader::batches('a.runid ' . $in, $params, 'a.id, a.runid', '', false, true) as $batch) {
+                    $seen = array_merge($seen, array_keys($batch));
+                }
+                $this->assertSame($expected, $seen, 'window ' . ($window ?? '-') . ', budget ' . ($budget ?? '-'));
+            }
+        }
+        trace_reader::reset();
+        $this->assertSame([[1, 2], [3, 4], [5]], trace_reader::chunks([1 => 1, 2 => 1, 3 => 1, 4 => 1, 5 => 1], 10, 2));
+    }
 }

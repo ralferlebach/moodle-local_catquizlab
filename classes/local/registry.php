@@ -204,7 +204,7 @@ class registry {
         ]);
 
         foreach ($expansion['runs'] as $run) {
-            $DB->insert_record('local_catquizlab_run', (object) [
+            run_revision::start((int) $DB->insert_record('local_catquizlab_run', (object) [
                 'experimentid' => $experimentid,
                 'cellkey'      => (string) $run['cellkey'],
                 'seed'         => (int) $run['seed'],
@@ -214,7 +214,7 @@ class registry {
                 'usermodified' => $USER->id ?? 0,
                 'timecreated'  => $now,
                 'timemodified' => $now,
-            ]);
+            ]));
         }
 
         $transaction->allow_commit();

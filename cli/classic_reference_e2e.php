@@ -232,7 +232,7 @@ $fourth = array_values(array_filter($longrows, static fn(array $r): bool =>
     $r['twinid'] === 'r001-t00004' && $r['contrast'] !== ''));
 if (
     count($fourth) !== 1 || $fourth[0]['pairstatus'] !== 'excluded' || $fourth[0]['referenceattemptid'] !== null
-    || !in_array($fourth[0]['pairreason'], ['no-reference-for-twin', 'target-invalid'], true)
+    || !in_array($fourth[0]['pairreason'], ['no-reference-for-twin:twin-missing-in-source', 'target-invalid'], true)
 ) {
     $fail('long: the twin without a CLASSIC partner is paired or not said: ' . json_encode($fourth));
 }
@@ -241,11 +241,23 @@ $missing = array_filter(classic_reference::sittings($long)['excluded'], static f
 if ($missing === []) {
     $fail('long: the fourth twin is not said missing in the source');
 }
-// Not pooled: a selection of every experiment pairs within each experiment only.
+// Not pooled: a selection of every experiment pairs within each experiment only — as many pairs as the experiments of the
+// site have one by one (on a site with one play of this fixture: Short's own).
 $pooled = $classicof(0);
-cli_writeln(sprintf('pooled selection: %d CLASSIC pair(s); Short alone: %d', $pooled['pairs'] ?? 0, $internal['pairs'] ?? 0));
-if ((int) ($pooled['pairs'] ?? 0) !== (int) ($internal['pairs'] ?? 0)) {
-    $fail('pooled: ' . ($pooled['pairs'] ?? 0) . ' pair(s), Short alone has ' . ($internal['pairs'] ?? 0));
+$alone = 0;
+foreach ($DB->get_fieldset_sql('SELECT DISTINCT experimentid FROM {local_catquizlab_run}') as $each) {
+    classic_reference::reset_caches();
+    // Without its assignment: the pairs of the experiment's own CLASSIC runs, as a pooled selection makes them.
+    $alone += (int) ($classicof((int) $each)['pairs'] ?? 0) * (classic_reference::active((int) $each) === null ? 1 : 0);
+}
+cli_writeln(sprintf(
+    'pooled selection: %d CLASSIC pair(s); each experiment alone: %d (Short %d)',
+    $pooled['pairs'] ?? 0,
+    $alone,
+    $internal['pairs'] ?? 0
+));
+if ((int) ($pooled['pairs'] ?? 0) !== $alone) {
+    $fail('pooled: ' . ($pooled['pairs'] ?? 0) . ' pair(s), the experiments alone have ' . $alone);
 }
 $after = $DB->get_records_sql("SELECT a.id, a.status, a.tracejson, a.timemodified FROM {local_catquizlab_attempt} a
     JOIN {local_catquizlab_run} r ON r.id = a.runid WHERE r.experimentid = ? ORDER BY a.id", [$short]);

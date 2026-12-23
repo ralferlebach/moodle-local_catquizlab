@@ -28,8 +28,8 @@ and report.json:
   slots actually available until the end (time-weighted over the slot changes), the forecast is set against the actual
   end again. Where the scaled error is markedly smaller, the slot change explains the deviation; where it is not, the
   report says so;
-- units: a run's remaining calendar time times the slots is never less than its own remaining worker time (a run
-  cannot use more than all slots); that the experiment's remaining time is its last run's the probe itself checks;
+- units: a run's remaining calendar time times the slots (or the sittings in play, where more are: the slots were just
+  lowered) is never less than its own remaining worker time; that the experiment's remaining time is its last run's the probe itself checks;
 - the poll: the page readings beside the snapshots (watch-page.jsonl) counted, and the probe's contradictions.
 
 Exit 1 when there is no forecast to check, a unit is violated, or the probe found a contradiction.
@@ -136,9 +136,12 @@ def main():
     forecasts, units = [], []
     for s in snapshots:
         slots = float(s['slots']) if s.get('slots') else None
+        # Right after the slots were lowered the sittings in play go on: what is played at once is then more than the
+        # slots, and a run may end sooner than its work over the slots says. No more than that at once, though.
+        atonce = max(slots or 0.0, float(sum(r.get('inflight') or 0 for r in s['runs'])))
         for r in s['runs']:
             if r['ownsittings'] > 0 and r.get('remaining') is not None and r.get('own') is not None and slots:
-                if r['remaining'] * slots + 1 < r['own']:
+                if r['remaining'] * atonce + 1 < r['own']:
                     units.append({'at': s['at'], 'runid': r['runid'], 'remaining': r['remaining'], 'slots': slots,
                                   'own': r['own']})
             if r['runid'] not in ends or r.get('remaining') is None or r['ownsittings'] == 0:

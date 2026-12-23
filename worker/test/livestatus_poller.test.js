@@ -189,3 +189,17 @@ test('failures back off and stop after three; start() resumes', async() => {
     await h.advance(0);
     assert.strictEqual(h.asked.length, 4);
 });
+
+test('a page drawn from a settled scope: its first poll names the revision it was drawn at; another scope asks in full', async() => {
+    const h = harness();
+    h.poller.setScope({experimentid: 7}, 'r1');
+    h.poller.start();
+    await h.advance(0);
+    assert.strictEqual(h.asked[0].args.revision, 'r1');
+    await h.answer(0, {revision: 'r1', settled: true, unchanged: true});
+    assert.strictEqual(h.applied.length, 0);
+    assert.strictEqual(h.poller.state().counts.unchanged, 1);
+    h.poller.setScope({experimentid: 8});
+    await h.advance(0);
+    assert.strictEqual(h.asked[1].args.revision, '');
+});

@@ -6,15 +6,82 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-22 — Version 2026122201. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-23 — Version 2026122301. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of fourteen builds, newest first: 2026122201 (this one), 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of fifteen builds, newest first: 2026122301 (this one), 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122301 — 2026-12-23 (re-audit 2026122201, closing order of 23.12.2026)
+
+#### Fixed (P0, #177/#183: the end of a D1 chain)
+
+- `d1_compare.py`: a segment is done only when its matrix row, its summary, the states of all sittings (lab status and
+  host state), `check.json` and `lifecycle.ndjson` say so together, about the same experiment, sittings and engine
+  attempts — also a chain that ends in segment 1, 2 or 3. A contradiction in either direction is a gap with its reason
+  and exit 1. The auditor's probe (row done, summary not, every sitting cancelled, no check, no lifecycle) was exit 0
+  with 2026122201 and is a regression test now. Request samples need their fields with finite values; the pins are
+  checked at their component. `long_run_check.php` names its experiment and attempts in the JSON.
+- Golden pairs: an end counts only when regular, valid, collected, with a stop reason, θ, SE and at least one item, none
+  twice; the manifest names the design it belongs to (seeds, definition, pool, people).
+
+#### Fixed (#197: the SE check)
+
+- `cli/se_check.php` of 2026122201 called the engine's SE of a design's category "a scale the design does not map": every
+  sitting of the paired regression would have been a mismatch. Categories are known now and compared engine against
+  trace. Every local SE is set against the Fisher information at the scale's own θ, as the root's was.
+- `cli/se_unanswered.sh`: the paired fixture with a presented question left unanswered (closed by the engine's time
+  limit), played by real workers; in the Worker CI.
+
+#### Fixed (#198: the CLASSIC reference)
+
+- One decision per target sitting (`classic_reference::decide()`) for the dashboard, the CSV, the pair list, the research
+  package and R: paired, paired within the run's own experiment, or excluded with its reason; the exclusions follow the
+  selection shown. New columns `baseline_classic_status` and `baseline_classic_assignment`.
+- Provenance: seed blocks are compared by the seeds they yield, an empty or invalid block is refused;
+  `adaptivequizcatmodel_catquiz` belongs to the engine set (older manifests: from Moodle's upgrade log, or refused); every
+  design field that matters is compared. A twin with several sittings and none with a trace is excluded by name.
+- Assigning, revoking, purging and deleting take the same locks: no assignment to an experiment being deleted.
+- **After the upgrade** an existing assignment may be suspended (`changed-since-assignment`): the comparison is stricter.
+  It pairs nothing until it is checked and assigned again; no data is changed.
+
+#### Added (#199: progress and results without repeated scans)
+
+- Snapshots of finished runs and of the views made of them (`local_catquizlab_snapshot`), bound to a counter per run
+  (`local_catquizlab_revision`) that every change raises. Built once by a task, never by a page view; a build that a
+  change overtook is discarded; bounded by `snapshot_maxmb`, the least used go first. A mixed experiment reads the
+  finished runs from their snapshots and the others live.
+- Folded parts (analysis basis, an ended experiment's runs, a worker's log) are read when they are opened, by a web
+  service with the page's capability and selection; without JavaScript by a link.
+- The live view of a settled experiment is answered by its revision ("unchanged"), from the first poll on. An ended
+  experiment's own page and the overview take its figures from the snapshot.
+- One stream of observations across runs; plans, run counts, provenance, access checks and listings read for the page,
+  not per run or experiment. Indexes (runid, id) on both logs.
+- `task/backfill_engine_measures` writes only where the trace is still the one it read.
+- What the plugin notes for itself among its settings (the reconciliation's cursor, the database's facts, telemetry) no
+  longer ends every snapshot of the site and no longer makes a settled view "changed": only settings a result or the live
+  view reads count.
+- The live view asks no process any more (Node's and PHP's versions once a day per file) and does not hash the worker's
+  runtime; the minute's tick and every worker start still check it. The condition for sittings on hold is decided for the
+  failed sittings first (PostgreSQL compiled the statement at every poll). Together, local fixtures: a poll of a finished
+  experiment of 10 000 sittings from 2.0 s to 0.1 s of server time.
+- A results tab and the basis above it share one pass over the sittings. Without snapshots a pass is as fast as before
+  this build, with about half the queries: the runs are walked in spans that are sorted once, settings and scales are
+  read for twenty runs ahead, and a sitting the filter drops is counted without building its row.
+- The raw data tab makes rows only for the page shown, and what the sittings' export needs of a run is read for twenty
+  runs together (nine queries a run before).
+
+#### Added (evidence tools)
+
+- `cli/hold_sitting_check.php` (#181 DoD04): a real sitting put on hold by a worker's report while others are played,
+  then decided and resumed in the same engine attempt; in the Worker CI. `cli/phase_profile.php` (#183 AK04): the cost of
+  an answer by phase and history. `cli/bench_http.php` (#199 AK01): every page as a request, cold, warm and with
+  snapshots.
+- The worker's JavaScript coverage counts productive scripts no test loads (#190 AK05).
 
 ### Build 2026122201 — 2026-12-22 (re-audit 2026122200, closing order of 22.12.2026)
 

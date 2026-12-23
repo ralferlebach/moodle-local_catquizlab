@@ -78,11 +78,13 @@ class run_cleanup {
 
         $DB->delete_records('local_catquizlab_attemptlog', ['runid' => $runid]);
         $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+        run_revision::bump($runid);
         $DB->delete_records('local_catquizlab_result', ['runid' => $runid]);
         // The twins' claims go with their persons: left behind they were orphans once the run went (220 found by the
         // acceptance inventory), and with the run kept they stopped the next provisioning from storing the persons.
         $DB->delete_records('local_catquizlab_twinclaim', ['runid' => $runid]);
         $DB->delete_records('local_catquizlab_person', ['runid' => $runid]);
+        run_revision::bump($runid);
         // The scale map is a lab-store table and is always safe to remove.
         $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
 
@@ -95,6 +97,8 @@ class run_cleanup {
 
         if ($deleterun) {
             $DB->delete_records('local_catquizlab_run', ['id' => $runid]);
+            $DB->delete_records('local_catquizlab_revision', ['runid' => $runid]);
+            result_snapshots::drop(0, $runid);
             $counts['run'] = true;
         } else {
             self::reset_run($runid, $counts['course'] > 0);

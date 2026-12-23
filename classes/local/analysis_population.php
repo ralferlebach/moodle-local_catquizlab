@@ -85,6 +85,18 @@ class analysis_population {
      *      strategies (strategy => the same, summed), runids, filter, rule, pairs (complete, twins, strategies).
      */
     public static function funnel(results_query $query): array {
+        // The filter as this reader gave it: one snapshot serves a default said and the same default left out.
+        return ['filter' => $query->get_filter()]
+            + $query->snapshot('funnel', [self::threshold()], static fn(): array => self::compute($query));
+    }
+
+    /**
+     * funnel(), computed.
+     *
+     * @param results_query $query The selection.
+     * @return array<mixed>
+     */
+    protected static function compute(results_query $query): array {
         global $DB;
 
         $runs = $query->runs();

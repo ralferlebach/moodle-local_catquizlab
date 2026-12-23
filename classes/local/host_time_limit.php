@@ -279,6 +279,7 @@ class host_time_limit {
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
         $manifest['hosttimelimit'] = $policy;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        run_revision::bump($runid);
 
         return $policy;
     }

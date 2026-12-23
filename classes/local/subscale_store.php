@@ -36,7 +36,7 @@ namespace local_catquizlab\local;
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-final class subscale_store implements \Countable {
+final class subscale_store implements \Countable, \JsonSerializable {
     /** @var string The packing of one row. */
     protected const FORMAT = 'dtruedelta/destdelta/derror/dlocalse/lpersonid/litems/Cflags/nsubscale/ncategory/nkey/nitemclass';
 
@@ -155,5 +155,31 @@ final class subscale_store implements \Countable {
      */
     public function count(): int {
         return $this->count;
+    }
+
+    /**
+     * Its state as an entry of result_snapshots keeps it: the packed rows as text.
+     *
+     * @return mixed[]
+     */
+    public function jsonSerialize(): array {
+        return ['@aggregate' => 'subscale_store', 'state' => ['data' => base64_encode($this->data), 'count' => $this->count,
+            'labels' => $this->labels]];
+    }
+
+    /**
+     * The store of a stored state.
+     *
+     * @param mixed[] $state jsonSerialize()'s state, read again.
+     * @return self
+     */
+    public static function from_stored(array $state): self {
+        $store = new self();
+        $store->data = (string) base64_decode((string) $state['data'], true);
+        $store->count = (int) $state['count'];
+        $store->labels = $state['labels'];
+        $store->codes = array_map('array_flip', $state['labels']);
+
+        return $store;
     }
 }

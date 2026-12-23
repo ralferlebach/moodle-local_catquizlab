@@ -21,7 +21,9 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\person_integrity;
 use local_catquizlab\local\population_plan;
 use local_catquizlab\local\registry;
+use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
+use local_catquizlab\local\run_contract;
 use local_catquizlab\local\scale_provisioner;
 
 /**
@@ -134,29 +136,54 @@ final class query_growth_test extends \advanced_testcase {
     }
 
     /**
-     * The observation stream reads run by run (#147: a run's sittings at a time, the memory bounded): its queries per
-     * run are bounded — measured 9 a run with 2026122201 (the sittings, their sizes, their people, their history, the
-     * pool, the scale chain, the engine's thresholds) —, and the funnel adds nothing per run on top of it. A path that
-     * grows past this bound is a regression. Not "constant": that is #199's open part (one stream across runs).
+     * The observation stream and what is made of it: the same reads for 2 and for 12 runs (#199 AK02) — one stream over
+     * the runs in batches bounded by sittings and bytes, what the rules need of a batch's runs read together. Measured
+     * with 2026122201: nine a run.
      *
      * @return void
      */
-    public function test_the_observation_stream_is_bounded_per_run(): void {
+    public function test_the_observation_stream_does_not_grow_with_the_runs(): void {
         $this->resetAfterTest();
         $small = $this->experiment(2);
         $large = $this->experiment(12);
-        $stream = static function (int $e): void {
-            foreach ((new results_query(['experimentid' => $e]))->each_observation() as $observation) {
-                continue;
-            }
-        };
-        $funnel = static fn(int $e): mixed => analysis_population::funnel(new results_query(['experimentid' => $e]));
-        foreach (['each_observation' => $stream, 'funnel' => $funnel] as $name => $path) {
+        $query = static fn(int $e): results_query => new results_query(['experimentid' => $e]);
+        $paths = [
+            'each_observation' => static fn(int $e): mixed => iterator_to_array($query($e)->each_observation(), false),
+            'funnel' => static fn(int $e): mixed => analysis_population::funnel($query($e)),
+            'overview' => static fn(int $e): mixed => $query($e)->overview(2000),
+            'exposure' => static fn(int $e): mixed => $query($e)->exposure(),
+            'scales' => static fn(int $e): mixed => $query($e)->subscale_store(),
+            'modes' => static fn(int $e): mixed => \local_catquizlab\local\mode_detection::analysis_of($query($e)),
+            'robustness' => static fn(int $e): mixed => \local_catquizlab\local\robustness_analysis::cells_of($query($e)),
+            'raw data, one page' => static function (int $e): mixed {
+                results_export::reset_caches();
+                run_contract::reset_caches();
+                return results_export::page(new results_query(['experimentid' => $e, 'validity' => 'all']), 'attempt', 0, 2);
+            },
+            'sittings, exported' => static function (int $e): mixed {
+                results_export::reset_caches();
+                run_contract::reset_caches();
+                return results_export::dataset(new results_query(['experimentid' => $e, 'validity' => 'all']), 'attempt');
+            },
+        ];
+        $grown = [];
+        foreach ($paths as $name => $path) {
             $path($small);
             $path($large);
-            $perrun = ($this->reads(static fn() => $path($large)) - $this->reads(static fn() => $path($small))) / 10;
-            $this->assertLessThanOrEqual(9, $perrun, "$name: $perrun reads a run");
+            $readsmall = $this->reads(static fn() => $path($small));
+            $readlarge = $this->reads(static fn() => $path($large));
+            if ($readsmall !== $readlarge) {
+                $grown[] = "$name: $readsmall reads for 2 runs, $readlarge for 12";
+            }
         }
+        $this->assertSame([], $grown);
+
+        // The page holds the rows of the export at its place, and counts them all.
+        $all = results_export::dataset(new results_query(['experimentid' => $large, 'validity' => 'all']), 'attempt')['rows'];
+        $page = results_export::page(new results_query(['experimentid' => $large, 'validity' => 'all']), 'attempt', 10, 7);
+        $this->assertCount(36, $all);
+        $this->assertSame(36, $page['total']);
+        $this->assertSame(array_slice($all, 10, 7), $page['rows']);
     }
 
     /**

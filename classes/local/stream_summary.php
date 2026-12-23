@@ -38,7 +38,7 @@ namespace local_catquizlab\local;
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-class stream_summary {
+class stream_summary implements \JsonSerializable {
     /** @var string[] The fields whose distribution is reported. */
     public const FIELDS = ['nitems', 'se', 'error', 'runtimems'];
 
@@ -207,5 +207,33 @@ class stream_summary {
         $values = unpack($format, $packed);
 
         return $values === false ? [] : array_values($values);
+    }
+
+    /**
+     * Its state as an entry of result_snapshots keeps it: the packed columns as text.
+     *
+     * @return mixed[]
+     */
+    public function jsonSerialize(): array {
+        return ['@aggregate' => 'stream_summary', 'state' => ['values' => array_map('base64_encode', $this->values),
+            'units' => array_map('base64_encode', $this->units), 'n' => $this->n, 'unitindex' => $this->unitindex,
+            'runs' => $this->runs, 'stopped' => $this->stopped, 'sums' => $this->sums]];
+    }
+
+    /**
+     * The summary of a stored state.
+     *
+     * @param mixed[] $state jsonSerialize()'s state, read again.
+     * @return self
+     */
+    public static function from_stored(array $state): self {
+        $summary = new self();
+        $summary->values = array_map(static fn(string $v): string => (string) base64_decode($v, true), $state['values']);
+        $summary->units = array_map(static fn(string $v): string => (string) base64_decode($v, true), $state['units']);
+        foreach (['n', 'unitindex', 'runs', 'stopped', 'sums'] as $field) {
+            $summary->$field = $state[$field];
+        }
+
+        return $summary;
     }
 }

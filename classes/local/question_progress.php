@@ -135,7 +135,7 @@ class question_progress {
         $regular = $verdict(completion_contract::REGULAR);
         // Held by the persisted disposition (0.7.90, #180 AK03): until 0.7.89 any failed or cancelled sitting whose engine
         // attempt was still open; now what the history says, as the sittings table and the queue say it.
-        $held = attempt_scheduler::held_sql('a');
+        $held = attempt_scheduler::held_of_sql('a', $runids);
         [$in1, $p1] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qa');
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');

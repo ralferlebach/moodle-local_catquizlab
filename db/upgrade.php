@@ -922,6 +922,29 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026122201, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026122301) {
+        // The revision of every run's data and the snapshots of finished results (#199 AK04/AK05). The counters start
+        // for the runs there are, in one statement; no sitting is read. The snapshots are built in the background.
+        foreach (['local_catquizlab_revision', 'local_catquizlab_snapshot'] as $name) {
+            if (!$dbman->table_exists(new xmldb_table($name))) {
+                $dbman->install_one_table_from_xmldb_file($CFG->dirroot . '/local/catquizlab/db/install.xml', $name);
+            }
+        }
+        $DB->execute('INSERT INTO {local_catquizlab_revision} (runid, revision)
+            SELECT r.id, 1 FROM {local_catquizlab_run} r
+             WHERE NOT EXISTS (SELECT 1 FROM {local_catquizlab_revision} v WHERE v.runid = r.id)');
+        // The newest line of each run in the two logs: what the live view's revision asks for at every poll.
+        foreach (['local_catquizlab_runlog', 'local_catquizlab_attemptlog'] as $name) {
+            $table = new xmldb_table($name);
+            $index = new xmldb_index('runid-id', XMLDB_INDEX_NOTUNIQUE, ['runid', 'id']);
+            if (!$dbman->index_exists($table, $index)) {
+                $dbman->add_index($table, $index);
+            }
+        }
+
+        upgrade_plugin_savepoint(true, 2026122301, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.

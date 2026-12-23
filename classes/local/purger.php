@@ -83,6 +83,8 @@ class purger {
         'local_catquizlab_result'     => 'results',
         'local_catquizlab_exportlog'  => 'exports',
         'local_catquizlab_transfer'   => 'transfers',
+        'local_catquizlab_revision'   => 'revisions',
+        'local_catquizlab_snapshot'   => 'snapshots',
     ];
 
     /** @var array<string, string> The tables of a run's engine footprint, with the name each count goes by (#161). */
@@ -111,6 +113,7 @@ class purger {
         'local_catquizlab_pool'      => 'pools',
         'local_catquizlab_exportlog' => 'exports',
         'local_catquizlab_execqueue' => 'queue',
+        'local_catquizlab_snapshot'  => 'snapshots',
     ];
     /**
      * What is still left of an experiment and its runs in the lab's tables (#145).
@@ -459,40 +462,49 @@ class purger {
             }
         }
 
-        // Its CLASSIC references (#198): its own assignments go with it; an assignment that names it as the source of
-        // another experiment is revoked — said, with when and why, not left pointing at data that is gone (the target
-        // pairs nothing with it either way: classic_reference checks the source each time).
-        if ($DB->get_manager()->table_exists('local_catquizlab_classicref')) {
-            $count = $DB->count_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
-            if ($count > 0) {
-                $DB->delete_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
-                $totals['classicref'] = ($totals['classicref'] ?? 0) + $count;
+        // From here to the end of the experiment under the lock an assignment takes for its target and its source
+        // (classic_reference::lock()): an assign that checked this experiment before cannot insert after its references
+        // are taken back here, and one that waits finds the experiment gone (re-audit 2026122201 DoD02). Busy: the
+        // deletion task tries again.
+        $locks = classic_reference::lock([$experimentid]);
+        try {
+            // Its CLASSIC references (#198): its own assignments go with it; an assignment that names it as the source of
+            // another experiment is revoked — said, with when and why, not left pointing at data that is gone (the target
+            // pairs nothing with it either way: classic_reference checks the source each time).
+            if ($DB->get_manager()->table_exists('local_catquizlab_classicref')) {
+                $count = $DB->count_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
+                if ($count > 0) {
+                    $DB->delete_records('local_catquizlab_classicref', ['targetexperimentid' => $experimentid]);
+                    $totals['classicref'] = ($totals['classicref'] ?? 0) + $count;
+                }
+                $DB->execute(
+                    "UPDATE {local_catquizlab_classicref}
+                        SET status = :revoked, timerevoked = :now, revokereason = :reason, activetarget = NULL
+                      WHERE sourceexperimentid = :source AND status = :active",
+                    ['revoked' => classic_reference::REVOKED, 'now' => time(), 'reason' => 'source experiment deleted',
+                        'source' => $experimentid, 'active' => classic_reference::ACTIVE]
+                );
+                classic_reference::reset_caches();
             }
-            $DB->execute(
-                "UPDATE {local_catquizlab_classicref}
-                    SET status = :revoked, timerevoked = :now, revokereason = :reason, activetarget = NULL
-                  WHERE sourceexperimentid = :source AND status = :active",
-                ['revoked' => classic_reference::REVOKED, 'now' => time(), 'reason' => 'source experiment deleted',
-                    'source' => $experimentid, 'active' => classic_reference::ACTIVE]
-            );
-            classic_reference::reset_caches();
-        }
 
-        // The experiment goes last, and only when nothing of it is left (#145, AK1): "gone" in the list is the end of
-        // a complete deletion, never of a partial one. Anything left stops it here; the task is retried, and the list
-        // shows the experiment as being deleted, with this message, until a retry finds nothing left.
-        $left = self::left_of($experimentid, $runids);
-        if ($left !== []) {
-            $parts = [];
-            foreach ($left as $table => $count) {
-                $parts[] = $table . ' ' . $count;
+            // The experiment goes last, and only when nothing of it is left (#145, AK1): "gone" in the list is the end of
+            // a complete deletion, never of a partial one. Anything left stops it here; the task is retried, and the list
+            // shows the experiment as being deleted, with this message, until a retry finds nothing left.
+            $left = self::left_of($experimentid, $runids);
+            if ($left !== []) {
+                $parts = [];
+                foreach ($left as $table => $count) {
+                    $parts[] = $table . ' ' . $count;
+                }
+                throw new \moodle_exception('purge:incomplete', 'local_catquizlab', '', implode(', ', $parts));
             }
-            throw new \moodle_exception('purge:incomplete', 'local_catquizlab', '', implode(', ', $parts));
+            $DB->delete_records('local_catquizlab_experiment', ['id' => $experimentid]);
+            $totals['experiment'] = 1;
+            deletion_log::event($experimentid, 'finished', ['deep' => $deep, 'runs' => count($runids), 'left' => $left,
+                'removed' => array_filter($totals)]);
+        } finally {
+            classic_reference::unlock($locks);
         }
-        $DB->delete_records('local_catquizlab_experiment', ['id' => $experimentid]);
-        $totals['experiment'] = 1;
-        deletion_log::event($experimentid, 'finished', ['deep' => $deep, 'runs' => count($runids), 'left' => $left,
-            'removed' => array_filter($totals)]);
 
         return ['ok' => true, 'removed' => array_filter($totals), 'reason' => '', 'stopped' => $stopped];
     }

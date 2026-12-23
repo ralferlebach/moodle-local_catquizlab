@@ -38,6 +38,20 @@ $functions = [
         'ajax'        => true,
         'capabilities' => 'local/catquizlab:view',
     ],
+    'local_catquizlab_prepare_results' => [
+        'classname'   => 'local_catquizlab\\external\\prepare_results',
+        'description' => 'Ask for the snapshot of a finished selection of results, built in the background.',
+        'type'        => 'write',
+        'ajax'        => true,
+        'capabilities' => 'local/catquizlab:view',
+    ],
+    'local_catquizlab_section' => [
+        'classname'   => 'local_catquizlab\\external\\section',
+        'description' => 'A folded part of a page, made when it is opened.',
+        'type'        => 'read',
+        'ajax'        => true,
+        'capabilities' => 'local/catquizlab:view',
+    ],
     'local_catquizlab_oracle_answer' => [
         'classname'   => 'local_catquizlab\\external\\oracle_answer',
         'methodname'  => 'execute',

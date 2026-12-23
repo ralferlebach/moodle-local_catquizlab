@@ -225,6 +225,8 @@ final class classic_reference_test extends \advanced_testcase {
         return (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
             'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
+            // The engine attempt it was played as, one of its own (#198 AK03).
+            'engineattemptid' => 5000000 + (int) $person->id,
             'tracejson' => json_encode(['finaltheta' => (float) $profile['global'], 'finalse' => 0.3,
                 'finalsesource' => 'engine-root', 'items' => $items, 'responses' => $responses,
                 'progress' => ['playedquestions' => $played], 'nitems' => count($items), 'stopreason' => 'se',
@@ -353,7 +355,7 @@ final class classic_reference_test extends \advanced_testcase {
         $export = mode_detection::export(new results_query(['experimentid' => $middle]));
         $from = [];
         foreach ($export['rows'] as $row) {
-            if ($row['mode'] === mode_detection::DEFICIT) {
+            if ($row['mode'] === mode_detection::DEFICIT && $row['baseline_classic_status'] === 'paired') {
                 $from[(int) $row['baseline_classic_experiment']] = true;
             }
         }
@@ -439,6 +441,10 @@ final class classic_reference_test extends \advanced_testcase {
             'RNG schema 1 (key fallback)' => ['schema1', 'source-rng-schema-1'],
             'a twin sat twice in the source' => ['duplicate', 'twin-sat-2-times'],
             'a second source sitting without its trace' => ['traceless', 'twin-sat-2-times'],
+            'two source sittings, none with a trace' => ['alltraceless', 'twin-sat-2-times'],
+            'the only source sitting without its trace' => ['notrace', 'sitting-without-trace'],
+            'a source sitting without an engine attempt' => ['noengine', 'no-engine-attempt'],
+            'an engine attempt two sittings name' => ['sharedengine', 'engine-attempt-shared'],
             'an aborted source sitting' => ['aborted', 'no-collected-sitting'],
             'stored score differs from the oracle' => ['oracle', 'score-differs-from-oracle'],
             'a common item scored otherwise in the target' => ['common', 'common-item-score-differs'],
@@ -497,6 +503,25 @@ final class classic_reference_test extends \advanced_testcase {
                     $copy->tracejson = null;
                 }
                 $DB->insert_record('local_catquizlab_attempt', $copy);
+                break;
+            case 'alltraceless':
+                $copy = clone $attempt;
+                unset($copy->id);
+                $copy->tracejson = null;
+                $DB->insert_record('local_catquizlab_attempt', $copy);
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', null, ['id' => $attempt->id]);
+                break;
+            case 'notrace':
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', null, ['id' => $attempt->id]);
+                break;
+            case 'noengine':
+                $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $attempt->id]);
+                break;
+            case 'sharedengine':
+                // Another lab sitting, of another run of the source, names the same engine attempt.
+                $others = array_filter($runs, static fn(array $r): bool => $r['strategy'] !== 'classic');
+                $other = $DB->get_record('local_catquizlab_attempt', ['runid' => reset($others)['id']], '*', IGNORE_MULTIPLE);
+                $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $attempt->engineattemptid, ['id' => $other->id]);
                 break;
             case 'aborted':
                 $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $attempt->id]);
@@ -683,75 +708,15 @@ final class classic_reference_test extends \advanced_testcase {
         classic_reference::revoke((int) $again->id, $this->admin, 'lock');
         // The target's lock held by another assign: refused, nothing stored. The site's locks are re-entrant within
         // one process, so the other holder is a factory that has the lock taken.
-        $taken = new class implements \core\lock\lock_factory {
-            /** @var string[] The resources asked for. */
-            public array $asked = [];
-
-            /**
-             * A factory of any type.
-             *
-             * @param string $type The lock type.
-             */
-            public function __construct($type = 'test') {
-            }
-
-            /**
-             * Supports a timeout.
-             *
-             * @return bool
-             */
-            public function supports_timeout() {
-                return true;
-            }
-
-            /**
-             * Supports auto release.
-             *
-             * @return bool
-             */
-            public function supports_auto_release() {
-                return true;
-            }
-
-            /**
-             * Available.
-             *
-             * @return bool
-             */
-            public function is_available() {
-                return true;
-            }
-
-            /**
-             * The lock, held by another: never given.
-             *
-             * @param string $resource The resource.
-             * @param int $timeout The wait.
-             * @param int $maxlifetime The lifetime.
-             * @return bool
-             */
-            public function get_lock($resource, $timeout, $maxlifetime = 86400) {
-                $this->asked[] = $resource;
-                return false;
-            }
-
-            /**
-             * Release.
-             *
-             * @param \core\lock\lock $lock The lock.
-             * @return bool
-             */
-            public function release_lock(\core\lock\lock $lock) {
-                return true;
-            }
-        };
+        $taken = $this->recording_factory();
+        $taken->busy = '*';
         classic_reference::$lockfactory = $taken;
         try {
             classic_reference::assign($middle, $short, '', $this->admin);
             $this->fail('assigned while another assign held the lock');
         } catch (\moodle_exception $e) {
             $this->assertSame('classicref:busy', $e->errorcode);
-            $this->assertSame(['target-' . $middle], $taken->asked);
+            $this->assertSame(['experiment-' . min($middle, $short)], $taken->asked);
         } finally {
             classic_reference::$lockfactory = null;
         }
@@ -771,6 +736,21 @@ final class classic_reference_test extends \advanced_testcase {
             'engine versions missing on both sides' => ['enginemissing', 'plugin-version-missing:local_catquiz', false],
             'the lab version missing on both sides' => ['labmissing', 'plugin-version-missing:local_catquizlab', false],
             'another lab version, evaluated' => ['labdiffers', 'lab-version-differs', true],
+            'versions that are no versions, equal on both sides' => ['noversion', 'plugin-version-missing:local_catquiz', false],
+            'the adapter of another version' => ['catmodeldiffers', 'plugin-version-differs:adaptivequizcatmodel_catquiz',
+                false],
+            'the adapter not recorded and nothing proves it' => ['catmodelunproven',
+                'plugin-version-missing:adaptivequizcatmodel_catquiz', false],
+            'the adapter not recorded, proven by the upgrade log' => ['catmodelproven', '"ok":true', true],
+            'the adapter upgraded while the run was played' => ['catmodelupgraded',
+                'plugin-version-missing:adaptivequizcatmodel_catquiz', false],
+            'the response seed block empty on both sides' => ['crnempty', 'source-response-seed-missing', false],
+            'the response seed without its schema on both sides' => ['crnnoschema', 'target-response-seed-missing', false],
+            'another run\'s response seed on both sides' => ['crnforeign', 'source-response-seed-not-of-this-run', false],
+            'an engine commit that is none' => ['githashtext', 'engine-provenance-unreadable', false],
+            'another ability model under the same cell' => ['ability', 'design-differs:cat.ability', false],
+            'a design field recorded on one side only' => ['recipe', 'design-one-sided:model.parameters', false],
+            'the pool layout recorded on neither side' => ['noscales', 'design-missing:pool.scales', false],
         ];
     }
 
@@ -832,6 +812,82 @@ final class classic_reference_test extends \advanced_testcase {
                     return $m;
                 });
                 break;
+            case 'noversion':
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
+                    $m['plugins']['local_catquiz'] = 'unknown';
+                    return $m;
+                });
+                break;
+            case 'catmodeldiffers':
+                $manifests($targetruns, static function (array $m): array {
+                    $m['plugins']['adaptivequizcatmodel_catquiz'] = '2026010100';
+                    return $m;
+                });
+                break;
+            case 'catmodelunproven':
+            case 'catmodelproven':
+            case 'catmodelupgraded':
+                // As the manifests up to 2026122201: the adapter not named. What proves it is Moodle's upgrade log.
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
+                    unset($m['plugins']['adaptivequizcatmodel_catquiz']);
+                    return $m;
+                });
+                $log = ['type' => 0, 'plugin' => 'adaptivequizcatmodel_catquiz', 'details' => '', 'backtrace' => '',
+                    'userid' => 0, 'version' => '2026120402', 'targetversion' => '2026120402', 'info' => 'Plugin installed'];
+                $DB->delete_records('upgrade_log', ['plugin' => 'adaptivequizcatmodel_catquiz']);
+                if ($case !== 'catmodelunproven') {
+                    $DB->insert_record('upgrade_log', (object) (['timemodified' => time() - DAYSECS] + $log));
+                }
+                if ($case === 'catmodelupgraded') {
+                    $DB->set_field('local_catquizlab_run', 'timecreated', time() - HOURSECS, ['id' => $sourceruns[0]]);
+                    $DB->set_field_select('local_catquizlab_run', 'timecreated', time() - HOURSECS, '1 = 1');
+                    $DB->insert_record('upgrade_log', (object) (['timemodified' => time() - 60, 'info' => 'Plugin upgraded']
+                        + $log));
+                }
+                break;
+            case 'crnempty':
+            case 'crnnoschema':
+            case 'crnforeign':
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m) use ($case): array {
+                    $crn = \local_catquizlab\local\seed_domains::DOMAIN_RESPONSE_CRN;
+                    if ($case === 'crnempty') {
+                        $m['config']['seeds'][$crn] = [];
+                    } else if ($case === 'crnnoschema') {
+                        unset($m['config']['seeds'][$crn]['schema']);
+                    } else {
+                        $m['config']['seeds'][$crn]['seed'] = 1;
+                    }
+                    return $m;
+                });
+                break;
+            case 'githashtext':
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
+                    $m['engine']['githash'] = 'main';
+                    return $m;
+                });
+                break;
+            case 'ability':
+                $manifests($targetruns, static function (array $m): array {
+                    $m['config']['cat']['ability']['mean'] = 0.5;
+                    return $m;
+                });
+                break;
+            case 'recipe':
+                $manifests($targetruns, static function (array $m): array {
+                    $m['config']['model']['parameters'] = ['c' => 0.2];
+                    return $m;
+                });
+                $manifests($sourceruns, static function (array $m): array {
+                    $m['config']['model']['parameters'] = [];
+                    return $m;
+                });
+                break;
+            case 'noscales':
+                $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
+                    unset($m['config']['pool']['scales']);
+                    return $m;
+                });
+                break;
             case 'labdiffers':
                 $manifests($targetruns, static function (array $m): array {
                     $m['plugins']['local_catquizlab'] = '2099010100';
@@ -863,6 +919,13 @@ final class classic_reference_test extends \advanced_testcase {
             'a target item answered twice' => ['targettwice', 'target-item-key-twice'],
             'the twin another person in one target run' => ['onerun', 'twin-not-compatible-in-run'],
             'the twin sat the mode twice' => ['modetwice', 'target-twin-sat-2-times'],
+            'a second target sitting without its trace' => ['targettraceless', 'target-twin-sat-again-in-run:2'],
+            'the target sitting without its trace' => ['targetnotrace', 'target-without-trace'],
+            'the target sitting failed' => ['targetfailed', 'target-not-collected'],
+            'the target sitting without an engine attempt' => ['targetnoengine', 'target-engine-attempt:no-engine-attempt'],
+            'a target answer that is not the twin\'s draw' => ['targetoracle', 'target-score-differs-from-oracle'],
+            'no classical sitting of the twin' => ['sourcegone', 'no-reference-for-twin:no-collected-sitting'],
+            'two traceless classical sittings of the twin' => ['sourcetraceless', 'no-reference-for-twin:twin-sat-2-times'],
         ];
     }
 
@@ -892,7 +955,7 @@ final class classic_reference_test extends \advanced_testcase {
         $tattempt = $DB->get_record('local_catquizlab_attempt', ['runid' => $lowest, 'personid' => $tperson->id]);
         $sperson = $DB->get_record('local_catquizlab_person', ['runid' => $sourcerun, 'twinid' => $twin]);
         $sattempt = $DB->get_record('local_catquizlab_attempt', ['runid' => $sourcerun, 'personid' => $sperson->id]);
-        $assignfirst = in_array($case, ['short', 'targettwice', 'modetwice'], true);
+        $assignfirst = !in_array($case, ['decimal', 'onerun'], true);
         if ($assignfirst) {
             classic_reference::assign($middle, $short, '', $this->admin);
         }
@@ -914,9 +977,42 @@ final class classic_reference_test extends \advanced_testcase {
                 $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $tattempt->id]);
                 break;
             case 'modetwice':
+            case 'targettraceless':
                 $copy = clone $tattempt;
                 unset($copy->id);
+                $copy->tracejson = $case === 'modetwice' ? $copy->tracejson : null;
                 $DB->insert_record('local_catquizlab_attempt', $copy);
+                break;
+            case 'targetnotrace':
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', null, ['id' => $tattempt->id]);
+                break;
+            case 'targetfailed':
+                $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $tattempt->id]);
+                break;
+            case 'targetnoengine':
+                $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $tattempt->id]);
+                break;
+            case 'targetoracle':
+                // The answer and the reference's to the same item changed alike would agree; the draw says neither is it.
+                $trace = json_decode($tattempt->tracejson, true);
+                $trace['progress']['playedquestions'][0]['fraction'] = 1.0 - $trace['progress']['playedquestions'][0]['fraction'];
+                $observation = null;
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $tattempt->id]);
+                foreach ((new results_query(['experimentid' => $middle, 'validity' => 'all']))->each_observation() as $o) {
+                    $observation = (int) $o['attemptid'] === (int) $tattempt->id ? $o : $observation;
+                }
+                $this->assertStringContainsString($reason, (string) classic_reference::target_scores_checked($observation)[0]);
+                $reason = 'common-item-score-differs';
+                break;
+            case 'sourcegone':
+                $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $sattempt->id]);
+                break;
+            case 'sourcetraceless':
+                $copy = clone $sattempt;
+                unset($copy->id);
+                $copy->tracejson = null;
+                $DB->insert_record('local_catquizlab_attempt', $copy);
+                $DB->set_field('local_catquizlab_attempt', 'tracejson', null, ['id' => $sattempt->id]);
                 break;
         }
         classic_reference::reset_caches();
@@ -945,9 +1041,26 @@ final class classic_reference_test extends \advanced_testcase {
         $paired = array_filter($rows, static fn(array $r): bool => $r['contrast'] === 'deficit'
             && $r['pairstatus'] === 'paired');
         $this->assertSame(count($paired), (int) $comparison['pairs'], $said);
-        // The export names no CLASSIC baseline for the twin's target rows, and says why where the reference has one.
+        // The export names no CLASSIC baseline for the twin's target rows, and says why where the reference has one:
+        // sitting by sitting the pair list's status and reason (one decision, re-audit 2026122201 AK05).
         $export = mode_detection::export(new results_query(['experimentid' => $middle]));
+        $listed = [];
+        foreach ($rows as $row) {
+            if ($row['targetattemptid'] !== null) {
+                $listed[(int) $row['targetattemptid']] = [$row['pairstatus'], $row['pairreason'], $row['referenceattemptid']];
+            }
+        }
         foreach ($export['rows'] as $row) {
+            if (in_array($row['mode'], mode_detection::TARGETS, true)) {
+                $this->assertSame(
+                    [$listed[(int) $row['attemptid']][0], $listed[(int) $row['attemptid']][1]],
+                    [$row['baseline_classic_status'], $row['baseline_classic_reason']]
+                );
+                $this->assertSame($row['baseline_classic_status'] === 'paired', $row['baseline_classic'] !== null);
+                if ($row['baseline_classic'] !== null) {
+                    $this->assertSame($listed[(int) $row['attemptid']][2], (int) $row['baseline_classic']);
+                }
+            }
             if ((int) $row['runid'] === $lowest && (string) $row['twinid'] === $twin) {
                 $this->assertNull($row['baseline_classic'], json_encode($row));
             }
@@ -979,6 +1092,25 @@ final class classic_reference_test extends \advanced_testcase {
         foreach ($targetrows as $row) {
             $this->assertSame($one, (int) $row['targetrunid']);
         }
+        // The reference's side too: only conditions and twins of the selection (re-audit 2026122201 AK04).
+        $firsttwin = (string) reset($targetrows)['twinid'];
+        $source = array_values(array_filter(
+            (new results_query(['experimentid' => $short]))->runs(),
+            static fn(array $r): bool => $r['strategy'] === 'classic' && $r['replication'] !== $runs[0]['replication']
+        ))[0];
+        global $DB;
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['runid' => $source['id']]);
+        classic_reference::reset_caches();
+        $said = static fn(array $filter): array => array_filter(iterator_to_array(classic_reference::pair_rows(
+            $middle,
+            engine_validity::RULE_UNIFORM,
+            local_analysis::DEFAULT_DEFICIT_THRESHOLD,
+            $filter
+        ), false), static fn(array $r): bool => $r['pairstatus'] === 'reference-excluded');
+        $this->assertCount(count(self::TWINS), $said([]), 'the other replication\'s four twins are out');
+        $this->assertCount(0, $said(['runid' => $one]), 'and none of them is of this selection: ' . $firsttwin);
+        $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_COLLECTED, ['runid' => $source['id']]);
+        classic_reference::reset_caches();
         $keys = [];
         $references = 0;
         foreach (mode_detection::sittings(new results_query(['experimentid' => $middle, 'runid' => $one])) as $sitting) {
@@ -1015,6 +1147,151 @@ final class classic_reference_test extends \advanced_testcase {
         $row = classic_reference::history($middle)[0];
         $this->assertSame('source experiment deleted', $row->revokereason);
         $this->assertSame(0, (int) ($this->classic_of($middle)['pairs'] ?? 0));
+    }
+
+    /**
+     * A lock factory that says what it was asked for and can have a resource held by somebody else. The site's locks are
+     * re-entrant within one process, so another holder cannot be shown with them.
+     *
+     * @return object asked, busy, held.
+     */
+    protected function recording_factory(): object {
+        return new class implements \core\lock\lock_factory {
+            /** @var string[] The resources asked for. */
+            public array $asked = [];
+
+            /** @var string The resource somebody else holds ('*': every one). */
+            public string $busy = '';
+
+            /** @var int The locks given and not released. */
+            public int $held = 0;
+
+            /**
+             * A factory of any type.
+             *
+             * @param string $type The lock type.
+             */
+            public function __construct($type = 'test') {
+            }
+
+            /**
+             * Supports a timeout.
+             *
+             * @return bool
+             */
+            public function supports_timeout() {
+                return true;
+            }
+
+            /**
+             * Supports auto release.
+             *
+             * @return bool
+             */
+            public function supports_auto_release() {
+                return true;
+            }
+
+            /**
+             * Available.
+             *
+             * @return bool
+             */
+            public function is_available() {
+                return true;
+            }
+
+            /**
+             * The lock, unless held by another.
+             *
+             * @param string $resource The resource.
+             * @param int $timeout The wait.
+             * @param int $maxlifetime The lifetime.
+             * @return \core\lock\lock|bool
+             */
+            public function get_lock($resource, $timeout, $maxlifetime = 86400) {
+                $this->asked[] = $resource;
+                if ($this->busy === '*' || $this->busy === $resource) {
+                    return false;
+                }
+                $this->held++;
+                return new \core\lock\lock($resource, $this);
+            }
+
+            /**
+             * Release.
+             *
+             * @param \core\lock\lock $lock The lock.
+             * @return bool
+             */
+            public function release_lock(\core\lock\lock $lock) {
+                $this->held--;
+                return true;
+            }
+        };
+    }
+
+    /**
+     * DoD02, concurrency: assign, revoke and the deletion of either experiment take the same locks; a deletion between
+     * the check and the insert is impossible, a waiting assign finds the source gone, a second revoke changes nothing.
+     *
+     * @return void
+     */
+    public function test_assign_revoke_and_deletion_are_one_after_the_other(): void {
+        global $DB;
+
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        $factory = $this->recording_factory();
+        classic_reference::$lockfactory = $factory;
+        try {
+            $row = classic_reference::assign($middle, $short, '', $this->admin);
+            $ids = [$short, $middle];
+            sort($ids);
+            $both = array_map(static fn(int $id): string => 'experiment-' . $id, $ids);
+            $this->assertSame($both, $factory->asked, 'target and source, in the order of their ids');
+
+            // Held by somebody else: the deletion of the source does not go past its references, and says so.
+            $factory->asked = [];
+            $factory->busy = 'experiment-' . $short;
+            try {
+                \local_catquizlab\local\purger::delete_experiment($short);
+                $this->fail('deleted while an assignment held the source');
+            } catch (\moodle_exception $e) {
+                $this->assertSame('classicref:busy', $e->errorcode);
+            }
+            $this->assertTrue($DB->record_exists('local_catquizlab_experiment', ['id' => $short]));
+            $this->assertNotNull(classic_reference::active($middle));
+            // Released: the deletion completes under the lock, the reference is taken back, nothing names it any more.
+            $factory->busy = '';
+            $this->assertTrue(\local_catquizlab\local\purger::delete_experiment($short)['ok']);
+            $this->assertContains('experiment-' . $short, $factory->asked);
+            $this->assertSame(0, $factory->held, 'every lock released');
+            $this->assertNull(classic_reference::active($middle));
+            // The assign that waited for the lock checks again under it: refused, no reference to nothing.
+            try {
+                classic_reference::assign($middle, $short, '', $this->admin);
+                $this->fail('assigned a deleted source');
+            } catch (\moodle_exception $e) {
+                $this->assertStringContainsString('source-missing', $e->getMessage());
+            }
+            // One outcome: a revocation after it, by somebody else, is refused and rewrites nobody's who and why.
+            $stored = $DB->get_record('local_catquizlab_classicref', ['id' => $row->id]);
+            $second = $this->getDataGenerator()->create_user();
+            $role = $DB->get_field('role', 'id', ['shortname' => 'user']);
+            assign_capability('local/catquizlab:edit', CAP_ALLOW, $role, \context_system::instance());
+            foreach ([(int) $second->id, $this->admin] as $who) {
+                try {
+                    classic_reference::revoke((int) $row->id, $who, 'again');
+                    $this->fail('revoked twice');
+                } catch (\moodle_exception $e) {
+                    $this->assertSame('classicref:notactive', $e->errorcode);
+                }
+            }
+            $this->assertEquals($stored, $DB->get_record('local_catquizlab_classicref', ['id' => $row->id]));
+            $this->assertSame(0, $DB->count_records('local_catquizlab_classicref', ['status' => classic_reference::ACTIVE]));
+        } finally {
+            classic_reference::$lockfactory = null;
+        }
     }
 
     /**

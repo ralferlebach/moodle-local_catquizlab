@@ -111,7 +111,7 @@ class local_catquizlab_generator extends component_generator_base {
             }
         }
         $run = (object) array_merge($defaults, $record);
-        $run->id = $DB->insert_record('local_catquizlab_run', $run);
+        $run->id = \local_catquizlab\local\run_revision::start((int) $DB->insert_record('local_catquizlab_run', $run));
 
         return $run;
     }

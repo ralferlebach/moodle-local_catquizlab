@@ -263,6 +263,7 @@ class sitting_recovery {
                     'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
                     'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
                 ]);
+                run_revision::bump_attempts($sittingid);
                 run_lifecycle::reopen_for_work((int) $sitting->runid);
 
                 return ['changed' => true] + $decided;
@@ -386,6 +387,7 @@ class sitting_recovery {
                 }
                 if ($bound !== $engineattemptid) {
                     $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $engineattemptid, ['id' => $sittingid]);
+                    run_revision::bump_attempts($sittingid);
                     $changed = true;
                 }
                 break;
@@ -402,6 +404,7 @@ class sitting_recovery {
                 }
                 if ($bound > 0 || $retired !== []) {
                     $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $sittingid]);
+                    run_revision::bump_attempts($sittingid);
                     $changed = true;
                 }
                 break;

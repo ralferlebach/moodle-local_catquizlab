@@ -138,6 +138,8 @@ class progress_view {
             $waiting = worker_registry::waits_for($worker) > 0;
 
             $workers[] = [
+                // The tail of its log is read when it is opened (#199 AK03): a file a worker, for a closed line.
+                'id'         => (int) $worker->id,
                 'workerid'   => $worker->workerid,
                 // Straight into the log, filtered to this worker (#90).
                 'logurl'     => (new \moodle_url('/local/catquizlab/logs.php', [
@@ -170,7 +172,6 @@ class progress_view {
                     - ((int) ($worker->timestarted ?? 0) ?: (int) $worker->timecreated))),
                 'lasterror'  => (string) ($worker->lasterror ?? ''),
                 'haserror'   => trim((string) ($worker->lasterror ?? '')) !== '',
-                'log'        => worker_launcher::log_tail((string) $worker->workerid, 10),
             ];
         }
 

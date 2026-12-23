@@ -69,6 +69,9 @@ class pipeline_tick extends \core\task\scheduled_task {
             return;
         }
 
+        // The released runtime still intact on disk (#196 AK02): asked here every minute, no longer by every page view.
+        \local_catquizlab\local\runtime_installer::verify_released('tick');
+
         // Execution artefacts past their retention (#107).
         \local_catquizlab\local\artefact_store::cleanup();
         // The worker requests' lines, kept as long as the artefacts (#110).

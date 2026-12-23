@@ -38,37 +38,45 @@ namespace local_catquizlab\local;
  */
 class provisioning_check {
     /**
-     * The engine's stored settings for a run's test.
+     * The engine's settings of a run's test, as stored there now.
      *
      * @param int $runid The run.
-     * @return array<mixed>|null The decoded local_catquiz_tests json, or null when there is no test.
+     * @return array<mixed>|null
      */
     public static function engine_settings(int $runid): ?array {
+        return self::engine_settings_of([$runid])[$runid] ?? null;
+    }
+
+    /**
+     * The engine's settings of the tests of several runs, in one query (#199 AK02: three a run).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, array<mixed>> Run => settings; a run without a readable test is left out.
+     */
+    public static function engine_settings_of(array $runids): array {
         global $DB;
 
-        $testcmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
-        if ($testcmid <= 0) {
-            return null;
+        $out = [];
+        foreach (array_chunk(array_values(array_unique($runids)), 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_records_sql(
+                "SELECT r.id, t.json
+                   FROM {local_catquizlab_run} r
+                   JOIN {course_modules} cm ON cm.id = r.testcmid
+                   JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+                   JOIN {local_catquiz_tests} t ON t.componentid = cm.instance AND t.component = :component
+                  WHERE r.id $insql AND r.testcmid > 0",
+                $params + ['component' => test_binder::TEST_COMPONENT]
+            );
+            foreach ($rows as $row) {
+                $settings = json_decode((string) $row->json, true);
+                if (is_array($settings)) {
+                    $out[(int) $row->id] = $settings;
+                }
+            }
         }
 
-        $instance = (int) $DB->get_field_sql(
-            "SELECT cm.instance
-               FROM {course_modules} cm
-               JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
-              WHERE cm.id = :cmid",
-            ['cmid' => $testcmid]
-        );
-        if ($instance <= 0) {
-            return null;
-        }
-
-        $json = $DB->get_field('local_catquiz_tests', 'json', [
-            'componentid' => $instance,
-            'component'   => test_binder::TEST_COMPONENT,
-        ]);
-        $settings = json_decode((string) $json, true);
-
-        return is_array($settings) ? $settings : null;
+        return $out;
     }
 
     /**

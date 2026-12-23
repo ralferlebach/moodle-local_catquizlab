@@ -32,6 +32,9 @@ use local_catquizlab\local\trace_digest;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class backfill_engine_measures extends \core\task\adhoc_task {
+    /** @var array<string, callable> What a test does at a named moment. */
+    public static array $faults = [];
+
     /** @var int Sittings looked at per run of the task. */
     public const SHARE = 2000;
 
@@ -79,7 +82,8 @@ class backfill_engine_measures extends \core\task\adhoc_task {
             if (is_array($digest) && array_key_exists('enginevalidity', $digest)) {
                 continue;
             }
-            $trace = json_decode((string) $DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $row->id]), true);
+            $read = (string) $DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $row->id]);
+            $trace = json_decode($read, true);
             if (!is_array($trace) || array_key_exists('enginevalidity', $trace)) {
                 continue;
             }
@@ -88,10 +92,11 @@ class backfill_engine_measures extends \core\task\adhoc_task {
                 continue;
             }
             $trace['enginevalidity'] = $measure;
-            $json = (string) json_encode($trace);
-            $DB->update_record('local_catquizlab_attempt', (object) (['id' => (int) $row->id, 'tracejson' => $json,
-                'tracebytes' => strlen($json)] + trace_digest::fields($json)));
-            $written++;
+            if (isset(self::$faults['beforewrite'])) {
+                (self::$faults['beforewrite'])((int) $row->id);
+            }
+            // Only onto the trace the measure was added to: collected or corrected meanwhile, that one stays.
+            $written += trace_digest::replace_if_unchanged((int) $row->id, $read, (string) json_encode($trace)) ? 1 : 0;
         }
 
         return [$written, $last];

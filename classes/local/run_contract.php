@@ -516,16 +516,18 @@ class run_contract {
      * A run's effective limits, read once.
      *
      * @param int $runid The run.
+     * @param \stdClass|null $record Its row, where it is at hand.
+     * @param int|null $poolsize Its items, where they are counted.
      * @return array{usesglobal: bool, minquestions: int, maxquestions: int, maxpersubscale: int,
      *     minpersubscale: int, semax: float, poolsize: int}|null The limits; null without a definition.
      */
-    protected static function limits(int $runid): ?array {
+    protected static function limits(int $runid, ?\stdClass $record = null, ?int $poolsize = null): ?array {
         global $DB;
 
         if (array_key_exists($runid, self::$limits)) {
             return self::$limits[$runid];
         }
-        $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+        $record ??= $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         try {
             $definition = $record ? run_registry::definition_for($record) : [];
         } catch (\Throwable $e) {
@@ -546,8 +548,20 @@ class run_contract {
                 ? (int) ($options['minquestionspersubscale'] ?? 0) : 0,
             'semax' => empty($options['na']['standarderror']) && (float) ($options['se_max'] ?? 0) > 0
                 ? (float) $options['se_max'] : 0.0,
-            'poolsize' => (int) $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
+            'poolsize' => $poolsize ?? (int) $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
         ];
+    }
+
+    /**
+     * Take a run's limits from what a caller has read for several runs together.
+     *
+     * @param int $runid The run.
+     * @param \stdClass $record Its row.
+     * @param int $poolsize Its items.
+     * @return void
+     */
+    public static function remember(int $runid, \stdClass $record, int $poolsize): void {
+        self::limits($runid, $record, $poolsize);
     }
 
     /**

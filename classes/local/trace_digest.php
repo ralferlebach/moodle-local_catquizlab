@@ -47,6 +47,36 @@ final class trace_digest {
     public const DROP_PROGRESS = ['playedquestions', 'scalestatetrace', 'abilitytrace'];
 
     /**
+     * Replace a sitting's trace by one derived from it, only while it is still the one it was derived from.
+     *
+     * Derived in between, the stored trace may have been collected, corrected or re-derived anew (#199, re-audit
+     * 2026122201: the backfill read a trace, asked the engine, and wrote its copy back over whatever was there by then).
+     * The row is locked first, read again and compared; what differs is left as it is, for a later pass to look at.
+     *
+     * @param int $attemptid The sitting.
+     * @param string $read The trace as it was read.
+     * @param string $derived The trace to store.
+     * @return bool Whether it was stored.
+     */
+    public static function replace_if_unchanged(int $attemptid, string $read, string $derived): bool {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        $DB->execute('UPDATE {local_catquizlab_attempt} SET status = status WHERE id = :id', ['id' => $attemptid]);
+        $row = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, status, tracejson');
+        $same = $row && in_array((int) $row->status, [attempt_scheduler::STATUS_COLLECTED,
+            attempt_scheduler::STATUS_VALIDATED], true) && (string) $row->tracejson === $read;
+        if ($same) {
+            $DB->update_record('local_catquizlab_attempt', (object) (['id' => $attemptid, 'tracejson' => $derived,
+                'tracebytes' => strlen($derived)] + self::fields($derived)));
+            run_revision::bump((int) $row->runid);
+        }
+        $transaction->allow_commit();
+
+        return $same;
+    }
+
+    /**
      * @var bool Read whole traces instead of digests, as before 0.7.57 — only to show that both give the same
      *     results (tests, cli/compare_digests.php).
      */

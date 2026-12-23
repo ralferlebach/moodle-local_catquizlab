@@ -38,11 +38,17 @@ final class trace_reader {
     /** @var int Sittings looked at per query. */
     public const ROWS = 500;
 
+    /** @var int Sittings whose sizes are read ahead at once when the runs are walked: an id, a run and a number each. */
+    protected const WINDOW = 5000;
+
     /** @var int Bytes of trace read per query. */
     public const BYTES = 16777216;
 
     /** @var int|null A smaller byte budget, for tests; null in production. */
     public static ?int $budget = null;
+
+    /** @var int|null A smaller window, for tests; null in production. */
+    public static ?int $window = null;
 
     /** @var int The largest batch read in this request, in bytes of trace. */
     protected static int $largest = 0;
@@ -99,6 +105,7 @@ final class trace_reader {
      * @param string $fields What to read, aliased: "a.id" first.
      * @param string $join Joins for the fields (applied when the rows are read, not when they are chosen).
      * @param bool $digests Whether the fields are {@see digest_fields()}: the budget is then counted in their bytes.
+     * @param bool $byrun In the order of the runs, then of the sittings: a selection of many small runs in few batches.
      * @return \Generator<array<int, \stdClass>> Batches keyed by sitting id.
      */
     public static function batches(
@@ -106,10 +113,15 @@ final class trace_reader {
         array $params,
         string $fields,
         string $join = '',
-        bool $digests = false
+        bool $digests = false,
+        bool $byrun = false
     ): \Generator {
         global $DB;
 
+        if ($byrun) {
+            yield from self::batches_by_run($where, $params, $fields, $join, $digests);
+            return;
+        }
         $lastid = 0;
         $sizesql = $digests ? self::digest_bytes_sql('a') : self::bytes_sql('a');
         do {
@@ -148,19 +160,98 @@ final class trace_reader {
     }
 
     /**
+     * batches() over the runs of a selection, run by run and within a run by sitting, a batch holding the end of one run
+     * and the beginning of the next (#199 AK02: a selection of a hundred runs of ten sittings was a hundred batches).
+     *
+     * @param string $where The condition.
+     * @param mixed[] $params Its parameters.
+     * @param string $fields The fields.
+     * @param string $join A join.
+     * @param bool $digests Whether digests are read.
+     * @return \Generator<array<int, \stdClass>>
+     */
+    protected static function batches_by_run(
+        string $where,
+        array $params,
+        string $fields,
+        string $join,
+        bool $digests
+    ): \Generator {
+        global $DB;
+
+        $sizesql = $digests ? self::digest_bytes_sql('a') : self::bytes_sql('a');
+        // The runs in spans of about a window's sittings: each span is sorted once, not all the rest for every window.
+        $spans = [];
+        $from = 0;
+        $window = self::$window ?? self::WINDOW;
+        $n = $window;
+        $counts = $DB->get_records_sql_menu(
+            'SELECT a.runid, COUNT(1) AS n FROM {local_catquizlab_attempt} a WHERE (' . $where . ')
+           GROUP BY a.runid ORDER BY a.runid ASC',
+            $params
+        );
+        foreach ($counts as $runid => $count) {
+            if ($n + (int) $count > $window) {
+                $from = (int) $runid;
+                $n = 0;
+            }
+            $spans[$from] = (int) $runid;
+            $n += (int) $count;
+        }
+        foreach ($spans as $from => $to) {
+            [$lastrun, $lastid] = [$from, 0];
+            do {
+                $rows = $DB->get_records_sql(
+                    'SELECT a.id, a.runid, ' . $sizesql . ' AS bytes
+                       FROM {local_catquizlab_attempt} a
+                      WHERE (' . $where . ') AND a.runid >= :trrun AND a.runid <= :trspan
+                        AND (a.runid > :trrunagain OR a.id > :trid)
+                   ORDER BY a.runid ASC, a.id ASC',
+                    $params + ['trrun' => $lastrun, 'trspan' => $to, 'trrunagain' => $lastrun, 'trid' => $lastid],
+                    0,
+                    $window
+                );
+                $sizes = array_map(static fn(\stdClass $r): int => (int) $r->bytes, $rows);
+                foreach (self::chunks($sizes, self::$budget ?? self::BYTES, self::ROWS) as $ids) {
+                    [$first, $last] = [(int) reset($ids), (int) end($ids)];
+                    [$firstrun, $endrun] = [(int) $rows[$first]->runid, (int) $rows[$last]->runid];
+                    $batch = $DB->get_records_sql(
+                        'SELECT ' . $fields . ' FROM {local_catquizlab_attempt} a ' . $join
+                        . ' WHERE (' . $where . ') AND a.runid >= :trfrom AND a.runid <= :trto'
+                        . ' AND (a.runid > :trfirstrun OR a.id >= :trfirst) AND (a.runid < :trlastrun OR a.id <= :trlast)'
+                        . ' ORDER BY a.runid ASC, a.id ASC',
+                        $params + ['trfrom' => $firstrun, 'trto' => $endrun, 'trfirstrun' => $firstrun, 'trfirst' => $first,
+                            'trlastrun' => $endrun, 'trlast' => $last]
+                    );
+                    $bytes = array_sum(array_intersect_key($sizes, array_flip($ids)));
+                    self::$largest = max(self::$largest, $bytes);
+                    self::$read += $bytes;
+                    self::$batches++;
+                    yield $batch;
+                }
+                if ($rows !== []) {
+                    $lastid = (int) array_key_last($rows);
+                    $lastrun = (int) $rows[$lastid]->runid;
+                }
+            } while (count($rows) === $window);
+        }
+    }
+
+    /**
      * Split sittings into consecutive groups of at most a budget of bytes each, one oversized sitting alone.
      *
      * @param mixed[] $sizes Sitting id => bytes, in id order.
      * @param int $budget Bytes a group may hold.
+     * @param int $most Sittings a group may hold.
      * @return int[][] Groups of ids.
      */
-    public static function chunks(array $sizes, int $budget): array {
+    public static function chunks(array $sizes, int $budget, int $most = PHP_INT_MAX): array {
         $groups = [];
         $group = [];
         $bytes = 0;
         foreach ($sizes as $id => $size) {
             $size = max(0, (int) $size);
-            if ($group !== [] && $bytes + $size > $budget) {
+            if ($group !== [] && ($bytes + $size > $budget || count($group) >= $most)) {
                 $groups[] = $group;
                 $group = [];
                 $bytes = 0;
@@ -194,5 +285,6 @@ final class trace_reader {
         self::$read = 0;
         self::$batches = 0;
         self::$budget = null;
+        self::$window = null;
     }
 }

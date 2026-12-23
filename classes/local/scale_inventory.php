@@ -256,6 +256,7 @@ class scale_inventory {
                 'runid' => $runid, 'contextid' => $contextid,
             ]);
             $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid, 'contextid' => $contextid]);
+            run_revision::bump($runid);
 
             // The CAT context the generation lived in, once nothing is left in
             // it. A context with no scales is invisible in every list and still

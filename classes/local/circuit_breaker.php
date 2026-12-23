@@ -419,6 +419,7 @@ class circuit_breaker {
                 'id' => $attempt->id, 'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'lasterror' => null,
                 'nextruntime' => 0, 'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
             ]);
+            run_revision::bump($runid);
             attempt_history::record((int) $attempt->id, attempt_history::REQUEUED, [
                 'tryno' => (int) $attempt->tries,
                 'detail' => get_string('history:breakerreleased', 'local_catquizlab'),

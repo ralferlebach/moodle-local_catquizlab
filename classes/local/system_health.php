@@ -294,16 +294,40 @@ class system_health {
         if ($path === '' || !is_executable($path)) {
             return null;
         }
-
-        $output = [];
-        $exit = 0;
-        @exec(escapeshellarg($path) . ' --version 2>/dev/null', $output, $exit);
-        $version = trim((string) ($output[0] ?? ''));
-        if ($exit !== 0 || $version === '') {
+        $version = self::answer_of($path, '--version');
+        if ($version === '') {
             return null;
         }
 
         return ['version' => $version, 'major' => (int) ltrim(explode('.', $version)[0], 'v')];
+    }
+
+    /**
+     * The first line a binary prints for some arguments, '' where it ends with an error or prints nothing. Asked once a day
+     * per file: a replaced binary has another time or size and is asked again.
+     *
+     * @param string $path The binary, checked by the caller to be there and executable.
+     * @param string $arguments Its arguments as a shell writes them: constants of the code, never input.
+     * @return string
+     */
+    public static function answer_of(string $path, string $arguments): string {
+        $file = @stat($path);
+        $state = $file ? $file['mtime'] . '|' . $file['size'] . '|' . $file['ino'] : '';
+        $key = hash('sha256', $path . '|' . $arguments . '|' . $state);
+        $cache = \cache::make('local_catquizlab', 'binaryversion');
+        $known = $cache->get($key);
+        if (is_string($known) && $known !== '') {
+            return $known;
+        }
+        $output = [];
+        $exit = 0;
+        @exec(escapeshellarg($path) . ' ' . $arguments . ' 2>/dev/null', $output, $exit);
+        $answer = $exit === 0 ? trim((string) ($output[0] ?? '')) : '';
+        if ($answer !== '') {
+            $cache->set($key, $answer);
+        }
+
+        return $answer;
     }
 
     /**

@@ -257,6 +257,7 @@ class experiment_stop {
                     'execution' => (int) $attempt->executionid] + ($attempt->leaseowner === null ? []
                     : ['owner' => $attempt->leaseowner])
             );
+            run_revision::bump_attempts((int) $attempt->id);
             if (
                 (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attempt->id])
                     !== attempt_scheduler::STATUS_CANCELLED
@@ -288,6 +289,7 @@ class experiment_stop {
                 $idparams + ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'reason' => $reason, 'now' => time(),
                     'queued' => attempt_scheduler::STATUS_QUEUED]
             );
+            run_revision::bump_attempts($chunk);
         }
 
         attempt_history::record_many(

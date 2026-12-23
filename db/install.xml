@@ -352,6 +352,7 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="runattempt" UNIQUE="false" FIELDS="runid, attemptno"/>
+        <INDEX NAME="runid-id" UNIQUE="false" FIELDS="runid, id" COMMENT="The newest line of a run at the end of its index (#199): 100 runs with 50 000 lines, 111 ms without."/>
       </INDEXES>
     </TABLE>
     <TABLE NAME="local_catquizlab_debug" COMMENT="Operator and execution events while the debug mode is on. A ring buffer: it answers what just happened, not what happened last month.">
@@ -431,6 +432,7 @@
       <INDEXES>
         <INDEX NAME="attemptid-id" UNIQUE="false" FIELDS="attemptid, id"/>
         <INDEX NAME="runid-outcome" UNIQUE="false" FIELDS="runid, outcome"/>
+        <INDEX NAME="runid-id" UNIQUE="false" FIELDS="runid, id" COMMENT="The newest event of a run at the end of its index (#199)."/>
         <INDEX NAME="runid-reasoncode" UNIQUE="false" FIELDS="runid, reasoncode"/>
         <INDEX NAME="timecreated-outcome" UNIQUE="false" FIELDS="timecreated, outcome" COMMENT="The load guard's window over the whole installation (#124)."/>
       </INDEXES>
@@ -541,6 +543,43 @@
       <INDEXES>
         <INDEX NAME="targetstatus" UNIQUE="false" FIELDS="targetexperimentid, status"/>
         <INDEX NAME="activetarget" UNIQUE="true" FIELDS="activetarget"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_revision" COMMENT="The revision of each run's stored data (#199): a counter raised in the transaction of every change of what its results are made of.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="revision" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="1" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="runid" TYPE="foreign-unique" FIELDS="runid" REFTABLE="local_catquizlab_run" REFFIELDS="id"/>
+      </KEYS>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_snapshot" COMMENT="Derived results of finished runs and experiments (#199), each of one revision; can be deleted at any time and is built again.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="entrykey" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of what the entry is of: run or experiment, name, normalised selection, language."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The run of a block of observations, 0 for a view."/>
+        <FIELD NAME="name" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="revision" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of the run revisions, reference, settings, versions and format it was read at; served for no other."/>
+        <FIELD NAME="checksum" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="bytes" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="buildms" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="entries" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="For the head of a run's blocks: how many there are."/>
+        <FIELD NAME="payload" TYPE="text" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timeused" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="entrykey" UNIQUE="true" FIELDS="entrykey"/>
+        <INDEX NAME="experimentid" UNIQUE="false" FIELDS="experimentid"/>
+        <INDEX NAME="runid" UNIQUE="false" FIELDS="runid"/>
+        <INDEX NAME="timeused" UNIQUE="false" FIELDS="timeused"/>
       </INDEXES>
     </TABLE>
   </TABLES>

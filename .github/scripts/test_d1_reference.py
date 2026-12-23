@@ -32,7 +32,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import d1_cells  # noqa: E402  the pins of this checkout
+import d1_cells  # noqa: E402
+import d1_compare  # noqa: E402  the pins of this checkout
 CELL = 'pgsql:labbase:625:30'
 PAGES = (('/mod/adaptivequiz/attempt.php', ''), ('/webservice/rest/server.php', 'local_catquizlab_oracle_answer'),
          ('/webservice/rest/server.php', 'local_catquizlab_job_complete'))
@@ -68,7 +69,7 @@ def write_step(d1, step, slow):
     with open(os.path.join(d1, f'{step}-spans.ndjson'), 'w', encoding='utf-8') as f:
         f.write('{"span": "strategy:select_question", "ms": 50}\n')
     with open(os.path.join(d1, f'{step}-samples.jsonl'), 'w', encoding='utf-8') as f:
-        f.write('{"t": 1, "workerslive": 30}\nTerminated: 15\n')
+        f.write(d1_compare._sample(1) + 'Terminated: 15\n')
     with open(os.path.join(d1, f'{step}-db.json'), 'w', encoding='utf-8') as f:
         json.dump({'connections': 10}, f)
     with open(os.path.join(d1, f'{step}-sqlstats.json'), 'w', encoding='utf-8') as f:
@@ -88,7 +89,8 @@ def write_current(base, step):
     pins = {k: v for k, v in d1_cells.release_pins().items() if k.endswith('_SHA')}
     with open(os.path.join(base, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump({'runid': '9001', 'catquizlab': {'commit': 'c' * 40}, 'moodle': {'branch': 'MOODLE_405_STABLE'},
-                   'engine': {'set': 'release', 'manifest': '\n'.join(f'{k} {v}' for k, v in pins.items())},
+                   'engine': {'set': 'release', 'manifest': '\n'.join(
+                       f'{d1_compare.component_of(k)}  ref  {v} 2026120401' for k, v in d1_compare.pins_of('release')[1].items())},
                    'database': 'postgres 16.16'}, f)
     with open(os.path.join(base, 'labbase.diff'), 'w', encoding='utf-8') as f:
         f.write('--- a/x\n+++ b/x\n')
@@ -356,6 +358,49 @@ class AuditorProbes20261222(unittest.TestCase):
         self.assertIn('GAP NOT TERMINAL', text)
         self.assertIn('GAP MANIFEST', text)
         self.assertIn('NOT A PASS', text)
+
+
+class AuditorProbe20261223(unittest.TestCase):
+    """The re-audit's probe of 23.12.2026 (2026122201, section 4.1), as described there: both PG 2500/20 legs one
+    segment of 50040 oracle and persisted answers, the matrix row done, the summary not, every sitting cancelled with
+    its engine attempt in progress, no check.json and no lifecycle. It was "terminal and paired: PASS", exit 0."""
+
+    def test_a_row_alone_ends_no_chain(self):
+        cells = 'pgsql:labbase:2500:20 pgsql:release:2500:20'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, 'd1')
+            for variant in ('labbase', 'release'):
+                base = os.path.join(root, f'd1-pgsql-{variant}-2500-w20-seg1')
+                d = os.path.join(base, 'd1')
+                os.makedirs(d)
+                d1_compare._manifest(base, 'pgsql', variant)
+                n = d1_compare._requests(d, 'seg1', 1, n=50040, other=3)
+                d1_compare._telemetry(d, 'seg1', n)
+                ids = range(1, 21)
+                with open(os.path.join(d, 'design.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'nominal': 2500, 'effective': 2502, 'poolitems': 2502}, f)
+                with open(os.path.join(d, 'segment-1.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'experimentid': 1, 'done': False, 'problems': [], 'counts': {'45': 20},
+                               'before': {str(i): {'status': 0, 'tries': 0, 'engineattemptid': 0, 'answered': None,
+                                                   'hoststate': ''} for i in ids},
+                               'after': {str(i): {'status': 45, 'tries': 1, 'engineattemptid': i, 'answered': 2502,
+                                                  'hoststate': 'inprogress'} for i in ids},
+                               'answeredbefore': 0, 'answeredafter': 50040}, f)
+                with open(os.path.join(d, 'matrix.jsonl'), 'w', encoding='utf-8') as f:
+                    f.write(json.dumps({'step': 'seg1', 'kind': 'segment', 'result': 'PASS', 'seconds': 60, 'samples': 1,
+                                        'workers': 20, 'persons': 20, 'requests': 50043, 'answered_before': 0,
+                                        'answered_after': 50040, 'done': True}) + '\n')
+            plan = os.path.join(tmp, 'plan.json')
+            with open(plan, 'w', encoding='utf-8') as f:
+                json.dump(d1_compare._design(cells), f)
+            code, text = run(os.path.join(HERE, 'd1_compare.py'), root, cells, '--expect', '2', '--design', plan,
+                             '--run', '9001', '--commit', 'c' * 40)
+        self.assertEqual(1, code, text)
+        self.assertNotIn('Every planned cell measured', text)
+        for side in ('A', 'B'):
+            for words in ('contradict each other', 'said to end the cell', 'check.json missing', 'lifecycle.ndjson missing'):
+                self.assertTrue(any(x.startswith('GAP NOT TERMINAL') and f' {side}: ' in x and words in x
+                                    for x in text.splitlines()), f'{side}: {words}')
 
 
 if __name__ == '__main__':
