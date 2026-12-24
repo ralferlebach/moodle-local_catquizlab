@@ -24,6 +24,10 @@ use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_capacity;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_capacity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_complete::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\worker_heartbeat::class)]
 /**
  * Worker generations against the server's own writes (#184 AK01/AK02/AK04, DoD02; re-audit 08.12.2026).
  *

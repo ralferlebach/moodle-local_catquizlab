@@ -305,7 +305,6 @@ final class result_aggregator_test extends \advanced_testcase {
      * An aggregation task of an earlier generation aggregates nothing; the current one finishes the run, and run
      * again after that end it writes nothing again (re-audit 05.12.2026 P05).
      *
-     * @covers \local_catquizlab\task\aggregate_results::execute
      * @return void
      */
     public function test_only_the_current_aggregation_generation_aggregates(): void {
@@ -339,7 +338,6 @@ final class result_aggregator_test extends \advanced_testcase {
      * Results and the run's end are one commit: an aggregation that dies before it leaves no results and no FINISHED
      * (re-audit 05.12.2026 P05).
      *
-     * @covers \local_catquizlab\task\aggregate_results::execute
      * @return void
      */
     public function test_a_failure_before_the_commit_leaves_no_half_results(): void {
@@ -359,7 +357,6 @@ final class result_aggregator_test extends \advanced_testcase {
     /**
      * An aggregation that finds the run's setup lock taken — a reset under way — is not ended as done (P05).
      *
-     * @covers \local_catquizlab\task\aggregate_results::execute
      * @return void
      */
     public function test_an_aggregation_that_finds_the_run_lock_taken_is_retried(): void {

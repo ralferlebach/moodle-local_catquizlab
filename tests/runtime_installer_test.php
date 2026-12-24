@@ -27,6 +27,9 @@ use local_catquizlab\local\runtime_installer;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\runtime_installer::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\runtime_generation::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\runtime_upgrade::class)]
 /**
  * The worker runtime switch (#196): Node checked semantically, the lockfile installed exactly, Puppeteer's pin and its
  * command line from the package metadata, a self-test, an atomic activation and a release under the claim lock — and every

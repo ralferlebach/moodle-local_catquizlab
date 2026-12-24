@@ -356,33 +356,136 @@ class results_page {
     }
 
     /**
-     * The population of the selected experiments, and their problems above everything (#117).
+     * What is wrong with the population the figures rest on: above them, whatever the view (#117). Of every experiment of
+     * the selection in the same few queries.
      *
-     * @return array{0: string, 1: string} The problems, and the line.
+     * @return string
      */
-    protected function render_population(): array {
-        $component = 'local_catquizlab';
-        $problems = '';
+    protected function population_problems(): string {
+        $out = '';
+        foreach (\local_catquizlab\local\population_plan::problems($this->experiments()) as $problems) {
+            $out .= \html_writer::div(
+                get_string('plan:inconsistent', 'local_catquizlab') . \html_writer::alist($problems),
+                'alert alert-danger',
+                ['data-region' => 'catquizlab-population-problems']
+            );
+        }
+
+        return $out;
+    }
+
+    /**
+     * The population of each experiment of the selection in one line: in the folded part, made when it is opened.
+     *
+     * @return string
+     */
+    protected function render_population(): string {
         $lines = '';
-        $runs = $this->query->runs();
-        $experiments = array_unique(array_map(static fn($run): int => (int) $run['experimentid'], $runs));
-        foreach ($experiments as $experimentid) {
-            $population = \local_catquizlab\local\population_plan::describe($experimentid);
-            if (!$population['consistent']) {
-                $problems .= \html_writer::div(
-                    get_string('plan:inconsistent', $component) . \html_writer::alist($population['problems']),
-                    'alert alert-danger',
-                    ['data-region' => 'catquizlab-population-problems']
-                );
-            }
+        foreach ($this->experiments() as $experimentid) {
             $lines .= \html_writer::div(
-                s($population['text']),
+                s(\local_catquizlab\local\population_plan::describe($experimentid)['text']),
                 'small text-muted mb-1',
                 ['data-region' => 'catquizlab-population']
             );
         }
 
-        return [$problems, $lines];
+        return $lines;
+    }
+
+    /**
+     * The experiments of the selection's runs.
+     *
+     * @return int[]
+     */
+    protected function experiments(): array {
+        return array_values(array_unique(array_map(
+            static fn($run): int => (int) $run['experimentid'],
+            $this->query->runs()
+        )));
+    }
+
+    /** @var bool Whether the page drawn last stands for figures that are being prepared. */
+    public static bool $pending = false;
+
+    /** @var callable|null Called before a page's figures are drawn, for tests; null in production. */
+    public static $fault = null;
+
+    /**
+     * The figures of a selection as the page shows them: the basis and the tab.
+     *
+     * Where they are not there and are too many to be computed while a page opens, the page says that they are being
+     * prepared; one request computes them for everybody who asks (external\prepare_results). Where the results change
+     * while they are read, they are read once more.
+     *
+     * @param string $tab The tab.
+     * @param mixed[] $filter The selection.
+     * @param int $experimentid The experiment, or 0.
+     * @param bool $compute Compute here, whatever their number.
+     * @return string
+     */
+    public static function view(string $tab, array $filter, int $experimentid, bool $compute = false): string {
+        self::$pending = false;
+        // The tab is made before the basis that stands above it: its pass over the sittings counts what the basis says of
+        // them, and a selection without a snapshot is read once instead of twice (#199 AK02).
+        $draw = static function () use ($tab, $filter, $experimentid): string {
+            if (self::$fault !== null) {
+                (self::$fault)();
+            }
+            $page = new self(new results_query($filter), $tab, $filter);
+            \local_catquizlab\local\resource_guard::phase('tab');
+            $content = $page->render_tab();
+            \local_catquizlab\local\resource_guard::phase('basis');
+
+            return $page->render_provenance($experimentid) . $content;
+        };
+        $snapshots = \local_catquizlab\local\result_snapshots::class;
+        for ($again = false;; $again = true) {
+            try {
+                return $compute || $experimentid <= 0 || $snapshots::is_building() ? $draw() : $snapshots::demanding($draw);
+            } catch (\local_catquizlab\local\snapshot_pending $e) {
+                self::$pending = true;
+
+                return self::render_pending($tab, $filter, $experimentid, $e->sittings);
+            } catch (\moodle_exception $e) {
+                if ($e->errorcode !== 'snapshot:changed') {
+                    throw $e;
+                }
+                if ($again) {
+                    return \html_writer::div(
+                        get_string('snapshot:changed', 'local_catquizlab'),
+                        'alert alert-warning',
+                        ['data-region' => 'catquizlab-changed', 'role' => 'alert']
+                    );
+                }
+                $snapshots::forget_states();
+                \local_catquizlab\local\classic_reference::reset_caches();
+            }
+        }
+    }
+
+    /**
+     * What stands in the place of figures that are being prepared: said to be that, never a figure of a part of them.
+     *
+     * @param string $tab The tab.
+     * @param mixed[] $filter The selection.
+     * @param int $experimentid The experiment.
+     * @param int $sittings How many sittings it has.
+     * @return string
+     */
+    protected static function render_pending(string $tab, array $filter, int $experimentid, int $sittings): string {
+        $component = 'local_catquizlab';
+        $here = new \moodle_url('/local/catquizlab/results.php', ['tab' => $tab, 'compute' => 1] + $filter);
+
+        return \html_writer::div(
+            \html_writer::tag('p', get_string('snapshot:pending', $component, $sittings), ['class' => 'mb-1',
+                'data-region' => 'catquizlab-pending-text'])
+            . \html_writer::tag('p', \html_writer::link($here, get_string('snapshot:computehere', $component)), ['class' =>
+                'small mb-0']),
+            'alert alert-info',
+            ['data-region' => 'catquizlab-pending', 'role' => 'status', 'aria-live' => 'polite', 'aria-busy' => 'true',
+                'data-experimentid' => $experimentid, 'data-tab' => $tab,
+                'data-filter' => json_encode(array_map('strval', $filter)), 'data-here' => $here->out(false)]
+        );
     }
 
     /**
@@ -406,9 +509,9 @@ class results_page {
         // The population first, results or not: a plan the stored people do not
         // match is to be seen before there is anything to read (#117).
         \local_catquizlab\local\resource_guard::step('population');
-        [$problems, $population] = $this->render_population();
+        $problems = $this->population_problems();
         \local_catquizlab\local\resource_guard::step('funnel');
-        [$losses, $funnel] = $this->analysis_population_parts();
+        $losses = $this->design_losses();
         \local_catquizlab\local\resource_guard::step('warnings');
         $warnings = $this->basis_warnings($experimentid);
 
@@ -448,7 +551,7 @@ class results_page {
                     );
 
                 return $problems . $warnings . $losses . $message . $this->render_coverage()
-                    . $this->basis_details($experimentid, $population . $funnel);
+                    . $this->basis_details($experimentid);
             }
             // The two cases -- "nothing matches this filter" and "nothing has been run" -- look the
             // same from here and mean entirely different things. Saying which
@@ -457,7 +560,7 @@ class results_page {
                 $this->explain_absence(),
                 'alert alert-info',
                 ['data-region' => 'catquizlab-absence', 'data-empty' => $this->empty_kind()]
-            ) . $this->basis_details($experimentid, $population . $funnel);
+            ) . $this->basis_details($experimentid);
         }
 
         $line = \html_writer::div(
@@ -475,7 +578,7 @@ class results_page {
         );
 
         return $problems . $warnings . $losses . $line . $this->render_coverage()
-            . $this->basis_details($experimentid, $population . $funnel);
+            . $this->basis_details($experimentid);
     }
 
     /**
@@ -560,10 +663,9 @@ class results_page {
      * an inconsistent population, a design the results do not cover, an incomplete experiment — stands above it.
      *
      * @param int $experimentid The experiment, or 0.
-     * @param string $content What the page has at hand anyway.
      * @return string
      */
-    protected function basis_details(int $experimentid, string $content): string {
+    protected function basis_details(int $experimentid): string {
         $component = 'local_catquizlab';
         $full = optional_param('full', 0, PARAM_BOOL);
         $url = $this->with_filter(['tab' => $this->tab, 'full' => 1]);
@@ -571,13 +673,13 @@ class results_page {
             \html_writer::tag('noscript', \html_writer::link($url, get_string('basis:heading', $component))),
             '',
             ['data-section' => 'resultsbasis', 'data-section-id' => $experimentid, 'aria-live' => 'polite',
-                'data-section-filter' => json_encode(array_map('strval', $this->filter))]
+                'data-section-filter' => json_encode(['tab' => $this->tab] + array_map('strval', $this->filter))]
         );
 
         return \html_writer::tag(
             'details',
             \html_writer::tag('summary', get_string('basis:heading', $component), ['class' => 'small'])
-                . \html_writer::div($content . $rest, 'mt-2'),
+                . \html_writer::div($rest, 'mt-2'),
             ['class' => 'mb-3', 'data-region' => 'catquizlab-analysis-basis'] + ($full ? ['open' => 'open'] : [])
         );
     }
@@ -647,7 +749,8 @@ class results_page {
         global $OUTPUT;
 
         $component = 'local_catquizlab';
-        $content = $this->render_abilities() . $this->render_stop_rules();
+        $content = $this->render_population() . $this->analysis_population_table() . $this->render_abilities()
+            . $this->render_stop_rules();
         if ($experimentid > 0) {
             $completeness = \local_catquizlab\local\reproducibility::completeness($experimentid);
             $content .= \html_writer::div(
@@ -733,45 +836,51 @@ class results_page {
     protected const SCALE_TABS = ['subscales', 'robustness'];
 
     /**
-     * What the figures of this view are made of, from the plan down — and where the design lost something (#115).
+     * What is missing from the design, by name: above the figures (#112).
      *
      * @return string
      */
-    protected function render_analysis_population(): string {
-        return implode('', $this->analysis_population_parts());
-    }
-
-    /**
-     * The analysis population as two parts: the design-loss warning, and the funnel table, folded (#130).
-     *
-     * @return array{0: string, 1: string}
-     */
-    protected function analysis_population_parts(): array {
-        $component = 'local_catquizlab';
+    protected function design_losses(): string {
         $population = \local_catquizlab\local\analysis_population::class;
         $funnel = $population::funnel($this->query);
         if ($funnel['scheduled'] === 0 && $funnel['planned'] === 0) {
-            return ['', ''];
+            return '';
         }
-        $scales = in_array($this->tab, self::SCALE_TABS, true) ? $this->query->scale_coverage() : null;
+        $losses = $population::design_loss($funnel, $this->scales_of_the_view());
+
+        return $losses === [] ? '' : \html_writer::div(
+            \html_writer::tag('strong', get_string('population:lossheading', 'local_catquizlab'))
+                . \html_writer::alist(array_map([$population, 'message'], $losses)),
+            'alert alert-warning py-2 small mb-1',
+            ['data-region' => 'catquizlab-designloss']
+        );
+    }
+
+    /**
+     * The scale results' coverage, where the view is made of them.
+     *
+     * @return mixed[]|null
+     */
+    protected function scales_of_the_view(): ?array {
+        return in_array($this->tab, self::SCALE_TABS, true) ? $this->query->scale_coverage() : null;
+    }
+
+    /**
+     * The sittings from the plan to the valid ones, step by step: in the folded part, made when it is opened.
+     *
+     * @return string
+     */
+    protected function analysis_population_table(): string {
+        $component = 'local_catquizlab';
+        $funnel = \local_catquizlab\local\analysis_population::funnel($this->query);
+        if ($funnel['scheduled'] === 0 && $funnel['planned'] === 0) {
+            return '';
+        }
+        $scales = $this->scales_of_the_view();
         $percent = static fn(int $n, int $of): string => $of > 0 ? format_float(100 * $n / $of, 1) : '–';
         $share = static fn(string $key, int $n, int $of): string => get_string($key, $component, (object) [
             'valid' => $n, 'of' => $of, 'percent' => $percent($n, $of),
         ]);
-
-        // Above the figures, by name: what is missing from the design.
-        $out = '';
-        $losses = $population::design_loss($funnel, $scales);
-        if ($losses !== []) {
-            $out .= \html_writer::div(
-                \html_writer::tag('strong', get_string('population:lossheading', $component))
-                    . \html_writer::alist(array_map([$population, 'message'], $losses)),
-                'alert alert-warning py-2 small mb-1',
-                ['data-region' => 'catquizlab-designloss']
-            );
-        }
-        $losseshtml = $out;
-        $out = '';
 
         $rows = [
             [get_string('population:planned', $component), $funnel['planned']],
@@ -875,7 +984,7 @@ class results_page {
         $table->attributes['class'] = 'generaltable table-sm w-auto mb-2';
         $table->data = $rows;
 
-        return [$losseshtml, \html_writer::tag(
+        return \html_writer::tag(
             'details',
             \html_writer::tag('summary', get_string('population:summary', $component, (object) [
                 'valid' => $funnel['valid'], 'planned' => $funnel['planned'],
@@ -884,7 +993,7 @@ class results_page {
             . \html_writer::tag('p', get_string('population:heading', $component), ['class' => 'small text-muted mb-1 mt-2'])
             . \local_catquizlab\output\accessible_table::render($table),
             ['class' => 'mb-2', 'data-region' => 'catquizlab-analysis-population', 'open' => 'open']
-        )];
+        );
     }
 
     /**
@@ -2042,6 +2151,10 @@ class results_page {
         if ($metric === 'activescales' && $scaleid > 0) {
             $notes[] = get_string('compare:scaleactivenote', $component);
         }
+        results_query::read_limits(array_values(array_unique(array_map(
+            static fn(array $o): int => (int) $o['runid'],
+            $selected
+        ))));
         foreach ($selected as $observation) {
             // Step by step: the whole trace.
             $detail = $observation + results_query::detail($observation, true);
@@ -2401,37 +2514,12 @@ class results_page {
      * @return string
      */
     protected function render_deviations(): string {
-        global $DB;
         $component = 'local_catquizlab';
 
-        $runids = array_keys($this->query->runs());
-        if ($runids === []) {
+        if ($this->query->runs() === []) {
             return '';
         }
-        [$in, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
-        $seen = [];
-        $deltas = [];
-        $persons = $DB->get_recordset_select(
-            'local_catquizlab_person',
-            'runid ' . $in,
-            $params,
-            'id ASC',
-            'id, twinid, abilityglobal, profilejson'
-        );
-        foreach ($persons as $person) {
-            $key = (string) $person->twinid !== '' ? 'twin:' . $person->twinid : 'person:' . $person->id;
-            if (isset($seen[$key])) {
-                continue;
-            }
-            $seen[$key] = true;
-            $profile = json_decode((string) $person->profilejson, true) ?: [];
-            foreach ((array) ($profile['categories'] ?? []) as $category) {
-                foreach ((array) ($category['subscales'] ?? []) as $subscale) {
-                    $deltas[] = (float) $subscale['theta'] - (float) $person->abilityglobal;
-                }
-            }
-        }
-        $persons->close();
+        ['people' => $people, 'deltas' => $deltas] = $this->query->local_deviations();
 
         $out = \html_writer::tag('h4', get_string('people:deviations', $component), ['class' => 'h6 mt-3']);
         if ($deltas === []) {
@@ -2441,7 +2529,7 @@ class results_page {
         $mean = array_sum($deltas) / $n;
         $sd = $n > 1 ? sqrt(array_sum(array_map(static fn(float $d): float => ($d - $mean) ** 2, $deltas)) / ($n - 1)) : 0.0;
         $out .= \html_writer::tag('p', get_string('people:deviationstats', $component, (object) [
-            'n' => $n, 'people' => count($seen), 'mean' => format_float($mean, 3), 'sd' => format_float($sd, 3),
+            'n' => $n, 'people' => $people, 'mean' => format_float($mean, 3), 'sd' => format_float($sd, 3),
             'min' => format_float(min($deltas), 3), 'max' => format_float(max($deltas), 3),
         ]), ['class' => 'small', 'data-region' => 'catquizlab-deviation-stats']);
         if (max($deltas) - min($deltas) < 1e-9) {
@@ -2924,18 +3012,46 @@ class results_page {
      * @return float
      */
     protected function ability_halfrange(): float {
-        $half = 0.0;
-        foreach ($this->query->runs() as $run) {
-            $record = $GLOBALS['DB']->get_record('local_catquizlab_run', ['id' => $run['id']]);
-            if ($record) {
-                $definition = \local_catquizlab\local\run_registry::definition_for($record);
-                $d = \local_catquizlab\local\ability_distribution::of($definition);
-                $half = max($half, abs($d['min']), abs($d['max']));
+        return $this->design()['half'];
+    }
+
+    /**
+     * What the axes and target lines take from the selected runs' designs: read once, for all runs together (#199 AK02:
+     * two reads a run before).
+     *
+     * @return array{half: float, setargets: float[], cat: array<int, mixed[]>} Half the ability range; the SE
+     *     targets, each once; each run's effective CAT parameters.
+     */
+    protected function design(): array {
+        global $DB;
+
+        if ($this->design !== null) {
+            return $this->design;
+        }
+        $this->design = ['half' => 0.0, 'setargets' => [], 'cat' => []];
+        $configs = [];
+        foreach (array_chunk(array_map('intval', array_keys($this->query->runs())), 100) as $chunk) {
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $chunk, 'id ASC', 'id, experimentid, manifestjson');
+            foreach ($records as $record) {
+                $d = \local_catquizlab\local\ability_distribution::of(
+                    \local_catquizlab\local\run_registry::definition_for($record, $configs)
+                );
+                $this->design['half'] = max($this->design['half'], abs($d['min']), abs($d['max']));
+                $manifest = json_decode((string) $record->manifestjson, true) ?: [];
+                $cat = (array) ($manifest['config']['cat'] ?? []);
+                $this->design['cat'][(int) $record->id] = $cat;
+                $value = $cat['se']['min'] ?? null;
+                if (is_numeric($value)) {
+                    $this->design['setargets'][(string) $value] = (float) $value;
+                }
             }
         }
 
-        return $half;
+        return $this->design;
     }
+
+    /** @var array{half: float, setargets: float[], cat: array<int, mixed[]>}|null design(), once read. */
+    protected ?array $design = null;
 
     /**
      * The head of a single test's view: who, what, how it ended.
@@ -3201,19 +3317,7 @@ class results_page {
      * @return array<mixed>
      */
     protected function cat_parameters(int $runid): array {
-        global $DB;
-
-        static $cache = [];
-        if (isset($cache[$runid])) {
-            return $cache[$runid];
-        }
-
-        $manifest = json_decode(
-            (string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]),
-            true
-        ) ?: [];
-
-        return $cache[$runid] = (array) ($manifest['config']['cat'] ?? []);
+        return $this->design()['cat'][$runid] ?? [];
     }
 
     /**
@@ -4302,19 +4406,7 @@ class results_page {
      * @return float|null
      */
     protected function target_se(): ?float {
-        global $DB;
-
-        $targets = [];
-        foreach ($this->query->runs() as $run) {
-            $manifest = json_decode(
-                (string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $run['id']]),
-                true
-            ) ?: [];
-            $value = $manifest['config']['cat']['se']['min'] ?? null;
-            if (is_numeric($value)) {
-                $targets[(string) $value] = (float) $value;
-            }
-        }
+        $targets = $this->design()['setargets'];
 
         // Drawing one target line when the runs used several would misrepresent
         // all but one of them.

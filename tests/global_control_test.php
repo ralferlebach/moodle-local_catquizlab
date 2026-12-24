@@ -24,6 +24,8 @@ use local_catquizlab\local\global_control;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\global_control::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\global_operation::class)]
 /**
  * The global execution control (#194 DoD01): pause, stop and resume as deterministic regressions — the admission fence,
  * interruption by exact execution, actual quiet, parked tasks, durable handoffs, operations of different sequence

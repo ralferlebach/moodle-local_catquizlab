@@ -315,7 +315,14 @@ class classic_reference {
         if ($sourceseed === null || $sourceseed !== $targetseed) {
             $problems[] = 'response-seeds-differ';
         }
-        foreach (self::provenance_problems(self::with_versions($s, $sm), self::with_versions($t, $tm)) as $problem) {
+        $use = engine_use::of_runs([$s, $t]);
+        foreach (['source' => $s, 'target' => $t] as $side => $run) {
+            foreach ($use[(int) $run->id]['problems'] as $problem) {
+                $problems[] = $side . '-' . $problem;
+            }
+        }
+        $played = [self::with_versions($sm, $use[(int) $s->id]), self::with_versions($tm, $use[(int) $t->id])];
+        foreach (self::provenance_problems(...$played) as $problem) {
             $problems[] = $problem;
         }
         foreach (self::design_problems($sm, $tm) as $problem) {
@@ -360,7 +367,7 @@ class classic_reference {
     }
 
     /** @var string[] The engine's components: their versions must be recorded on both sides and the same. */
-    public const ENGINE_COMPONENTS = ['local_catquiz', 'mod_adaptivequiz', 'adaptivequizcatmodel_catquiz'];
+    public const ENGINE_COMPONENTS = engine_use::COMPONENTS;
 
     /** @var string[] Design fields of a run's manifest (config) a reference must share: path => the paths under it that
      * are the intended contrast. The strategy, its budgets, precision and start rule are contrasts and not listed. */
@@ -410,69 +417,20 @@ class classic_reference {
     }
 
     /**
-     * The manifest with the versions the site itself proves where the manifest names none.
+     * A run's manifest with the engine it was really played under in place of the one installed when it was set up
+     * (engine_use): what is not proven is not there, and the comparison refuses it.
      *
-     * Manifests up to 2026122201 did not record adaptivequizcatmodel_catquiz. The evidence for those runs is Moodle's
-     * own upgrade log: the version installed when the run was created, provided the component was not upgraded until
-     * the run's last sitting was created. Without that evidence the version stays missing and the runs incompatible.
-     *
-     * @param \stdClass $run The run (id, timecreated).
-     * @param mixed[] $manifest Its manifest.
+     * @param mixed[] $manifest The run's manifest.
+     * @param mixed[] $use engine_use::of_runs() of the run.
      * @return mixed[]
      */
-    public static function with_versions(\stdClass $run, array $manifest): array {
-        global $DB;
-
-        foreach (self::ENGINE_COMPONENTS as $component) {
-            if (array_key_exists($component, (array) ($manifest['plugins'] ?? []))) {
-                continue;
-            }
-            $until = max((int) $run->timecreated, (int) $DB->get_field_sql(
-                'SELECT MAX(timecreated) FROM {local_catquizlab_attempt} WHERE runid = :run',
-                ['run' => (int) $run->id]
-            ));
-            $version = self::installed_version($component, (int) $run->timecreated, $until);
-            if ($version !== null) {
-                $manifest['plugins'][$component] = $version;
-            }
+    public static function with_versions(array $manifest, array $use): array {
+        $manifest['plugins'] = $use['plugins'] + (array) ($manifest['plugins'] ?? []);
+        if ($use['commit'] !== false) {
+            $manifest['engine']['githash'] = $use['commit'];
         }
 
         return $manifest;
-    }
-
-    /**
-     * The version of a component in force over a time, by Moodle's upgrade log, or null where it proves none.
-     *
-     * @param string $component The component.
-     * @param int $from From.
-     * @param int $until Until.
-     * @return string|null
-     */
-    protected static function installed_version(string $component, int $from, int $until): ?string {
-        global $DB;
-
-        if ($from <= 0) {
-            return null;
-        }
-        $version = null;
-        $rows = $DB->get_records_select(
-            'upgrade_log',
-            'plugin = :plugin AND timemodified <= :until',
-            ['plugin' => $component, 'until' => $until],
-            'id ASC',
-            'id, version, targetversion, info, timemodified'
-        );
-        foreach ($rows as $row) {
-            $done = in_array((string) $row->info, ['Plugin installed', 'Plugin upgraded'], true);
-            if ((int) $row->timemodified >= $from) {
-                // Something of the component was changed while the run was made: which version played is not proven.
-                return null;
-            }
-            // A change begun and not finished before the run proves no version either.
-            $version = $done ? (string) $row->targetversion : null;
-        }
-
-        return $version;
     }
 
     /**
@@ -529,7 +487,7 @@ class classic_reference {
      *   recorded versions of every engine component stand in for it — never two missing values taken as the same;
      *   one side with a commit and the other without is no evidence of sameness;
      * - the engine components' versions (host, engine and the adapter between them): recorded on both sides as versions
-     *   and the same; for a run whose manifest did not record one, what the site's upgrade log proves (with_versions());
+     *   and the same — those the sittings were played under (engine_use), not those installed when the run was set up;
      * - the lab (local_catquizlab): recorded on both sides. Another lab version is no reason to refuse by itself: the
      *   answers a reference sitting gives are checked one by one against this build's oracle (answer_integrity(),
      *   every stored score the twin's draw), the pool item by item and the scale structure one to one, and the
@@ -592,6 +550,25 @@ class classic_reference {
             json_decode((string) $records[$sourceid]->manifestjson, true) ?: [],
             json_decode((string) $records[$targetid]->manifestjson, true) ?: []
         );
+    }
+
+    /**
+     * A problem as a person reads it: the code, which names component and run, and what it means where that is not plain.
+     *
+     * @param string $problem The problem.
+     * @return string
+     */
+    public static function explain(string $problem): string {
+        $meaning = ['engine-changed-while-played' => 'classicref:whyenginechanged',
+            'engine-version-unproven' => 'classicref:whyengineunproven',
+            'plugin-version-differs' => 'classicref:whyenginediffers'];
+        foreach ($meaning as $code => $key) {
+            if (str_contains($problem, $code . ':')) {
+                return $problem . ' — ' . get_string($key, 'local_catquizlab');
+            }
+        }
+
+        return $problem;
     }
 
     /**
@@ -871,10 +848,13 @@ class classic_reference {
     }
 
     /**
-     * The revision of a target's reference: of the assignment and of the data it pairs with (for caches, #199).
+     * The revision of what an experiment's reference rests on, '' without one (#199 AK05): the assignment, the source
+     * and the target as the comparison reads them. The runs' counters say that a sitting or a run changed; a definition,
+     * a manifest, a setting of the engine's test, a person's profile or the evidence of the engine played under changes
+     * without one, and a snapshot made before it would go on showing the pairs of before.
      *
      * @param int $targetid The target experiment.
-     * @return string Empty without an active assignment.
+     * @return string
      */
     public static function revision(int $targetid): string {
         global $DB;
@@ -883,16 +863,58 @@ class classic_reference {
         if ($row === null) {
             return '';
         }
-        // The source's own revisions (#199 AK05): any change of its runs, two within one second included, is another one.
-        $runids = $DB->get_fieldset_select(
-            'local_catquizlab_run',
-            'id',
-            'experimentid = :source',
-            ['source' => (int) $row->sourceexperimentid]
-        );
 
         return hash('sha256', (string) json_encode([(int) $row->id, (string) $row->compathash,
-            array_map('intval', $runids), run_revision::of(array_map('intval', $runids))]));
+            self::side_revision((int) $row->sourceexperimentid), self::side_revision($targetid),
+            engine_use::fingerprint()]));
+    }
+
+    /**
+     * What the comparison reads of one side.
+     *
+     * @param int $experimentid The experiment.
+     * @return mixed[]
+     */
+    protected static function side_revision(int $experimentid): array {
+        global $DB;
+
+        $experiment = $DB->get_record(
+            'local_catquizlab_experiment',
+            ['id' => $experimentid],
+            'id, tier, configjson, status, timedeleting'
+        );
+        $runs = [];
+        $records = $DB->get_recordset(
+            'local_catquizlab_run',
+            ['experimentid' => $experimentid],
+            'id ASC',
+            'id, cellkey, masterseed, seed, replication, status, manifestjson, timecreated'
+        );
+        foreach ($records as $run) {
+            $runs[(int) $run->id] = hash('sha256', (string) json_encode((array) $run));
+        }
+        $records->close();
+        $ids = array_keys($runs);
+        // The pool, the scales, the people: rows a setup writes once and nothing here changes. Their number, their newest
+        // and figures of their content, added up in the database: a profile is some kilobytes, and a view asks at each call.
+        $content = [
+            'local_catquizlab_item' => 'MIN(contentfp) AS a, MAX(contentfp) AS b, MIN(fingerprint) AS c, MAX(fingerprint) AS d',
+            'local_catquizlab_scalemap' => 'SUM(catscaleid) AS a, MIN(nodekey) AS b, MAX(nodekey) AS c',
+            'local_catquizlab_person' => 'SUM(abilityglobal) AS a, SUM(' . $DB->sql_length('profilejson') . ') AS b,'
+                . ' MIN(stratum) AS c, MAX(stratum) AS d',
+        ];
+        $made = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            foreach ($content as $table => $figures) {
+                $made[] = $DB->get_record_sql(
+                    "SELECT COUNT(1) AS n, MAX(id) AS last, $figures FROM {{$table}} WHERE runid $insql",
+                    $params
+                );
+            }
+        }
+
+        return [$experiment, $runs, run_revision::of($ids), provisioning_check::engine_settings_of($ids), $made];
     }
 
     /**

@@ -22,6 +22,9 @@ use local_catquizlab\local\item_identity;
 use local_catquizlab\local\seed_domains;
 use local_catquizlab\local\twin_response;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\twin_response::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\response_oracle::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\seed_domains::class)]
 /**
  * The oracle's decisions against a golden file (#183 AK03/DoD02, approved 21.12.2026).
  *

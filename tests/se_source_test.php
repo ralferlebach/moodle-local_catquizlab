@@ -21,6 +21,9 @@ use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\precision;
 use local_catquizlab\local\se_source;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\se_source::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_collector::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\precision::class)]
 /**
  * Where a sitting's standard errors come from (#197 DoD01): the root scale of the same CAT attempt, the per-scale
  * errors of the same attempt and owner, the older traces read against the evidence they kept, missing never zero.

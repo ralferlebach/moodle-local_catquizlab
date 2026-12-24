@@ -17,8 +17,8 @@
 /**
  * Loaded before every request of a benchmark's own web server (auto_prepend_file), and by nothing else: at the end of the
  * request one JSON line to CATQUIZLAB_BENCH_LOG with the script, its time and peak memory, the database reads, writes and
- * time, and the snapshots used. No user, no parameters, no session. Without the variable it does nothing. See
- * cli/bench_http.php.
+ * time, the bytes of traces and digests read, Moodle's caches and the snapshots used. No user, no parameters, no
+ * session. Without the variable it does nothing. See cli/bench_http.php.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -41,6 +41,10 @@ if (PHP_SAPI !== 'cli' && is_string($catquizlabbenchlog) && $catquizlabbenchlog 
             'writes' => $db instanceof \moodle_database ? $db->perf_get_writes() : 0,
             'dbms' => $db instanceof \moodle_database ? round($db->perf_get_queries_time() * 1000, 1) : 0,
             'hit' => $figures['hit'] ?? 0,
+            'miss' => $figures['miss'] ?? 0,
+            // Bytes of the sittings' traces and digests as the reader took them from the database: not blocks, not rows.
+            'tracebytes' => class_exists('\local_catquizlab\local\trace_reader', false)
+                ? \local_catquizlab\local\trace_reader::figures()['read'] : 0,
         ]) . "\n", FILE_APPEND | LOCK_EX);
     });
 }

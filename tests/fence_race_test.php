@@ -24,6 +24,8 @@ require_once(__DIR__ . '/fixtures/cross_process.php');
 use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\global_control;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\global_control::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
 /**
  * The fence between processes (#194 DoD01/02, precision 1 of 23:33): two real processes on the database the suite runs
  * on (PostgreSQL or MariaDB), not two calls in one. A stop's first commit and an admission serialise on the fence row —

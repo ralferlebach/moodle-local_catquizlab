@@ -1295,9 +1295,6 @@ final class engine_identity_test extends \advanced_testcase {
      * the server has that attempt in progress, is navigation — retried with backoff — not an identity verdict that holds
      * the sitting and, three in a row, pauses the run. What repeats whatever the load (4xx, error page, redirect) is
      * deterministic. An attempt that is not the sitting's stays an identity verdict.
-     *
-     * @covers \local_catquizlab\local\reason_catalog::failure
-     * @covers \local_catquizlab\local\circuit_breaker::category
      */
     public function test_a_page_without_the_attempt_is_navigation_not_identity(): void {
         $cases = [

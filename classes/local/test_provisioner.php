@@ -34,7 +34,7 @@ namespace local_catquizlab\local;
  * plus catmodel = catquiz and the catquiz_* settings — and calling
  * add_moduleinfo. The scale-selection settings are built by the pure, testable
  * {@see self::build_quizsettings()}; {@see self::create()} needs the engine and
- * host activity and is a no-op without them (CI and stand-alone stay green).
+ * host activity and is a no-op without them (a unit test needs no engine).
  */
 class test_provisioner {
     /**

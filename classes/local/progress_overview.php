@@ -49,9 +49,13 @@ class progress_overview {
             'local_catquizlab_experiment',
             'timedeleting IS NULL OR timedeleting = 0'
         ));
-        [$snapshots, $forecast] = self::read($experiments, $now);
+        // The page is cut before anything is read for it (#199 AK02): the totals take the few figures they add up of every
+        // experiment, the cards everything of the experiments on this page and of no other.
+        $shown = array_slice($experiments, $page * $perpage, $perpage, true);
+        [$figures, $forecast, $snapshots] = self::read($experiments, $now, array_map('intval', array_keys($shown)));
         $queue = self::queue_positions();
-        foreach ($experiments as $id => $experiment) {
+        $paged = [];
+        foreach ($shown as $id => $experiment) {
             $snapshot = $snapshots[(int) $id];
             // Unescaped: the template escapes it, once (#152).
             $snapshot['name'] = format_string((string) $experiment->name, true, ['escape' => false]);
@@ -59,21 +63,20 @@ class progress_overview {
             $snapshot['queueposition'] = $queue[(int) $id] ?? null;
             $snapshot['open'] = !in_array($snapshot['state'], [live_progress::FINISHED, live_progress::DRAFT], true);
             $snapshot['runcount'] = count($snapshot['runs']);
-            $snapshots[(int) $id] = $snapshot;
+            $paged[] = $snapshot;
         }
 
-        $totals = self::totals($snapshots, $forecast);
-        $paged = array_slice($snapshots, $page * $perpage, $perpage, true);
+        $totals = self::totals($figures);
 
         return [
             'totals' => $totals,
-            'time' => self::time($snapshots, $forecast, $queue, $now),
-            'experiments' => array_values($paged),
+            'time' => self::time($figures, $forecast, $queue, $now),
+            'experiments' => $paged,
             'hasexperiments' => $paged !== [],
             'page' => $page,
             'perpage' => $perpage,
-            'pages' => (int) max(1, ceil(count($snapshots) / max(1, $perpage))),
-            'pager' => self::pager($page, (int) ceil(count($snapshots) / max(1, $perpage))),
+            'pages' => (int) max(1, ceil(count($experiments) / max(1, $perpage))),
+            'pager' => self::pager($page, (int) ceil(count($experiments) / max(1, $perpage))),
             'computed' => $now,
             'computedtext' => userdate($now, get_string('strftimetime', 'langconfig')),
             'sittingstext' => get_string(
@@ -85,16 +88,19 @@ class progress_overview {
     }
 
     /**
-     * Every experiment's snapshot and the forecast they rest on: the experiments that have ended from what was stored of
-     * them, the others from one reading of their runs (#199 AK02/AK04: opening the page used to read and add up every
-     * sitting of every experiment there ever was).
+     * What the totals need of every experiment, the forecast, and the whole snapshot of the experiments shown: of those
+     * that have ended from what was stored, of the others from one reading of their runs (#199 AK02/AK04: opening the page
+     * used to read and add up every sitting of every experiment there ever was, and then the whole snapshot of each).
+     *
+     * An experiment still open is read whether it is shown or not: when everything will be done depends on it.
      *
      * @param \stdClass[] $experiments The experiments' records, by id.
      * @param int $now The clock.
-     * @return array{0: array<int, array<mixed>>, 1: array<mixed>} Snapshots in the order given; the forecast, with the
-     *     questions of the stored experiments' runs.
+     * @param int[] $shown The experiments shown.
+     * @return array{0: array<int, array<mixed>>, 1: array<mixed>, 2: array<int, array<mixed>>} Figures by experiment, in the
+     *     order given (figures_of()); the forecast; the snapshots shown.
      */
-    protected static function read(array $experiments, int $now): array {
+    protected static function read(array $experiments, int $now, array $shown): array {
         global $DB;
 
         $runids = [];
@@ -110,33 +116,68 @@ class progress_overview {
                 $runids[(int) $row->experimentid][] = (int) $row->id;
             }
         }
-        $stored = result_snapshots::of_experiments('progress', result_snapshots::experiment_tokens($runids, $experiments));
-        $stored = self::usable($stored, $now);
+        $tokens = result_snapshots::experiment_tokens($runids, $experiments);
+        $stored = self::usable(result_snapshots::of_experiments('progressfigures', $tokens), $now);
+        $onpage = array_intersect_key($stored, array_flip($shown));
+        $whole = result_snapshots::of_experiments('progress', array_intersect_key($tokens, $onpage));
+        // One whose card is not there is read like an open one, card and figures from the same reading.
+        $stored = array_diff_key($stored, array_diff_key($onpage, $whole));
         $read = array_diff_key($experiments, $stored);
         $byexperiment = [];
         $wanted = array_merge([], ...array_values(array_intersect_key($runids, $read)));
         foreach ($wanted === [] ? [] : $DB->get_records_list('local_catquizlab_run', 'id', $wanted, 'id ASC') as $run) {
             $byexperiment[(int) $run->experimentid][(int) $run->id] = $run;
         }
-        $figures = run_figures::read($wanted, $now);
-        $forecast = eta::forecast($wanted, $now, $figures);
+        $runs = run_figures::read($wanted, $now);
+        $forecast = eta::forecast($wanted, $now, $runs);
         // The planned runs whose rows are missing, for all at once (each snapshot asks for its own; #186 AK01).
         experiment_service::missing_sittings(array_map('intval', array_keys($read)));
 
+        $figures = [];
         $snapshots = [];
-        foreach (array_keys($experiments) as $id) {
+        foreach (array_map('intval', array_keys($experiments)) as $id) {
             if (isset($stored[$id])) {
-                // The site's workers and capacity are of now, not of the experiment that ended.
-                $snapshots[(int) $id] = $stored[$id]['snapshot'];
-                $snapshots[(int) $id]['time']['capacity'] = $forecast['capacity'] ?? null;
-                $snapshots[(int) $id]['time']['computed'] = $now;
-                $forecast['questions'] += $stored[$id]['questions'];
+                $figures[$id] = $stored[$id];
+                if (isset($whole[$id])) {
+                    // The site's workers and capacity are of now, not of the experiment that ended.
+                    $snapshots[$id] = $whole[$id];
+                    $snapshots[$id]['time']['capacity'] = $forecast['capacity'] ?? null;
+                    $snapshots[$id]['time']['computed'] = $now;
+                }
                 continue;
             }
-            $snapshots[(int) $id] = live_progress::build((int) $id, $byexperiment[(int) $id] ?? [], $figures, $forecast, $now);
+            $snapshot = live_progress::build($id, $byexperiment[$id] ?? [], $runs, $forecast, $now);
+            $figures[$id] = self::figures_of($snapshot, $forecast);
+            if (in_array($id, $shown, true)) {
+                $snapshots[$id] = $snapshot;
+            }
         }
 
-        return [$snapshots, $forecast];
+        return [$figures, $forecast, $snapshots];
+    }
+
+    /**
+     * What the totals and the time of everything open take from one experiment: a few figures, none of its runs.
+     *
+     * @param mixed[] $snapshot live_progress::build().
+     * @param mixed[] $forecast The forecast it was built from.
+     * @return array<mixed>
+     */
+    protected static function figures_of(array $snapshot, array $forecast): array {
+        $time = $snapshot['time'];
+        $runids = array_flip(array_map('intval', array_column($snapshot['runs'], 'runid')));
+
+        return [
+            'state' => $snapshot['state'], 'done' => (int) $snapshot['done'], 'total' => (int) $snapshot['total'],
+            'failed' => (int) $snapshot['now']['failed'], 'inflight' => (int) $snapshot['now']['inflight'],
+            'runs' => count($runids),
+            // Summed over its runs, the least certain kind wins; summed again over the experiments, it is the same.
+            'questions' => $runids === [] ? null
+                : question_progress::total(array_intersect_key($forecast['questions'], $runids)),
+            'time' => ['started' => $time['started'] ?? null, 'reliability' => $time['reliability'],
+                'finish' => $time['finish'] ?? null, 'margin' => $time['margin'] ?? null, 'reason' => $time['reason'] ?? '',
+                'own' => ['workseconds' => $time['own']['workseconds'] ?? null]],
+        ];
     }
 
     /**
@@ -154,11 +195,10 @@ class progress_overview {
             [$experimentid => $runids],
             $DB->get_records('local_catquizlab_experiment', ['id' => $experimentid])
         );
-        $stored = self::usable(result_snapshots::of_experiments('progress', $tokens), $now)[$experimentid] ?? null;
-        if ($stored === null) {
+        $snapshot = self::usable(result_snapshots::of_experiments('progress', $tokens), $now)[$experimentid] ?? null;
+        if ($snapshot === null) {
             return null;
         }
-        $snapshot = $stored['snapshot'];
         $snapshot['now'] = live_progress::workers_now(worker_registry::summary()) + $snapshot['now'];
         $snapshot['time']['computed'] = $now;
 
@@ -176,7 +216,7 @@ class progress_overview {
      */
     protected static function usable(array $stored, int $now): array {
         return array_filter($stored, static function (mixed $s) use ($now): bool {
-            $finish = (int) ($s['snapshot']['time']['finish'] ?? 0);
+            $finish = (int) ($s['time']['finish'] ?? 0);
 
             return $finish > 0 && $finish < $now - 2 * run_figures::WINDOW;
         });
@@ -201,16 +241,27 @@ class progress_overview {
 
             return result_snapshots::experiment_tokens([$experimentid => $runids], $experiments)[$experimentid] ?? null;
         };
-        result_snapshots::store_experiment('progress', $experimentid, $token, static function () use ($now, $experimentid): array {
-            [$experiments, $runids] = $now();
-            [$snapshots, $forecast] = self::read($experiments, time());
+        $figures = [];
+        result_snapshots::store_experiment(
+            'progress',
+            $experimentid,
+            $token,
+            static function () use ($now, $experimentid, &$figures): array {
+                [$all, , $snapshots] = self::read($now()[0], time(), [$experimentid]);
+                $figures = $all[$experimentid];
+                $snapshot = $snapshots[$experimentid];
+                unset($snapshot['now']['workers'], $snapshot['now']['starting'], $snapshot['now']['workerstates']);
 
-            $snapshot = $snapshots[$experimentid];
-            unset($snapshot['now']['workers'], $snapshot['now']['starting'], $snapshot['now']['workerstates']);
-
-            return ['snapshot' => $snapshot,
-                'questions' => array_intersect_key($forecast['questions'], array_flip($runids))];
-        });
+                return $snapshot;
+            }
+        );
+        // Apart from the card: the page of all experiments adds these up and opens no card it does not show (#199 AK02).
+        result_snapshots::store_experiment(
+            'progressfigures',
+            $experimentid,
+            $token,
+            static fn(): array => $figures !== [] ? $figures : self::read($now()[0], time(), [])[0][$experimentid]
+        );
     }
 
     /**
@@ -224,40 +275,34 @@ class progress_overview {
 
         $experiments = $DB->get_records('local_catquizlab_experiment', ['id' => $experimentid]);
 
-        return $experiments === [] ? ['hasruns' => false, 'runs' => []] : self::read($experiments, time())[0][$experimentid];
+        return $experiments === [] ? ['hasruns' => false, 'runs' => []]
+            : self::read($experiments, time(), [$experimentid])[2][$experimentid];
     }
 
     /**
      * The whole population added up: experiments and runs by state, sittings and questions with exact denominators.
      *
-     * @param mixed[][] $snapshots Every experiment's snapshot.
-     * @param mixed[] $forecast The forecast they were built from.
+     * @param mixed[][] $figures Every experiment's figures (figures_of()).
      * @return array<mixed>
      */
-    protected static function totals(array $snapshots, array $forecast): array {
+    protected static function totals(array $figures): array {
         $component = 'local_catquizlab';
         $states = [];
-        $out = ['experiments' => count($snapshots), 'runs' => 0, 'done' => 0, 'total' => 0, 'failed' => 0,
+        $out = ['experiments' => count($figures), 'runs' => 0, 'done' => 0, 'total' => 0, 'failed' => 0,
             'inflight' => 0, 'notstarted' => 0];
-        foreach ($snapshots as $s) {
+        foreach ($figures as $s) {
             $states[$s['state']] = ($states[$s['state']] ?? 0) + 1;
-            $out['runs'] += count($s['runs']);
+            $out['runs'] += (int) $s['runs'];
             $out['done'] += (int) $s['done'];
             $out['total'] += (int) $s['total'];
-            $out['failed'] += (int) $s['now']['failed'];
-            $out['inflight'] += (int) $s['now']['inflight'];
+            $out['failed'] += (int) $s['failed'];
+            $out['inflight'] += (int) $s['inflight'];
             if ($s['state'] === live_progress::DRAFT || ($s['time']['started'] ?? null) === null) {
                 $out['notstarted']++;
             }
         }
         // Questions summed over every run of every experiment, the least certain kind wins (#158 AK2).
-        $runids = [];
-        foreach ($snapshots as $s) {
-            foreach ($s['runs'] as $r) {
-                $runids[] = (int) $r['runid'];
-            }
-        }
-        $questions = question_progress::total(array_intersect_key($forecast['questions'], array_flip($runids)));
+        $questions = question_progress::total(array_filter(array_column($figures, 'questions')));
         $a = (object) ['done' => $questions['done'], 'expected' => $questions['expected'] ?? '–',
             'percent' => $questions['percent'] ?? '–'];
         $questions['text'] = $questions['expected'] === null
@@ -290,13 +335,13 @@ class progress_overview {
      * When everything open will be done: the open experiments' forecasts, then those waiting in the execution queue
      * one after the other (#158 AK3). Without a basis for any of them, no time, and what is known as a lower bound.
      *
-     * @param mixed[][] $snapshots Every experiment's snapshot.
+     * @param mixed[][] $figures Every experiment's figures (figures_of()).
      * @param mixed[] $forecast The forecast.
      * @param int[] $queue Experiments waiting in the execution queue, by position.
      * @param int $now The clock.
      * @return array<mixed> reliability, remaining, finish, lowerbound, reason, text.
      */
-    protected static function time(array $snapshots, array $forecast, array $queue, int $now): array {
+    protected static function time(array $figures, array $forecast, array $queue, int $now): array {
         $component = 'local_catquizlab';
         $out = ['reliability' => eta::FINAL, 'remaining' => 0, 'finish' => null, 'lowerbound' => null, 'reason' => '',
             'margin' => null];
@@ -305,7 +350,7 @@ class progress_overview {
         $open = 0;
         $missing = '';
         $provisional = false;
-        foreach ($snapshots as $id => $s) {
+        foreach ($figures as $id => $s) {
             $time = $s['time'];
             if ($time['reliability'] === eta::FINAL) {
                 $lastend = max($lastend, (int) $time['finish']);
@@ -338,11 +383,11 @@ class progress_overview {
         asort($queue);
         foreach (array_keys($queue) as $id) {
             $ended = [eta::NONE, eta::FINAL, eta::STOPPED];
-            if (!isset($snapshots[$id]) || in_array($snapshots[$id]['time']['reliability'], $ended, true)) {
+            if (!isset($figures[$id]) || in_array($figures[$id]['time']['reliability'], $ended, true)) {
                 continue;
             }
             $open++;
-            $work = $snapshots[$id]['time']['own']['workseconds'] ?? null;
+            $work = $figures[$id]['time']['own']['workseconds'] ?? null;
             if ($work === null || $slots <= 0) {
                 $missing = $missing !== '' ? $missing : 'eta:whyqueuedunknown';
                 $out['reliability'] = $out['reliability'] === eta::UNRELIABLE ? eta::UNRELIABLE : eta::CALCULATING;
@@ -354,7 +399,7 @@ class progress_overview {
 
         if ($open === 0) {
             $out['finish'] = $lastend > 0 ? $lastend : null;
-            $out['reliability'] = $snapshots === [] ? eta::NONE : eta::FINAL;
+            $out['reliability'] = $figures === [] ? eta::NONE : eta::FINAL;
         } else if ($missing !== '') {
             $out['remaining'] = null;
             $out['reason'] = get_string($missing, $component);

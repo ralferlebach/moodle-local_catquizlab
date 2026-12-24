@@ -30,6 +30,12 @@ use local_catquizlab\local\se_source;
 use local_catquizlab\local\subscale_evaluator;
 use local_catquizlab\local\trace_digest;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_validity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_validity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\se_source::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\local_analysis::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\subscale_evaluator::class)]
 /**
  * Every consumer reads the sitting's one verified decision (#197 AK03, re-audit 2026121701).
  *

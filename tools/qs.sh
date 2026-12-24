@@ -23,8 +23,9 @@
 #
 #   MOODLE    Moodle-Wurzel des ersten API-Kontexts (4.5) mit dem Plugin unter local/catquizlab und konfiguriertem
 #             PHPUnit; dort laufen phpcs, PHPDoc, validate, mustache, grunt, PHPUnit und die statische Analyse 4.5.
-#   MOODLE53  Moodle-Wurzel des zweiten API-Kontexts (5.3, public/-Layout) für die statische Analyse 5.3. Fehlt sie,
-#             ist static-analysis-5.3 EXTERN (kein PASS).
+#   MOODLE53  Moodle-Wurzel des zweiten API-Kontexts (5.3, public/-Layout, PHPUnit eingerichtet) für die statische Analyse
+#             5.3 und die ganze PHPUnit-Suite unter 5.3 (phpunit-moodle53; bis 2026122301 lief sie nur in der CI, und ein
+#             geänderter Rückgabewert von Moodle 5.3 fiel erst dort auf). Fehlt sie, sind beide EXTERN (kein PASS).
 #   SA_TOOLS  Werkzeugverzeichnis aus .github/scripts/static-analysis-tools.sh (PHPStan, Psalm, Semgrep, Regeln).
 #   QS_SYNC=1 kopiert vorher den Checkout dieses Skripts (ohne .git und Caches) nach MOODLE[53]/…/local/catquizlab.
 #   QS_PHPUNIT Datenbanken der PHPUnit-Suite, "name=VAR=wert VAR2=wert;name2=…": je Eintrag ein vollständiger Lauf mit
@@ -69,7 +70,7 @@ IFS=';' read -r -a PHPUNIT_DBS <<< "$QS_PHPUNIT"
 for entry in "${PHPUNIT_DBS[@]}"; do
     [ -n "$entry" ] && EXPECTED+=("phpunit-${entry%%=*}")
 done
-EXPECTED+=(coverage)
+EXPECTED+=(phpunit-moodle53 coverage)
 
 if [ "$LIST" = 1 ]; then
     printf '%s\n' "${EXPECTED[@]}"
@@ -428,19 +429,19 @@ fi
 
 # PHPUnit: the whole suite per database, skips fail, R required, the JUnit report must exist and be clean. The server
 # version is the one Moodle's PHPUnit header reports for its connection, not a client's.
-phpunit_db() { # NAME ENVASSIGNMENTS COVER
-    local name="$1" envs="$2" cover="$3" rc
+phpunit_db() { # NAME ENVASSIGNMENTS COVER [MOODLE PLUGIN PUBLIC]
+    local name="$1" envs="$2" cover="$3" root="${4:-$MOODLE}" plugin="${5:-$PLUGIN}" public="${6:-}" rc
     local -a envv=() ini=() cov=()
     read -r -a envv <<< "$envs"
     if [ "$cover" = 1 ]; then
         ini=(-d pcov.enabled=1 -d "pcov.directory=$PLUGIN")
         cov=(--coverage-clover "$QS_OUT/coverage.xml")
     fi
-    cd "$MOODLE" || return 2
-    env "${envv[@]}" php admin/tool/phpunit/cli/util.php --buildconfig > /dev/null || return 2
+    cd "$root" || return 2
+    env "${envv[@]}" php "${public}admin/tool/phpunit/cli/util.php" --buildconfig > /dev/null || return 2
     # The plugin's own phpunit.xml, as moodle-plugin-ci phpunit uses it in the CI: its test suite and its coverage
     # section (tests/coverage.php), not Moodle's top-level configuration with every component in it.
-    env "${envv[@]}" CATQUIZLAB_REQUIRE_R=1 php "${ini[@]}" vendor/bin/phpunit --configuration "$PLUGIN/phpunit.xml" \
+    env "${envv[@]}" CATQUIZLAB_REQUIRE_R=1 php "${ini[@]}" vendor/bin/phpunit --configuration "$plugin/phpunit.xml" \
         --fail-on-skipped --fail-on-warning --fail-on-incomplete --log-junit "$QS_OUT/phpunit-$name.junit.xml" \
         "${cov[@]}"
     rc=$?
@@ -465,6 +466,17 @@ for entry in "${PHPUNIT_DBS[@]}"; do
     fi
     first=0
 done
+if selected phpunit-moodle53; then
+    if [ -z "$MOODLE53" ]; then
+        extern phpunit-moodle53 "PHPUnit" "MOODLE53 nicht gesetzt: lokal nicht geprüft, CI-Pflicht bleibt"
+    else
+        tool="PHPUnit $(cd "$MOODLE53" && php vendor/bin/phpunit --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1), $PHPV"
+        run phpunit-moodle53 "$tool" -- phpunit_db moodle53 "" 0 "$MOODLE53" "$MOODLE53/public/local/catquizlab" public/
+        server=$(grep -m1 -oE '(pgsql|mariadb|mysqli|sqlsrv): [^,)]+' "$QS_OUT/phpunit-moodle53.log" || echo "unbekannt")
+        awk -F'\t' -v OFS='\t' -v s="$server" '$1 == "phpunit-moodle53" { $2 = $2 ", server " s } 1' "$MATRIX" \
+            > "$MATRIX.tmp" && mv "$MATRIX.tmp" "$MATRIX"
+    fi
+fi
 if selected coverage; then
     if [ "$QS_COVERAGE" = 1 ] && [ -f "$QS_OUT/coverage.xml" ]; then
         run coverage "coverage_check.py, pcov $(php -r 'echo phpversion("pcov");')" -- python3 -I \

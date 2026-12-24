@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\population_notice;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_notice::class)]
 /**
  * The warning about the engine's prior population minimum (#193): from the guard's own policy, for 50, another positive
  * value, the default when unset or invalid, a legacy engine and an unreadable one; nothing at 0; the link only for whoever

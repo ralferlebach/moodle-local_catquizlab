@@ -36,8 +36,8 @@ namespace local_catquizlab\local;
  * marks the attempt collected.
  *
  * Reading the engine tables obviously needs the engine and the host activity, so
- * {@see self::collect()} returns null when either is absent (which keeps CI and
- * stand-alone installs green). The trace assembly itself, {@see self::build_trace()},
+ * {@see self::collect()} returns null when either is absent (so a unit test
+ * needs none). The trace assembly itself, {@see self::build_trace()},
  * is pure and testable without any engine.
  */
 class attempt_collector {

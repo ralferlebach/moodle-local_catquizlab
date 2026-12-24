@@ -440,7 +440,6 @@ final class one_start_test extends \advanced_testcase {
      * A preparation that finds another one at work is not done: it is retried by Moodle, not acknowledged for a tick to
      * find the work later (#186, re-audit 05.12.2026 P07).
      *
-     * @covers \local_catquizlab\task\prepare_experiment::execute
      * @return void
      */
     public function test_a_preparation_that_finds_the_lock_taken_is_retried(): void {
@@ -473,8 +472,6 @@ final class one_start_test extends \advanced_testcase {
      * and a new start, a task of the earlier entry prepares nothing; a task queued before 0.7.98, which names no entry,
      * is replaced by the current entry's task instead of being taken for it.
      *
-     * @covers \local_catquizlab\task\prepare_experiment::execute
-     * @covers \local_catquizlab\task\prepare_experiment::queue
      * @return void
      */
     public function test_a_preparation_of_an_earlier_line_entry_prepares_nothing(): void {

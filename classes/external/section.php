@@ -98,15 +98,15 @@ class section extends external_api {
                     break;
                 default:
                     raise_memory_limit(MEMORY_EXTRA);
-                    $selection = array_intersect_key(
-                        array_column($filter, 'value', 'name'),
-                        array_flip(results_query::FILTERS)
-                    );
+                    $given = array_column($filter, 'value', 'name');
+                    $selection = array_intersect_key($given, array_flip(results_query::FILTERS));
+                    // The view it stands under: what is said of scale results belongs to the views made of them.
+                    $tab = array_key_exists($given['tab'] ?? '', results_page::tabs()) ? $given['tab'] : 'overview';
                     if ($id > 0) {
                         $selection['experimentid'] = $id;
                     }
                     $PAGE->set_url('/local/catquizlab/results.php', $selection);
-                    $html = (new results_page(new results_query($selection), 'overview', $selection))->render_basis($id);
+                    $html = (new results_page(new results_query($selection), $tab, $selection))->render_basis($id);
             }
         } finally {
             request_mode::reset($before);

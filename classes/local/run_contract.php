@@ -111,7 +111,7 @@ class run_contract {
         $options = test_provisioner::options_from_definition($definition);
         $check = provisioning_check::compare($runid);
         $provisioned = array_map(static fn(array $pair): mixed => $pair['actual'], $check['checked']);
-        $observed = self::observed($runid);
+        $observed = self::observed_of($runid, $record ? (int) $record->experimentid : 0);
         $na = (array) ($options['na'] ?? []);
         $strategy = (string) $definition['strategy'];
         $usesglobal = strategy_catalog::uses($strategy, 'globalmax');
@@ -292,6 +292,17 @@ class run_contract {
             'status' => $status,
             'note' => $note,
         ];
+    }
+
+    /**
+     * observed(), from its snapshot where the run has ended: read once, when it ends, not at every view of its page (#199).
+     *
+     * @param int $runid The run.
+     * @param int $experimentid Its experiment.
+     * @return array<mixed>
+     */
+    public static function observed_of(int $runid, int $experimentid): array {
+        return result_snapshots::of_run('contract', $runid, $experimentid, static fn(): array => self::observed($runid));
     }
 
     /**

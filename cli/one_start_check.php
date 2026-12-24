@@ -64,6 +64,8 @@ if ($options['help']) {
 }
 global $DB;
 \local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 $t0 = time();
 $timeline = [];
 $say = static function (string $what) use (&$timeline, $t0): void {

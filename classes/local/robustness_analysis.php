@@ -90,20 +90,32 @@ class robustness_analysis {
     public static function cells_of(results_query $query): ?array {
         return $query->snapshot('robustness', [], static function () use ($query): ?array {
             // Without their item lists, which no figure here reads (#147): six hundred items of nine thousand sittings
-            // were most of what this tab held.
-            $observations = [];
+            // were most of what this tab held. Of a sitting of an ended run only what the figures read: its scale
+            // results are stored with its run (kept_scale_rows).
+            $rule = (string) ($query->get_filter()['validityrule'] ?? engine_validity::RULE_UNIFORM);
+            $maps = $query->scale_maps();
+            $kept = new kept_scale_rows(array_map(
+                static fn(array $run): int => (int) $run['experimentid'],
+                $query->runs()
+            ), $maps, $rule);
+            $fields = array_flip(self::FIELDS);
+            $grouped = [];
             foreach ($query->each_observation() as $observation) {
                 unset($observation['items']);
-                $observations[] = $observation;
+                $key = self::cell_key($observation);
+                // The first says what the cell is.
+                $grouped[$key][] = isset($grouped[$key]) && $kept->has((int) $observation['runid'])
+                    ? array_intersect_key($observation, $fields) : $observation;
             }
+            self::$rule = $rule;
 
-            return $observations === [] ? null : self::cells(
-                $observations,
-                $query->scale_maps(),
-                (string) ($query->get_filter()['validityrule'] ?? engine_validity::RULE_UNIFORM)
-            );
+            return $grouped === [] ? null : self::compare($grouped, $maps, $kept);
         });
     }
+
+    /** @var string[] What the figures of a cell read of a sitting beside its scale results. */
+    protected const FIELDS = ['runid', 'attemptid', 'personid', 'valid', 'strategy', 'error', 'stopreached', 'truetheta',
+        'esttheta', 'se', 'nitems', 'runtimems', 'twinid', 'replication'];
 
     /**
      * Compute the outcomes of every cell, and the deltas against its reference.
@@ -124,6 +136,18 @@ class robustness_analysis {
             $grouped[self::cell_key($observation)][] = $observation;
         }
 
+        return self::compare($grouped, $scalemaps);
+    }
+
+    /**
+     * The cells of grouped observations, each beside its reference.
+     *
+     * @param mixed[] $grouped Cell key => its observations.
+     * @param mixed[] $scalemaps Run id => scale map.
+     * @param kept_scale_rows|null $kept The scale results of the runs that have ended, where they are stored.
+     * @return array<array<mixed>>
+     */
+    protected static function compare(array $grouped, array $scalemaps, ?kept_scale_rows $kept = null): array {
         $cells = [];
         foreach ($grouped as $key => $members) {
             $first = $members[0];
@@ -137,7 +161,7 @@ class robustness_analysis {
                 'stratum'     => $first['stratum'],
                 'severity'    => $first['severity'],
                 'n'           => count($members),
-                'outcomes'    => self::outcomes($members, $scalemaps),
+                'outcomes'    => self::outcomes($members, $scalemaps, $kept),
                 'deltas'      => [],
                 'reference'   => null,
                 'isreference' => $first['variant'] === self::REFERENCE_VARIANT,
@@ -174,9 +198,10 @@ class robustness_analysis {
      *
      * @param mixed[] $members The cell's observations.
      * @param mixed[] $scalemaps Run id => scale map.
+     * @param kept_scale_rows|null $kept The scale results of the runs that have ended, where they are stored.
      * @return array<string, float|null> Metric key => value.
      */
-    public static function outcomes(array $members, array $scalemaps = []): array {
+    public static function outcomes(array $members, array $scalemaps = [], ?kept_scale_rows $kept = null): array {
         $errors = [];
         $stopped = 0;
         foreach ($members as $member) {
@@ -201,7 +226,7 @@ class robustness_analysis {
             'runtimems'   => results_query::summarise($members, 'runtimems')['mean'],
         ];
 
-        return $outcomes + self::local_outcomes($members, $scalemaps);
+        return $outcomes + self::local_outcomes($members, $scalemaps, $kept);
     }
 
     /**
@@ -209,9 +234,10 @@ class robustness_analysis {
      *
      * @param mixed[] $members The cell's observations.
      * @param mixed[] $scalemaps Run id => scale map.
+     * @param kept_scale_rows|null $kept The scale results of the runs that have ended, where they are stored.
      * @return array<string, float|null>
      */
-    protected static function local_outcomes(array $members, array $scalemaps): array {
+    protected static function local_outcomes(array $members, array $scalemaps, ?kept_scale_rows $kept = null): array {
         $empty = [
             'localn' => 0,
             'localrmse' => null, 'localbias' => null,
@@ -226,16 +252,20 @@ class robustness_analysis {
         // hundred and eighty thousand rows. Their digests and profiles fetched two hundred sittings at a time, not one
         // query each.
         $rankings = [];
-        $rows = (static function () use ($members, $scalemaps, &$rankings): \Generator {
+        $rows = (static function () use ($members, $scalemaps, $kept, &$rankings): \Generator {
             foreach (array_chunk($members, 200) as $chunk) {
-                results_query::prefetch($chunk);
+                results_query::prefetch(array_values(array_filter(
+                    $chunk,
+                    static fn(array $m): bool => $kept === null || !$kept->has((int) $m['runid'])
+                )));
                 foreach ($chunk as $member) {
                     $map = $scalemaps[$member['runid']] ?? [];
                     if ($map === []) {
                         continue;
                     }
                     // Valid scale results of valid sittings only, as every local figure (#112).
-                    $valid = local_analysis::valid_rows($member + results_query::detail($member), $map, self::$rule);
+                    $valid = $kept !== null && $kept->has((int) $member['runid']) ? $kept->of($member)
+                        : local_analysis::valid_rows($member + results_query::detail($member), $map, self::$rule);
                     yield from $valid;
                     $ranking = local_analysis::ranking($valid, (string) $member['strategy']);
                     if ($ranking !== null) {

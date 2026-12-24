@@ -20,6 +20,9 @@ use local_catquizlab\form\experiment_form;
 use local_catquizlab\local\decimal;
 use local_catquizlab\local\lognormal;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\decimal::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\lognormal::class)]
 /**
  * Decimals in the editor and the defaults of a new experiment (#192): a point or a comma read unambiguously, as the
  * editor's script reads them (the same fixture); nothing unreadable becomes 0; numbers shown in the person's language

@@ -30,6 +30,13 @@ vorige aufgehört hat: dieselbe Datenbank, dasselbe moodledata, dasselbe Experim
 Jeder Job lädt seinen Release-Manifest-Eintrag und seine Nachweise hoch. Ein Download des vorigen Zustands, der
 fehlschlägt, bricht das Segment nicht stillschweigend ab: Schritt 1 meldet ihn als Fehler.
 
+## Versuchszähler
+
+Seit 0.7.99 kostet eine Ausführung, die der Stopp am Segmentende beendet, keinen der drei Versuche
+(`attempt_scheduler::stopped_executions()`, `tests/retry_ceiling_test.php`). Die Ausführungsnummer zählt weiter. Offen
+ist eine Betreiberentscheidung (#172, A): ob das nur für nachweislich saubere Übergaben gelten soll (Lease gültig, Worker
+lebt). Heute gilt es auch, wenn der Worker beim Stopp schon tot war.
+
 ## Was dabei gilt
 
 - Unterbrochen wird nur über den regulären Stopp. Eine Bearbeitung, die gerade gespielt wird, endet mit ihrer Lease

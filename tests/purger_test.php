@@ -122,8 +122,6 @@ final class purger_test extends \advanced_testcase {
      * There is one global emergency instrument (#194): "Stop the pipeline" is the global stop; the maintenance actions
      * refuse while execution is not stopped and quiet, and never act as a stop themselves.
      *
-     * @covers \local_catquizlab\local\purger::kill_tasks
-     * @covers \local_catquizlab\local\purger::kill_workers
      * @return void
      */
     public function test_the_maintenance_actions_refuse_unless_stopped_and_quiet(): void {
@@ -152,7 +150,6 @@ final class purger_test extends \advanced_testcase {
      * Stopped and quiet: only this plugin's stuck work-building tasks are dropped — not a running one, not one that
      * carries an order, not another plugin's.
      *
-     * @covers \local_catquizlab\local\purger::kill_tasks
      * @return void
      */
     public function test_only_our_stuck_work_building_tasks_are_dropped(): void {
@@ -205,7 +202,6 @@ final class purger_test extends \advanced_testcase {
      * Stopped and quiet: the registry is cleared generation by generation; a process registered since keeps its row,
      * and no lease of another execution is given back.
      *
-     * @covers \local_catquizlab\local\purger::kill_workers
      * @return void
      */
     public function test_clearing_workers_waits_for_quiet_and_keeps_newer_generations(): void {

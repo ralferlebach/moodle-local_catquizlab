@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\resume_baseline;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\resume_baseline::class)]
 /**
  * The resume rule of the long-run check (#172 DoD02, twenty-check of CI 47519877490).
  *

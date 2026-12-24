@@ -1,6 +1,6 @@
 # CLASSIC-Referenz über Kampagnen: wissenschaftlicher Vergleichsvertrag (#198)
 
-Stand: Re-Audit 2026122201 (Build 2026122301). Code: `classes/local/classic_reference.php`, `classes/local/mode_detection.php`,
+Stand: Re-Audit 2026122301 (Build 2026122400). Code: `classes/local/classic_reference.php`, `classes/local/mode_detection.php`,
 `research/R/detection.R`.
 
 ## Wann eine Quell-Sitzung Referenz einer Ziel-Sitzung ist
@@ -24,6 +24,12 @@ Stand: Re-Audit 2026122201 (Build 2026122301). Code: `classes/local/classic_refe
      beiden Seiten als Version aufgezeichnet und gleich. Manifeste vor 2026122301 nennen den Adapter nicht: Dann gilt
      die Version, die Moodles Upgrade-Protokoll für den Zeitpunkt des Laufs belegt. Gibt es dort keinen Beleg, wird
      nicht verglichen.
+   - Gespielte Engine: Das Manifest nennt die Engine beim Einrichten des Laufs. Verglichen wird die, unter der
+     tatsächlich gespielt wurde: Jede Ausführung schreibt beim Start und beim Binden Versionen und Commit in ihre
+     Historie (`attemptlog.engine`, seit 2026122400). Für ältere Ausführungen belegt Moodles Upgrade-Protokoll, dass
+     zwischen Einrichten und letzter Ausführung nichts wechselte. Wechselte die Engine während des Laufs
+     (`engine-changed-while-played`) oder gibt es keinen Beleg (`engine-version-unproven`), wird nicht verglichen; die
+     Seite nennt den Grund in Worten. Nichts wird nachgetragen oder geraten.
    - Lab (`local_catquizlab`): auf beiden Seiten aufgezeichnet. Eine andere Lab-Version ist für sich **kein**
      Ablehnungsgrund. Was sie an einer Sitzung ändern könnte, wird an der Sitzung selbst geprüft:
      - jede gespeicherte Antwort der Referenz ist die Orakel-Ziehung dieses Builds für Zwilling und Item;
@@ -62,6 +68,8 @@ Zwilling mehrere Quell-Sitzungen, von denen keine eine Spur hat, wird er mit Gru
 - `assign()`, `revoke()`, Purge und Löschen nehmen dieselben Experiment-Sperren in der Reihenfolge der IDs. Während ein
   Experiment gelöscht wird, entsteht keine Zuordnung zu ihm. Ein zweiter Entzug meldet, dass nichts mehr aktiv war.
 - Eine Zuordnung, deren Identitäten sich seit dem Zuordnen geändert haben, paart nichts (`changed-since-assignment`).
+  Seit 2026122400 gehört die gespielte Engine zu den Identitäten: Eine Zuordnung, für deren Läufe sie nicht belegt ist,
+  ist nach dem Upgrade ausgesetzt.
   Weil der Vergleich jetzt strenger ist (Läufe einzeln, Lab-Notiz, ungerundete Profile), kann eine vor 2026122301
   angelegte Zuordnung nach dem Upgrade ausgesetzt sein. Sie muss dann geprüft und neu zugeordnet werden. Daten
   werden dabei nicht verändert.

@@ -49,7 +49,7 @@ class manifest {
             'plugins'     => self::plugin_versions(),
             'engine'      => [
                 'available' => environment::engine_available(),
-                'githash'   => self::engine_git_hash(),
+                'githash'   => self::engine_commit(),
             ],
             'environment' => [
                 'moodleversion' => $CFG->version ?? null,
@@ -171,7 +171,7 @@ class manifest {
      *
      * @return string|null The 40-character commit hash, or null if unavailable.
      */
-    protected static function engine_git_hash(): ?string {
+    public static function engine_commit(): ?string {
         $dir = \core_component::get_component_directory('local_catquiz');
         if ($dir === null) {
             return null;

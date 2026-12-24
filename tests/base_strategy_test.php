@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\form\experiment_form;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
 /**
  * The base strategy is the author's (#191 AK01): kept with a sweep of strategies, through save, reload and copy; never
  * replaced by "fastest" because it was not sent; a missing or unknown one is an error on its field.

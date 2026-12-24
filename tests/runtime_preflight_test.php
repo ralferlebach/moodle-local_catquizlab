@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\worker_launcher;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
 /**
  * The runtime checked in the context that will run the workers (#196 incident 09.12.2026, #184): a home that cannot be
  * created or written is a blocker named with its class, path and account — before any slot is reserved — and the same

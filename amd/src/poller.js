@@ -34,6 +34,7 @@
  * @param {object} o What the poller is given.
  * @param {function(object): Promise<object>} o.request Ask the server: given {scope, revision}, resolves to its answer.
  * @param {function(object): void} o.apply Put an answer on the page (not called for "unchanged").
+ * @param {function(object): void} [o.unchanged] Told of an answer "unchanged": what it says beside the scope.
  * @param {function(number): void} o.failed Say that a poll failed (given the number of failures in a row).
  * @param {function(): boolean} o.hidden Whether the page is hidden.
  * @param {function(): number} o.now The clock, in milliseconds.
@@ -73,6 +74,22 @@ export const createPoller = (o) => {
         timer = o.setTimer(tick, delay);
     };
 
+    // An answer that is still asked for: its revision kept, and the page told what it says.
+    const take = (answer) => {
+        failures = 0;
+        revision = String(answer.revision || '');
+        quiet = !!answer.settled;
+        if (!answer.unchanged) {
+            counts.applied++;
+            o.apply(answer);
+            return;
+        }
+        counts.unchanged++;
+        if (o.unchanged) {
+            o.unchanged(answer);
+        }
+    };
+
     const tick = async() => {
         timer = null;
         if (!running || o.hidden()) {
@@ -101,15 +118,7 @@ export const createPoller = (o) => {
                 counts.stale++;
                 delay = 0;
             } else {
-                failures = 0;
-                revision = String(answer.revision || '');
-                quiet = !!answer.settled;
-                if (answer.unchanged) {
-                    counts.unchanged++;
-                } else {
-                    counts.applied++;
-                    o.apply(answer);
-                }
+                take(answer);
                 delay = quiet ? settled : interval;
             }
         } catch (error) {

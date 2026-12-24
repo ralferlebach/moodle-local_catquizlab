@@ -154,6 +154,9 @@ register_shutdown_function(static function () use ($lock): void {
     $lock->release();
 });
 
+// Workers of an earlier check keep that one's faults for as long as they live (#201): none of them plays this one.
+\local_catquizlab\local\check_workers::begin();
+
 $strategy = (string) $options['strategy'];
 $persons = max(1, (int) $options['persons']);
 $deadline = time() + (max(1, (int) $options['minutes']) * MINSECS);

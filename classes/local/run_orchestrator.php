@@ -32,7 +32,7 @@ namespace local_catquizlab\local;
  * create and bind the CAT test, then the persons/users/course/enrolment, then queue
  * the attempts — advancing the run's status to scheduled. Every stage delegates to a
  * building block that guards the engine, so without the engine setup reports each
- * stage as skipped rather than failing (CI and stand-alone stay green). The actual
+ * stage as skipped rather than failing (a unit test needs no engine). The actual
  * playing, collection and aggregation happen asynchronously via the worker and tasks.
  */
 class run_orchestrator {

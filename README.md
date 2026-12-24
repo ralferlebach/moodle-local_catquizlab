@@ -61,7 +61,7 @@ tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
 
 ## Status
 
-**0.8.0** (`MATURITY_BETA`, version 2026120901). The whole chain — definition, sweep expansion,
+**0.8.0** (`MATURITY_BETA`). The whole chain — definition, sweep expansion,
 provisioning, engine materialisation, played attempt, trace collection,
 evaluation and export — has been exercised end to end **against a real CAT
 engine**, not only against guard paths: a simulated person sits an adaptive
@@ -87,30 +87,50 @@ identical definition expands to identical cells either way.
 
 ## Requirements
 
-- Moodle **4.5+** (developed and CI-tested against 4.5, 5.2 and 5.3 on
-  PHP 8.2–8.4 with MariaDB and PostgreSQL; PHP 8.4 with Moodle 5.3).
-  PHP 8.1 is no longer tested: it has been out of support since 31.12.2025.
-- For actual experiment runs (not needed to install the plugin):
-  [`local_catquiz`](https://github.com/Wunderbyte-GmbH/moodle-local_catquiz)
-  and the Wunderbyte fork of `mod_adaptivequiz` including the
-  `adaptivequizcatmodel_catquiz` bridge, plus their own dependency
-  `local_wunderbyte_table`.
+- Moodle **4.5 or newer**, declared as supported up to **5.3** (`version.php`: `requires`, `supported`). The PHPUnit
+  jobs of the CI run exactly these combinations, each on MariaDB and on PostgreSQL:
+
+  | Moodle | PHP | MariaDB | PostgreSQL |
+  |---|---|---|---|
+  | 4.5 | 8.2, 8.3 | 10.11 | 16 |
+  | 5.2 | 8.3 | 10.11 | 16 |
+  | 5.3 | 8.3, 8.4 | 11.4 | 17 |
+
+  Moodle 5.0 and 5.1 lie within the declared range and are not tested. PHP 8.1, which Moodle 4.5 still accepts, is no
+  longer tested: it has been out of support since 31.12.2025.
+- The CAT engine: three plugins are **hard dependencies**, declared in `version.php`. Moodle does not install or upgrade
+  this plugin without them, in at least these versions:
+
+  | Plugin | At least | What it is |
+  |---|---|---|
+  | `local_catquiz` | 2026090553 | the CAT engine ([Wunderbyte](https://github.com/Wunderbyte-GmbH/moodle-local_catquiz)) |
+  | `mod_adaptivequiz` | 2026090604 | the host activity, in Wunderbyte's fork |
+  | `adaptivequizcatmodel_catquiz` | 2026082704 | the bridge between the two |
+
+  `local_catquiz` itself needs `local_wunderbyte_table`. The release gate plays against this engine set
+  (`.github/engine-pins.env`):
+
+  | Moodle | `local_catquiz` | `mod_adaptivequiz` | bridge |
+  |---|---|---|---|
+  | 4.5 | `ALiSe-v-1.2.0-legacy` b59e40da | `ALiSe-v-1.2.0-legacy` d4139530 | `ALiSe-v-1.2.0-legacy` 4b23376d |
+  | 5.2, 5.3 | `migration-zu-moodle-5.x` df008129 | `v-3.0` 06b68d6f | `v-3.0` bdb34b5b |
+
+  The Worker CI also plays a **candidate** set, the current heads of the same branches: a preview of the engine, not a
+  supported version. A red cell of either set is a red cell, whatever this page says: the state of a commit is in its
+  CI runs.
 - For the Puppeteer worker: Node.js 22.12.0 or newer on the worker host (Puppeteer 26.1.0, pinned with its lockfile).
 
-The engine plugins are **deliberately not declared as hard dependencies**:
-the suite detects them at runtime (`classes/local/environment.php`) and shows
-the result on the settings page, so it installs stand-alone — notably in CI,
-where the engine is absent and every engine-facing path is a guard path.
-Without the engine the plugin is installable and testable but cannot
-provision or play a run.
+Beside the declared dependency the suite looks at the engine at runtime (`classes/local/environment.php`) and shows the
+result on the settings page: an installed plugin may be older or newer than what a strategy needs, or its files may have
+been removed since. What cannot be played is then said and refused instead of failing half way.
 
 ## Installation
 
-Install like any other local plugin into
+Install the engine plugins listed above first, or together with this one; then this plugin like any other local plugin into
 
     /local/catquizlab
 
-then visit *Site administration → Notifications* (or run
+(from Moodle 5.1 on `/public/local/catquizlab`), then visit *Site administration → Notifications* (or run
 `php admin/cli/upgrade.php`). See
 [`docs/dev/testsystem-setup.md`](docs/dev/testsystem-setup.md) for the
 test-system walkthrough including verification steps.
@@ -273,11 +293,13 @@ worker.
 
 The PHPUnit and Behat jobs install the CAT engine as well
 (`.github/scripts/fetch-engine.sh` fetches `local_catquiz`,
-`mod_adaptivequiz` at `v-3.0`, the `adaptivequizcatmodel_catquiz` bridge and
-`local_wunderbyte_table`). The plugin still installs without them — the lint
-jobs run engine-free on purpose — but the guard paths are not the interesting
-ones: the first run against a real engine found five defects that testing
-without it could not have shown.
+`mod_adaptivequiz`, the `adaptivequizcatmodel_catquiz` bridge and
+`local_wunderbyte_table`, on the branch that fits the Moodle version): Moodle
+would not install the plugin without them, and only a real engine shows what
+matters — the first run against one found five defects that testing without it
+could not have shown. The lint jobs read files and install no plugin; they run
+without the engine on purpose, so that a broken engine checkout cannot make the
+coding standard look red.
 
 `worker-e2e.yml` holds the worker's own pipeline and keeps two things apart
 that answer different questions. Its toolchain job needs no Moodle, no token

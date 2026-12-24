@@ -41,7 +41,7 @@ namespace local_catquizlab\local;
  *
  * The engine's numeric ids are read from its constants at runtime. The values
  * listed here are the documented contract used when the engine is absent — in
- * CI and stand-alone installs — so the settings builder stays testable. They
+ * unit tests — so the settings builder stays testable. They
  * are never used to override a constant the engine actually defines.
  */
 class strategy_catalog {

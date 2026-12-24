@@ -228,8 +228,9 @@ class engine_identity {
         if (!$sitting) {
             return self::none(self::SITTING_NOT_FOUND);
         }
-        // Without the activity module there is no activity attempt to find.
-        if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
+        // Without the activity module there is no activity attempt to find. Asked of the plugin, not of the database: the
+        // database's answer was the list of all its tables, for every answer of every sitting (#183 AK04).
+        if (!environment::adaptivequiz_available()) {
             return self::none(self::NO_ENGINE_ATTEMPT);
         }
         [$userid, $instance, $why] = self::owner($sitting);

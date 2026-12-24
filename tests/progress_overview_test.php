@@ -322,10 +322,10 @@ final class progress_overview_test extends \advanced_testcase {
         $playing = $this->experiment('Playing', 2, registry::STATUS_RUNNING, [attempt_scheduler::STATUS_QUEUED => 2,
             attempt_scheduler::STATUS_COLLECTED => 1]);
         $now = time();
-        $build = static function () use ($now): array {
+        $build = static function (int $page = 0, int $perpage = 50) use ($now): array {
             question_progress::reset_caches();
             \local_catquizlab\local\result_snapshots::reset();
-            $build = progress_overview::build(0, 50, $now);
+            $build = progress_overview::build($page, $perpage, $now);
             foreach ($build['experiments'] as &$e) {
                 // The site's workers, on every experiment alike and shown on none of the overview's cards.
                 unset($e['now']['workers'], $e['now']['starting'], $e['now']['workerstates']);
@@ -339,7 +339,28 @@ final class progress_overview_test extends \advanced_testcase {
         \local_catquizlab\task\build_snapshots::build((int) $playing['id']);
         $this->assertSame(4, $DB->count_records('local_catquizlab_snapshot', ['name' => 'progress']));
         $this->assertEquals($cold, $build());
-        $this->assertSame(4, \local_catquizlab\local\result_snapshots::$figures['hit']);
+        // Of each its figures for the totals and its card.
+        $this->assertSame(8, \local_catquizlab\local\result_snapshots::$figures['hit']);
+        // A page of two: the same totals and time, and no card opened but its own (#199 AK02).
+        foreach ([0 => 2, 1 => 2, 2 => 0] as $page => $cards) {
+            $part = $build($page, 2);
+            $this->assertEquals($cold['totals'], $part['totals']);
+            $this->assertEquals($cold['time'], $part['time']);
+            $this->assertEquals(array_slice($cold['experiments'], 2 * $page, 2), $part['experiments']);
+            $this->assertSame(4 + $cards, \local_catquizlab\local\result_snapshots::$figures['hit']);
+        }
+        // Figures without their card: read, both from one reading.
+        $DB->delete_records('local_catquizlab_snapshot', ['name' => 'progress', 'experimentid' => $ended[1]['id']]);
+        $this->assertEquals($cold, $build());
+        // A card without its figures gets them with the next build.
+        \local_catquizlab\task\build_snapshots::build((int) $ended[1]['id']);
+        $DB->delete_records('local_catquizlab_snapshot', ['name' => 'progressfigures']);
+        foreach ($ended as $experiment) {
+            \local_catquizlab\task\build_snapshots::build((int) $experiment['id']);
+        }
+        $this->assertSame(4, $DB->count_records('local_catquizlab_snapshot', ['name' => 'progressfigures']));
+        $this->assertEquals($cold, $build());
+        $this->assertSame(8, \local_catquizlab\local\result_snapshots::$figures['hit']);
         // A card opened later: the runs its section would have had.
         $first = array_column($cold['experiments'], null, 'experimentid')[$ended[0]['id']];
         $this->assertEquals($first['runs'], progress_overview::runs_of((int) $ended[0]['id'])['runs']);
@@ -350,7 +371,7 @@ final class progress_overview_test extends \advanced_testcase {
         \local_catquizlab\local\run_revision::bump($ended[0]['runs'][0]);
         $again = array_column($build()['experiments'], null, 'experimentid')[$ended[0]['id']];
         $this->assertNotEquals($first['done'], $again['done']);
-        $this->assertSame(3, \local_catquizlab\local\result_snapshots::$figures['hit']);
+        $this->assertSame(6, \local_catquizlab\local\result_snapshots::$figures['hit']);
         // Not for whoever may not see the page, and nothing that is no part.
         foreach (['nosuch' => \invalid_parameter_exception::class] as $name => $class) {
             try {

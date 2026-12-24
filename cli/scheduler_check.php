@@ -74,6 +74,8 @@ if ($options['help']) {
     exit(0);
 }
 \local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 $workers = max(1, (int) $options['workers']);
 $persons = max(1, (int) $options['persons']);
 $out = (string) $options['out'] !== '' ? rtrim((string) $options['out'], '/') : make_request_directory();

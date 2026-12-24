@@ -97,6 +97,35 @@ final class stable_sample {
     }
 
     /**
+     * What is kept so far, as a stored entry can hold it: each row with what its key is made of.
+     *
+     * @return array{seen: int, kept: array<array{0: string, 1: mixed[]}>}
+     */
+    public function state(): array {
+        $kept = [];
+        foreach (clone $this->heap as $entry) {
+            $kept[] = [(string) $entry['priority'][2], $entry['data']];
+        }
+
+        return ['seen' => $this->seen, 'kept' => $kept];
+    }
+
+    /**
+     * Go on from a state: a row that was not among the smallest then is not among them later.
+     *
+     * @param mixed[] $state state().
+     * @return void
+     */
+    public function resume(array $state): void {
+        $this->heap = new \SplPriorityQueue();
+        $this->heap->setExtractFlags(\SplPriorityQueue::EXTR_BOTH);
+        foreach ($state['kept'] as [$id, $row]) {
+            $this->offer((string) $id, $row);
+        }
+        $this->seen = (int) $state['seen'];
+    }
+
+    /**
      * Rows offered.
      *
      * @return int

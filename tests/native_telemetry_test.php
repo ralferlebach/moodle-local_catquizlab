@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\native_telemetry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\native_telemetry::class)]
 /**
  * Native load indicators (#189 DoD01): what is there, what is missing, what went back — each said as what it is.
  *

@@ -20,6 +20,8 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
 /**
  * A worker's registration and adoption against interleaved calls (2026120900, #184 AK01/AK02/AK04, re-audit 0.8.0):
  * deterministic, by the registry's injected faults. What two processes do at once against the real site is in

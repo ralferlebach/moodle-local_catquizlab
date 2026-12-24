@@ -6,7 +6,7 @@
 #
 #     bash .github/scripts/ci-gate-selftest.sh SECTION OUT
 #
-# SECTION: clara | verdict | pins | replay | negative | policy | preflight | longrun | d1 | gate | all.
+# SECTION: clara | verdict | pins | replay | negative | policy | preflight | longrun | d1 | gate | docs | all.
 # OUT: where the protocols go (the artifact catquizlab-gate-selftest in the CI). From the plugin's root.
 set -uo pipefail
 section="${1:?section}"
@@ -94,12 +94,16 @@ gate() {
     bash .github/scripts/test_static_analysis_gate.sh | tee "$out/static-analysis-gate.txt" \
     && python3 .github/scripts/test_coverage_check.py 2>&1 | tee "$out/coverage-check.txt"
 }
+docs() { # README, docs and headers against version.php and the PHPUnit matrices (#202): files only.
+    python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+    python3 .github/scripts/test_docs_contract.py 2>&1 | tee "$out/docs-contract.txt"
+}
 
 case "$section" in
-    clara | verdict | pins | replay | negative | policy | preflight | longrun | d1 | gate) "$section" ;;
+    clara | verdict | pins | replay | negative | policy | preflight | longrun | d1 | gate | docs) "$section" ;;
     all)
         failed=()
-        for s in clara verdict pins replay negative policy preflight longrun d1 gate; do
+        for s in clara verdict pins replay negative policy preflight longrun d1 gate docs; do
             echo "== $s"
             "$s" || failed+=("$s")
         done

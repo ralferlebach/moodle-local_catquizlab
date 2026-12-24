@@ -18,9 +18,12 @@ namespace local_catquizlab;
 
 use local_catquizlab\external\live_status;
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\live_revision;
 use local_catquizlab\local\registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\live_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_revision::class)]
 /**
  * The live poll of a settled scope (#199 AK06, DoD02): "unchanged" for a few counts, never for a scope in play.
  *
@@ -130,6 +133,7 @@ final class live_status_revision_test extends \advanced_testcase {
      * @param string $change The change.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('changes')]
     public function test_a_change_moves_the_revision(string $change): void {
         global $DB;
         $this->resetAfterTest();
@@ -217,8 +221,9 @@ final class live_status_revision_test extends \advanced_testcase {
     }
 
     /**
-     * A deadline of the load guard ahead: the view changes with the clock, the scope is not settled; its own caches,
-     * which the view stamps on every computation, move no revision.
+     * A deadline of the load guard ahead: the site's view changes with the clock and is not settled; an experiment that
+     * has ended is not held up by it (re-audit 2026122301), and hears of the workers and the pipeline beside "unchanged".
+     * The guard's own caches, which the view stamps on every computation, move no revision.
      *
      * @return void
      */
@@ -233,8 +238,61 @@ final class live_status_revision_test extends \advanced_testcase {
         set_config('loadguard', json_encode(['checked' => time(), 'since' => time() - 300, 'until' => time() + 120,
             'noreleaseuntil' => 0, 'released' => []]), 'local_catquizlab');
         [$held] = $this->poll($e, $first['revision']);
-        $this->assertFalse($held['settled']);
-        $this->assertFalse($held['unchanged']);
+        $this->assertTrue($held['settled']);
+        $this->assertTrue($held['unchanged']);
+        $this->assertSame(0, $held['liveworkers']);
+        $this->assertSame(
+            ['catquizlab-pipeline-state', 'catquizlab-pipeline-reason'],
+            array_column($held['regions'], 'name')
+        );
+        $this->assertArrayNotHasKey('progress', $held);
+        [$site] = $this->poll(0);
+        $this->assertFalse($site['settled']);
+        [$site] = $this->poll(0, $site['revision']);
+        $this->assertFalse($site['unchanged']);
+    }
+
+    /**
+     * Accepted into the line, no run there yet: about to move, and asked about as what plays (23.12.2026).
+     *
+     * @return void
+     */
+    public function test_an_experiment_in_the_line_is_not_settled(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $e = (int) $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_experiment()->id;
+        $this->assertTrue(live_revision::of($e)['settled']);
+        $entry = $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $e,
+            'state' => execution_queue::WAITING, 'position' => 1, 'timecreated' => time()]);
+        [$first] = $this->poll($e);
+        $this->assertFalse($first['settled']);
+        [$again] = $this->poll($e, $first['revision']);
+        $this->assertFalse($again['unchanged']);
+        $this->assertFalse(live_revision::of(0)['settled']);
+        $DB->update_record('local_catquizlab_execqueue', (object) ['id' => $entry, 'state' => execution_queue::CANCELLED,
+            'timefinished' => time()]);
+        $this->assertTrue(live_revision::of($e)['settled']);
+    }
+
+    /**
+     * What a page is made of is its own: a run of another experiment does not make it reload itself.
+     *
+     * @return void
+     */
+    public function test_the_shape_of_an_experiments_page(): void {
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        ['experimentid' => $e] = $this->settled_experiment();
+        $own = live_status::current_shape($e);
+        $site = live_status::current_shape();
+        ['experimentid' => $other] = $this->settled_experiment();
+        $this->assertSame($own, live_status::current_shape($e));
+        $this->assertNotSame($site, live_status::current_shape());
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_run(['experimentid' => $e]);
+        $this->assertNotSame($own, live_status::current_shape($e));
+        $this->assertSame($own, live_status::current_shape($other));
     }
 
     /**

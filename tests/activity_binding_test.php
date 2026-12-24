@@ -25,6 +25,7 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\run_log;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
 /**
  * The activity a sitting is played in, bound before the sitting is handed out (#187, incident 09.12.2026): a run whose
  * course module is missing, not an adaptive quiz, without its instance, being deleted or in another course hands out

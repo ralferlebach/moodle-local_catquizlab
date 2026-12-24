@@ -19,10 +19,10 @@ namespace local_catquizlab;
 use local_catquizlab\local\analysis_population;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\experiment_definition;
+use local_catquizlab\local\live_revision;
 use local_catquizlab\local\mode_detection;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\request_mode;
-use local_catquizlab\local\live_revision;
 use local_catquizlab\local\result_snapshots;
 use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_query;
@@ -32,9 +32,14 @@ use local_catquizlab\local\run_revision;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\trace_digest;
 use local_catquizlab\local\trace_reader;
+use local_catquizlab\output\results_page;
 use local_catquizlab\task\backfill_engine_measures;
 use local_catquizlab\task\build_snapshots;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\result_snapshots::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\run_revision::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\build_snapshots::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\task\backfill_engine_measures::class)]
 /**
  * The snapshots of finished results (#199 AK04/AK05/AK07, DoD03): the same figures as computed, from no trace; never of
  * another revision, whatever changed and however close in time; built once, thrown away when the data moved on.
@@ -223,6 +228,7 @@ final class result_snapshots_test extends \advanced_testcase {
      * @param string $what The change.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('mutations')]
     public function test_a_change_ends_the_snapshot(string $what): void {
         global $DB;
 
@@ -371,6 +377,30 @@ final class result_snapshots_test extends \advanced_testcase {
         result_snapshots::reset();
         $this->assertSame($cold, $this->figures(['experimentid' => $experimentid]));
         $this->assertSame(2, count(result_snapshots::stored($runids, 'uniform')));
+        // What the ended runs come to is stored, and nothing of them is read again for it: neither a trace nor a block.
+        $parts = $DB->get_fieldset_sql(
+            'SELECT DISTINCT name FROM {local_catquizlab_snapshot} WHERE ' . $DB->sql_like('name', ':part') . ' ORDER BY name',
+            ['part' => 'part-%']
+        );
+        $this->assertSame(['part-counts', 'part-items', 'part-overview', 'part-scales'], $parts);
+        $asks = ['overview' => 'overview', 'validity_counts' => 'counts', 'exposure' => 'items', 'subscale_store' => 'scales'];
+        foreach ($asks as $ask => $name) {
+            result_snapshots::reset();
+            trace_reader::reset();
+            (new results_query(['experimentid' => $experimentid]))->$ask();
+            $this->assertSame(1, result_snapshots::$figures['hit'], $name . ': the part, and no block');
+            $this->assertSame(1, trace_reader::figures()['batches'], $name . ': the playing run only');
+        }
+        // A further run ends: the part of before is of another revision, and the figures are those of all three.
+        run_lifecycle::set_status($runids[1], registry::STATUS_FINISHED, 'test');
+        result_snapshots::reset();
+        $final = $this->figures(['experimentid' => $experimentid]);
+        $DB->delete_records('local_catquizlab_snapshot');
+        result_snapshots::reset();
+        $this->assertSame($this->figures(['experimentid' => $experimentid]), $final);
+        run_lifecycle::set_status($runids[1], registry::STATUS_RUNNING, 'test');
+        build_snapshots::build($experimentid);
+        result_snapshots::reset();
         // The playing run's next result is there at once.
         $attempt = $DB->get_record('local_catquizlab_attempt', ['runid' => $runids[1]], '*', IGNORE_MULTIPLE);
         $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $attempt->id]);
@@ -429,6 +459,87 @@ final class result_snapshots_test extends \advanced_testcase {
     }
 
     /**
+     * What happens to a run while a reader has read half of it and finds the next block damaged.
+     *
+     * @return array<string, array{0: string, 1: bool}>
+     */
+    public static function changes_under_a_reader(): array {
+        return [
+            'nothing' => ['nothing', true],
+            'a later sitting has another result' => ['later', false],
+            'a sitting already read is no result any more, so that the others move up' => ['earlier', false],
+        ];
+    }
+
+    /**
+     * #199 AK05/AK07 (re-audit 2026122301): the rest of a run whose middle block is damaged is computed a block at a time
+     * and is of the revision of the rows before it — or the reading ends. Never rows of two revisions, one after the other.
+     *
+     * @dataProvider changes_under_a_reader
+     * @param string $change What changes.
+     * @param bool $whole Whether the reading comes to its end.
+     * @return void
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('changes_under_a_reader')]
+    public function test_a_damaged_block_and_a_change_under_the_reader(string $change, bool $whole): void {
+        global $DB;
+
+        $experimentid = $this->experiment(1);
+        $filter = ['experimentid' => $experimentid, 'validity' => 'all'];
+        $rows = iterator_to_array((new results_query($filter))->each_observation(), false);
+        result_snapshots::reset();
+        result_snapshots::$block = 1;
+        build_snapshots::build($experimentid);
+        $blocks = array_values($DB->get_records('local_catquizlab_snapshot', ['name' => 'block'], 'id ASC'));
+        $this->assertCount(4, $blocks);
+        $DB->set_field('local_catquizlab_snapshot', 'payload', 'd3Jvbmc=', ['id' => $blocks[2]->id]);
+        result_snapshots::reset();
+        result_snapshots::$block = 1;
+
+        $given = [];
+        $ended = false;
+        try {
+            foreach ((new results_query($filter))->each_observation() as $row) {
+                $given[] = $row;
+                if (count($given) === 2 && $change !== 'nothing') {
+                    $id = $change === 'later' ? $rows[3]['attemptid'] : $rows[0]['attemptid'];
+                    $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $id]);
+                    run_revision::bump_attempts((int) $id);
+                }
+            }
+            $ended = true;
+        } catch (\moodle_exception $e) {
+            $this->assertSame('snapshot:changed', $e->errorcode);
+        }
+        $this->assertSame($whole, $ended);
+        $this->assertEquals($whole ? $rows : array_slice($rows, 0, 2), $given);
+        // Asked again, everything is of the new revision; nothing of a snapshot was written by the reader.
+        result_snapshots::reset();
+        $again = iterator_to_array((new results_query($filter))->each_observation(), false);
+        $this->assertCount($whole ? 4 : 3, $again);
+        $this->assertCount(4, $DB->get_records('local_catquizlab_snapshot', ['name' => 'block']));
+    }
+
+    /**
+     * An ended run without a snapshot that changes while it is read: the pass ends without figures, too.
+     *
+     * @return void
+     */
+    public function test_a_change_during_a_pass_over_traces(): void {
+        global $DB;
+
+        $experimentid = $this->experiment(2);
+        $this->expectException(\moodle_exception::class);
+        $this->expectExceptionMessage(get_string('snapshot:changed', 'local_catquizlab'));
+        foreach ((new results_query(['experimentid' => $experimentid]))->each_observation() as $n => $row) {
+            if ($n === 0) {
+                $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $row['attemptid']]);
+                run_revision::bump_attempts((int) $row['attemptid']);
+            }
+        }
+    }
+
+    /**
      * A finished run asks for its build once; the page's request does, too, for whoever may see results, and no other.
      *
      * @return void
@@ -445,10 +556,28 @@ final class result_snapshots_test extends \advanced_testcase {
             $experimentid,
             [['name' => 'strategy', 'value' => 'lowestsub'], ['name' => 'sesskey', 'value' => 'x']]
         );
-        $this->assertSame(['queued' => true, 'finished' => true], $asked);
+        $this->assertSame(['queued' => true, 'finished' => true, 'ready' => false, 'direct' => false], $asked);
         $selection = [['name' => 'strategy', 'value' => 'lowestsub']];
         $again = \local_catquizlab\external\prepare_results::execute($experimentid, $selection);
         $this->assertFalse($again['queued']);
+        // One row for it, whatever the queue's own answer is (4.5 and 5.2: false, 5.3: the id of the one there).
+        $of = static fn(): array => array_filter(
+            $DB->get_records('task_adhoc', ['classname' => '\\' . build_snapshots::class], 'id ASC'),
+            static fn(\stdClass $t): bool => 'lowestsub'
+                === (json_decode((string) $t->customdata, true)['filter']['strategy'] ?? '')
+        );
+        $this->assertCount(1, $of());
+        // While it runs, a further request queues the next build: this one may have read what has changed since.
+        $first = array_values($of())[0];
+        $DB->set_field('task_adhoc', 'timestarted', time(), ['id' => $first->id]);
+        $this->assertTrue(\local_catquizlab\external\prepare_results::execute($experimentid, $selection)['queued']);
+        $this->assertFalse(\local_catquizlab\external\prepare_results::execute($experimentid, $selection)['queued']);
+        $this->assertCount(2, $of());
+        // One Moodle has given up does not stand for a build to come either.
+        $DB->delete_records_select('task_adhoc', 'id > ?', [$first->id]);
+        $DB->update_record('task_adhoc', (object) ['id' => $first->id, 'timestarted' => null, 'attemptsavailable' => 0]);
+        $this->assertTrue(\local_catquizlab\external\prepare_results::execute($experimentid, $selection)['queued']);
+        $DB->delete_records('task_adhoc', ['id' => $first->id]);
         $this->expectOutputRegex('/snapshot\(s\) stored/');
         \core\task\manager::reset_state();
         foreach (\core\task\manager::get_adhoc_tasks(build_snapshots::class) as $task) {
@@ -458,6 +587,109 @@ final class result_snapshots_test extends \advanced_testcase {
         $this->setUser($this->getDataGenerator()->create_user());
         $this->expectException(\required_capability_exception::class);
         \local_catquizlab\external\prepare_results::execute($experimentid);
+    }
+
+    /**
+     * #199 AK04 (re-audit 2026122301): a page does not compute a large selection while it opens. It says that the figures
+     * are being prepared and shows none of them; one request computes them, a second one finds them; the page then reads.
+     *
+     * @return void
+     */
+    public function test_a_large_selection_is_computed_once_for_all(): void {
+        global $DB, $PAGE;
+
+        $experimentid = $this->experiment(2);
+        $filter = ['experimentid' => $experimentid, 'validity' => 'valid', 'validityrule' => 'uniform'];
+        // The address of the page, as results.php sets it: its links are part of what is compared.
+        $PAGE->set_url('/local/catquizlab/results.php', $filter + ['tab' => 'overview']);
+        $view = static function (bool $compute = false) use ($filter, $experimentid): string {
+            result_snapshots::reset();
+            results_query::$passes = 0;
+
+            return results_page::view('overview', $filter, $experimentid, $compute);
+        };
+        $computed = $view();
+        $this->assertFalse(results_page::$pending, 'a small one is computed as the page opens');
+        $this->assertGreaterThan(0, results_query::$passes);
+
+        set_config('snapshot_direct', 5, 'local_catquizlab');
+        $before = $DB->count_records('local_catquizlab_snapshot');
+        $html = $view();
+        $this->assertTrue(results_page::$pending);
+        $this->assertSame(0, results_query::$passes);
+        $this->assertStringContainsString('catquizlab-pending', $html);
+        $this->assertStringContainsString(get_string('snapshot:pending', 'local_catquizlab', 8), $html);
+        $this->assertStringNotContainsString('catquizlab-basis-line', $html, 'no figure beside it');
+        $this->assertSame($before, $DB->count_records('local_catquizlab_snapshot'), 'a view writes nothing');
+        // Without JavaScript, or asked to: computed on the page, nothing kept.
+        $strip = static fn(string $h): string => (string) preg_replace(
+            '/\d{1,2}\/\d{2}\/\d{2}, \d{2}:\d{2}|id="[^"]*"|#[\w-]+|data:[^"]*|\w+[0-9a-f]{13}\b'
+                . '|\d{8}-\d{6}|\d{4}-\d{2}-\d{2}T[\d:]{8}/',
+            '',
+            $h
+        );
+        $this->assertSame($strip($computed), $strip($view(true)));
+        $this->assertSame($before, $DB->count_records('local_catquizlab_snapshot'));
+
+        $pairs = [];
+        foreach ($filter as $name => $value) {
+            $pairs[] = ['name' => $name, 'value' => (string) $value];
+        }
+        $ask = static function () use ($experimentid, $pairs): array {
+            result_snapshots::reset();
+            results_query::$passes = 0;
+
+            return \core_external\external_api::clean_returnvalue(
+                \local_catquizlab\external\prepare_results::execute_returns(),
+                \local_catquizlab\external\prepare_results::execute($experimentid, $pairs, 'overview')
+            );
+        };
+        $first = $ask();
+        $this->assertTrue($first['ready']);
+        $this->assertGreaterThan(0, results_query::$passes);
+        $this->assertTrue($ask()['ready']);
+        $this->assertSame(0, results_query::$passes, 'the second one computes nothing');
+        $html = $view();
+        $this->assertFalse(results_page::$pending);
+        $this->assertSame(0, results_query::$passes);
+        $this->assertSame($strip($computed), $strip($html));
+
+        $DB->delete_records('local_catquizlab_snapshot');
+        // An experiment still playing: the ended runs' part is asked for in the same way, the playing run is added live.
+        $runid = (int) $DB->get_field_sql('SELECT MIN(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$experimentid]);
+        run_lifecycle::set_status($runid, registry::STATUS_RUNNING, 'test');
+        $view();
+        $this->assertTrue(results_page::$pending);
+        $this->assertTrue($ask()['ready']);
+        $view();
+        $this->assertFalse(results_page::$pending);
+    }
+
+    /**
+     * Results that change while a page reads them are read once more; where they change again, the page says so.
+     *
+     * @return void
+     */
+    public function test_a_page_reads_again_what_changed_under_it(): void {
+        $experimentid = $this->experiment(1);
+        $filter = ['experimentid' => $experimentid, 'validity' => 'all', 'validityrule' => 'uniform'];
+        result_snapshots::reset();
+        $drawn = 0;
+        $changed = static fn(): \moodle_exception => new \moodle_exception('snapshot:changed', 'local_catquizlab');
+        results_page::$fault = static function () use (&$drawn, $changed): void {
+            if ($drawn++ === 0) {
+                throw $changed();
+            }
+        };
+        $this->assertStringContainsString('catquizlab-basis-line', results_page::view('overview', $filter, $experimentid));
+        $this->assertSame(2, $drawn);
+        results_page::$fault = static function () use ($changed): void {
+            throw $changed();
+        };
+        $html = results_page::view('overview', $filter, $experimentid);
+        results_page::$fault = null;
+        $this->assertStringContainsString('catquizlab-changed', $html);
+        $this->assertStringNotContainsString('catquizlab-basis-line', $html);
     }
 
     /**
@@ -578,8 +810,8 @@ final class result_snapshots_test extends \advanced_testcase {
 
         // Settings of playing, keeping and connecting: no result reads them.
         $none = '/^(artefact|capacity_seen|dbreadiness|debuglevel|enabled|experimentcourseid|hub_|lastdispatch|loadguard|'
-            . 'logretention|nativetelemetry|retry_spread|snapshot_maxmb|version|worker|reconcile|runtime|globalcontrol|'
-            . 'guardmetrics|instancerole)/';
+            . 'logretention|nativetelemetry|retry_spread|snapshot_maxmb|snapshot_direct|version|worker|reconcile|runtime|'
+            . 'globalcontrol|guardmetrics|instancerole)/';
         $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($CFG->dirroot . '/local/catquizlab/classes'));
         foreach ($files as $file) {
             preg_match_all("/get_config\(\s*'local_catquizlab',\s*'(\w+)'/", (string) @file_get_contents($file->getPathname()), $m);
@@ -590,5 +822,108 @@ final class result_snapshots_test extends \advanced_testcase {
                 );
             }
         }
+    }
+
+    /**
+     * The check of the population above the figures is stored with them: a view of a finished experiment does not count
+     * its people again, and a change that raises the revision shows at once (#199, regression found by the benchmark).
+     *
+     * @return void
+     */
+    public function test_a_finished_view_does_not_count_the_people_again(): void {
+        global $DB, $PAGE;
+
+        $experimentid = $this->experiment(2);
+        $filter = ['experimentid' => $experimentid];
+        $PAGE->set_url('/local/catquizlab/results.php', $filter);
+        $page = static function () use ($filter): string {
+            result_snapshots::reset();
+            $html = results_page::view('overview', $filter, (int) $filter['experimentid']);
+
+            return preg_match('/data-region="catquizlab-population-problems".*?<\/ul>/s', $html, $m) === 1 ? $m[0] : '';
+        };
+        build_snapshots::build($experimentid);
+        $before = $page();
+        $runid = (int) $DB->get_field_sql('SELECT MIN(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$experimentid]);
+        $people = $DB->get_records('local_catquizlab_person', ['runid' => $runid], 'id', '*', 0, 1);
+        $twin = clone reset($people);
+        unset($twin->id);
+        // Written past every code path: nothing raised the revision, so what is shown is what was stored.
+        $DB->insert_record('local_catquizlab_person', $twin);
+        $this->assertSame($before, $page());
+        $this->assertSame(0, result_snapshots::$figures['miss']);
+        \local_catquizlab\local\run_revision::bump($runid);
+        $this->assertNotSame($before, $page());
+    }
+
+    /**
+     * The robustness cells from the stored scale results of the ended runs are the cells computed from every sitting's
+     * trace and profile — ended or with one run still playing, by either rule, valid sittings or all (#199 AK04, AK07) —
+     * and no trace of an ended run is read for them.
+     *
+     * @return void
+     */
+    public function test_robustness_goes_on_from_the_ended_runs(): void {
+        global $DB;
+
+        $experimentid = $this->experiment(3);
+        // Two items a scale, one right and one wrong: scale results the rules call valid.
+        foreach ($DB->get_records('local_catquizlab_attempt') as $attempt) {
+            $trace = json_decode((string) $attempt->tracejson, true);
+            [$one, $two] = $trace['items'];
+            $more = [$one + 2 => 1.0 - $trace['responses'][$one], $two + 2 => 1.0 - $trace['responses'][$two]];
+            $trace['responses'] += $more;
+            $trace['items'] = array_keys($trace['responses']);
+            $trace['nitems'] = 4;
+            // Every sitting with deviations of its own: rows of another one would show.
+            $trace['scaleabilities'][$one] += 0.01 * ($attempt->id % 97);
+            $trace['scaleabilities'][$two] -= 0.02 * ($attempt->id % 89);
+            foreach ($more as $question => $fraction) {
+                $trace['progress']['playedquestions'][] = ['id' => $question, 'fraction' => $fraction,
+                    'catscaleid' => $question - 2];
+            }
+            $json = (string) json_encode($trace);
+            $DB->update_record('local_catquizlab_attempt', (object) (['id' => $attempt->id, 'tracejson' => $json,
+                'tracebytes' => strlen($json)] + trace_digest::fields($json)));
+        }
+        foreach ($DB->get_records('local_catquizlab_item') as $item) {
+            $item->questionid += 2;
+            $item->itemkey .= 'b';
+            unset($item->id);
+            $DB->insert_record('local_catquizlab_item', $item);
+        }
+        \local_catquizlab\local\engine_validity::reset();
+        $runid = (int) $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$experimentid]);
+        $results = 0;
+        foreach (['uniform', 'engine'] as $rule) {
+            foreach (['valid', 'all'] as $validity) {
+                $filter = ['experimentid' => $experimentid, 'validity' => $validity, 'validityrule' => $rule];
+                $query = new results_query($filter);
+                $direct = robustness_analysis::cells(
+                    iterator_to_array($query->each_observation(), false),
+                    $query->scale_maps(),
+                    $rule
+                );
+                $results += array_sum(array_column(array_column($direct, 'outcomes'), 'localn'));
+                foreach ([registry::STATUS_FINISHED, registry::STATUS_RUNNING] as $status) {
+                    $DB->set_field('local_catquizlab_run', 'status', $status, ['id' => $runid]);
+                    \local_catquizlab\local\run_revision::bump($runid);
+                    result_snapshots::reset();
+                    $this->assertEquals($direct, robustness_analysis::cells_of(new results_query($filter)) ?? [], 'not stored');
+                    build_snapshots::build($experimentid, ['validity' => $validity, 'validityrule' => $rule]);
+                    $DB->delete_records('local_catquizlab_snapshot', ['name' => 'robustness']);
+                    result_snapshots::reset();
+                    trace_reader::reset();
+                    results_query::$detailqueries = 0;
+                    $cells = robustness_analysis::cells_of(new results_query($filter)) ?? [];
+                    $this->assertEquals($direct, $cells, "$rule, $validity");
+                    if ($status === registry::STATUS_FINISHED) {
+                        $this->assertSame(0, trace_reader::figures()['read']);
+                        $this->assertSame(0, results_query::$detailqueries);
+                    }
+                }
+            }
+        }
+        $this->assertGreaterThan(0, $results, 'there are local outcomes to compare');
     }
 }

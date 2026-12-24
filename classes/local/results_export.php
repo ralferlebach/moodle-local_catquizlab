@@ -75,21 +75,43 @@ class results_export {
      * @return array{steps: int, items: int, seconds: float}
      */
     public static function engine_info_cost(results_query $query): array {
-        global $DB;
-
         $steps = [];
         foreach ($query->each_observation() as $row) {
             $steps[(int) $row['runid']] = ($steps[(int) $row['runid']] ?? 0) + (int) ($row['nitems'] ?? 0);
         }
         $work = 0.0;
         $items = 0;
+        $pools = self::pool_sizes(array_keys($steps));
         foreach ($steps as $runid => $count) {
-            $pool = $DB->count_records('local_catquizlab_item', ['runid' => $runid]);
-            $items = max($items, $pool);
-            $work += $count * $pool;
+            $items = max($items, $pools[$runid]);
+            $work += $count * $pools[$runid];
         }
 
         return ['steps' => array_sum($steps), 'items' => $items, 'seconds' => $work * self::SECONDS_PER_ITEM_STEP];
+    }
+
+    /**
+     * How many items each run's pool has: counted for all of them together (#199 AK02).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, int> Run => items, 0 included.
+     */
+    protected static function pool_sizes(array $runids): array {
+        global $DB;
+
+        $out = array_fill_keys($runids, 0);
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $counts = $DB->get_records_sql_menu(
+                "SELECT runid, COUNT(1) AS n FROM {local_catquizlab_item} WHERE runid {$insql} GROUP BY runid",
+                $params
+            );
+            foreach ($counts as $runid => $n) {
+                $out[(int) $runid] = (int) $n;
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -117,10 +139,10 @@ class results_export {
         }
         $work = 0.0;
         $pool = 0;
+        $sizes = self::pool_sizes(array_keys($steps));
         foreach ($steps as $runid => $count) {
-            $size = $DB->count_records('local_catquizlab_item', ['runid' => $runid]);
-            $pool = max($pool, $size);
-            $work += $count * $size;
+            $pool = max($pool, $sizes[$runid]);
+            $work += $count * $sizes[$runid];
         }
         // The run and item downloads are per run of the selection, whatever validity its sittings have: one row per
         // run (with its count of sittings, 0 included) and one per materialised item of those runs. The tab counted
@@ -1014,10 +1036,15 @@ class results_export {
         global $DB;
 
         $out = [];
-        foreach (array_keys($query->runs()) as $runid) {
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-            if ($record) {
-                $out[(int) $runid] = test_provisioner::effective_parameters(run_registry::definition_for($record))['ability'];
+        $configs = [];
+        foreach (array_chunk(array_map('intval', array_keys($query->runs())), 100) as $chunk) {
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $chunk, '', 'id, experimentid, manifestjson');
+            // In the order of the selection, whatever the order the database lists them in.
+            foreach ($chunk as $runid) {
+                if (isset($records[$runid])) {
+                    $definition = run_registry::definition_for($records[$runid], $configs);
+                    $out[$runid] = test_provisioner::effective_parameters($definition)['ability'];
+                }
             }
         }
 
@@ -1097,13 +1124,19 @@ class results_export {
      * @param results_query $query The selection.
      * @param string $level One of the LEVEL_ constants.
      * @param string $format csv or json.
+     * @param string $target Where it goes: the answer, or a file.
      * @return void
      */
-    public static function stream(results_query $query, string $level, string $format): void {
+    public static function stream(
+        results_query $query,
+        string $level,
+        string $format,
+        string $target = 'php://output'
+    ): void {
         // A stream of rows, not a dataset: nothing here holds the export.
         $dataset = self::iterate($query, $level);
 
-        $out = fopen('php://output', 'w');
+        $out = fopen($target, 'w');
         if ($out === false) {
             throw new \coding_exception('The output stream cannot be opened for the export');
         }
@@ -1140,6 +1173,33 @@ class results_export {
         }
 
         fclose($out);
+    }
+
+    /**
+     * Write an export to a file of this request, of one state of the results from its first row to its last (#199 AK05).
+     *
+     * What changes while it is read ends the reading; it is then read once more from the beginning. A file sent row by
+     * row could not take back the rows it had sent.
+     *
+     * @param mixed[] $filter The selection.
+     * @param string $level One of the LEVEL_ constants.
+     * @param string $format csv or json.
+     * @return string The file.
+     */
+    public static function to_file(array $filter, string $level, string $format): string {
+        $file = make_request_directory() . '/export.' . $format;
+        try {
+            self::stream(new results_query($filter), $level, $format, $file);
+        } catch (\moodle_exception $e) {
+            if ($e->errorcode !== 'snapshot:changed') {
+                throw $e;
+            }
+            result_snapshots::forget_states();
+            classic_reference::reset_caches();
+            self::stream(new results_query($filter), $level, $format, $file);
+        }
+
+        return $file;
     }
 
     /**

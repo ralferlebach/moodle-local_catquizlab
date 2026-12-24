@@ -582,7 +582,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * (attempt_cleanup::delete_for_instance()), only because every CAT attempt of that activity is the run's own
      * account's. B is untouched.
      *
-     * @covers \local_catquizlab\local\purger::delete_experiment
      * @return void
      */
     public function test_cat_rows_left_after_the_host_is_gone_go_through_the_adapter(): void {
@@ -614,8 +613,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * The gone activity is named by a CAT attempt of another account too: not the run's alone. Nothing of it is
      * deleted, the deletion stops with the reason and is not retried (#161: a retry finds the same rows).
      *
-     * @covers \local_catquizlab\local\purger::delete_experiment
-     * @covers \local_catquizlab\task\delete_experiment::execute
      * @return void
      */
     public function test_a_cat_row_of_another_account_on_the_gone_activity_blocks_the_deletion(): void {
@@ -661,7 +658,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * The run keeps its own activity's instance from the moment it is bound to it (#161 AK3, re-audit 08.12.2026): the
      * cleanup after the course module is gone reads it from there, never from CAT attempts.
      *
-     * @covers \local_catquizlab\local\run_registry::bind_activity
      * @return void
      */
     public function test_the_run_keeps_its_own_instance(): void {
@@ -685,7 +681,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * 08.12.2026: the instance was derived from CAT attempts). Nothing of it is deleted — neither that activity's rows nor
      * the run's own — and the deletion says why. RED with purger.php of 0.7.98: both activities were cleaned.
      *
-     * @covers \local_catquizlab\local\purger::delete_experiment
      * @return void
      */
     public function test_cat_rows_of_an_activity_the_run_does_not_own_are_not_guessed(): void {
@@ -719,7 +714,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * A run without a recorded instance (bound before 0.7.99 and gone before the upgrade could read it) is not guessed
      * either: its leftover CAT rows block the deletion with their instance.
      *
-     * @covers \local_catquizlab\local\purger::delete_experiment
      * @return void
      */
     public function test_a_run_without_a_recorded_instance_is_not_guessed(): void {
@@ -758,10 +752,10 @@ final class engine_footprint_test extends \advanced_testcase {
      * the other account's rows went with the run's.
      *
      * @dataProvider foreign_rows
-     * @covers \local_catquizlab\local\purger::orphaned_scope
      * @param string $table The other account's row's table.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('foreign_rows')]
     public function test_rows_of_another_account_in_the_cleanup_block_it(string $table): void {
         global $DB;
         $this->resetAfterTest();
@@ -801,7 +795,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * Two deletions of the lab at the same instance do not interleave (#161 AK3): the one that finds the instance being
      * cleaned leaves everything and is retried; a cleanup that fails halfway leaves the rows for the next attempt.
      *
-     * @covers \local_catquizlab\local\purger::delete_experiment
      * @return void
      */
     public function test_a_cleanup_in_progress_is_waited_for_not_doubled(): void {
@@ -839,7 +832,6 @@ final class engine_footprint_test extends \advanced_testcase {
      * rows while another reads or deletes them. A deletion that finds the instance being cleaned changes nothing and is
      * retried. RED with purger.php of 0.7.99: the activity was deleted under the other deletion's lock.
      *
-     * @covers \local_catquizlab\local\purger::delete_engine_objects
      * @return void
      */
     public function test_the_activity_is_not_deleted_while_another_deletion_holds_it(): void {

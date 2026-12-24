@@ -22,6 +22,8 @@ use local_catquizlab\local\worker_registry;
 
 #[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_registry::class, 'acquire_slot')]
 #[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_registry::class, 'reap')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_registry::class, 'acquire_slot')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_registry::class, 'reap')]
 /**
  * The workers' lifecycle in machine-readable events (R2, #184 AK06): a process taking a slot, a restart under the same
  * identity, a replacement of another identity, and the reaper's verdict with its reason and the leases it handed back.

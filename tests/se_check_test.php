@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\se_check;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\se_check::class)]
 /**
  * The reference of the SE regression (#197 DoD02): at a fixed θ, identical fixed items, the explicit Fisher sum over
  * the engine's productive root items only — pilots (answered, recorded as pilots by the engine) and unanswered out,
@@ -193,6 +194,7 @@ final class se_check_test extends \advanced_testcase {
      * @param string[] $categories The design's categories.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('local_cases')]
     public function test_the_local_scales_against_the_design(
         array $map,
         array $engine,

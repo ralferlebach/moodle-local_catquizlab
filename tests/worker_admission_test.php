@@ -404,9 +404,6 @@ final class worker_admission_test extends \advanced_testcase {
      * of the same worker id changes nothing (#184, re-audit 05.12.2026): the new registration voids its sitting, and
      * the current process goes on.
      *
-     * @covers \local_catquizlab\local\worker_registry::fenced
-     * @covers \local_catquizlab\external\worker_heartbeat::execute
-     * @covers \local_catquizlab\external\job_complete::execute
      * @return void
      */
     public function test_a_process_of_an_earlier_generation_changes_nothing(): void {
@@ -477,7 +474,6 @@ final class worker_admission_test extends \advanced_testcase {
      * The admission is asked again under the claim lock (#184, re-audit 05.12.2026): a process replaced between the
      * first answer and the lock is not handed a sitting.
      *
-     * @covers \local_catquizlab\external\job_claim::execute
      * @return void
      */
     public function test_the_admission_is_asked_again_under_the_claim_lock(): void {
@@ -502,8 +498,6 @@ final class worker_admission_test extends \advanced_testcase {
      * 0.7.99: the registration went through in that window, the old process's claim was committed under the new
      * generation and its sitting stayed running, renewed by the new process's heartbeat.
      *
-     * @covers \local_catquizlab\local\worker_registry::acquire_slot
-     * @covers \local_catquizlab\external\job_claim::execute
      * @return void
      */
     public function test_a_registration_between_recheck_and_claim_leaves_no_foreign_lease(): void {
@@ -554,7 +548,6 @@ final class worker_admission_test extends \advanced_testcase {
     /**
      * Nothing of an experiment whose deletion was accepted is handed out, before its purge runs (#161, P08).
      *
-     * @covers \local_catquizlab\external\job_claim::execute
      * @return void
      */
     public function test_nothing_of_an_experiment_being_deleted_is_handed_out(): void {

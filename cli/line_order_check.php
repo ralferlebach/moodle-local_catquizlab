@@ -47,6 +47,8 @@ use local_catquizlab\local\worker_registry;
 
 [$options] = cli_get_params(['outside' => 0, 'holder' => 0, 'workers' => 4, 'minutes' => 15]);
 \local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 
 $outsiderun = (int) $options['outside'];
 $holderrun = (int) $options['holder'];

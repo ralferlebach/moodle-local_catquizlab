@@ -9,9 +9,10 @@ Stand: Release 0.1.43.
 ## 0. Voraussetzungen
 
 - `local_catquiz`, `mod_adaptivequiz` und das catmodel-Subplugin `catquiz` sind
-  installiert und funktionsfähig (das Plugin erkennt sie zur Laufzeit über
-  `\local_catquizlab\local\environment`; ohne sie laufen die betreffenden
-  Schritte als No-op).
+  installiert und funktionsfähig. Sie sind harte Abhängigkeiten (`version.php`):
+  Moodle installiert das Plugin nicht ohne sie. Ob die vorhandene Engine zu dem
+  passt, was ein Schritt braucht, prüft `\local_catquizlab\local\environment`
+  zusätzlich zur Laufzeit.
 - Das Plugin ist installiert; unter *Website-Administration → Plugins → Lokale
   Plugins → CAT-Experiment-Suite* ist der Hauptschalter aktiviert.
 - Eine **Ziel-Fragekategorie** existiert, in der die materialisierten Fragen

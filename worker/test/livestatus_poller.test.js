@@ -38,13 +38,14 @@ const {createPoller} = new Function(source + '\nreturn {createPoller};')();
  * @returns {object}
  */
 const harness = () => {
-    const h = {now: 0, timers: [], hidden: false, applied: [], failures: [], asked: []};
+    const h = {now: 0, timers: [], hidden: false, applied: [], site: [], failures: [], asked: []};
     let id = 0;
     h.poller = createPoller({
         request: (args) => new Promise((resolve, reject) => {
             h.asked.push({args, resolve, reject, at: h.now});
         }),
         apply: (answer) => h.applied.push(answer),
+        unchanged: (answer) => h.site.push(answer),
         failed: (n) => h.failures.push(n),
         hidden: () => h.hidden,
         now: () => h.now,
@@ -155,8 +156,9 @@ test('a settled scope is asked less often, with its revision; "unchanged" leaves
     await h.advance(1);
     assert.strictEqual(h.asked.length, 2);
     assert.strictEqual(h.asked[1].args.revision, 'r9');
-    await h.answer(1, {revision: 'r9', settled: true, unchanged: true});
+    await h.answer(1, {revision: 'r9', settled: true, unchanged: true, liveworkers: 3});
     assert.strictEqual(h.applied.length, 1, 'unchanged: not applied');
+    assert.deepStrictEqual(h.site.map((a) => a.liveworkers), [3], 'what it says of the installation is handed on, once');
     assert.strictEqual(h.poller.state().counts.unchanged, 1);
     // Resumed elsewhere: the revision moved, the scope is in play again.
     await h.advance(30000);

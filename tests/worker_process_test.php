@@ -19,6 +19,8 @@ namespace local_catquizlab;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_launcher::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
 /**
  * A launcher-started worker killed without a stop report gives its slot again once its process is gone (build
  * 2026122100, #151/#184/#196).

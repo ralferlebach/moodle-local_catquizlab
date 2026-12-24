@@ -1034,7 +1034,7 @@ if ($runid === 0) {
     $PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
     $live = \local_catquizlab\local\live_revision::of(optional_param('experimentid', 0, PARAM_INT));
     $PAGE->requires->js_call_amd('local_catquizlab/livestatus', 'init', [
-        \local_catquizlab\external\live_status::current_shape(),
+        \local_catquizlab\external\live_status::current_shape(optional_param('experimentid', 0, PARAM_INT)),
         optional_param('experimentid', 0, PARAM_INT),
         optional_param('xpage', 0, PARAM_INT),
         // Read before the view below is made: a change in between is another revision, and the first poll shows it.

@@ -24,6 +24,9 @@ use local_catquizlab\local\request_mode;
 use local_catquizlab\local\worker_capacity;
 use local_catquizlab\local\worker_runtime;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_mode::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_capacity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_runtime::class)]
 /**
  * A view writes nothing (#199, re-audit 2026122200: "a normal GET writes the load guard's and the preflight's
  * configuration").

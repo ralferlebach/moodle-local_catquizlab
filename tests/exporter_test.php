@@ -116,8 +116,6 @@ final class exporter_test extends \advanced_testcase {
     /**
      * A spreadsheet is written to the file asked for (#190 AK01: found by the static analysis — the writer's own file
      * path was never set, so writing an xlsx or ods matrix threw instead).
-     *
-     * @covers \local_catquizlab\local\exporter::to_spreadsheet_file
      */
     public function test_spreadsheet_file_is_written(): void {
         $this->resetAfterTest();

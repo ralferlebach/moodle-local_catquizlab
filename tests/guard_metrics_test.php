@@ -21,6 +21,10 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\guard_metrics;
 use local_catquizlab\local\worker_capacity;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\guard_metrics::class)]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_capacity::class, 'guard_view')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\guard_metrics::class, 'cached')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\worker_capacity::class, 'native_view')]
 /**
  * The load guard's count taken apart (#189 AK03, DoD02): events as the guard counts them beside executions, each
  * labelled; the guard's own decision unchanged.
@@ -131,7 +135,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * The operations view shows the native indicators and the guard's count taken apart to operators only, each with
      * its unit and scope (#189 AK04, DoD03); a viewer without the capability gets none of it.
      *
-     * @covers \local_catquizlab\local\worker_capacity::guard_view
      * @return void
      */
     public function test_the_view_is_for_operators_and_says_units_and_scope(): void {
@@ -159,7 +162,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * that finds another taking it gets the last count, none if there is none yet, and waits for nothing. A failure is
      * said and keeps the count before it. RED with worker_capacity.php of 0.7.99: every view counted the window itself.
      *
-     * @covers \local_catquizlab\local\guard_metrics::cached
      * @return void
      */
     public function test_the_count_is_taken_centrally_once_per_ttl_by_one_reader(): void {
@@ -214,8 +216,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * re-audit 0.8.0): that start moves with every evaluation of the guard (now - window), so every view counted
      * again. RED with the 0.8.0 behaviour put back (native_view() passing load_guard()['since'], mutation M1).
      *
-     * @covers \local_catquizlab\local\worker_capacity::native_view
-     * @covers \local_catquizlab\local\guard_metrics::cached
      * @return void
      */
     public function test_a_rolling_window_start_does_not_count_again_within_the_ttl(): void {
@@ -257,7 +257,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * #189 AK04): another reader may have counted between the first read and the lock. RED with the 0.8.0 behaviour put
      * back (counting again with what was read before the lock, mutation M2).
      *
-     * @covers \local_catquizlab\local\guard_metrics::cached
      * @return void
      */
     public function test_the_kept_count_is_read_again_under_the_lock(): void {
@@ -288,8 +287,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * zero. RED with the 0.8.0 behaviour put back ("measured" renewed on a failure, old data shown as new, mutation M3);
      * native_view() of 0.8.0 showed no count as zero events.
      *
-     * @covers \local_catquizlab\local\guard_metrics::cached
-     * @covers \local_catquizlab\local\worker_capacity::native_view
      * @return void
      */
     public function test_a_failed_count_keeps_its_time_and_no_count_is_unknown(): void {
@@ -341,7 +338,6 @@ final class guard_metrics_test extends \advanced_testcase {
      * reader counting, the view gets no count and says that the window changed. RED with the 0.8.0 behaviour put back
      * (the count of the old window handed out, mutation M4).
      *
-     * @covers \local_catquizlab\local\guard_metrics::cached
      * @return void
      */
     public function test_a_changed_window_shows_no_count_of_the_old_one(): void {

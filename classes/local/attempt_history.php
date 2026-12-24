@@ -189,6 +189,8 @@ class attempt_history {
                     (array) (json_decode((string) self::diagnosis_json($detail), true) ?: [])
                 )
                 : ($outcome === self::COLLECTED ? self::take_pending_code($attemptid) : null)),
+            // The engine this execution begins or goes on under (#198 AK02): the run's manifest names the one of its setup.
+            'engine'          => in_array($outcome, engine_use::STAMPED, true) ? engine_use::now() : null,
             'timecreated'     => time(),
         ]);
         // The terminal row of a collection is written: its step of the finalisation is done (R2-P0-2).

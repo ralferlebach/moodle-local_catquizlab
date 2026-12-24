@@ -28,6 +28,7 @@
  */
 
 import Ajax from 'core/ajax';
+import {reload, restore} from 'local_catquizlab/page_reload';
 import {createPoller} from 'local_catquizlab/poller';
 import {stale as markStale} from 'local_catquizlab/section';
 
@@ -382,6 +383,22 @@ const pollFailed = (failures) => {
 };
 
 /**
+ * What of the installation stands on the page of a finished experiment: the workers, the pipeline. They go on moving
+ * for other experiments; the experiment's own figures do not, and are not sent (#199 AK06).
+ *
+ * @param {Object} answer The answer "unchanged".
+ */
+const applySite = (answer) => {
+    setRegion('catquizlab-liveerror', '');
+    if (answer.liveworkers !== undefined) {
+        setRegion('catquizlab-liveworkers', answer.liveworkers);
+    }
+    (answer.regions || []).forEach((region) => {
+        setRegion(region.name, region.text);
+    });
+};
+
+/**
  * Update the page from one snapshot of the server.
  *
  * @param {Object} status The snapshot.
@@ -404,7 +421,7 @@ const applySnapshot = (status) => {
     applyRunCards(status.runs);
 
     if (status.status && applyStatusBar(status.status)) {
-        window.location.reload();
+        reload();
         return;
     }
 
@@ -428,7 +445,7 @@ const applySnapshot = (status) => {
     } else if (renderedShape !== status.shape) {
         // The page has more or fewer rows than it was rendered with. That
         // is the one change patching cannot make honestly.
-        window.location.reload();
+        reload();
     }
 };
 
@@ -446,6 +463,7 @@ export const init = (shape, experimentid, page, known) => {
     experimentId = parseInt(experimentid, 10) || 0;
     overviewPage = parseInt(page, 10) || 0;
     rememberSections();
+    restore();
 
     if (poller !== null) {
         poller.stop();
@@ -459,6 +477,7 @@ export const init = (shape, experimentid, page, known) => {
             args: {experimentid: scope.experimentid, page: scope.page, revision: revision},
         }])[0],
         apply: applySnapshot,
+        unchanged: applySite,
         failed: pollFailed,
         // Nothing is gained by asking while nobody is looking, and a hidden tab that keeps polling is a hidden tab
         // that keeps a server busy (and, on a laptop, the battery).

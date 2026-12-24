@@ -425,6 +425,7 @@
         <FIELD NAME="diagnosis" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The reported error taken apart: phase, url, errorcode, exception, file, line, answers, slot. JSON."/>
         <FIELD NAME="correlationid" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="The request this execution was reported in, to find it in the log."/>
         <FIELD NAME="reasoncode" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Normalised reason the execution ended: a technical failure or the test's own end."/>
+        <FIELD NAME="engine" TYPE="char" LENGTH="120" NOTNULL="false" SEQUENCE="false" COMMENT="The engine the execution began or went on under: versions of local_catquiz, mod_adaptivequiz and the adapter, and the commit (#198). Null: not recorded."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>

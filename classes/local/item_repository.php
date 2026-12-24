@@ -35,7 +35,7 @@ namespace local_catquizlab\local;
  * parameters to produce model-consistent answers.
  *
  * The reads need the engine, so the query methods return null / an empty list
- * when it is absent (CI and stand-alone stay green). The row shaping,
+ * when it is absent (a unit test needs no engine). The row shaping,
  * {@see self::shape_params()}, is pure and testable.
  */
 class item_repository {

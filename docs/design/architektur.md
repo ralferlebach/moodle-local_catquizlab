@@ -150,7 +150,7 @@ Der Backlog E0–E7 ist vollständig umgesetzt. Kernkomponenten (Klassen unter `
 - `local_catquiz_items` (`componentname='question'`, `componentid=questionid`, `catscaleid`, `contextid`, `activeparamid`) + `local_catquiz_itemparams` (`model`, `difficulty`, `discrimination`, `guessing`); Item-Skalen-Verknüpfung über `catscale::add_or_update_testitem_to_scale`.
 - `local_catquiz_personparams` der Live-Instanz trägt `attemptid` + `standarderror` (die gebündelte install.xml war älter).
 
-**Test-/CI-Strategie:** Reine Logik (Statistik, Planung, Templating, Paketbau) ist per PHPUnit abgedeckt; engine-berührende Pfade sind über `environment`-Guards gekapselt (ohne Engine No-op/`skipped`), sodass das Plugin stand-alone installiert und die CI (phpcs/phpmd `|| true`/PHPUnit/Behat über MOODLE_405/502) grün bleibt. Die engine-abhängigen Pfade werden in der Ziel-Instanz verifiziert.
+**Test-/CI-Strategie:** Reine Logik (Statistik, Planung, Templating, Paketbau) ist per PHPUnit abgedeckt; engine-berührende Pfade sind über `environment`-Guards gekapselt (fehlt eine Engine-Funktion: No-op/`skipped`). Seit den harten Abhängigkeiten in `version.php` (`local_catquiz`, `mod_adaptivequiz`, `adaptivequizcatmodel_catquiz`) installiert Moodle das Plugin nur noch mit der Engine; die CI bringt sie in PHPUnit-, Behat-, Oberflächen- und Worker-Jobs mit, die Worker-Pipeline spielt echte Bearbeitungen.
 
 ---
 

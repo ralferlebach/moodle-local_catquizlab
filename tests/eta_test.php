@@ -1147,7 +1147,6 @@ final class eta_test extends \advanced_testcase {
      * #181 AK02 (re-audit 05.12.2026): a bind whose question usage is not known is no generation of answers to count
      * from — the pace is unknown, never the count since an unknown start; with the usage it is known again.
      *
-     * @covers \local_catquizlab\local\run_figures::read
      * @return void
      */
     public function test_a_bind_without_its_usage_gives_no_pace(): void {
@@ -1170,7 +1169,6 @@ final class eta_test extends \advanced_testcase {
      * #181 AK07 (re-audit 05.12.2026): without one admitted worker there is no capacity — not the sittings under a
      * lease nobody may renew — and the forecast says it does not know.
      *
-     * @covers \local_catquizlab\local\eta::forecast
      * @return void
      */
     public function test_leases_without_an_admitted_worker_are_no_capacity(): void {

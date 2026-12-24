@@ -60,6 +60,8 @@ if ($options['help'] || $experimentid <= 0) {
     exit($options['help'] ? 0 : 1);
 }
 \local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 
 $t0 = time();
 $problems = [];

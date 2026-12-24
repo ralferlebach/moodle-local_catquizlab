@@ -43,10 +43,13 @@ namespace local_catquizlab\local;
  */
 class result_snapshots {
     /** @var int The format: raised when what is stored, or how it is computed, changes without a new plugin version. */
-    public const FORMAT = 2;
+    public const FORMAT = 3;
 
     /** @var int Sittings per block. */
     public const BLOCK = 200;
+
+    /** @var int|null Smaller blocks, for tests; null in production. */
+    public static ?int $block = null;
 
     /** @var int Most bytes of one stored entry. */
     public const MAXENTRY = 16777216;
@@ -74,6 +77,7 @@ class result_snapshots {
     public static function reset(): void {
         self::$states = [];
         self::$figures = ['hit' => 0, 'miss' => 0, 'stored' => 0];
+        self::$block = null;
     }
 
     /**
@@ -171,9 +175,7 @@ class result_snapshots {
         ksort($engine);
         $token = null;
         if ($runids !== [] && count($rows) === count($runids) && !in_array(false, $finished, true)) {
-            $token = hash('sha256', (string) json_encode([$revisions, $engine,
-                $experimentid > 0 ? classic_reference::revision($experimentid) : '',
-                $experimentid > 0 ? self::experiment_fingerprint($experimentid) : '']));
+            $token = hash('sha256', (string) json_encode([$revisions, $engine, self::rests_on($experimentid)]));
         }
 
         return self::$states[$key] = ['token' => $token, 'runs' => $revisions, 'finished' => $finished,
@@ -233,6 +235,7 @@ class result_snapshots {
         if ($stored !== null) {
             return $stored[0];
         }
+        self::demanded($runids);
 
         return self::build($key, $experimentid, 0, $name, $state['token'], $build, static function () use (
             $runids,
@@ -242,6 +245,233 @@ class result_snapshots {
 
             return self::state($runids, $experimentid)['token'];
         });
+    }
+
+    /**
+     * What the ended runs of an experiment come to while others of it still play (#199 AK04): from its entry where one
+     * of their revision is there. One entry a selection: the next run that ends takes the place of the one before.
+     *
+     * @param string $name What is computed.
+     * @param mixed[] $selection What it depends on beside the runs.
+     * @param int[] $runids Every run of the experiment.
+     * @param int $experimentid The experiment.
+     * @param callable $build Computes it over the ended runs.
+     * @return array<mixed>
+     */
+    public static function part(string $name, array $selection, array $runids, int $experimentid, callable $build): array {
+        $token = static function (bool $again) use ($runids, $experimentid): string {
+            if ($again) {
+                self::$states = [];
+            }
+            $state = self::state($runids, $experimentid);
+            $ended = array_filter($state['finished']);
+
+            return hash('sha256', (string) json_encode([array_intersect_key($state['runs'], $ended),
+                array_intersect_key($state['engine'], $ended), self::rests_on($experimentid)]));
+        };
+        ksort($selection);
+        $key = hash('sha256', (string) json_encode(['part', $name, $experimentid, $selection, current_language()]));
+        $now = $token(false);
+        $stored = self::read([$key], $now)[$key] ?? null;
+        if ($stored !== null) {
+            return $stored[0];
+        }
+        self::demanded($runids);
+
+        return self::build($key, $experimentid, 0, 'part-' . $name, $now, $build, static fn(): string => $token(true));
+    }
+
+    /**
+     * A figure of one run that has ended: from its entry, or computed. Of one that plays: computed.
+     *
+     * @param string $name What.
+     * @param int $runid The run.
+     * @param int $experimentid Its experiment.
+     * @param callable $build Computes it.
+     * @return mixed
+     */
+    public static function of_run(string $name, int $runid, int $experimentid, callable $build): mixed {
+        $token = self::run_token($runid);
+        if ($token === null) {
+            return $build();
+        }
+        $key = self::key_of_run($name, $runid);
+        $stored = self::read([$key], $token)[$key] ?? null;
+
+        return $stored !== null ? $stored[0] : self::build(
+            $key,
+            $experimentid,
+            $runid,
+            $name,
+            $token,
+            $build,
+            static function () use ($runid): ?string {
+                self::$states = [];
+
+                return self::run_token($runid);
+            }
+        );
+    }
+
+    /**
+     * Which of these runs have ended.
+     *
+     * @param int[] $runids The runs.
+     * @return int[]
+     */
+    public static function ended(array $runids): array {
+        return $runids === [] ? [] : array_keys(array_filter(self::state($runids)['finished']));
+    }
+
+    /**
+     * A figure of several runs that have ended, in one query: of_run() for those that have an entry of now.
+     *
+     * @param string $name What.
+     * @param int[] $runids The runs, as many as may be held at once.
+     * @return array<int, mixed> Run => the figure; a run without an entry is left out.
+     */
+    public static function of_runs(string $name, array $runids): array {
+        if ($runids === []) {
+            return [];
+        }
+        [$state, $keys] = self::keys_of_runs($name, $runids);
+        $out = [];
+        foreach ($keys === [] ? [] : self::read_raw(array_keys($keys)) as $key => $row) {
+            $runid = $keys[$key];
+            $value = (string) $row->revision === self::stamp(self::run_token_from($runid, $state)) ? self::unpack($row) : null;
+            if ($value !== null) {
+                $out[$runid] = $value[0];
+            }
+        }
+        self::$figures['hit'] += count($out);
+        self::$figures['miss'] += count($keys) - count($out);
+
+        return $out;
+    }
+
+    /**
+     * Which of these runs have such a figure of now; none is read.
+     *
+     * @param string $name What.
+     * @param int[] $runids The runs.
+     * @return int[]
+     */
+    public static function runs_with(string $name, array $runids): array {
+        global $DB;
+
+        $out = [];
+        [$state, $keys] = $runids === [] ? [[], []] : self::keys_of_runs($name, $runids);
+        foreach (array_chunk(array_keys($keys), 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'key');
+            $rows = $DB->get_records_select_menu('local_catquizlab_snapshot', "entrykey $insql", $params, '', 'entrykey, revision');
+            foreach ($rows as $key => $revision) {
+                if ((string) $revision === self::stamp(self::run_token_from($keys[$key], $state))) {
+                    $out[] = $keys[$key];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The runs' state and the keys of a figure of those that have ended.
+     *
+     * @param string $name What.
+     * @param int[] $runids The runs.
+     * @return array{0: mixed[], 1: array<string, int>} state(); key => run.
+     */
+    protected static function keys_of_runs(string $name, array $runids): array {
+        $state = self::state($runids);
+        $keys = [];
+        foreach (array_keys(array_filter($state['finished'])) as $runid) {
+            $keys[self::key_of_run($name, (int) $runid)] = (int) $runid;
+        }
+
+        return [$state, $keys];
+    }
+
+    /**
+     * The key of a run's figure.
+     *
+     * @param string $name What.
+     * @param int $runid The run.
+     * @return string
+     */
+    protected static function key_of_run(string $name, int $runid): string {
+        return hash('sha256', "run|$name|$runid|" . current_language());
+    }
+
+    /**
+     * What a selection of an experiment rests on beside its runs: the CLASSIC reference, the experiment's definition.
+     *
+     * @param int $experimentid The experiment, or 0.
+     * @return string[]
+     */
+    protected static function rests_on(int $experimentid): array {
+        return $experimentid > 0 ? [classic_reference::revision($experimentid), self::experiment_fingerprint($experimentid)]
+            : ['', ''];
+    }
+
+    /** @var int Sittings up to which a page view computes figures nobody has stored; the setting snapshot_direct. */
+    public const DIRECT = 2000;
+
+    /** @var int|null How many sittings the request may compute itself; null: any number (CLI, tasks, a view asked to). */
+    protected static ?int $direct = null;
+
+    /**
+     * Draw a page view that computes no large selection itself (#199 AK04): what is not stored is asked for apart.
+     *
+     * @param callable $view Draws it.
+     * @return mixed What it returned.
+     * @throws snapshot_pending Where figures of a larger selection are missing.
+     */
+    public static function demanding(callable $view): mixed {
+        $before = self::$direct;
+        $most = get_config('local_catquizlab', 'snapshot_direct');
+        self::$direct = $most === false || $most === '' ? self::DIRECT : max(0, (int) $most);
+        try {
+            return $view();
+        } finally {
+            self::$direct = $before;
+        }
+    }
+
+    /**
+     * Whether figures of these runs may be computed here: ends the view where they may not.
+     *
+     * @param int[] $runids The runs.
+     * @return void
+     */
+    public static function demanded(array $runids): void {
+        global $DB;
+
+        if (self::$direct === null || self::$building || $runids === []) {
+            return;
+        }
+        $n = 0;
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $n += $DB->count_records_select('local_catquizlab_attempt', 'runid ' . $insql, $params);
+        }
+        if ($n > self::$direct) {
+            throw new snapshot_pending($n);
+        }
+    }
+
+    /**
+     * A finished run is still of the revision it was read at, or the reading ends.
+     *
+     * @param int $runid The run.
+     * @param string $stamp Its stamp (stored()).
+     * @return void
+     */
+    public static function hold(int $runid, string $stamp): void {
+        self::$states = [];
+        $token = self::run_token($runid);
+        if ($token === null || self::stamp($token) !== $stamp) {
+            throw new \moodle_exception('snapshot:changed', 'local_catquizlab');
+        }
     }
 
     /**
@@ -411,6 +641,9 @@ class result_snapshots {
         return $out;
     }
 
+    /** @var int Seconds a build waits for another one of the same entry. */
+    protected const WAIT = 60;
+
     /** @var int Bytes of stored blocks read ahead in one query. */
     protected const AHEAD = 4194304;
 
@@ -489,9 +722,15 @@ class result_snapshots {
         if (!self::$building || $token === null) {
             return false;
         }
-        $lock = self::lock('blocks-' . $runid . '-' . $rule);
+        $lock = self::lock('blocks-' . $runid . '-' . $rule, self::WAIT);
         if ($lock === null) {
             return false;
+        }
+        if (self::has_blocks($runid, $rule, true)) {
+            // Stored while this one waited.
+            $lock->release();
+
+            return true;
         }
         $store = static fn(int $n, array $block): bool => self::write(
             self::key_of_block($runid, $rule, $n),
@@ -508,7 +747,7 @@ class result_snapshots {
             $fits = true;
             foreach ($rows() as $row) {
                 $block[] = $row;
-                if (count($block) >= self::BLOCK) {
+                if (count($block) >= (self::$block ?? self::BLOCK)) {
                     $fits = $fits && $store($n++, $block);
                     $block = [];
                 }
@@ -656,9 +895,9 @@ class result_snapshots {
         if (!self::$building) {
             return $build();
         }
-        $lock = self::lock($key);
+        // Somebody else building the same is waited for, and what that one stored is taken (one computation for all).
+        $lock = self::lock($key, self::WAIT);
         if ($lock === null) {
-            // Somebody else is building it: computed here for the caller, stored there.
             return $build();
         }
         try {
@@ -735,10 +974,11 @@ class result_snapshots {
      * The lock of an entry's build, or null when somebody holds it.
      *
      * @param string $name What is built.
+     * @param int $wait Seconds to wait for it.
      * @return \core\lock\lock|null
      */
-    protected static function lock(string $name): ?\core\lock\lock {
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_snapshot')->get_lock($name, 0);
+    protected static function lock(string $name, int $wait = 0): ?\core\lock\lock {
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_snapshot')->get_lock($name, $wait);
 
         return $lock === false ? null : $lock;
     }

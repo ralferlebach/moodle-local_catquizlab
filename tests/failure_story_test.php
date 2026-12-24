@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_history::class)]
 /**
  * The failure summary of a long run names how each try ended (#172, re-audit 2026121703).
  *

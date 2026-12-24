@@ -25,7 +25,12 @@ use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_contract;
 use local_catquizlab\local\scale_provisioner;
+use local_catquizlab\output\results_page;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\population_plan::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\person_integrity::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\analysis_population::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\results_query::class)]
 /**
  * The queries of the population and analysis paths do not grow with the runs (#199 AK02, re-audit 2026122200).
  *
@@ -210,5 +215,50 @@ final class query_growth_test extends \advanced_testcase {
         $this->assertFalse($batched[$runs[1]]['ok']);
         $this->assertSame([['twinid' => 'r001-t00001', 'rows' => 2]], $batched[$runs[1]]['duplicates']);
         $this->assertSame(1, $batched[$runs[2]]['untwinned']);
+    }
+
+    /**
+     * Every tab of the results page over all its sittings, computed and from the snapshots, and the folded basis: the same
+     * reads for 2 and for 12 runs (#199 AK02; two reads a run on the overview until 24.12.2026, seen only where there were
+     * sittings to draw). The test-flow tab draws one line a compared sitting of a twin, each from its own whole trace: one
+     * read a line, and nothing beside it.
+     *
+     * @return void
+     */
+    public function test_no_tab_reads_run_by_run(): void {
+        global $PAGE;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $small = $this->experiment(2);
+        $large = $this->experiment(12);
+        $grown = [];
+        foreach (['computed', 'stored'] as $state) {
+            if ($state === 'stored') {
+                foreach ([$small, $large] as $id) {
+                    \local_catquizlab\task\build_snapshots::build($id, ['validity' => 'all']);
+                }
+            }
+            foreach ([...array_keys(results_page::tabs()), 'basis'] as $tab) {
+                $draw = static function (int $id) use ($tab, $PAGE): string {
+                    \local_catquizlab\local\result_snapshots::reset();
+                    results_query::reset_caches();
+                    $filter = ['experimentid' => $id, 'validity' => 'all', 'validityrule' => 'uniform'];
+                    $PAGE->set_url('/local/catquizlab/results.php', $filter + ['tab' => $tab]);
+
+                    return $tab !== 'basis' ? results_page::view($tab, $filter, $id)
+                        : (new results_page(new results_query($filter), 'overview', $filter))->render_basis($id);
+                };
+                $draw($small);
+                $draw($large);
+                $reads = [$this->reads(static fn() => $draw($small)), $this->reads(static fn() => $draw($large))];
+                // The twin compared has a sitting in every run.
+                $lines = $tab === 'testflow' ? 10 : 0;
+                if ($reads[1] !== $reads[0] + $lines) {
+                    $grown[] = "$tab, $state: $reads[0] reads for 2 runs, $reads[1] for 12";
+                }
+            }
+        }
+        $this->assertSame([], $grown);
     }
 }

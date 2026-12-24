@@ -163,8 +163,6 @@ final class report_builder_test extends \advanced_testcase {
      * The experiment report's table has a row per metric and cell, each with that cell's dispersion (#190 AK01: found
      * by the static analysis — report.php read a metric-wide "stability" the report no longer has, so every row showed
      * "—" and no number of runs).
-     *
-     * @covers \local_catquizlab\local\report_builder::experiment_table_rows
      */
     public function test_experiment_table_has_a_row_per_cell(): void {
         global $DB;

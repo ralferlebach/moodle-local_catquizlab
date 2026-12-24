@@ -6,15 +6,69 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-23 — Version 2026122301. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-24 — Version 2026122400. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of fifteen builds, newest first: 2026122301 (this one), 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of sixteen builds, newest first: 2026122400 (this one), 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122400 — 2026-12-24 (re-audit 2026122301, closing order of 23.12.2026)
+
+#### Fixed (red CI)
+
+- PHPUnit on Moodle 5.3: `queue_adhoc_task($task, true)` returns the id of a task that is there already since 5.3, `false`
+  before. `build_snapshots::queue()` took that for "newly queued". `task_queue::once()` looks for a waiting task of the
+  same class and data itself, under a lock, and says the same on every Moodle version. There was no second task.
+- Worker CI, collection under concurrency (#201): a worker of the golden pairs step lived on with its injected fault
+  (`endexecution@15`) and played the next step's sittings, 65 s of hold and an ended execution each. A check that plays now
+  first sends away live workers of this host whose fault setting is not its own, and waits for them. No time budget was
+  changed.
+- Interface CI on Moodle 5.2: "Start accepted" was gone when the page reloaded itself at once. A reload by the page
+  itself keeps the messages that stand, for the same page and at most a minute. An accepted experiment without runs yet
+  counted as settled and was asked for only every 30 s; it no longer does.
+- The test classes carry PHPUnit's attributes beside the annotations (90 deprecations on Moodle 5.3).
+
+#### Fixed (#198: the engine a run was played under)
+
+- The reference compared the engine of the run's setup. It now compares the one played under: each execution writes the
+  engine's versions and commit into its history at its start and its binding (new column
+  `local_catquizlab_attemptlog.engine`); for older ones Moodle's upgrade log proves that nothing changed, or the pair is
+  refused by name. Nothing is filled in afterwards.
+- **After the upgrade** an assignment may be suspended until it is checked and assigned again.
+
+#### Changed (#199: progress and results)
+
+- An experiment that still plays: its ended runs are not read again. Overview, item use, exposure, provenance and scales go
+  on from a stored part of the ended runs and add the playing ones.
+- A large selection nobody has stored is not computed by every reader: the page says that the figures are being prepared and
+  shows none of them, one request computes them, the others wait for it and read. `snapshot_direct` (2000 sittings) is
+  the limit; without JavaScript a link computes them on the page.
+- Robustness of an experiment that still plays takes the scale results of its ended runs from what is stored of each run; it
+  read every sitting's digest and profile again. The deviations of the simulated people are stored with the view, and no
+  results tab asks once a run any more (designs, item pools, question limits).
+- "All experiments" cuts its page before it reads: of every ended experiment the few figures of the totals, a card only for
+  those shown. A run's page reads the traces of an ended run once, when it ends, not at every view.
+- Population and funnel are made when the analysis basis is opened; what is wrong stays above the figures.
+- The reference's revision covers everything the comparison reads. A damaged block is replaced from the traces behind it, of
+  the same revision. A change during a read ends it and it starts once more; CSV and JSON are sent when they are whole, the
+  step level ends with a line that says it is incomplete.
+- `profile=1` shows caches, snapshots and the normalised statements; `cli/bench_http.php` names its metrics for what they
+  are, keeps every cold sample and every fingerprint.
+
+#### Added (#183 AK04)
+
+- `cli/phase_profile.php` counts the rows read and returned per phase, by table, with tables read from end to end, and splits
+  the oracle's REST call into server and setup, token and rights, and the oracle.
+
+#### Fixed (#202: what the documents say)
+
+- README, docs and the CI's header say what `version.php` and the PHPUnit matrices say: three hard dependencies with their
+  minimum versions, the tested combinations of Moodle, PHP and databases. A static comparison in the gate and in both
+  workflows keeps it so.
 
 ### Build 2026122301 — 2026-12-23 (re-audit 2026122201, closing order of 23.12.2026)
 

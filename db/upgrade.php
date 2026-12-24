@@ -945,6 +945,18 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026122301, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026122400) {
+        // The engine each execution is played under (#198 AK02). The executions there are keep none: what they were played
+        // under is proven by the upgrade log or not at all, never filled in here.
+        $table = new xmldb_table('local_catquizlab_attemptlog');
+        $field = new xmldb_field('engine', XMLDB_TYPE_CHAR, '120', null, null, null, null, 'reasoncode');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_plugin_savepoint(true, 2026122400, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.

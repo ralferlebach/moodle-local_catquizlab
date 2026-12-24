@@ -26,6 +26,11 @@ use local_catquizlab\local\live_progress;
 use local_catquizlab\local\reproducibility;
 use local_catquizlab\local\results_query;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_service::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\live_progress::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_status::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_continue::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reproducibility::class)]
 /**
  * The plan as the denominator before the first run row (#186 AK05, re-audit 08.12.2026).
  *

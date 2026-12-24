@@ -36,7 +36,7 @@ namespace local_catquizlab\local;
  * definition is a separate step that needs the activity's form fields.
  *
  * Resolving the config needs the engine and the host activity, so the public
- * methods return null when either is absent (CI and stand-alone stay green).
+ * methods return null when either is absent (a unit test needs no engine).
  */
 class test_binder {
     /** @var string The component under which adaptivequiz CAT tests are registered. */

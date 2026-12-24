@@ -364,9 +364,6 @@ final class experiment_resume_test extends \advanced_testcase {
      * commit (re-audit 05.12.2026 P06): carried out at once it takes its task back; a process that died before the runs'
      * commit leaves the task, and the task resumes them; a task of an earlier line entry resumes nothing.
      *
-     * @covers \local_catquizlab\local\experiment_resume::resume
-     * @covers \local_catquizlab\local\experiment_resume::resume_work
-     * @covers \local_catquizlab\task\prepare_experiment::execute
      * @return void
      */
     public function test_a_resume_that_dies_is_carried_on_by_its_task(): void {

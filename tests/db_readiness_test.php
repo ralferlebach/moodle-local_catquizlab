@@ -286,8 +286,6 @@ final class db_readiness_test extends \advanced_testcase {
      * rate, whatever the counters do — said since the start, not judged. RED with 0.7.97: the restart with the higher
      * counter gave a "rate" over the 600 s.
      *
-     * @covers \local_catquizlab\local\db_readiness::comparable
-     * @covers \local_catquizlab\local\db_readiness::evaluate
      * @return void
      */
     public function test_no_rate_across_a_restart_of_the_server(): void {
@@ -642,7 +640,6 @@ final class db_readiness_test extends \advanced_testcase {
      * #182 AK05 (re-audit 05.12.2026): PostgreSQL's checkpoint pressure — checkpoints requested because the WAL was
      * full against the timed ones — judged only between two readings; since the server started it is said, not judged.
      *
-     * @covers \local_catquizlab\local\db_readiness::evaluate
      * @return void
      */
     public function test_postgresql_checkpoint_pressure_only_between_two_readings(): void {
@@ -680,7 +677,6 @@ final class db_readiness_test extends \advanced_testcase {
      * and data rows as there really are, the CAT engine's progress events included, the index part apart. RED with
      * db_readiness.php of 0.7.98: one attempt, two steps and two data rows assumed, 2988.4 bytes instead of 5242.9.
      *
-     * @covers \local_catquizlab\local\db_readiness::need
      * @return void
      */
     public function test_the_bytes_per_answer_are_calibrated_on_this_site(): void {
@@ -714,8 +710,6 @@ final class db_readiness_test extends \advanced_testcase {
      * the server's uptime. A counter that went back within one run is unknown, not a count since the start. MariaDB's
      * FLUSH STATUS likewise (Uptime_since_flush_status). RED with db_readiness.php of 0.7.98: a delta over the reset.
      *
-     * @covers \local_catquizlab\local\db_readiness::comparable
-     * @covers \local_catquizlab\local\db_readiness::evaluate
      * @return void
      */
     public function test_a_counter_reset_is_no_delta(): void {
@@ -760,7 +754,6 @@ final class db_readiness_test extends \advanced_testcase {
      * #182 AK04 (re-audit 05.12.2026): an engine attempt bound to two sittings credits neither — its answers are not
      * taken off the open work twice.
      *
-     * @covers \local_catquizlab\local\db_readiness::plan
      * @return void
      */
     public function test_an_engine_attempt_bound_twice_is_credited_to_neither(): void {

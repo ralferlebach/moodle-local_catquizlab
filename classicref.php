@@ -168,6 +168,7 @@ if ($active !== null) {
             $table = new html_table();
             $table->head = [get_string('classicref:cell', $component), get_string('classicref:sourcerun', $component),
                 get_string('classicref:twins', $component), get_string('classicref:problems', $component)];
+            $explain = static fn(string $p): string => s(classic_reference::explain($p));
             foreach ($compat['cells'] as $cell) {
                 $table->data[] = [s($cell['condition']), $cell['source'] ?? '–', get_string(
                     'classicref:twincounts',
@@ -177,7 +178,10 @@ if ($active !== null) {
                     'differs' => count($cell['twins']['differs'])]
                 ),
                     $cell['problems'] === [] ? get_string('classicref:compatible', $component)
-                        : s(implode('; ', $cell['problems']))];
+                        : html_writer::alist(
+                            array_map($explain, $cell['problems']),
+                            ['class' => 'mb-0 ps-3']
+                        )];
             }
             $table->attributes['data-region'] = 'catquizlab-classicref-check';
             echo html_writer::table($table);

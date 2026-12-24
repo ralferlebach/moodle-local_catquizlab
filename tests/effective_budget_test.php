@@ -16,6 +16,7 @@
 
 namespace local_catquizlab;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\form\experiment_form::class)]
 /**
  * The budget check of the editor uses the budgets each cell is actually run with (#191 AK03, DoD01).
  *

@@ -20,6 +20,7 @@ use local_catquizlab\local\archive_import;
 use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\experiment_io;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\archive_import::class)]
 /**
  * ZIP import of several definitions (#195 AK01/AK02): an archive is checked as a whole before anything is read — paths,
  * links, encryption, nesting, entry count, sizes and compression ratio — and the chosen valid entries are stored once each,

@@ -23,6 +23,9 @@ require_once(__DIR__ . '/fixtures/cross_process.php');
 
 use local_catquizlab\local\execution_queue;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_service::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_container::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
 /**
  * No double objects when the same step runs in several processes at once (#186 AK02/AK03, finding of 09.12.2026):
  * the runs of a sweep, the experiment's section and the start order, each created once — by real processes on the

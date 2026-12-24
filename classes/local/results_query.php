@@ -193,7 +193,7 @@ class results_query {
         return $out;
     }
 
-    /** @var array<int, int> Effective maximum number of questions by run. */
+    /** @var array<int, array{0: int, 1: int}> By run: its effective question limits, of the test and of a subscale. */
     protected static array $maxitems = [];
 
     /**
@@ -247,19 +247,95 @@ class results_query {
     }
 
     /**
+     * The simulated local deviations of the selected runs' people, each person once: a twin's first row stands for it.
+     *
+     * @return array{people: int, deltas: float[]} How many people; true subscale ability less true global ability, each.
+     */
+    public function local_deviations(): array {
+        $runids = array_map('intval', array_keys($this->runs()));
+
+        return $this->snapshot('deviations', [], static function () use ($runids): array {
+            global $DB;
+
+            $ids = [];
+            foreach (array_chunk($runids, 500) as $chunk) {
+                [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+                // One row a twin, chosen by the database: the others' profiles are not read (fifty thousand of them for
+                // five hundred people).
+                $firsts = $DB->get_recordset_sql(
+                    "SELECT MIN(id) AS id, twinid FROM {local_catquizlab_person}
+                      WHERE runid $in AND twinid IS NOT NULL AND twinid <> '' GROUP BY twinid",
+                    $params
+                );
+                foreach ($firsts as $row) {
+                    $ids['twin:' . $row->twinid] = min((int) $row->id, $ids['twin:' . $row->twinid] ?? PHP_INT_MAX);
+                }
+                $firsts->close();
+                $single = $DB->get_fieldset_select(
+                    'local_catquizlab_person',
+                    'id',
+                    "runid $in AND (twinid IS NULL OR twinid = '')",
+                    $params
+                );
+                foreach ($single as $id) {
+                    $ids['person:' . $id] = (int) $id;
+                }
+            }
+            sort($ids);
+            $deltas = [];
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $people = $DB->get_records_list(
+                    'local_catquizlab_person',
+                    'id',
+                    $chunk,
+                    'id ASC',
+                    'id, abilityglobal, profilejson'
+                );
+                foreach ($people as $person) {
+                    $profile = json_decode((string) $person->profilejson, true) ?: [];
+                    foreach ((array) ($profile['categories'] ?? []) as $category) {
+                        foreach ((array) ($category['subscales'] ?? []) as $subscale) {
+                            $deltas[] = (float) $subscale['theta'] - (float) $person->abilityglobal;
+                        }
+                    }
+                }
+            }
+
+            return ['people' => count($ids), 'deltas' => $deltas];
+        });
+    }
+
+    /**
      * A run's effective questions per subscale, as provisioned; -1 for none (#109).
      *
      * @param int $runid The run.
      * @return int
      */
     public static function run_subscale_maxitems(int $runid): int {
+        self::read_limits([$runid]);
+
+        return self::$maxitems[$runid][1];
+    }
+
+    /**
+     * Read the effective question limits of several runs together (#199 AK02): those read before stay.
+     *
+     * @param int[] $runids The runs.
+     * @return void
+     */
+    public static function read_limits(array $runids): void {
         global $DB;
 
-        $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $definition = $record ? run_registry::definition_for($record) : [];
-
-        return $definition === [] ? -1
-            : (int) test_provisioner::options_from_definition($definition)['maxquestionspersubscale'];
+        $configs = [];
+        foreach (array_chunk(array_values(array_diff($runids, array_keys(self::$maxitems))), 100) as $chunk) {
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $chunk, '', 'id, experimentid, manifestjson');
+            foreach ($chunk as $runid) {
+                $definition = isset($records[$runid]) ? run_registry::definition_for($records[$runid], $configs) : [];
+                $options = $definition === [] ? [] : test_provisioner::options_from_definition($definition);
+                self::$maxitems[$runid] = [(int) ($options['maxquestions'] ?? -1),
+                    (int) ($options['maxquestionspersubscale'] ?? -1)];
+            }
+        }
     }
 
     /**
@@ -269,17 +345,9 @@ class results_query {
      * @return int
      */
     public static function run_maxitems(int $runid): int {
-        global $DB;
+        self::read_limits([$runid]);
 
-        if (!isset(self::$maxitems[$runid])) {
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-            $definition = $record ? run_registry::definition_for($record) : [];
-            self::$maxitems[$runid] = $definition === []
-                ? -1
-                : (int) test_provisioner::options_from_definition($definition)['maxquestions'];
-        }
-
-        return self::$maxitems[$runid];
+        return self::$maxitems[$runid][0];
     }
 
     /**
@@ -473,10 +541,8 @@ class results_query {
     public function validity_counts(): array {
         if ($this->validitycounts['total'] === 0) {
             $this->snapshot('counts', [], function (): bool {
-                foreach ($this->each_observation() as $unused) {
-                    // A pass for its counts.
-                    continue;
-                }
+                // A pass for what the query counts itself.
+                $this->pass_over('counts', [], new item_count_pass(false));
 
                 return true;
             });
@@ -598,92 +664,11 @@ class results_query {
      *     outside and n.
      */
     public function overview(int $maxpoints = 2000): array {
-        return $this->snapshot('overview', [$maxpoints], fn(): array => $this->compute_overview($maxpoints));
-    }
-
-    /**
-     * overview(), computed.
-     *
-     * @param int $maxpoints Most points of a sample.
-     * @return array<mixed>
-     */
-    protected function compute_overview(int $maxpoints): array {
-        $all = new stream_summary();
-        $bystrategy = [];
-        $bycell = [];
-        $itemcounts = [];
-        $seen = 0;
-        // A second reservoir for the ability plots of the global tab (#99):
-        // true and estimated ability, error and run, never more than
-        // $maxpoints kept — and, in the same pass, how many true abilities lie
-        // outside the scale range of their run (#105).
-        // Both samples are drawn the same way on every reading (#147): a plot looks the same each time it is opened.
-        $sample = new stable_sample($maxpoints, 'abilities');
-        $pointsample = new stable_sample($maxpoints, 'lengthprecision');
-        $sampled = 0;
-        $outside = 0;
-        $people = [];
-        $ranges = [];
-
-        foreach ($this->each_observation() as $observation) {
-            if ($observation['esttheta'] !== null && $observation['truetheta'] !== null) {
-                $sampled++;
-                $row = [
-                    'truetheta' => (float) $observation['truetheta'],
-                    'esttheta'  => (float) $observation['esttheta'],
-                    'error'     => (float) $observation['error'],
-                    'runid'     => (int) $observation['runid'],
-                ];
-                $sample->offer((string) $observation['attemptid'], $row);
-                $runid = (int) $observation['runid'];
-                if (!isset($ranges[$runid])) {
-                    $record = $this->run_record($runid);
-                    $ranges[$runid] = ability_distribution::of($record ? run_registry::definition_for($record) : []);
-                }
-                if (!ability_distribution::inside($ranges[$runid], (float) $observation['truetheta'])) {
-                    $outside++;
-                }
-            }
-
-            foreach ((array) ($observation['items'] ?? []) as $item) {
-                $key = (string) $item;
-                $itemcounts[$key] = ($itemcounts[$key] ?? 0) + 1;
-            }
-
-            $all->add($observation);
-            // The simulated people, each once (twins share their ability), for the overview's people section: in this
-            // pass, not in a pass of its own (#147).
-            $people[(string) $observation['twinid'] !== '' ? 'twin:' . $observation['twinid']
-                : 'person:' . $observation['personid']] = (float) $observation['truetheta'];
-
-            $strategy = (string) $observation['strategy'];
-            $bystrategy[$strategy] = $bystrategy[$strategy] ?? new stream_summary();
-            $bystrategy[$strategy]->add($observation);
-
-            $cell = self::cell_key($observation);
-            $bycell[$cell] = $bycell[$cell] ?? new stream_summary();
-            $bycell[$cell]->add($observation);
-
-            // A sample for the scatter chart: an even chance for every sitting, never more than $maxpoints kept.
-            if ($observation['se'] !== null) {
-                $seen++;
-                $pointsample->offer((string) $observation['attemptid'], ['x' => $observation['nitems'],
-                    'y' => $observation['se']]);
-            }
-        }
-
-        return [
-            'all'        => $all,
-            'strategy'   => $bystrategy,
-            'cell'       => $bycell,
-            'itemcounts' => $itemcounts,
-            'points'     => $pointsample->rows(),
-            'sample'     => $sample->rows(),
-            'sampled'    => $sampled,
-            'people'     => $people,
-            'outside'    => $outside,
-            'n'          => $all->count(),
-        ];
+        return $this->snapshot('overview', [$maxpoints], fn(): array => $this->pass_over(
+            'overview',
+            [$maxpoints],
+            new overview_pass($maxpoints, fn(int $runid): mixed => $this->run_record($runid))
+        ));
     }
 
     /**
@@ -703,18 +688,22 @@ class results_query {
         // The counts are those of this pass — of a whole one, not of the few
         // sittings a comparison fetches as themselves.
         if ($this->onlyattempts === null) {
-            $this->validitycounts = self::EMPTY_COUNTS;
-            $this->validtwins = [];
-            $this->alltwins = [];
+            [$this->validitycounts, $this->validtwins, $this->alltwins] = $this->carry !== null
+                ? array_slice($this->carry, 0, 3) : [self::EMPTY_COUNTS, [], []];
         }
         $this->lastpass = null;
-        $pass = ['attempts' => 0, 'replications' => [], 'people' => [], 'cells' => []];
+        // Going on after the runs that have ended (pass_over()): from what they came to.
+        $pass = $this->carry[3] ?? ['attempts' => 0, 'replications' => [], 'people' => [], 'cells' => []];
         if ($this->onlyattempts === null) {
             self::$passes++;
         }
 
         $runs = $this->runs();
+        if ($this->onlyruns !== null) {
+            $runs = array_intersect_key($runs, array_flip($this->onlyruns));
+        }
         if ($runs === []) {
+            $this->lastpass = $this->carry !== null ? $pass : null;
             return;
         }
 
@@ -751,6 +740,14 @@ class results_query {
         // a few sittings or whole traces are asked for. The runs in their order; consecutive runs of one kind together.
         $stored = $this->onlyattempts === null && !$this->wholetraces && !$this->keep
             ? result_snapshots::stored(array_keys($runs), $rule) : [];
+        // What has ended does not change while it is read: checked at the end, so that no figure mixes two revisions.
+        $ended = [];
+        if ($this->onlyattempts === null && !$this->keep) {
+            $ended = array_intersect_key(
+                result_snapshots::state(array_keys($runs))['runs'],
+                array_filter(result_snapshots::state(array_keys($runs))['finished'])
+            );
+        }
         $groups = [];
         $kinds = [];
         $n = -1;
@@ -920,6 +917,10 @@ class results_query {
                 unset($batch);
             }
         }
+        $read = array_diff_key($ended, $stored);
+        if ($read !== [] && run_revision::of(array_keys($read)) !== $read) {
+            throw new \moodle_exception('snapshot:changed', 'local_catquizlab');
+        }
         // A whole pass, read to its end: what it yielded is the provenance, and
         // a caller that has just read it need not read everything again.
         if ($this->onlyattempts === null) {
@@ -938,21 +939,10 @@ class results_query {
      */
     protected function stored_rows(array $stored, array $group, array $runs): \Generator {
         $mode = (string) ($this->filter['validity'] ?? result_validity::VALID);
-        $given = [];
-        $computed = [];
-        foreach (result_snapshots::blocks($stored, $group) as $runid => $block) {
-            if (isset($computed[$runid])) {
-                continue;
-            }
+        $last = [];
+        foreach ($this->whole_blocks($stored, $group, $last) as $runid => $block) {
             $run = $runs[$runid];
-            if ($block === null) {
-                // Damaged: the rest of the run's rows computed, in the same order, after those already handed out.
-                $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
-                $rows = iterator_to_array(self::rows_for_blocks($runid, $rule), false);
-                $block = array_slice($rows, $given[$runid] ?? 0);
-                $computed[$runid] = true;
-            }
-            $given[$runid] = ($given[$runid] ?? 0) + count($block);
+            $last[$runid] = (int) end($block)['attemptid'];
             self::$batchpeople = array_values(array_unique(array_map(static fn(array $r): int => (int) $r['personid'], $block)));
             self::$batchprofiles = null;
             self::$batchattempts = array_map(static fn(array $r): int => (int) $r['attemptid'], $block);
@@ -975,6 +965,51 @@ class results_query {
     /** @var string[] The fields of an observation that are its run's. */
     protected const RUN_FIELDS = ['experimentid', 'experiment', 'cellkey', 'replication', 'tier', 'strategy', 'model',
         'variant', 'strength', 'budget', 'stratum', 'severity'];
+
+    /**
+     * The stored blocks, and in place of one that is damaged the rest of its run, computed a block at a time (#199 AK05).
+     *
+     * The rest is what comes after the last sitting handed out, not after so many rows: rows are in the order of their
+     * sittings. It is of the revision the blocks before it are of, or the reading ends: checked before and after.
+     *
+     * @param mixed[][] $stored result_snapshots::stored().
+     * @param int[] $group The runs wanted, in the order wanted.
+     * @param int[] $last Run => the last sitting handed out, kept by the caller.
+     * @return \Generator<int, non-empty-array<array<mixed>>>
+     */
+    protected function whole_blocks(array $stored, array $group, array &$last): \Generator {
+        $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
+        $computed = [];
+        foreach (result_snapshots::blocks($stored, $group) as $runid => $block) {
+            if (isset($computed[$runid]) || $block === []) {
+                continue;
+            }
+            if ($block !== null) {
+                yield $runid => $block;
+                continue;
+            }
+            $computed[$runid] = true;
+            result_snapshots::hold($runid, $stored[$runid]['stamp']);
+            $after = $last[$runid] ?? 0;
+            $rest = [];
+            foreach (self::rows_for_blocks($runid, $rule) as $row) {
+                if ((int) $row['attemptid'] <= $after) {
+                    continue;
+                }
+                $rest[] = $row;
+                if (count($rest) >= (result_snapshots::$block ?? result_snapshots::BLOCK)) {
+                    // Before they are handed out: what is read of a run that has moved on is not shown beside the rest.
+                    result_snapshots::hold($runid, $stored[$runid]['stamp']);
+                    yield $runid => $rest;
+                    $rest = [];
+                }
+            }
+            result_snapshots::hold($runid, $stored[$runid]['stamp']);
+            if ($rest !== []) {
+                yield $runid => $rest;
+            }
+        }
+    }
 
     /**
      * The observations of one run with what the blocks need beside them, every validity (background build only).
@@ -1063,6 +1098,100 @@ class results_query {
      */
     private static function plus(array &$tally, string|int $key, int $by = 1): void {
         $tally[$key] = ($tally[$key] ?? 0) + $by;
+    }
+
+    /** @var array{0: array<mixed>, 1: int}|null The scale coverage the last pass counted, before it is summed up. */
+    protected ?array $coveragesofar = null;
+
+    /**
+     * @var array{0: array{measured: int, included: int, frominvalid: int, unestimated: int, reasons: int[], uniformvalid: int,
+     *     enginevalid: int, engineunknown: int, sittings: int, sources: int[], diagnosis: int[], unknownitems: int,
+     *     unknownreference: int, withoutitems: int, chain: int[], spread: mixed[]}, 1: int}|null Where a pass over the scale
+     *     results goes on from: the coverage and the scale results without an estimate of the runs that have ended.
+     */
+    protected ?array $coveragefrom = null;
+
+    /** @var int[]|null The runs a pass is held to: those that have ended, or the others (pass_over()). */
+    protected ?array $onlyruns = null;
+
+    /** @var array<mixed>|null What the query itself has counted of the ended runs: a pass over the others goes on from it. */
+    protected ?array $carry = null;
+
+    /**
+     * A pass over the selection that adds up to an aggregate.
+     *
+     * Of an experiment still playing, the runs that have ended first and then the others: what the ended ones come to is
+     * stored (the background build does it when a run ends), and only the others are read again (#199 AK04).
+     *
+     * @param string $name What is added up; the stored part is found by it.
+     * @param mixed[] $args What it depends on beside the filter.
+     * @param pass_aggregate $aggregate The aggregate, empty.
+     * @return mixed Its result.
+     */
+    protected function pass_over(string $name, array $args, pass_aggregate $aggregate): mixed {
+        $part = $this->ended_part($name, $args, function () use ($aggregate): array {
+            foreach ($this->each_observation() as $row) {
+                $aggregate->add($row);
+            }
+
+            return $aggregate->state();
+        });
+        try {
+            if ($part !== null) {
+                $aggregate->resume($part);
+            }
+            foreach ($this->each_observation() as $row) {
+                $aggregate->add($row);
+            }
+        } finally {
+            [$this->onlyruns, $this->carry] = [null, null];
+        }
+
+        return $aggregate->result();
+    }
+
+    /**
+     * What the ended runs of an experiment still playing come to: stored, or computed here; the query is then set to go on
+     * with the other runs.
+     *
+     * @param string $name What.
+     * @param mixed[] $args What it depends on beside the filter.
+     * @param callable $build Computes the state, the query held to the ended runs.
+     * @return array<mixed>|null Null where nothing is to be put together: the pass is one.
+     */
+    protected function ended_part(string $name, array $args, callable $build): ?array {
+        $experimentid = (int) ($this->filter['experimentid'] ?? 0);
+        if ($this->onlyattempts !== null || $this->wholetraces || $this->keep || $experimentid <= 0) {
+            return null;
+        }
+        $scope = $this->scope_run_ids();
+        $finished = array_keys(array_filter(result_snapshots::state($scope, $experimentid)['finished']));
+        if ($finished === [] || count($finished) === count($scope)) {
+            return null;
+        }
+        $filter = $this->filter + ['validity' => result_validity::VALID, 'validityrule' => engine_validity::RULE_UNIFORM];
+        ksort($filter);
+        try {
+            $part = result_snapshots::part(
+                $name,
+                ['filter' => array_map('strval', $filter), 'args' => $args],
+                $scope,
+                $experimentid,
+                function () use ($build, $finished): array {
+                    $this->onlyruns = $finished;
+                    $state = $build();
+
+                    return ['state' => $state, 'carry' => [$this->validitycounts, $this->validtwins, $this->alltwins,
+                        $this->lastpass]];
+                }
+            );
+        } finally {
+            $this->onlyruns = null;
+        }
+        $this->onlyruns = array_values(array_diff($scope, $finished));
+        $this->carry = $part['carry'];
+
+        return $part['state'];
     }
 
     /**
@@ -1637,15 +1766,7 @@ class results_query {
         // Counted as the sittings pass (#99): what metrics::exposure() does,
         // without holding every sitting and a copy of every item list — that
         // was most of the global tab's 230 MB for 50,000 sittings.
-        $counts = [];
-        $n = 0;
-        foreach ($this->each_observation() as $row) {
-            $n++;
-            foreach ((array) ($row['items'] ?? []) as $item) {
-                $key = (string) $item;
-                $counts[$key] = ($counts[$key] ?? 0) + 1;
-            }
-        }
+        ['counts' => $counts, 'n' => $n] = $this->pass_over('items', [], new item_count_pass());
 
         return metrics::exposure_from_counts($counts, $n, $this->pool_size());
     }
@@ -1816,12 +1937,23 @@ class results_query {
     public function subscale_store(): subscale_store {
         if ($this->scalestore === null) {
             $store = $this->snapshot('scales', [], function (): subscale_store {
-                $store = new subscale_store();
-                foreach ($this->each_subscale_observation() as $row) {
-                    $store->add($row);
-                }
+                $read = function (subscale_store $store): subscale_store {
+                    foreach ($this->each_subscale_observation() as $row) {
+                        $store->add($row);
+                    }
 
-                return $store;
+                    return $store;
+                };
+                try {
+                    // Of an experiment still playing: what the ended runs come to, and then the others (pass_over()).
+                    $part = $this->ended_part('scales', [], fn(): array => ['store' => $read(new subscale_store()),
+                        'coverage' => $this->coveragesofar]);
+                    $this->coveragefrom = $part['coverage'] ?? null;
+
+                    return $read($part['store'] ?? new subscale_store());
+                } finally {
+                    [$this->onlyruns, $this->carry] = [null, null];
+                }
             });
             $this->scalestore = $store instanceof subscale_store ? $store : new subscale_store();
         }
@@ -1849,6 +1981,41 @@ class results_query {
     }
 
     /**
+     * The coverage before the first row: nothing counted, or what the runs that have ended came to.
+     *
+     * @return array{measured: int, included: int, frominvalid: int, unestimated: int, reasons: int[], uniformvalid: int,
+     *     enginevalid: int, engineunknown: int, sittings: int, sources: int[], diagnosis: int[], unknownitems: int,
+     *     unknownreference: int, withoutitems: int, chain: int[], spread: mixed[]}
+     */
+    protected function coverage_start(): array {
+        if ($this->coveragefrom !== null) {
+            [$coverage, local_analysis::$unestimated] = $this->coveragefrom;
+            $this->coveragefrom = null;
+
+            return $coverage;
+        }
+        local_analysis::$unestimated = 0;
+
+        return ['measured' => 0, 'included' => 0, 'frominvalid' => 0, 'unestimated' => 0, 'reasons' => [],
+            'uniformvalid' => 0, 'enginevalid' => 0, 'engineunknown' => 0,
+            // The item counts behind it (#113): where they are from, what was
+            // found on the way, and the scale results that are not "measured"
+            // — none administered for certain, or not known.
+            'sittings' => 0, 'sources' => [], 'diagnosis' => [], 'unknownitems' => 0, 'unknownreference' => 0,
+            'withoutitems' => 0,
+            // From what there was to what went in, step by step (#112, section 4):
+            // of the scale results with an administered item, those of valid
+            // sittings; of those, the ones with truth and estimate; of those,
+            // the valid ones — and of those, the ones with a standard error,
+            // which the figures that need one are made of.
+            'chain' => ['fromvalid' => 0, 'paired' => 0, 'valid' => 0, 'withse' => 0],
+            // Per strategy, every collected scale result against the valid
+            // ones (#112, section 5): the spread of the true and the estimated
+            // deviation, their correlation and error.
+            'spread' => []];
+    }
+
+    /**
      * The per-subscale observations, one at a time — and, once read to the end, what they are made of.
      *
      * The analysis and the export read the same rows by the same rule (#115):
@@ -1866,24 +2033,8 @@ class results_query {
         $mode = (string) ($this->filter['validity'] ?? result_validity::VALID);
         $rule = (string) ($this->filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
         $all = new self(['validity' => result_validity::ALL] + $this->filter);
-        $coverage = ['measured' => 0, 'included' => 0, 'frominvalid' => 0, 'unestimated' => 0, 'reasons' => [],
-            'uniformvalid' => 0, 'enginevalid' => 0, 'engineunknown' => 0,
-            // The item counts behind it (#113): where they are from, what was
-            // found on the way, and the scale results that are not "measured"
-            // — none administered for certain, or not known.
-            'sittings' => 0, 'sources' => [], 'diagnosis' => [], 'unknownitems' => 0, 'unknownreference' => 0,
-            'withoutitems' => 0,
-            // From what there was to what went in, step by step (#112, section 4):
-            // of the scale results with an administered item, those of valid
-            // sittings; of those, the ones with truth and estimate; of those,
-            // the valid ones — and of those, the ones with a standard error,
-            // which the figures that need one are made of.
-            'chain' => ['fromvalid' => 0, 'paired' => 0, 'valid' => 0, 'withse' => 0],
-            // Per strategy, every collected scale result against the valid
-            // ones (#112, section 5): the spread of the true and the estimated
-            // deviation, their correlation and error.
-            'spread' => []];
-        local_analysis::$unestimated = 0;
+        $coverage = $this->coverage_start();
+        $all->onlyruns = $this->onlyruns;
         $maps = $this->scale_maps();
         foreach ($all->each_observation() as $observation) {
             $map = $maps[$observation['runid']] ?? [];
@@ -1984,6 +2135,7 @@ class results_query {
                 $coverage['chain']['fromvalid'] += local_analysis::$unestimated - $unestimatedbefore;
             }
         }
+        $this->coveragesofar = [$coverage, local_analysis::$unestimated];
         // By strategy, as accumulated above.
         /** @var array<string, array<string, array<mixed>|null>> $spread */
         $spread = $coverage['spread'];
@@ -2253,10 +2405,8 @@ class results_query {
         // the export tab and the JSON download still peaked above 150 MB on
         // fifty thousand sittings after everything else streamed.
         $figures = $this->snapshot('provenance', [], function (): array {
-            foreach ($this->each_observation() as $unused) {
-                // A pass for what it counts; read to its end it leaves its figures.
-                continue;
-            }
+            // A pass for what it counts; read to its end it leaves its figures.
+            $this->pass_over('counts', [], new item_count_pass(false));
             $pass = $this->lastpass ?? ['attempts' => 0, 'replications' => [], 'people' => [], 'cells' => []];
 
             return ['attempts' => $pass['attempts'], 'replications' => count($pass['replications']),

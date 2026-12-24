@@ -110,7 +110,12 @@ class live_status extends external_api {
         $known = (string) $params['revision'];
         if ($known !== '' && $live['settled'] && hash_equals($live['revision'], $known)) {
             return ['scope' => $experimentid > 0 ? 'experiment' : 'site', 'revision' => $live['revision'],
-                'settled' => true, 'unchanged' => true];
+                'settled' => true, 'unchanged' => true] + ($experimentid > 0 ? [
+                // The installation goes on beside a finished experiment: its workers and its pipeline, a few cheap
+                // reads, apart from the finished view.
+                'liveworkers' => (int) worker_registry::summary()['live'],
+                'regions' => self::site_regions(),
+            ] : []);
         }
 
         $workers = worker_registry::summary();
@@ -162,7 +167,7 @@ class live_status extends external_api {
             // because those add rows, and adding rows from JavaScript would be
             // a second renderer disagreeing with the first.
             'changed'        => $verdict['state'],
-            'shape'          => self::shape(),
+            'shape'          => self::shape($experimentid),
             'regions'        => self::regions($experimentid),
             // The runs of the experiment in view, each carrying the same
             // verdict the page renders from. One snapshot, one source: the
@@ -348,27 +353,32 @@ class live_status extends external_api {
      * Counts, not contents: a run finishing changes its row and is patched; a
      * run appearing changes how many rows there are and is not.
      *
+     * @param int $experimentid The experiment in view, or 0.
      * @return string
      */
-    public static function current_shape(): string {
-        return self::shape();
+    public static function current_shape(int $experimentid = 0): string {
+        return self::shape($experimentid);
     }
 
     /**
      * A fingerprint of what the page is made of.
      *
+     * @param int $experimentid The experiment in view, or 0.
      * @return string
      */
-    protected static function shape(): string {
+    protected static function shape(int $experimentid = 0): string {
         global $DB;
 
+        // The rows this page has: the runs of the experiment in view — a run of another one is no row here, and made this
+        // page reload itself — and the workers, which every page of it lists.
+        $scope = $experimentid > 0 ? ['experimentid' => $experimentid] : [];
         return implode(':', [
-            $DB->count_records('local_catquizlab_run'),
+            $DB->count_records('local_catquizlab_run', $scope),
             $DB->count_records('local_catquizlab_worker'),
             $DB->count_records_select(
                 'local_catquizlab_run',
-                'status <> :finished',
-                ['finished' => \local_catquizlab\local\registry::STATUS_FINISHED]
+                'status <> :finished' . ($experimentid > 0 ? ' AND experimentid = :experimentid' : ''),
+                $scope + ['finished' => \local_catquizlab\local\registry::STATUS_FINISHED]
             ),
         ]);
     }
@@ -391,7 +401,6 @@ class live_status extends external_api {
         // part of this experiment.
         $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown($experimentid);
         $queue = \local_catquizlab\local\status_report::queue($breakdown);
-        $pipeline = \local_catquizlab\local\status_report::pipeline();
         $situation = \local_catquizlab\local\situation::assess($experimentid, $breakdown);
 
         return [
@@ -401,6 +410,19 @@ class live_status extends external_api {
             ['name' => 'catquizlab-situation-reason', 'text' => (string) $situation['detail']],
             ['name' => 'catquizlab-queue-state', 'text' => (string) $queue['state']],
             ['name' => 'catquizlab-queue-reason', 'text' => (string) $queue['reason']],
+            ...self::site_regions(),
+        ];
+    }
+
+    /**
+     * What of the page is of the installation, whatever experiment is in view.
+     *
+     * @return array<array{name: string, text: string}>
+     */
+    protected static function site_regions(): array {
+        $pipeline = \local_catquizlab\local\status_report::pipeline();
+
+        return [
             ['name' => 'catquizlab-pipeline-state', 'text' => (string) $pipeline['state']],
             ['name' => 'catquizlab-pipeline-reason', 'text' => (string) $pipeline['reason']],
         ];

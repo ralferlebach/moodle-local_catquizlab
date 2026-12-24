@@ -25,7 +25,8 @@ namespace local_catquizlab\local;
  * of the run log and of the sittings' execution history, the workers' latest change, the experiment rows and the
  * plugin's settings (not the caches the view stamps on every computation). The same figures give the same revision;
  * any change to them gives another. "Settled": nothing in play — no sitting queued, playing or waiting for its trace,
- * no run that has not finished, no worker reporting in, no deadline of the load guard ahead. Only a settled scope may
+ * no run that has not finished; for the site also no worker reporting in and no deadline of the load guard ahead, which
+ * move nothing of an experiment that has ended. Only a settled scope may
  * be answered "unchanged": while anything is in play the view moves with the clock (forecasts, guard, recovery), and
  * it is computed in full.
  *
@@ -69,6 +70,13 @@ class live_revision {
               WHERE EXISTS (SELECT 1 FROM {local_catquizlab_attempt} a WHERE a.runid = r.id AND a.status {$insql}) {$and}",
             $params + $openparams
         );
+        // Accepted and still in the line: its runs may not even be there yet, and it is about to move (#199, 23.12.2026:
+        // a page opened by the start itself was told "nothing in play" and asked again after half a minute).
+        $inline = $DB->record_exists_select(
+            'local_catquizlab_execqueue',
+            'timefinished = 0 AND state IN (:waiting, :active)' . ($experimentid > 0 ? ' AND experimentid = :experimentid' : ''),
+            $params + ['waiting' => execution_queue::WAITING, 'active' => execution_queue::RUNNING]
+        );
         // The last line of the run log and the last execution event (both append-only): the end of each run's index.
         $lastlog = self::last_of('local_catquizlab_runlog', $experimentid);
         $lasthistory = self::last_of('local_catquizlab_attemptlog', $experimentid);
@@ -107,19 +115,21 @@ class live_revision {
         // An experiment with nothing in play (no sitting open, every run at its end) is not moved by the workers:
         // they serve other experiments (re-audit 2026122200: the global worker state kept a finished experiment's
         // view unsettled and recomputed). The site's scope, and an experiment in play, keep them.
-        $finished = $experimentid > 0 && !$open && $moving === 0 && $runs !== [];
+        $finished = $experimentid > 0 && !$open && !$inline && $moving === 0 && $runs !== [];
         $parts = [
             'runs' => array_map($triple, array_values($runs)),
             'log' => $lastlog,
             'history' => $lasthistory,
             'workers' => $finished ? [] : [(int) $workers->n, (int) $workers->changed, (int) $workers->live],
             'experiments' => [(int) $experiments->n, (int) $experiments->changed],
-            'settings' => hash('sha256', self::settings_fingerprint() . (string) json_encode($guardstate)),
+            // The guard's state governs what is played: nothing of a finished experiment is.
+            'settings' => hash('sha256', self::settings_fingerprint()
+                . ($finished ? '' : (string) json_encode($guardstate))),
         ];
 
         return ['revision' => substr(hash('sha256', (string) json_encode($parts)), 0, 20),
-            'settled' => !$open && $moving === 0 && ($finished || (int) $workers->live === 0)
-                && max($deadlines) <= $now];
+            'settled' => !$open && !$inline && $moving === 0 && ($finished || (int) $workers->live === 0)
+                && ($finished || max($deadlines) <= $now)];
     }
 
     /**

@@ -23,6 +23,7 @@
 import Ajax from 'core/ajax';
 import {getStrings} from 'core/str';
 import Templates from 'core/templates';
+import {reload} from 'local_catquizlab/page_reload';
 import {createLoader} from 'local_catquizlab/section_loader';
 
 /** @type {Map<Element, object>} The loader of each part. */
@@ -98,6 +99,57 @@ const loaderOf = (part, strings) => {
 const partsOf = (details) => Array.from(details.querySelectorAll('[data-section]'))
     .filter((part) => part.closest('details') === details);
 
+/** @type {number} Between two questions whether another request has finished computing, in milliseconds. */
+const PENDING_INTERVAL = 3000;
+
+/** @type {number} Questions after which the page says that it takes longer (each waits for some seconds itself). */
+const PENDING_ROUNDS = 60;
+
+/**
+ * The figures that were not there when the page was made (#199 AK04): asked for, once for everybody who waits for them,
+ * and the page shown again when they are there.
+ *
+ * @param {Element} box The place that stands for them.
+ * @returns {Promise<void>}
+ */
+const awaitFigures = async(box) => {
+    const args = {
+        experimentid: parseInt(box.dataset.experimentid, 10) || 0,
+        filter: pairs(JSON.parse(box.dataset.filter || '{}')),
+        tab: box.dataset.tab,
+    };
+    try {
+        for (let round = 0; round < PENDING_ROUNDS; round++) {
+            const answer = await Ajax.call([{methodname: 'local_catquizlab_prepare_results', args}])[0];
+            if (answer.ready) {
+                box.dataset.state = 'ready';
+                reload();
+                return;
+            }
+            if (answer.direct) {
+                // They cannot be kept: the page computes them itself.
+                window.location.assign(box.dataset.here);
+                return;
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, PENDING_INTERVAL));
+        }
+    } catch (error) {
+        window.console.debug(error);
+    }
+    const [failed, retry] = await getStrings(['snapshot:pendingfailed', 'section:retry']
+        .map((key) => ({key, component: 'local_catquizlab'})));
+    box.dataset.state = 'failed';
+    box.removeAttribute('aria-busy');
+    const text = box.querySelector('[data-region="catquizlab-pending-text"]');
+    text.textContent = failed;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-link btn-sm p-0 ms-2';
+    button.textContent = retry;
+    button.addEventListener('click', () => reload());
+    text.append(button);
+};
+
 /**
  * Load the parts of whatever is opened, now and later.
  *
@@ -119,6 +171,10 @@ export const init = async() => {
     }, true);
     // Open already: a link into the part, or a card the page remembered as open.
     document.querySelectorAll('details[open]').forEach(open);
+    const pending = document.querySelector('[data-region="catquizlab-pending"]');
+    if (pending) {
+        awaitFigures(pending);
+    }
     document.documentElement.setAttribute('data-catquizlab-sections', 'ready');
 };
 

@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\golden_pairs;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\golden_pairs::class)]
 /**
  * Golden pairs fail-closed (#183 DoD02, re-audit 2026122200: golden_pairs.php skipped malformed rows, let the last of
  * two rows of one key stand and passed any identical non-empty subset).
@@ -131,6 +132,7 @@ final class golden_pairs_test extends \advanced_testcase {
      * @param string $said What the comparison must say.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('defects')]
     public function test_a_defect_is_red(string $defect, bool $both, string $said): void {
         $dir = make_request_directory();
         $a = $this->write($dir . '/a.csv', self::rows(), self::manifest());

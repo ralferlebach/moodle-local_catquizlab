@@ -24,8 +24,10 @@
 
 namespace local_catquizlab;
 
+use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\classic_reference;
+use local_catquizlab\local\engine_use;
 use local_catquizlab\local\engine_validity;
 use local_catquizlab\local\experiment_definition;
 use local_catquizlab\local\experiment_service;
@@ -33,12 +35,15 @@ use local_catquizlab\local\item_identity;
 use local_catquizlab\local\local_analysis;
 use local_catquizlab\local\mode_detection;
 use local_catquizlab\local\person_generator;
+use local_catquizlab\local\result_snapshots;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_registry;
 use local_catquizlab\local\scale_provisioner;
 use local_catquizlab\local\twin_response;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\classic_reference::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\mode_detection::class)]
 /**
  * The CLASSIC reference across campaigns (#198 DoD01, DoD02).
  *
@@ -303,6 +308,7 @@ final class classic_reference_test extends \advanced_testcase {
      * @param string $structure The scale structure.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('structures')]
     public function test_one_classic_source_for_two_contrasts(string $structure): void {
         [$short, $middle, $long] = $this->campaigns($structure);
         $internal = $this->classic_of($short);
@@ -411,6 +417,7 @@ final class classic_reference_test extends \advanced_testcase {
      * @param string $reason What the check must say.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('incompatible_campaigns')]
     public function test_an_incompatible_campaign_is_refused(?callable $tweak, string $structure, string $reason): void {
         $short = $this->campaign('Short', ['lowestsub', 'classic'], 6, 'one-by-four');
         $target = $this->campaign('Middle', ['lowestsub'], 9, $structure, $tweak);
@@ -459,6 +466,7 @@ final class classic_reference_test extends \advanced_testcase {
      * @param string $reason What must be said.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('excluded_cases')]
     public function test_an_unpairable_part_is_said_and_not_paired(string $case, string $reason): void {
         global $DB;
 
@@ -610,6 +618,134 @@ final class classic_reference_test extends \advanced_testcase {
     }
 
     /**
+     * What is changed of the source alone, without a run's counter moving, and what the reference says after it.
+     *
+     * @return array<string, array<mixed>>
+     */
+    public static function source_changes(): array {
+        return [
+            'the definition' => ['definition', true],
+            'a run\'s manifest: another model under the same cell' => ['manifest', false],
+            'the evidence of the engine it was played under' => ['upgradelog', false],
+            'the settings of the engine\'s test' => ['testsettings', true],
+            'a person\'s stratum' => ['person', false],
+            'an item\'s content' => ['item', false],
+            'revoked and assigned again within the same second' => ['reassigned', true],
+        ];
+    }
+
+    /**
+     * #199 AK05, #198 AK05 (re-audit 2026122301): the page's stored comparison follows its source. Warm, then the source
+     * changed and nothing else: another revision, and page, pair list and a fresh computation say the same again.
+     *
+     * @dataProvider source_changes
+     * @param string $change What is changed.
+     * @param bool $pairs Whether the reference still pairs after it.
+     * @return void
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('source_changes')]
+    public function test_a_stored_comparison_follows_its_source(string $change, bool $pairs): void {
+        global $DB;
+
+        [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        $row = classic_reference::assign($middle, $short, '', $this->admin);
+        $sourceruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$short]);
+        $targetruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$middle]);
+        $DB->set_field_select('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_FINISHED, '1 = 1');
+        array_map([\local_catquizlab\local\run_revision::class, 'start'], array_merge($sourceruns, $targetruns));
+        if ($change === 'testsettings') {
+            // The source's first run bound to a test of the engine: what the lab reads of it, as provisioning writes it.
+            $cm = $DB->insert_record('course_modules', (object) ['course' => SITEID, 'instance' => 990001,
+                'module' => $DB->get_field('modules', 'id', ['name' => 'adaptivequiz'], MUST_EXIST), 'added' => time()]);
+            $DB->insert_record('local_catquiz_tests', (object) ['componentid' => 990001, 'component' => 'mod_adaptivequiz',
+                'json' => json_encode(['catquiz_selectteststrategy' => 1]), 'timecreated' => time(), 'timemodified' => time(),
+                'courseid' => SITEID, 'catscaleid' => 0, 'status' => 1]);
+            $DB->set_field('local_catquizlab_run', 'testcmid', $cm, ['id' => $sourceruns[0]]);
+        }
+        $fresh = function (): void {
+            classic_reference::reset_caches();
+            engine_validity::reset();
+            results_query::reset_caches();
+            result_snapshots::reset();
+        };
+        // The page, from its snapshot where there is one of this revision; what it says is what is computed now.
+        $page = function (bool $warm) use ($middle, $fresh): array {
+            $fresh();
+            $shown = mode_detection::analysis_of(new results_query(['experimentid' => $middle]));
+            $this->assertSame($warm ? 1 : 0, result_snapshots::$figures['hit'], $warm ? 'from its snapshot' : 'computed');
+            $fresh();
+            $now = $this->classic_of($middle);
+            $said = $shown['targets'][mode_detection::DEFICIT]['baselines'][mode_detection::CLASSIC] ?? [];
+            $this->assertEquals($now, $said);
+            $list = array_filter(
+                iterator_to_array(classic_reference::pair_rows($middle), false),
+                static fn(array $r): bool => $r['contrast'] === mode_detection::DEFICIT
+                    && $r['pairstatus'] === classic_reference::PAIRED
+            );
+            $this->assertCount((int) ($said['pairs'] ?? 0), $list, 'the pair list of the export');
+
+            return $said;
+        };
+        $build = function () use ($middle, $fresh): void {
+            $fresh();
+            result_snapshots::building(static fn(): array =>
+                mode_detection::analysis_of(new results_query(['experimentid' => $middle])));
+        };
+        $build();
+        $before = $page(true);
+        $this->assertGreaterThan(0, $before['pairs']);
+        $revision = classic_reference::revision($middle);
+        $counters = $DB->get_records('local_catquizlab_revision', null, 'runid ASC');
+
+        switch ($change) {
+            case 'definition':
+                $config = json_decode((string) $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $short]), true);
+                $config['remark'] = 'x';
+                $DB->set_field('local_catquizlab_experiment', 'configjson', json_encode($config), ['id' => $short]);
+                break;
+            case 'manifest':
+                foreach ($sourceruns as $id) {
+                    $m = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $id]), true);
+                    $m['config']['cat']['ability']['mean'] = 0.5;
+                    $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($m), ['id' => $id]);
+                }
+                break;
+            case 'upgradelog':
+                $DB->insert_record('upgrade_log', (object) ['type' => 0, 'plugin' => 'local_catquiz', 'details' => '',
+                    'backtrace' => '', 'userid' => 0, 'version' => '2', 'targetversion' => '2', 'info' => 'Plugin upgraded',
+                    'timemodified' => (int) $DB->get_field_select('local_catquizlab_run', 'MAX(timecreated)', '1 = 1')]);
+                break;
+            case 'testsettings':
+                $DB->set_field(
+                    'local_catquiz_tests',
+                    'json',
+                    json_encode(['catquiz_selectteststrategy' => 1, 'x' => 1]),
+                    ['componentid' => 990001]
+                );
+                break;
+            case 'person':
+                $person = $DB->get_records_list('local_catquizlab_person', 'runid', $sourceruns, 'id ASC', '*', 0, 1);
+                $DB->set_field('local_catquizlab_person', 'stratum', 'chaotic', ['id' => reset($person)->id]);
+                break;
+            case 'item':
+                $DB->set_field_select('local_catquizlab_item', 'contentfp', str_repeat('0', 40), 'runid = ?', [$sourceruns[0]]);
+                $DB->set_field_select('local_catquizlab_item', 'contentfp', str_repeat('0', 40), 'runid = ?', [end($sourceruns)]);
+                break;
+            default:
+                classic_reference::revoke((int) $row->id, $this->admin, 'again');
+                classic_reference::assign($middle, $short, '', $this->admin);
+        }
+        $this->assertEquals($counters, $DB->get_records('local_catquizlab_revision', null, 'runid ASC'), 'no counter moved');
+
+        $fresh();
+        $this->assertNotSame($revision, classic_reference::revision($middle));
+        $after = $page(false);
+        $this->assertSame($pairs ? $before['pairs'] : 0, (int) ($after['pairs'] ?? 0));
+        $build();
+        $page(true);
+    }
+
+    /**
      * AK05: the research package carries the assignment, the pair list and the reference sittings; the R re-analysis
      * pairs from the list and reproduces the dashboard's CLASSIC comparison, figure for figure.
      *
@@ -739,6 +875,8 @@ final class classic_reference_test extends \advanced_testcase {
             'versions that are no versions, equal on both sides' => ['noversion', 'plugin-version-missing:local_catquiz', false],
             'the adapter of another version' => ['catmodeldiffers', 'plugin-version-differs:adaptivequizcatmodel_catquiz',
                 false],
+            'set up under one engine and played under another' => ['playedlater', 'plugin-version-differs:local_catquiz',
+                false],
             'the adapter not recorded and nothing proves it' => ['catmodelunproven',
                 'plugin-version-missing:adaptivequizcatmodel_catquiz', false],
             'the adapter not recorded, proven by the upgrade log' => ['catmodelproven', '"ok":true', true],
@@ -763,6 +901,7 @@ final class classic_reference_test extends \advanced_testcase {
      * @param bool $compatible Whether the pair stays compatible.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('conflict_cases')]
     public function test_provenance_and_identity_conflicts(string $case, string $said, bool $compatible): void {
         global $DB;
 
@@ -819,10 +958,15 @@ final class classic_reference_test extends \advanced_testcase {
                 });
                 break;
             case 'catmodeldiffers':
-                $manifests($targetruns, static function (array $m): array {
-                    $m['plugins']['adaptivequizcatmodel_catquiz'] = '2026010100';
-                    return $m;
-                });
+            case 'playedlater':
+                // What the history says the target was played under: another adapter; or the engine of an update that came
+                // after the target had been set up, whose manifest still names the one before.
+                $now = explode('/', engine_use::now());
+                $now[$case === 'playedlater' ? 0 : 2] = '2026010100';
+                foreach ($targetruns as $id) {
+                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => 0, 'runid' => $id,
+                        'outcome' => attempt_history::STARTED, 'timecreated' => time(), 'engine' => implode('/', $now)]);
+                }
                 break;
             case 'catmodelunproven':
             case 'catmodelproven':
@@ -937,6 +1081,7 @@ final class classic_reference_test extends \advanced_testcase {
      * @param string $reason What must be said.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('pair_conflict_cases')]
     public function test_pair_conflicts_on_every_side(string $case, string $reason): void {
         global $DB;
 

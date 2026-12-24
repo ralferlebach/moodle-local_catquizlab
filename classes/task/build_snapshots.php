@@ -21,6 +21,7 @@ use local_catquizlab\local\request_mode;
 use local_catquizlab\local\result_snapshots;
 use local_catquizlab\local\result_validity;
 use local_catquizlab\local\results_query;
+use local_catquizlab\local\task_queue;
 
 /**
  * Build the snapshots of a finished experiment's results (#199 AK04).
@@ -35,7 +36,8 @@ use local_catquizlab\local\results_query;
  */
 class build_snapshots extends \core\task\adhoc_task {
     /**
-     * Queue a build, once: a build of the same selection already waiting does.
+     * Queue a build, once: a build of the same selection already waiting does; one that runs now does not, it may have
+     * read what changed since.
      *
      * @param int $experimentid The experiment.
      * @param mixed[] $filter The selection, or none for the page's own.
@@ -48,7 +50,7 @@ class build_snapshots extends \core\task\adhoc_task {
         $task = new self();
         $task->set_custom_data(['experimentid' => $experimentid, 'filter' => (object) $filter, 'lang' => current_language()]);
 
-        return (bool) \core\task\manager::queue_adhoc_task($task, true);
+        return task_queue::once($task);
     }
 
     /**
@@ -93,6 +95,7 @@ class build_snapshots extends \core\task\adhoc_task {
         try {
             result_snapshots::building(static function () use ($experimentid, $filter, $DB): void {
                 $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
+                $maps = (new results_query(['experimentid' => $experimentid]))->scale_maps();
                 foreach ($DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$experimentid]) as $runid) {
                     if (!result_snapshots::has_blocks((int) $runid, $rule, true)) {
                         result_snapshots::store_blocks(
@@ -102,6 +105,13 @@ class build_snapshots extends \core\task\adhoc_task {
                             static fn(): iterable => results_query::rows_for_blocks((int) $runid, $rule)
                         );
                     }
+                    if (result_snapshots::ended([(int) $runid]) === []) {
+                        // Still playing: nothing of it can be kept.
+                        continue;
+                    }
+                    // What the run's own page shows of all its sittings, and what the robustness tab compares of them.
+                    \local_catquizlab\local\run_contract::observed_of((int) $runid, $experimentid);
+                    \local_catquizlab\local\kept_scale_rows::keep((int) $runid, $experimentid, $maps[(int) $runid] ?? [], $rule);
                 }
                 $selections = $filter !== [] ? [$filter] : [['validity' => result_validity::VALID]];
                 foreach ($selections as $selection) {
@@ -126,6 +136,9 @@ class build_snapshots extends \core\task\adhoc_task {
         if ($query->size_check()['toolarge']) {
             return;
         }
+        // Read of the whole selection at once: an experiment still playing has nothing of them to keep.
+        $scope = array_map('intval', array_keys($query->runs()));
+        $whole = result_snapshots::state($scope, (int) $filter['experimentid'])['token'] !== null;
         $asks = [
             static fn(results_query $q): mixed => $q->overview(\local_catquizlab\output\results_page::MAX_POINTS),
             static fn(results_query $q): mixed => $q->validity_counts(),
@@ -133,9 +146,12 @@ class build_snapshots extends \core\task\adhoc_task {
             static fn(results_query $q): mixed => $q->exposure(),
             static fn(results_query $q): mixed => $q->subscale_store(),
             static fn(results_query $q): mixed => \local_catquizlab\local\analysis_population::funnel($q),
-            static fn(results_query $q): mixed => \local_catquizlab\local\mode_detection::analysis_of($q),
-            static fn(results_query $q): mixed => \local_catquizlab\local\robustness_analysis::cells_of($q),
+            static fn(results_query $q): mixed => $q->local_deviations(),
         ];
+        if ($whole) {
+            $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\mode_detection::analysis_of($q);
+            $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\robustness_analysis::cells_of($q);
+        }
         foreach ($asks as $ask) {
             // Each from a query of its own: a page that opens on one tab has made none of the other passes.
             $ask(new results_query($filter));

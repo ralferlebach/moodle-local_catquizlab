@@ -20,6 +20,8 @@ use local_catquizlab\local\run_log;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\worker_registry::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\system_health::class)]
 /**
  * Registrations of before 2026122100 without a pid, after the upgrade (#184 DoD04).
  *
@@ -228,6 +230,7 @@ final class worker_legacy_test extends \advanced_testcase {
      * @param bool $ended Whether its end is proven.
      * @return void
      */
+    #[\PHPUnit\Framework\Attributes\DataProvider('boot_cases')]
     public function test_the_hosts_boot_proves_the_end(string $case, bool $ended): void {
         global $DB;
         $this->resetAfterTest();

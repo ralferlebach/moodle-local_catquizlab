@@ -603,8 +603,6 @@ final class experiment_stop_test extends \advanced_testcase {
      * A deletion accepted twice is one deletion; one of the other depth is refused while the first is queued, and two
      * deletion tasks of one experiment never run at once (#161, re-audit 05.12.2026 P08).
      *
-     * @covers \local_catquizlab\task\delete_experiment::queue
-     * @covers \local_catquizlab\task\delete_experiment::execute
      * @return void
      */
     public function test_one_deletion_at_a_time_and_of_one_depth(): void {
