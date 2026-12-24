@@ -59,8 +59,10 @@ final class comparison_test extends \advanced_testcase {
 
         return [
             'items' => [1, 2, 3], 'nitems' => 3, 'information' => $global, 'finalse' => 1 / sqrt($global),
+                'finalsesource' => 'engine-root',
             'abilitypath' => $path,
             'scalestandarderrors' => ['5' => 1 / sqrt($ti5), '6' => 9.99],
+                'scalesesource' => array_fill_keys(array_keys(['5' => 1 / sqrt($ti5), '6' => 9.99]), 'engine-scale'),
             'progress' => ['playedquestions' => $played, 'responses' => [],
                 'activescales' => [5], 'droppedscales' => [6], 'lockedscales' => []],
         ];

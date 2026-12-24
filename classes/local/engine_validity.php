@@ -63,6 +63,15 @@ class engine_validity {
     /** @var string No standard error to check against the bound. */
     public const SE_MISSING = 'se_missing';
 
+    /**
+     * @var string The sitting's global standard error has no verified source (#197 AK03): its engine values are
+     * ambiguous or contradict each other, or the stored value was never verified. Not judged — not a precision.
+     */
+    public const SE_UNVERIFIED = 'se_unverified';
+
+    /** @var string The root scale the sitting was measured on is not known (#197 AK03): no root of the run is guessed. */
+    public const ROOT_UNKNOWN = 'root_unknown';
+
     /** @var string Fewer items than the minimum, per scale or per test. */
     public const N_MIN = 'n_min';
 
@@ -128,38 +137,33 @@ class engine_validity {
      * Keep a sitting's measure for its subscales, which are read right after it.
      *
      * @param int $attemptid The sitting.
-     * @param array|null $measure Its measure.
+     * @param mixed[]|null $measure Its measure.
      * @return void
      */
     public static function remember(int $attemptid, ?array $measure): void {
-        $memo = &self::memo();
-        $memo['last'] = [$attemptid, $measure];
+        self::$memo['last'] = [$attemptid, $measure];
     }
 
     /**
      * A sitting's measure kept by remember(), or false when it is not the one kept.
      *
      * @param int $attemptid The sitting.
-     * @return array|null|false
+     * @return array<mixed>|null|false
      */
     public static function recall(int $attemptid) {
-        $memo = &self::memo();
-        $last = $memo['last'] ?? null;
+        $last = self::$memo['last'] ?? null;
 
         return $attemptid > 0 && is_array($last) && $last[0] === $attemptid ? $last[1] : false;
     }
 
-    /** @var array Thresholds, question scales and the last measure, for this request only — see memo(). */
-    protected static array $memo = [];
-
     /**
-     * The memo: static for speed, emptied by begin().
-     *
-     * @return array The memo, by reference.
+     * @var array{last?: array{0: int, 1: array<mixed>|null}, questionscales?: array<int, array<int, int[]>>,
+     *     thresholds?: array<int, array{nmintest: int, nminscale: int, semax: ?float, rootscaleid: int,
+     *     source: string}>, batch?: int[], settings?: array<int, array<mixed>>, design?: array<int, array{0: ?\stdClass, 1: int}>,
+     *     configs?: array<int, array<mixed>>} Thresholds, question scales, the last measure and what was read ahead for the
+     *     batch in hand, for this request only: static for speed, emptied by begin().
      */
-    protected static function &memo(): array {
-        return self::$memo;
-    }
+    protected static array $memo = [];
 
     /**
      * Start afresh: every evaluation (results_query) calls this when it is made.
@@ -193,7 +197,8 @@ class engine_validity {
      * Kept in the trace at collection, so that results do not ask the engine again.
      *
      * @param int $engineattemptid The adaptivequiz attempt.
-     * @return array|null scales (catscaleid => n, fraction, se, ability), n, fraction, engine (valid, scales); null without data.
+     * @return array<mixed>|null scales (catscaleid => n, fraction, se, ability), n, fraction, engine (valid,
+     *     scales); null without data.
      */
     public static function measure(int $engineattemptid): ?array {
         global $DB;
@@ -269,7 +274,7 @@ class engine_validity {
      * no_scale_result) and a validator that throws (no verdict: validator_exception, with the message kept).
      *
      * @param callable $validator Returns the engine's attempt result (attempt_result_validator::validate()).
-     * @return array valid (true, false or null), scales (scale id => valid, reasons), unknown and exception where null.
+     * @return array<mixed> valid (true, false or null), scales (scale id => valid, reasons), unknown and exception where null.
      */
     public static function verdict(callable $validator): array {
         $engine = ['valid' => null, 'scales' => []];
@@ -336,7 +341,7 @@ class engine_validity {
     /**
      * Why a sitting has no engine verdict; null where it has one.
      *
-     * @param array|null $measure From measure(), measure_from_trace() or the trace.
+     * @param mixed[]|null $measure From measure(), measure_from_trace() or the trace.
      * @param string|null $recorded The cause recorded at collection, where measure() had nothing.
      * @return string|null One of UNKNOWN_REASONS, or null.
      */
@@ -361,9 +366,9 @@ class engine_validity {
      * items are not known here and count — the engine's measure does not. No
      * engine verdict: there is no engine data to give one.
      *
-     * @param array $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @param int $runid The run.
-     * @return array|null As measure(), with engine verdict null; null without responses.
+     * @return array<mixed>|null As measure(), with engine verdict null; null without responses.
      */
     public static function measure_from_trace(array $trace, int $runid): ?array {
         // Plain loops: this runs once for every sitting of a view, fifty
@@ -397,7 +402,8 @@ class engine_validity {
         if ($n === 0) {
             return null;
         }
-        $ses = (array) ($trace['scalestandarderrors'] ?? []);
+        // Per scale only what is the engine's of the same attempt (#197 AK02).
+        $ses = se_source::scale_map($trace);
         $scales = [];
         foreach ($counts as $scaleid => $count) {
             $se = $ses[$scaleid] ?? null;
@@ -427,52 +433,107 @@ class engine_validity {
     public static function question_scales(int $runid): array {
         global $DB;
 
-        $memo = &self::memo();
-        if (isset($memo['questionscales'][$runid])) {
-            return $memo['questionscales'][$runid];
+        if (isset(self::$memo['questionscales'][$runid])) {
+            return self::$memo['questionscales'][$runid];
         }
-        $parents = $DB->get_records_menu(
+        // With the other runs of the batch in hand, once: each run's scales and items were two queries of their own.
+        $batch = self::$memo['batch'] ?? [];
+        $runids = array_values(array_filter(
+            in_array($runid, $batch, true) ? $batch : [$runid],
+            static fn(int $id): bool => !isset(self::$memo['questionscales'][$id])
+        ));
+        $scalesof = array_fill_keys($runids, []);
+        [$insql, $params] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'run');
+        $parents = [];
+        $scales = $DB->get_records_select(
             'local_catquizlab_scalemap',
-            ['runid' => $runid],
-            '',
-            'catscaleid, parentcatscaleid'
+            'runid ' . $insql,
+            $params,
+            'id ASC',
+            'id, runid, catscaleid, parentcatscaleid'
         );
-        $map = [];
-        foreach (
-            $DB->get_records(
-                'local_catquizlab_item',
-                ['runid' => $runid],
-                '',
-                'id, questionid, assignedcatscaleid, truecatscaleid'
-            ) as $item
-        ) {
+        foreach ($scales as $scale) {
+            $parents[(int) $scale->runid][(int) $scale->catscaleid] = (int) $scale->parentcatscaleid;
+        }
+        $items = $DB->get_recordset_select(
+            'local_catquizlab_item',
+            'runid ' . $insql,
+            $params,
+            'id ASC',
+            'id, runid, questionid, assignedcatscaleid, truecatscaleid'
+        );
+        foreach ($items as $item) {
             $scaleid = (int) ($item->assignedcatscaleid ?: $item->truecatscaleid);
             $chain = [];
             for ($guard = 0; $scaleid > 0 && $guard < 20; $guard++) {
                 $chain[] = $scaleid;
-                $scaleid = (int) ($parents[$scaleid] ?? 0);
+                $scaleid = $parents[(int) $item->runid][$scaleid] ?? 0;
             }
             if ((int) $item->questionid > 0 && $chain !== []) {
-                $map[(int) $item->questionid] = $chain;
+                $scalesof[(int) $item->runid][(int) $item->questionid] = $chain;
             }
         }
-        $memo['questionscales'][$runid] = $map;
+        $items->close();
 
-        return $map;
+        foreach ($scalesof as $id => $scales) {
+            self::$memo['questionscales'][$id] = $scales;
+        }
+
+        return $scalesof[$runid] ?? [];
+    }
+
+    /**
+     * Read what the rules need of several runs at once, for a pass that is about to go through their sittings (#199 AK02).
+     *
+     * @param int[] $runids The runs of the batch in hand.
+     * @return void
+     */
+    public static function preload(array $runids): void {
+        global $DB;
+
+        $missing = array_values(array_filter($runids, static fn(int $id): bool => !isset(self::$memo['thresholds'][$id])
+            && !isset(self::$memo['settings'][$id])));
+        self::$memo['batch'] = $runids;
+        if ($missing === []) {
+            return;
+        }
+        $found = provisioning_check::engine_settings_of($missing);
+        foreach ($missing as $id) {
+            self::$memo['settings'][$id] = $found[$id] ?? [];
+        }
+        $without = array_values(array_diff($missing, array_keys($found)));
+        if ($without !== []) {
+            // Their values come from the design: the runs' rows and roots, read together.
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $without);
+            [$insql, $params] = $DB->get_in_or_equal($without, SQL_PARAMS_NAMED, 'run');
+            $roots = [];
+            $rows = $DB->get_records_select(
+                'local_catquizlab_scalemap',
+                "runid $insql AND parentcatscaleid = 0",
+                $params,
+                'generation ASC, id DESC',
+                'id, runid, catscaleid'
+            );
+            foreach ($rows as $row) {
+                $roots[(int) $row->runid] = (int) $row->catscaleid;
+            }
+            foreach ($without as $id) {
+                self::$memo['design'][$id] = [$records[$id] ?? null, $roots[$id] ?? 0];
+            }
+        }
     }
 
     /**
      * The thresholds the engine ran the test with: from the settings of the run's test.
      *
      * @param int $runid The run.
-     * @return array{nmintest: int, nminscale: int, semax: ?float, rootscaleid: int}
+     * @return array{nmintest: int, nminscale: int, semax: ?float, rootscaleid: int, source: string}
      */
     public static function thresholds(int $runid): array {
-        $memo = &self::memo();
-        if (isset($memo['thresholds'][$runid])) {
-            return $memo['thresholds'][$runid];
+        if (isset(self::$memo['thresholds'][$runid])) {
+            return self::$memo['thresholds'][$runid];
         }
-        $settings = provisioning_check::engine_settings($runid) ?? [];
+        $settings = self::$memo['settings'][$runid] ?? provisioning_check::engine_settings($runid) ?? [];
         $semax = $settings['catquiz_standarderrorgroup']['catquiz_standarderror_max'] ?? null;
         $thresholds = [
             'nmintest' => (int) ($settings['maxquestionsgroup']['catquiz_minquestions'] ?? 0),
@@ -487,7 +548,7 @@ class engine_validity {
         if ($settings === []) {
             $thresholds = self::thresholds_from_design($runid) ?? $thresholds;
         }
-        $memo['thresholds'][$runid] = $thresholds;
+        self::$memo['thresholds'][$runid] = $thresholds;
 
         return $thresholds;
     }
@@ -497,19 +558,23 @@ class engine_validity {
      * into the engine's settings. Null for a run without a design.
      *
      * @param int $runid The run.
-     * @return array|null
+     * @return array{nmintest: int, nminscale: int, semax: ?float, rootscaleid: int, source: string}|null
      */
     protected static function thresholds_from_design(int $runid): ?array {
         global $DB;
 
-        $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $definition = $record ? run_registry::definition_for($record) : [];
+        $ahead = self::$memo['design'][$runid] ?? null;
+        $record = $ahead !== null ? $ahead[0] : $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+        $root = $ahead !== null ? $ahead[1] : null;
+        $configs = self::$memo['configs'] ?? [];
+        $definition = $record ? run_registry::definition_for($record, $configs) : [];
+        self::$memo['configs'] = $configs;
         if ($definition === []) {
             return null;
         }
         $options = test_provisioner::options_from_definition($definition);
         $strategy = (string) ($definition['strategy'] ?? '');
-        $root = (int) $DB->get_field_sql('SELECT catscaleid FROM {local_catquizlab_scalemap}
+        $root ??= (int) $DB->get_field_sql('SELECT catscaleid FROM {local_catquizlab_scalemap}
             WHERE runid = ? AND parentcatscaleid = 0 ORDER BY generation DESC', [$runid], IGNORE_MULTIPLE);
 
         return [
@@ -525,8 +590,8 @@ class engine_validity {
     /**
      * The uniform verdict on one scale: every rule of the engine.
      *
-     * @param array|null $scale The scale's measures (n, fraction, se); null when the engine has none.
-     * @param array $thresholds From thresholds().
+     * @param mixed[]|null $scale The scale's measures (n, fraction, se); null when the engine has none.
+     * @param mixed[] $thresholds From thresholds().
      * @param bool $root Whether it is the test's root scale: then the minimum is the test's.
      * @return string[] Reasons it is not valid; empty when it is.
      */
@@ -549,7 +614,8 @@ class engine_validity {
             $reasons[] = self::FRACTION_ALL_CORRECT;
         }
         if ($thresholds['semax'] !== null) {
-            if (!isset($scale['se']) || $scale['se'] === null || !is_finite((float) $scale['se'])) {
+            // Zero, negative (the engine's -1 for a scale without data) or not finite is missing, not precise (#197).
+            if (se_source::usable($scale['se'] ?? null) === null) {
                 $reasons[] = self::SE_MISSING;
             } else if ((float) $scale['se'] > (float) $thresholds['semax']) {
                 $reasons[] = self::SE_MAX;
@@ -562,31 +628,62 @@ class engine_validity {
     /**
      * The uniform verdict on a sitting: its global result — the root scale — by every rule.
      *
-     * @param array|null $measure From measure().
-     * @param array $thresholds From thresholds().
+     * The global standard error is the sitting's one verified value (#197 AK03, re-audit 2026121701): where the
+     * caller passes the decision of se_source::global(), that decision alone counts — its root, its status, its
+     * value; a raw value of the engine's measures never stands in for a missing, ambiguous, contradicting or
+     * unverified one, and a root that is not known is not replaced by the run's. Without such a decision (the rules
+     * judged on measures alone) the measures' root value is read, then $finalse.
+     *
+     * @param mixed[]|null $measure From measure().
+     * @param mixed[] $thresholds From thresholds().
      * @param float|null $finalse The trace's final standard error, where the engine stored none for the root.
+     * @param mixed[]|null $sesource The sitting's decision from se_source::global() (se, status, rootscaleid).
      * @return string[] Reasons it is not valid; empty when it is.
      */
-    public static function judge_attempt(?array $measure, array $thresholds, ?float $finalse = null): array {
+    public static function judge_attempt(
+        ?array $measure,
+        array $thresholds,
+        ?float $finalse = null,
+        ?array $sesource = null
+    ): array {
         if ($measure === null) {
             return [self::NO_ENGINE_DATA];
         }
-        $root = (int) $thresholds['rootscaleid'];
-        $scale = $measure['scales'][$root] ?? null;
+        $unverified = null;
+        if ($sesource !== null) {
+            $status = (string) ($sesource['status'] ?? se_source::MISSING);
+            $se = in_array($status, se_source::usable_statuses(), true) ? se_source::usable($sesource['se'] ?? null) : null;
+            if ((int) ($sesource['rootscaleid'] ?? 0) <= 0 && $se === null) {
+                $unverified = self::ROOT_UNKNOWN;
+            } else if ($se === null && $status !== se_source::MISSING) {
+                $unverified = self::SE_UNVERIFIED;
+            }
+        } else {
+            $scale = $measure['scales'][(int) $thresholds['rootscaleid']] ?? null;
+            // A missing, zero, negative (the engine's -1 for a scale without data) or not finite error is no
+            // precision (#197 AK03).
+            $se = (is_array($scale) ? se_source::usable($scale['se'] ?? null) : null) ?? se_source::usable($finalse);
+        }
         // The test as a whole: the engine's own N and share over every answer.
-        $global = [
-            'n' => (int) ($measure['n'] ?? 0),
-            'fraction' => $measure['fraction'] ?? null,
-            'se' => $scale['se'] ?? $finalse,
-        ];
+        $reasons = self::judge_scale(
+            ['n' => (int) ($measure['n'] ?? 0), 'fraction' => $measure['fraction'] ?? null, 'se' => $se],
+            $thresholds,
+            true
+        );
+        // Only where the SE rule applies (a fixed form has no bound): nothing to judge, nothing missing.
+        if ($unverified !== null && $thresholds['semax'] !== null) {
+            // Not a missing value of a known measurement: one that cannot be judged.
+            $reasons = array_values(array_diff($reasons, [self::SE_MISSING]));
+            $reasons[] = $unverified;
+        }
 
-        return self::judge_scale($global, $thresholds, true);
+        return $reasons;
     }
 
     /**
      * The engine's own verdict on a sitting, word for word; null where it gave none.
      *
-     * @param array|null $measure From measure().
+     * @param mixed[]|null $measure From measure().
      * @return bool|null
      */
     public static function engine_attempt(?array $measure): ?bool {

@@ -94,8 +94,8 @@ final class output_agreement {
     /**
      * The three filters are a partition of "all", and every sitting stands under its own state.
      *
-     * @param array $ids Sitting ids per filter.
-     * @param array $states Each sitting's validity state as the analysis says it.
+     * @param mixed[] $ids Sitting ids per filter.
+     * @param mixed[] $states Each sitting's validity state as the analysis says it.
      * @return string[] Problems.
      */
     public static function partition(array $ids, array $states): array {
@@ -103,7 +103,7 @@ final class output_agreement {
         $parts = [result_validity::VALID, result_validity::INVALID, result_validity::UNKNOWN];
         $union = [];
         foreach ($parts as $i => $a) {
-            $union = [...$union, ...($ids[$a] ?? [])];
+            $union = [...$union, ...(array) ($ids[$a] ?? [])];
             foreach (array_slice($parts, $i + 1) as $b) {
                 $both = array_intersect($ids[$a] ?? [], $ids[$b] ?? []);
                 if ($both !== []) {
@@ -141,9 +141,6 @@ final class output_agreement {
         $byprogress = [];
         $byitems = [];
         foreach (array_chunk($attemptids, 500) as $chunk) {
-            if ($chunk === []) {
-                continue;
-            }
             [$insql, $params] = $DB->get_in_or_equal($chunk);
             $rows = $DB->get_recordset_select('local_catquizlab_attempt', "id {$insql}", $params, 'id ASC', 'id, tracejson');
             foreach ($rows as $row) {
@@ -209,13 +206,13 @@ final class output_agreement {
      *
      * @param int $experimentid The experiment.
      * @param string $validity The filter.
-     * @param array $engineitems The engine's counts.
+     * @param mixed[] $engineitems The engine's counts.
      * @param bool $plots Compare the plots.
      * @return array{problems: string[], facts: string, ids: int[], states: array<int,string>, bystrategy: array<string,int>}
      */
     private static function one_filter(int $experimentid, string $validity, array $engineitems, bool $plots): array {
         $problems = [];
-        $same = static fn($a, $b): bool => ($a === null || $a === '') ? ($b === null || $b === '')
+        $same = static fn(mixed $a, mixed $b): bool => ($a === null || $a === '') ? ($b === null || $b === '')
             : (is_numeric($a) && is_numeric($b) ? abs((float) $a - (float) $b) < 1e-9 : (string) $a === (string) $b);
         $filter = ['experimentid' => $experimentid, 'validity' => $validity];
         $query = new results_query($filter);
@@ -389,8 +386,8 @@ final class output_agreement {
      * against the analysis.
      *
      * @param results_query $query The filtered query.
-     * @param array $filter The filter.
-     * @param array $analysis The observations.
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $analysis The observations.
      * @return array{problems: string[], points: int}
      */
     private static function plots(results_query $query, array $filter, array $analysis): array {
@@ -444,14 +441,14 @@ final class output_agreement {
      * Rows of an exported CSV, keyed by its header.
      *
      * @param string $csv The CSV.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     private static function parse_csv(string $csv): array {
         $lines = array_values(array_filter(explode("\n", $csv), static fn(string $l): bool => $l !== ''));
         if ($lines === []) {
             return [];
         }
-        $head = str_getcsv(array_shift($lines), ',', '"', '');
+        $head = array_map('strval', str_getcsv(array_shift($lines), ',', '"', ''));
         return array_map(static fn(string $l): array => array_combine($head, str_getcsv($l, ',', '"', '')), $lines);
     }
 }

@@ -588,7 +588,8 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
            GROUP BY runid, twinid"
         );
         foreach ($groups as $group) {
-            if (!$DB->record_exists('local_catquizlab_twinclaim', ['runid' => $group->runid, 'twinid' => $group->twinid])) {
+            $claimed = $DB->record_exists('local_catquizlab_twinclaim', ['runid' => $group->runid, 'twinid' => $group->twinid]);
+            if ($claimed === false) {
                 $DB->insert_record('local_catquizlab_twinclaim', (object) [
                     'runid' => $group->runid, 'twinid' => $group->twinid,
                     'personid' => $group->personid, 'timecreated' => time(),
@@ -788,6 +789,181 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         // The engine strategies' fingerprint moved to an application cache (#182 DoD02): the config value is gone.
         unset_config('enginestrategyfingerprint', 'local_catquizlab');
         upgrade_plugin_savepoint(true, 2026120502, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026120801) {
+        // The run's own adaptive quiz instance, persisted (#161 AK3/AK-CI-02/03, re-audit 08.12.2026): a deep deletion
+        // whose activity is gone cleans the CAT rows of that instance only, never of one it derives from CAT attempts.
+        // Filled from the course module where it still exists; a run whose module is gone already stays without one,
+        // and its leftover CAT rows block the deletion with the reason instead of being guessed.
+        $table = new xmldb_table('local_catquizlab_run');
+        $field = new xmldb_field('testinstance', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'testcmid');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $module = (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']);
+        if ($module > 0) {
+            $rows = $DB->get_recordset_sql(
+                'SELECT r.id, cm.instance FROM {local_catquizlab_run} r
+                   JOIN {course_modules} cm ON cm.id = r.testcmid AND cm.module = :module
+                  WHERE r.testcmid > 0 AND r.testinstance IS NULL',
+                ['module' => $module]
+            );
+            foreach ($rows as $row) {
+                $DB->set_field('local_catquizlab_run', 'testinstance', (int) $row->instance, ['id' => (int) $row->id]);
+            }
+            $rows->close();
+        }
+        upgrade_plugin_savepoint(true, 2026120801, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026120902) {
+        // The global execution control (#194): its operations, one row each (the audit), and the mode as one value —
+        // the row every admission of new work locks in its own commit. Written as running: an upgrade holds nothing.
+        $table = new xmldb_table('local_catquizlab_globalop');
+        if (!$dbman->table_exists($table)) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_globalop'
+            );
+        }
+        // What an archive import stored, entry by entry (#195): nothing twice on a resubmission.
+        $table = new xmldb_table('local_catquizlab_importlog');
+        if (!$dbman->table_exists($table)) {
+            $dbman->install_one_table_from_xmldb_file(
+                $CFG->dirroot . '/local/catquizlab/db/install.xml',
+                'local_catquizlab_importlog'
+            );
+        }
+        if (get_config('local_catquizlab', 'globalcontrol') === false) {
+            set_config('globalcontrol', json_encode(['mode' => 'running', 'seq' => 0, 'opid' => 0]), 'local_catquizlab');
+        }
+        // The execution order of #186: the line's entry carries its pending intent, its generation, its plan and the
+        // artefacts confirmed so far; and the runs an operator's stop of the experiment cancelled (#194).
+        $table = new xmldb_table('local_catquizlab_execqueue');
+        $fields = [
+            new xmldb_field('intent', XMLDB_TYPE_CHAR, '20', null, null, null, null, 'timefinished'),
+            new xmldb_field('intentrun', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'intent'),
+            new xmldb_field('generation', XMLDB_TYPE_CHAR, '32', null, null, null, null, 'intentrun'),
+            new xmldb_field('planned', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'generation'),
+            new xmldb_field('planhash', XMLDB_TYPE_CHAR, '40', null, null, null, null, 'planned'),
+            new xmldb_field('confirmed', XMLDB_TYPE_TEXT, null, null, null, null, null, 'planhash'),
+            new xmldb_field('stopped', XMLDB_TYPE_TEXT, null, null, null, null, null, 'confirmed'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+        // The runtime a worker process runs on, bound by the server (#196).
+        $table = new xmldb_table('local_catquizlab_worker');
+        $field = new xmldb_field('runtimefp', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'startsat');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026120902, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026122200) {
+        // Explicit CLASSIC references across campaigns (#198). A new table, empty after the upgrade: no experiment is
+        // paired with another one by the upgrade, and no existing result changes.
+        $table = new xmldb_table('local_catquizlab_classicref');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('targetexperimentid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('sourceexperimentid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('status', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, '1');
+        $table->add_field('compatjson', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('compathash', XMLDB_TYPE_CHAR, '64', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('note', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_field('usercreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('userrevoked', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timerevoked', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('revokereason', XMLDB_TYPE_TEXT, null, null, null, null, null);
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('targetexperimentid', XMLDB_KEY_FOREIGN, ['targetexperimentid'], 'local_catquizlab_experiment', ['id']);
+        $table->add_key('sourceexperimentid', XMLDB_KEY_FOREIGN, ['sourceexperimentid'], 'local_catquizlab_experiment', ['id']);
+        $table->add_index('targetstatus', XMLDB_INDEX_NOTUNIQUE, ['targetexperimentid', 'status']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+        upgrade_plugin_savepoint(true, 2026122200, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026122201) {
+        // At most one active CLASSIC reference per target, held by the database (#198 AK01, re-audit 2026122200):
+        // activetarget is the target while a row is active, null once revoked, under a unique index. Filled for the
+        // rows active now; a target with more than one active row (assign() refused that, but nothing held it) keeps
+        // none filled, stays refused by classic_reference::active() and is repaired by nobody but the operator.
+        $table = new xmldb_table('local_catquizlab_classicref');
+        $field = new xmldb_field('activetarget', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'revokereason');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $counts = $DB->get_records_sql_menu(
+            "SELECT targetexperimentid, COUNT(id) FROM {local_catquizlab_classicref} WHERE status = 1
+           GROUP BY targetexperimentid"
+        );
+        foreach ($counts as $target => $n) {
+            if ((int) $n === 1) {
+                $DB->execute(
+                    "UPDATE {local_catquizlab_classicref} SET activetarget = targetexperimentid
+                      WHERE targetexperimentid = :t AND status = 1",
+                    ['t' => (int) $target]
+                );
+            }
+        }
+        $index = new xmldb_index('activetarget', XMLDB_INDEX_UNIQUE, ['activetarget']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+        // The engine's validity measures of old sittings, written by a task now — a view writes nothing (#199).
+        \core\task\manager::queue_adhoc_task(new \local_catquizlab\task\backfill_engine_measures());
+        upgrade_plugin_savepoint(true, 2026122201, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026122301) {
+        // The revision of every run's data and the snapshots of finished results (#199 AK04/AK05). The counters start
+        // for the runs there are, in one statement; no sitting is read. The snapshots are built in the background.
+        foreach (['local_catquizlab_revision', 'local_catquizlab_snapshot'] as $name) {
+            if (!$dbman->table_exists(new xmldb_table($name))) {
+                $dbman->install_one_table_from_xmldb_file($CFG->dirroot . '/local/catquizlab/db/install.xml', $name);
+            }
+        }
+        $DB->execute('INSERT INTO {local_catquizlab_revision} (runid, revision)
+            SELECT r.id, 1 FROM {local_catquizlab_run} r
+             WHERE NOT EXISTS (SELECT 1 FROM {local_catquizlab_revision} v WHERE v.runid = r.id)');
+        // The newest line of each run in the two logs: what the live view's revision asks for at every poll.
+        foreach (['local_catquizlab_runlog', 'local_catquizlab_attemptlog'] as $name) {
+            $table = new xmldb_table($name);
+            $index = new xmldb_index('runid-id', XMLDB_INDEX_NOTUNIQUE, ['runid', 'id']);
+            if (!$dbman->index_exists($table, $index)) {
+                $dbman->add_index($table, $index);
+            }
+        }
+
+        upgrade_plugin_savepoint(true, 2026122301, 'local', 'catquizlab');
+    }
+
+    if ($oldversion < 2026122400) {
+        // The engine each execution is played under (#198 AK02). The executions there are keep none: what they were played
+        // under is proven by the upgrade log or not at all, never filled in here.
+        $table = new xmldb_table('local_catquizlab_attemptlog');
+        $field = new xmldb_field('engine', XMLDB_TYPE_CHAR, '120', null, null, null, null, 'reasoncode');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+
+        upgrade_plugin_savepoint(true, 2026122400, 'local', 'catquizlab');
+    }
+
+    // Every upgrade (#196): the worker runtime this release requires is
+    // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
+    // request that cannot be queued now is asked for again by the next start or the setup.
+    try {
+        \local_catquizlab\local\runtime_installer::request('upgrade');
+    } catch (\Throwable $e) {
+        debugging('local_catquizlab: worker runtime not requested: ' . $e->getMessage(), DEBUG_DEVELOPER);
     }
 
     return true;

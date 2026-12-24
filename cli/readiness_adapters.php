@@ -58,7 +58,15 @@ $fails = 0;
 foreach ($targets as $t) {
     $name = (string) $t['name'];
     $problems = [];
+    // Per target: a figure of an earlier target must not be reported for one whose read failed.
+    $cost = null;
     $db = moodle_database::get_driver_instance((string) $t['driver'], 'native');
+    if ($db === null) {
+        $report['targets'][$name] = ['connected' => false, 'error' => 'no driver ' . $t['driver']];
+        cli_writeln("{$name}: FAIL, no driver " . $t['driver']);
+        $fails++;
+        continue;
+    }
     try {
         $db->connect(
             (string) $t['host'],
@@ -85,14 +93,15 @@ foreach ($targets as $t) {
             $problems[] = 'read() wrote';
         }
     } catch (\Throwable $e) {
-        $facts = [];
+        $facts = null;
         $findings = [];
+        $debuginfo = $e instanceof \moodle_exception ? trim((string) $e->debuginfo) : '';
         $problems[] = 'read failed: ' . get_class($e) . ': ' . $e->getMessage()
-            . (empty($e->debuginfo) ? '' : ' (' . trim((string) $e->debuginfo) . ')');
+            . ($debuginfo === '' ? '' : ' (' . $debuginfo . ')');
     } finally {
         $DB = $sitedb;
     }
-    if ($facts !== []) {
+    if ($facts !== null) {
         if ($facts['errors'] !== []) {
             $problems[] = 'reads refused or failed: ' . json_encode($facts['errors']);
         }
@@ -142,14 +151,15 @@ foreach ($targets as $t) {
                 $problems[] = "no finding {$key}";
             }
         }
-        if ($cost > 8) {
+        if ($cost !== null && $cost > 8) {
             $problems[] = "{$cost} queries";
         }
     }
     $fails += $problems === [] ? 0 : 1;
-    $report['targets'][$name] = ['connected' => true, 'facts' => $facts, 'queries' => $cost ?? null,
+    $report['targets'][$name] = ['connected' => true, 'facts' => $facts ?? [], 'queries' => $cost,
         'findings' => array_map(static fn(array $f): array => array_intersect_key($f, array_flip(['key', 'status', 'value',
             'wanted', 'text'])), $findings), 'problems' => $problems];
+    $sizes = $facts['sizes'] ?? [];
     cli_writeln(sprintf(
         '%s: %s — %s %s, %d variables, absent [%s], %d site tables, %s on InnoDB of the schema, %d not InnoDB, '
         . '%d queries; findings %s',
@@ -159,10 +169,9 @@ foreach ($targets as $t) {
         $facts['version'] ?? '?',
         count($facts['variables'] ?? []),
         implode(', ', $facts['absent'] ?? []),
-        (int) ($facts['sizes']['tables'] ?? 0),
-        db_readiness::human(isset($facts['sizes']['schemainnodb'])
-            ? (string) $facts['sizes']['schemainnodb'] : null, 'bytes'),
-        (int) ($facts['sizes']['noninnodb'] ?? 0),
+        (int) ($sizes['tables'] ?? 0),
+        db_readiness::human(isset($sizes['schemainnodb']) ? (string) $sizes['schemainnodb'] : null, 'bytes'),
+        (int) ($sizes['noninnodb'] ?? 0),
         $cost ?? 0,
         implode(' ', array_map(static fn(array $f): string => $f['key'] . '=' . $f['status'], $findings))
     ));

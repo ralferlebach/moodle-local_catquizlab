@@ -17,6 +17,7 @@
 namespace local_catquizlab;
 
 #[\PHPUnit\Framework\Attributes\CoversFunction('local_catquizlab_pluginfile')]
+#[\PHPUnit\Framework\Attributes\CoversFunction('local_catquizlab_pluginfile')]
 /**
  * The stored run exports (file area "export") ask for the same right as every other export (#121).
  *

@@ -46,7 +46,7 @@ class progress_view {
      * only for a person who may start it.
      *
      * @param int $experimentid The experiment.
-     * @param array|null $status Its status snapshot.
+     * @param mixed[]|null $status Its status snapshot.
      * @return string|null
      */
     protected static function readiness_before_start(int $experimentid, ?array $status): ?string {
@@ -70,7 +70,7 @@ class progress_view {
      * Everything step 3 shows.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for all.
-     * @return array
+     * @return array<mixed>
      */
     public static function context(int $experimentid = 0): array {
         global $DB;
@@ -93,9 +93,10 @@ class progress_view {
 
         $runs = [];
         $records = $DB->get_records_select('local_catquizlab_run', $where, $params, 'id DESC', '*', 0, 25);
-        $figures = run_figures::read(array_keys($records), time());
+        $runids = array_map('intval', array_keys($records));
+        $figures = run_figures::read($runids, time());
         // Experiment, run and strategy together on every row (#150): runs of two experiments look alike otherwise.
-        $labels = run_labels::for_runs(array_keys($records));
+        $labels = run_labels::for_runs($runids);
         // The site's queue once for every card, not once per run (#160 AK12).
         $sitequeue = attempt_scheduler::queue_breakdown();
         foreach ($records as $run) {
@@ -137,6 +138,8 @@ class progress_view {
             $waiting = worker_registry::waits_for($worker) > 0;
 
             $workers[] = [
+                // The tail of its log is read when it is opened (#199 AK03): a file a worker, for a closed line.
+                'id'         => (int) $worker->id,
                 'workerid'   => $worker->workerid,
                 // Straight into the log, filtered to this worker (#90).
                 'logurl'     => (new \moodle_url('/local/catquizlab/logs.php', [
@@ -169,7 +172,6 @@ class progress_view {
                     - ((int) ($worker->timestarted ?? 0) ?: (int) $worker->timecreated))),
                 'lasterror'  => (string) ($worker->lasterror ?? ''),
                 'haserror'   => trim((string) ($worker->lasterror ?? '')) !== '',
-                'log'        => worker_launcher::log_tail((string) $worker->workerid, 10),
             ];
         }
 
@@ -205,6 +207,8 @@ class progress_view {
 
         // The population, as the results report it (#117): the same numbers.
         $population = $experimentid > 0 ? population_plan::describe($experimentid) : null;
+
+        $canoperateglobal = has_capability('local/catquizlab:operateglobal', \context_system::instance());
 
         return [
             // All experiments at once (#158): the population, each experiment, each run.
@@ -307,6 +311,9 @@ class progress_view {
             'sesskey'     => sesskey(),
             'experimentid' => $experimentid,
             'canexecute'  => has_capability('local/catquizlab:execute', \context_system::instance()),
+            // The global stop and the maintenance that is allowed only under it (#194): the global capability's.
+            'canoperateglobal' => $canoperateglobal,
+            'maintenanceallowed' => $canoperateglobal && global_control::maintenance_allowed() === '',
         ];
     }
 

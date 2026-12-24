@@ -166,12 +166,14 @@ final class population_plan_test extends \advanced_testcase {
         $run = $this->run_as_planned();
         $experimentid = (int) $run->experimentid;
         $progress = \local_catquizlab\local\progress_view::context($experimentid)['population']['text'];
-        $html = (new \local_catquizlab\output\results_page(
+        $page = new \local_catquizlab\output\results_page(
             new results_query(['experimentid' => $experimentid]),
             'overview',
             ['experimentid' => $experimentid]
-        ))->render_provenance();
-        $this->assertStringContainsString(s($progress), $html);
+        );
+        // In the folded part, made when it is opened (#199 AK03).
+        $this->assertStringNotContainsString(s($progress), $page->render_provenance());
+        $this->assertStringContainsString(s($progress), $page->render_basis($experimentid));
     }
 
     /**

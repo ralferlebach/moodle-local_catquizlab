@@ -61,7 +61,7 @@ class log_scan {
      * @param string $file The file.
      * @param bool $all Every line, not only catquizlab's.
      * @param string $redactto A directory to write a copy without the values to; '' for none.
-     * @return array file, lines, fatallines, fatallineswithquery, lineswithsecrets, names (name => count), categories
+     * @return array<mixed> file, lines, fatallines, fatallineswithquery, lineswithsecrets, names (name => count), categories
      *     (category => lines), windows (category => first, last, hours: 'YYYY-MM-DD HH:00 UTC' => lines), untimed
      *     (lines with a secret but no time the scan could read), firstline, lastline, linenumbers, redactedcopy, and
      *     error when the file could not be read. Never a value.
@@ -217,9 +217,11 @@ class log_scan {
                 continue;
             }
             $text = match ($kind) {
-                'error' => "{$m[2]} {$m[1]} {$m[4]} {$m[3]} UTC",
-                'access' => "{$m[1]} {$m[2]} {$m[3]} {$m[4]} {$m[5]}",
-                'php' => "{$m[1]} {$m[2]} {$m[3]} {$m[4]} " . (($m[5] ?? '') !== '' ? $m[5] : 'UTC'),
+                // Each pattern has the groups its kind reads; the defaults only satisfy the analysis of all four at once.
+                'error' => $m[2] . ' ' . $m[1] . ' ' . ($m[4] ?? '') . ' ' . ($m[3] ?? '') . ' UTC',
+                'access' => $m[1] . ' ' . $m[2] . ' ' . ($m[3] ?? '') . ' ' . ($m[4] ?? '') . ' ' . ($m[5] ?? ''),
+                'php' => $m[1] . ' ' . $m[2] . ' ' . ($m[3] ?? '') . ' ' . ($m[4] ?? '') . ' '
+                    . (($m[5] ?? '') !== '' ? $m[5] : 'UTC'),
                 'iso' => "{$m[1]} {$m[2]} " . (($m[3] ?? '') !== '' ? $m[3] : 'UTC'),
             };
             try {

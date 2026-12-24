@@ -42,7 +42,8 @@ class reproducibility {
      * different number, and the reader has to know before reading it.
      *
      * @param int $experimentid The experiment.
-     * @return array{complete: bool, runs: array, attempts: array, summary: string}
+     * @return array{complete: bool, runs: array<mixed>, attempts: array<mixed>, unfinished: array<mixed>, hasunfinished: bool,
+     *     summary: string, progressurl: string}
      */
     public static function completeness(int $experimentid): array {
         global $DB;
@@ -110,7 +111,8 @@ class reproducibility {
             $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
             $unbuilt += max(0, setup_evidence::planned_sittings($manifest) - (int) ($counted[(int) $run->id] ?? 0));
         }
-        $notcreated = experiment_service::missing_runs($experimentid, $runs);
+        // Before the first row, the whole plan (re-audit 08.12.2026).
+        $notcreated = experiment_service::planned_without_rows($experimentid, $runs);
         $attempts['unbuilt'] = $unbuilt;
         $attempts['notcreated'] = (int) array_sum(array_column($notcreated, 'sittings'));
         $attempts['planned'] += $attempts['unbuilt'] + $attempts['notcreated'];
@@ -151,9 +153,9 @@ class reproducibility {
      *
      * @param int $experimentid The experiment.
      * @param bool $includelog Whether to carry the execution log.
-     * @param array|null $filter The results selection the package was downloaded from; null: the
+     * @param mixed[]|null $filter The results selection the package was downloaded from; null: the
      *      experiment's valid sittings under the uniform rule, the results page's default.
-     * @return array
+     * @return array<mixed>
      */
     public static function package(int $experimentid, bool $includelog = true, ?array $filter = null): array {
         global $DB, $CFG;
@@ -198,7 +200,7 @@ class reproducibility {
             // What the engine was given, not only what was asked for (#121):
             // the definition as this run used it, the parameters the
             // provisioning derived from it, and the stop rules they make.
-            $entry += self::effective((object) $run);
+            $entry += self::effective($run);
             // The chain from request to observation, with every limit a sitting broke (#123).
             $entry['contract'] = run_contract::chain((int) $run->id);
 
@@ -242,8 +244,8 @@ class reproducibility {
      * The analysis basis: filter, validity rule and population.
      *
      * @param int $experimentid The experiment.
-     * @param array|null $filter The selection, or null for the results page's default.
-     * @return array filter, validityrule, validityshown, population — or populationerror where it is not computed.
+     * @param mixed[]|null $filter The selection, or null for the results page's default.
+     * @return array<mixed> filter, validityrule, validityshown, population — or populationerror where it is not computed.
      */
     public static function analysis(int $experimentid, ?array $filter = null): array {
         $filter = ($filter ?? []) + ['validity' => result_validity::VALID, 'validityrule' => engine_validity::RULE_UNIFORM];
@@ -277,7 +279,7 @@ class reproducibility {
      * The package as a file: JSON, with anything that looks like a secret redacted (#121).
      *
      * @param int $experimentid The experiment.
-     * @param array|null $filter The results selection it was downloaded from, see package().
+     * @param mixed[]|null $filter The results selection it was downloaded from, see package().
      * @return string
      * @throws \moodle_exception When there is no such experiment.
      */
@@ -299,7 +301,7 @@ class reproducibility {
      * A run's definition, effective parameters and stop rules.
      *
      * @param \stdClass $run The run record.
-     * @return array definition, effective, stoprules — or effectiveerror where they cannot be derived.
+     * @return array<mixed> definition, effective, stoprules — or effectiveerror where they cannot be derived.
      */
     protected static function effective(\stdClass $run): array {
         try {
@@ -338,7 +340,7 @@ class reproducibility {
      * The definition as the plugin understands it.
      *
      * @param string $configjson The stored definition, as stored.
-     * @return array
+     * @return array<mixed>
      */
     protected static function normalised_definition(string $configjson): array {
         try {

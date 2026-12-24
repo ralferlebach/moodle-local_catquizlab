@@ -86,7 +86,8 @@ final class cdp_timeline {
      * @param string $class The submission class (reason code without "submit_").
      * @param int|null $waitedms How long the browser waited, ms; null when not recorded.
      * @param float|null $postedms When the POST began, epoch ms; null when not recorded.
-     * @param array|null $line The server's request line of that POST (unixms, durationms, status, connection); null for none.
+     * @param mixed[]|null $line The server's request line of that POST (unixms, durationms, status, connection); null for
+     *     none.
      * @return string One of the causes.
      */
     public static function classify(string $class, ?int $waitedms, ?float $postedms, ?array $line): string {
@@ -118,7 +119,7 @@ final class cdp_timeline {
      *
      * @param int $from Unix time.
      * @param int $until Unix time.
-     * @return array{events: array[], counts: array, sides: array, unattributed: int}
+     * @return array{events: array<array<mixed>>, counts: array<mixed>, sides: array<mixed>, unattributed: int}
      */
     public static function report(int $from, int $until): array {
         global $DB;
@@ -156,8 +157,8 @@ final class cdp_timeline {
      * One event: the worker's record, the server's line, the engine's trace, the cause.
      *
      * @param \stdClass $row The attempt history row.
-     * @param array[] $lines The sitting's request lines.
-     * @return array
+     * @param mixed[][] $lines The sitting's request lines.
+     * @return array<mixed>
      */
     public static function event(\stdClass $row, array $lines): array {
         global $DB;
@@ -177,7 +178,7 @@ final class cdp_timeline {
         }
         $line = null;
         if ($postedms !== null) {
-            $upper = $postedms + (int) ($waitedms ?? 0);
+            $upper = $postedms + ($waitedms ?? 0);
             foreach ($lines as $candidate) {
                 if (
                     (int) ($candidate['execution'] ?? 0) !== (int) $row->tryno || ($candidate['method'] ?? '') !== 'POST'
@@ -240,7 +241,7 @@ final class cdp_timeline {
             'engine' => $postedms === null ? null : self::engine(
                 (int) $row->engineattemptid,
                 $postedms,
-                $postedms + (int) ($waitedms ?? 0)
+                $postedms + ($waitedms ?? 0)
             ),
             'afterwards' => [
                 'retriedat' => $next ? gmdate('Y-m-d\TH:i:s\Z', (int) $next) : null,
@@ -256,7 +257,7 @@ final class cdp_timeline {
      * @param int $engineattemptid The engine attempt.
      * @param float $fromms Epoch ms.
      * @param float $untilms Epoch ms.
-     * @return array|null
+     * @return array<mixed>|null
      */
     private static function engine(int $engineattemptid, float $fromms, float $untilms): ?array {
         global $DB;
@@ -273,7 +274,7 @@ final class cdp_timeline {
             1
         );
         $row = reset($rows);
-        if (!$row) {
+        if ($row === false) {
             return null;
         }
         $selector = null;

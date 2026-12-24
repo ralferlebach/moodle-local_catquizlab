@@ -67,10 +67,10 @@ if (!is_enabled_auth('manual')) {
 /**
  * What a response holds, checked against what its family promises.
  *
- * @param array $response The response.
+ * @param mixed[] $response The response.
  * @param string $kind csv, json, meta, package, logjson, pdf, svg, zip, txt.
  * @param string[] $columns For CSV: the expected header.
- * @return array
+ * @return array<mixed>
  */
 function local_catquizlab_accept_check(array $response, string $kind, array $columns = []): array {
     $body = $response['body'];
@@ -78,10 +78,11 @@ function local_catquizlab_accept_check(array $response, string $kind, array $col
     $ok = $response['status'] === 200 && $file;
     $detail = '';
     if ($ok && $kind === 'csv') {
-        $lines = array_values(array_filter(preg_split('/\r?\n/', $body), static fn($l) => $l !== ''));
-        $header = str_getcsv((string) ($lines[0] ?? ''));
-        $widths = array_unique(array_map(static fn($l) => count(str_getcsv($l)), array_slice($lines, 0, 2000)));
-        $ok = $header === $columns || ($columns === [] && $header !== []);
+        $lines = array_values(array_filter(preg_split('/\r?\n/', $body) ?: [], static fn(string $l): bool => $l !== ''));
+        $header = array_map('strval', str_getcsv((string) ($lines[0] ?? '')));
+        $widths = array_unique(array_map(static fn(string $l): int => count(str_getcsv($l)), array_slice($lines, 0, 2000)));
+        // A line always gives at least one field (str_getcsv()): any header is one when no columns are expected.
+        $ok = $header === $columns || $columns === [];
         $ok = $ok && count($widths) <= 1;
         $detail = 'rows=' . max(0, count($lines) - 1) . ' columns=' . count($header);
     } else if ($ok && in_array($kind, ['json', 'meta', 'package', 'logjson'], true)) {
@@ -129,8 +130,8 @@ function local_catquizlab_accept_check(array $response, string $kind, array $col
 
 [$manager, $managerpassword] = acceptance_client::temporary_user('manager', true);
 [$nobody, $nobodypassword] = acceptance_client::temporary_user('norole', false);
-$report = ['site' => $CFG->wwwroot, 'version' => (string) core_plugin_manager::instance()
-    ->get_plugin_info('local_catquizlab')->release, 'time' => date('c'), 'experimentid' => $experimentid,
+$report = ['site' => $CFG->wwwroot, 'version' => (string) (core_plugin_manager::instance()
+    ->get_plugin_info('local_catquizlab')->release ?? ''), 'time' => date('c'), 'experimentid' => $experimentid,
     'runid' => $runid, 'cases' => []];
 try {
     $client = new acceptance_client($manager->username, $managerpassword, (bool) $options['insecure']);

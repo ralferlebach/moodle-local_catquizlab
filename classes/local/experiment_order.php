@@ -58,13 +58,13 @@ class experiment_order {
     /**
      * Sort rows of experiments A–Z, keys kept.
      *
-     * @param array $rows Arrays or objects, each with a name and an id.
+     * @param mixed[] $rows Arrays or objects, each with a name and an id.
      * @param string $name The name field.
      * @param string $id The id field.
-     * @return array The rows, sorted.
+     * @return array<mixed> The rows, sorted.
      */
     public static function sort(array $rows, string $name = 'name', string $id = 'id'): array {
-        $value = static fn($row, string $field) => is_array($row) ? $row[$field] : $row->$field;
+        $value = static fn(array|object $row, string $field): mixed => is_array($row) ? $row[$field] : $row->$field;
         uasort($rows, static fn($a, $b): int => self::compare(
             (string) $value($a, $name),
             (int) $value($a, $id),

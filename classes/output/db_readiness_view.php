@@ -27,14 +27,15 @@ use html_writer;
  */
 class db_readiness_view {
     /** @var array<string, string> Badge class by status. */
-    protected const BADGES = ['ok' => 'bg-success', 'warn' => 'bg-warning text-dark', 'unknown' => 'bg-secondary',
+    protected const BADGES = ['ok' => 'bg-success text-white', 'warn' => 'bg-warning text-dark',
+        'unknown' => 'bg-secondary text-dark',
         'na' => 'bg-light text-dark'];
 
     /**
      * The findings as HTML.
      *
-     * @param array $facts As db_readiness::facts().
-     * @param array $findings As db_readiness::evaluate().
+     * @param mixed[] $facts As db_readiness::facts().
+     * @param mixed[] $findings As db_readiness::evaluate().
      * @return string
      */
     public static function render(array $facts, array $findings): string {

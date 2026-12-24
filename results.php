@@ -84,6 +84,11 @@ $context = context_system::instance();
 // like it.
 raise_memory_limit(MEMORY_EXTRA);
 $component = 'local_catquizlab';
+// What this request took, step by step, for administrators who ask (#147, AK3; #199 AK01): ?profile=1.
+$profile = optional_param('profile', 0, PARAM_BOOL) && has_capability('moodle/site:config', $context);
+if ($profile) {
+    \local_catquizlab\output\request_profile::begin();
+}
 $pageurl = new moodle_url('/local/catquizlab/results.php', $filter + ['tab' => $tab]);
 $PAGE->set_url($pageurl);
 
@@ -125,7 +130,7 @@ if (in_array($action, ['researchpackage', 'researchpackagelater'], true)) {
     }
     require_sesskey();
     require_capability('local/catquizlab:export', $context);
-    if (empty($filter['experimentid'])) {
+    if (!(bool) ($filter['experimentid'] ?? false)) {
         throw new moodle_exception('package:noexperiment', $component);
     }
     $exporturl = new moodle_url('/local/catquizlab/results.php', $filter + ['tab' => 'export']);
@@ -187,12 +192,27 @@ if (in_array($action, ['csv', 'json', 'meta'], true)) {
     }
 
     $format = $action === 'csv' ? 'csv' : 'json';
+    // Whole before it is sent: of one state of the results, or an error page in place of half a file. The steps of every
+    // sitting are the exception, a file of minutes that is sent as it is read; a change under it ends it with a line that
+    // says so.
+    $file = $level === results_export::LEVEL_STEP ? null : results_export::to_file($filter, $level, $format);
     header('Content-Type: ' . ($format === 'csv' ? 'text/csv' : 'application/json') . '; charset=utf-8');
     header('Content-Disposition: attachment; filename="'
         . results_export::filename($query, $level, $format) . '"');
     header('Cache-Control: no-store');
 
-    results_export::stream($query, $level, $format);
+    if ($file !== null) {
+        readfile($file);
+        die();
+    }
+    try {
+        results_export::stream($query, $level, $format);
+    } catch (moodle_exception $e) {
+        if ($e->errorcode !== 'snapshot:changed') {
+            throw $e;
+        }
+        echo "\n" . get_string('export:incomplete', $component) . "\n";
+    }
     die();
 }
 // If a resource limit is hit anyway — a time limit on a slow database, memory
@@ -210,8 +230,8 @@ $size = ['count' => 0, 'bytes' => 0];
         'runid' => optional_param('runid', 0, PARAM_INT),
         'replication' => optional_param('replication', 0, PARAM_INT),
         'tab' => optional_param('tab', 'overview', PARAM_ALPHA),
-        'sittings' => (int) ($size['count'] ?? 0),
-        'traces' => \local_catquizlab\local\resource_guard::megabytes((int) ($size['bytes'] ?? 0)),
+        'sittings' => $size['count'],
+        'traces' => \local_catquizlab\local\resource_guard::megabytes($size['bytes']),
         'largestbatch' => \local_catquizlab\local\resource_guard::megabytes($read['largest']),
         'read' => \local_catquizlab\local\resource_guard::megabytes($read['read']),
     ];
@@ -271,15 +291,13 @@ echo $page->render_tabs();
 // Held until complete (#147, AK8): a page that runs out of memory half way through a table or a plot shows the
 // message in its place instead of half of it.
 \local_catquizlab\local\resource_guard::buffer();
-\local_catquizlab\local\resource_guard::phase('basis');
-echo $page->render_provenance($reproexperiment);
-\local_catquizlab\local\resource_guard::phase('tab');
-echo $page->render_tab();
+// The figures: from their snapshot, or computed here where the selection is small or the reader asked for it on this page;
+// those of a large one that nobody has computed yet are asked for by a call of the page's own (#199 AK04).
+echo results_page::view($tab, $filter, $reproexperiment, (bool) optional_param('compute', 0, PARAM_BOOL));
 \local_catquizlab\local\resource_guard::phase('done');
 \local_catquizlab\local\resource_guard::release();
 
-// What this request took, step by step, for administrators who ask (#147, AK3): ?profile=1.
-if (optional_param('profile', 0, PARAM_BOOL) && has_capability('moodle/site:config', $context)) {
+if ($profile) {
     echo \local_catquizlab\output\request_profile::render();
 }
 
@@ -340,5 +358,15 @@ $PAGE->requires->js_amd_inline('
         document.documentElement.setAttribute("data-catquizlab-png", "ready");
     });
 ');
+
+// The folded parts are made when they are opened, and a finished selection that had to be computed asks — by a call of its
+// own, this page wrote nothing — for its snapshot, so that the next opening reads it (#199 AK03/AK04).
+$PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
+if (
+    $reproexperiment > 0 && !results_page::$pending
+    && \local_catquizlab\local\result_snapshots::$figures['miss'] > 0
+) {
+    $PAGE->requires->js_call_amd('local_catquizlab/section', 'prepare', [$reproexperiment, array_map('strval', $filter)]);
+}
 
 echo $OUTPUT->footer();

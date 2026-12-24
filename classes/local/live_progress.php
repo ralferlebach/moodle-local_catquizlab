@@ -87,7 +87,7 @@ class live_progress {
      * Everything a page needs to show progress, in one call.
      *
      * @param int $experimentid The experiment.
-     * @return array
+     * @return array<mixed>
      */
     public static function snapshot(int $experimentid): array {
         global $DB;
@@ -100,13 +100,43 @@ class live_progress {
             return self::empty_snapshot($experimentid);
         }
 
-        // Every count from one reading, the same the forecast reads (#160 AK09): no query per run (#160 AK12).
+        // One that has ended from what was stored of it (#199 AK04): the same figures, none of its sittings read.
         $now = time();
+        $stored = progress_overview::stored($experimentid, array_map('intval', array_keys($runs)), $now);
+        if ($stored !== null) {
+            return $stored;
+        }
+
+        // Every count from one reading, the same the forecast reads (#160 AK09): no query per run (#160 AK12).
         $runids = array_map('intval', array_keys($runs));
         $figures = run_figures::read($runids, $now);
         $forecast = eta::forecast($runids, $now, $figures);
 
         return self::build($experimentid, $runs, $figures, $forecast, $now);
+    }
+
+    /**
+     * The site's workers as every experiment's card says them: of this moment, whatever the experiment's own state.
+     *
+     * @param mixed[] $workers worker_registry::summary().
+     * @return array{workers: int, starting: int, workerstates: string}
+     */
+    public static function workers_now(array $workers): array {
+        return [
+            'workers'   => (int) $workers['live'],
+            'starting'  => (int) $workers['starting'],
+            // The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for their planned start
+            // (and when the next may claim), draining, stale.
+            'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
+                'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
+                'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
+                'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0),
+                'guardwaiting' => (int) ($workers['guardwaiting'] ?? 0)])
+                . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
+                'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
+                'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)])
+                . ' ' . self::admission_text($workers),
+        ];
     }
 
     /**
@@ -116,10 +146,10 @@ class live_progress {
      *
      * @param int $experimentid The experiment.
      * @param \stdClass[] $runs Its run records, by id.
-     * @param array $figures run_figures::read() covering them.
-     * @param array $forecast eta::forecast() from that reading.
+     * @param mixed[] $figures run_figures::read() covering them.
+     * @param mixed[] $forecast eta::forecast() from that reading.
      * @param int $now The clock of the reading.
-     * @return array
+     * @return array<mixed>
      */
     public static function build(int $experimentid, array $runs, array $figures, array $forecast, int $now): array {
         $component = 'local_catquizlab';
@@ -161,7 +191,8 @@ class live_progress {
             $setup = $unbuilt > 0 ? setup_evidence::classify((int) $f['status'], ['sittings']) : setup_evidence::COMPLETE;
             $totals['unbuilt'] += $unbuilt;
             if ($unbuilt > 0) {
-                $totals['setup' . $setup] += $unbuilt;
+                $key = 'setup' . $setup;
+                $totals[$key] = ($totals[$key] ?? 0) + $unbuilt;
                 if (isset($setupruns[$setup])) {
                     $setupruns[$setup][] = (int) $run->id;
                 }
@@ -238,8 +269,9 @@ class live_progress {
             $said = ['nonregular' => 'progress:runnonregular', 'heldsittings' => 'progress:runheld',
                 'failed' => 'progress:runfailed'];
             foreach ($said as $key => $string) {
-                if ($row[$key] > 0) {
-                    $apart[] = get_string($string, $component, $row[$key]);
+                $value = $row[$key] ?? 0;
+                if ($value > 0) {
+                    $apart[] = get_string($string, $component, (string) $value);
                 }
             }
             // Planned sittings no setup has created, and why (#186 AK05): in the row the poll updates, too.
@@ -300,19 +332,7 @@ class live_progress {
             'runs'         => $rows,
             // What is happening this second, which is the part somebody watches
             // rather than reads.
-            'now'          => [
-                'workers'   => (int) $workers['live'],
-                'starting'  => (int) $workers['starting'],
-                // The workers' states apart (order of 01.12.2026 §2.2): playing, ready, waiting for their planned start
-                // (and when the next may claim), draining, stale.
-                'workerstates' => get_string('progress:workerstates', 'local_catquizlab', (object) [
-                    'playing' => (int) ($workers['playing'] ?? 0), 'ready' => (int) ($workers['ready'] ?? 0),
-                    'waiting' => (int) ($workers['waiting'] ?? 0), 'draining' => (int) ($workers['draining'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'next' => (int) ($workers['nextadmission'] ?? 0)])
-                    . ' ' . get_string('capacity:overlaps', 'local_catquizlab', (object) [
-                    'playingdraining' => (int) ($workers['playingdraining'] ?? 0), 'early' => (int) ($workers['early'] ?? 0),
-                    'stale' => (int) ($workers['stale'] ?? 0), 'orphanleases' => (int) ($workers['orphanleases'] ?? 0)])
-                    . ' ' . self::admission_text($workers),
+            'now'          => self::workers_now($workers) + [
                 'inflight'  => $totals['running'],
                 'queued'    => $totals['queued'],
                 'collected' => $totals['done'],
@@ -320,7 +340,7 @@ class live_progress {
                 // apart (#181 AK06).
                 'failed'    => $totals['failed'],
                 // Logged execution ends the forecast does not use as samples (technical diagnosis only, #180 AK05).
-                'notsampled' => array_sum(array_map(static fn(array $r): int => (int) ($r['partialexecutions'] ?? 0), $rows)),
+                'notsampled' => array_sum(array_map(static fn(array $r): int => (int) $r['partialexecutions'], $rows)),
                 'heldsittings' => $onhold,
                 'cancelled' => $totals['cancelled'],
                 // Planned and not created, by why (#186 AK05).
@@ -341,8 +361,9 @@ class live_progress {
         }
         // A long run list is folded; the overall figures are what is watched.
         $snapshot['manyruns'] = count($snapshot['runs']) > self::FOLD_RUNS;
-        // Mustache in PHP has no ".length": the per-run table never rendered.
-        $snapshot['hasruns'] = $snapshot['runs'] !== [];
+        // Mustache in PHP has no ".length": the per-run table never rendered. A run has a row each, and an experiment
+        // without runs is empty_snapshot()'s.
+        $snapshot['hasruns'] = true;
 
         return $snapshot;
     }
@@ -350,11 +371,11 @@ class live_progress {
     /**
      * Which of the operational states this experiment is in, and why.
      *
-     * @param array $runs The runs.
-     * @param array $totals Attempt totals across them.
-     * @param array $workers The worker summary.
+     * @param mixed[] $runs The runs.
+     * @param mixed[] $totals Attempt totals across them.
+     * @param mixed[] $workers The worker summary.
      * @param int $experimentid The experiment.
-     * @param array $rows The progress rows, with held and paused from the run records.
+     * @param mixed[] $rows The progress rows, with held and paused from the run records.
      * @return array{state: string, reason: string}
      */
     protected static function derive(array $runs, array $totals, array $workers, int $experimentid, array $rows): array {
@@ -503,8 +524,8 @@ class live_progress {
     /**
      * Question figures with the words a page shows for them.
      *
-     * @param array $q From question_progress.
-     * @return array The figures, plus text (done of expected, and what the denominator is) and hasexpected.
+     * @param mixed[] $q From question_progress.
+     * @return array<mixed> The figures, plus text (done of expected, and what the denominator is) and hasexpected.
      */
     protected static function question_text(array $q): array {
         $component = 'local_catquizlab';
@@ -579,23 +600,37 @@ class live_progress {
     }
 
     /**
-     * The shape of a snapshot with nothing in it yet.
+     * The snapshot of an experiment without any run row yet: its plan, nothing played (#186 AK05, re-audit 08.12.2026).
+     * Every planned cell is planned and not created — the line creates them at the experiment's turn —, so the
+     * denominator is the plan's sittings, as reproducibility and the experiment's state count them; 0/0 only without
+     * a valid plan, and never a success.
      *
      * @param int $experimentid The experiment.
-     * @return array
+     * @return array<mixed>
      */
     protected static function empty_snapshot(int $experimentid): array {
+        $absent = $experimentid > 0 ? (experiment_service::absent([$experimentid])[$experimentid] ?? null) : null;
+        $planned = (int) ($absent['sittings'] ?? 0);
+        $plannedruns = (int) ($absent['runs'] ?? 0);
+        $cells = $plannedruns > 0
+            ? array_values(array_unique(array_column(experiment_service::planned_without_rows($experimentid, []), 'cellkey')))
+            : [];
+
         return [
             'experimentid' => $experimentid,
             'state'        => self::DRAFT,
             'label'        => get_string('progress:statedraft', 'local_catquizlab'),
-            'reason'       => '',
+            'reason'       => $plannedruns > 0 ? get_string('progress:reasonplanned', 'local_catquizlab', (object) [
+                'count' => $plannedruns, 'cells' => implode(', ', $cells), 'sittings' => $planned]) : '',
             'done'         => 0,
-            'total'        => 0,
+            'total'        => $planned,
             'percent'      => 0,
-            'sittingstext' => get_string('progress:sittingsvalue', 'local_catquizlab', (object) ['done' => 0, 'total' => 0]),
+            'sittingstext' => get_string('progress:sittingsvalue', 'local_catquizlab', (object) ['done' => 0,
+                'total' => $planned]),
             'questions'    => self::question_text(question_progress::total([])),
             'runs'         => [],
+            'plannedruns'  => $plannedruns,
+            'hasruns'      => false,
             'now'          => [
                 'workers'   => 0,
                 'starting'  => 0,
@@ -606,6 +641,8 @@ class live_progress {
                 'heldsittings' => 0,
                 'cancelled' => 0,
                 'notsampled' => 0,
+                'absent'    => $planned,
+                'absentruns' => $plannedruns,
             ],
             'time'         => eta::estimate(0, []),
         ];
@@ -626,7 +663,7 @@ class live_progress {
      * set it, the last planned start, the oldest heartbeat's age and the last claim the server handed out — the same
      * states the claim decides by (worker_capacity::admission()), read once, no query per worker.
      *
-     * @param array $workers worker_registry::summary().
+     * @param mixed[] $workers worker_registry::summary().
      * @return string
      */
     public static function admission_text(array $workers): string {

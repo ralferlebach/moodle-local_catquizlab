@@ -313,7 +313,8 @@ final class twin_response_test extends \advanced_testcase {
                     $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => $person->id,
                         'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1, 'runtimems' => 1000,
                         'timecreated' => 1, 'timemodified' => 1, 'tracejson' => json_encode(['finaltheta' => 0.0,
-                        'finalse' => 0.3, 'items' => array_keys($responses), 'nitems' => 30, 'steps' => 30,
+                        'finalse' => 0.3,
+                            'finalsesource' => 'engine-root', 'items' => array_keys($responses), 'nitems' => 30, 'steps' => 30,
                         'stopreason' => 'se', 'progress' => [
                             // As the engine keeps them: the questions in the order played, the scores by question.
                             'playedquestions' => array_map(static fn(int $q): array => ['id' => $q], array_keys($responses)),

@@ -64,10 +64,10 @@ class request_trace {
     /** @var bool Whether this request is being traced. */
     protected static bool $active = false;
 
-    /** @var array The request as it began: correlation, sitting, method, path. */
+    /** @var array<mixed> The request as it began: correlation, sitting, method, path. */
     protected static array $request = [];
 
-    /** @var array|null The exception Moodle turned into an error page, if any. */
+    /** @var array<mixed>|null The exception Moodle turned into an error page, if any. */
     protected static ?array $exception = null;
 
     /**
@@ -83,8 +83,8 @@ class request_trace {
     /**
      * Begin tracing a request described by these server variables.
      *
-     * @param array $server The request's server variables.
-     * @param array $post The request's form fields: only a web service call's function name is read from them.
+     * @param mixed[] $server The request's server variables.
+     * @param mixed[] $post The request's form fields: only a web service call's function name is read from them.
      * @return bool Whether it is traced.
      */
     public static function begin(array $server, array $post = []): bool {
@@ -96,7 +96,8 @@ class request_trace {
             return false;
         }
         $attempt = self::header($server, self::HEADER_ATTEMPT);
-        [$attemptid, $execution, $executionid] = array_slice(array_map('intval', explode('.', $attempt . '.0.0')), 0, 3);
+        [$attemptid, $execution, $executionid] = array_slice(array_map('intval', explode('.', $attempt . '.0.0')), 0, 3)
+            + [0, 0, 0];
 
         self::$active = true;
         self::$exception = null;
@@ -140,7 +141,7 @@ class request_trace {
      * header — an HTTP 500 with an exception, which the line of the request keeps as its primary error. Nothing else of
      * the site is touched: the request ends before Moodle reads the session or the page runs.
      *
-     * @param array $server The request's server variables.
+     * @param mixed[] $server The request's server variables.
      * @return void
      * @throws \moodle_exception When asked for.
      */
@@ -179,20 +180,26 @@ class request_trace {
         }
         self::$active = false;
         try {
-            global $DB;
+            // At shutdown the database may be gone already: read, not assumed.
+            $db = $GLOBALS['DB'] ?? null;
+            $status = http_response_code();
             $line = self::record(
                 self::$request,
-                (int) (http_response_code() ?: 200),
+                is_int($status) && $status !== 0 ? $status : 200,
                 microtime(true),
                 connection_status(),
                 memory_get_peak_usage(true),
                 self::$exception,
                 error_get_last(),
-                self::process_figures(isset($DB) && is_object($DB) && method_exists($DB, 'perf_get_queries')
-                    ? (int) $DB->perf_get_queries() : null) + self::edge_figures()
+                self::process_figures($db instanceof \moodle_database ? (int) $db->perf_get_queries() : null)
+                    + self::edge_figures()
             );
             self::write($line);
-            self::note_primary($line);
+            // Who made the request, for the primary error only (#187 AK02): its account binds it to the sitting's
+            // person or the worker, so that a request anybody could send with the headers decides nothing. Not in the
+            // day's file.
+            $user = $GLOBALS['USER'] ?? null;
+            self::note_primary($line + ['userid' => is_object($user) ? (int) ($user->id ?? 0) : 0]);
         } catch (\Throwable $e) {
             // A line that cannot be written must not become a second failure.
             $e = null;
@@ -202,16 +209,16 @@ class request_trace {
     /**
      * The line for a request — kept apart from finish() so that it can be tested.
      *
-     * @param array $request The request as it began.
+     * @param mixed[] $request The request as it began.
      * @param int $status The HTTP status sent.
      * @param float $now The time it ended.
      * @param int $connection connection_status(): 0 normal, 1 aborted by the client, 2 timed out.
      * @param int $peakbytes Peak memory.
-     * @param array|null $exception The exception behind an error page.
-     * @param array|null $lasterror error_get_last().
-     * @param array $process What else was measured of the request (#132, #110, #164): queries, rssmb, hwmmb, dbms, dbreads,
+     * @param mixed[]|null $exception The exception behind an error page.
+     * @param mixed[]|null $lasterror error_get_last().
+     * @param mixed[] $process What else was measured of the request (#132, #110, #164): queries, rssmb, hwmmb, dbms, dbreads,
      *     dbwrites, lockwaitms, lockheldms — each optional.
-     * @return array
+     * @return array<mixed>
      */
     public static function record(
         array $request,
@@ -275,7 +282,7 @@ class request_trace {
      * process serves many requests, so hwmmb is the process's, not this request's: the request's own is peakmb.
      *
      * @param int|null $queries The request's database queries, if known.
-     * @return array queries, rssmb, hwmmb — those that could be read.
+     * @return array<mixed> queries, rssmb, hwmmb — those that could be read.
      */
     public static function process_figures(?int $queries): array {
         $out = $queries === null ? [] : ['queries' => $queries];
@@ -299,15 +306,17 @@ class request_trace {
      * layer (moodle_database::perf_get_queries_time()), its reads and writes, and how long it waited for the session
      * lock and held it ($PERF->sessionlock). At shutdown, after Moodle has closed the session.
      *
-     * @return array dbms, dbreads, dbwrites, lockwaitms, lockheldms — those that could be read.
+     * @return array<mixed> dbms, dbreads, dbwrites, lockwaitms, lockheldms — those that could be read.
      */
     public static function edge_figures(): array {
-        global $DB, $PERF;
+        global $PERF;
         $out = [];
-        if (isset($DB) && is_object($DB) && method_exists($DB, 'perf_get_queries_time')) {
-            $out['dbms'] = round(1000 * (float) $DB->perf_get_queries_time(), 3);
-            $out['dbreads'] = (int) $DB->perf_get_reads();
-            $out['dbwrites'] = (int) $DB->perf_get_writes();
+        // At shutdown the database may be gone already: read, not assumed.
+        $db = $GLOBALS['DB'] ?? null;
+        if ($db instanceof \moodle_database) {
+            $out['dbms'] = round(1000 * (float) $db->perf_get_queries_time(), 3);
+            $out['dbreads'] = (int) $db->perf_get_reads();
+            $out['dbwrites'] = (int) $db->perf_get_writes();
         }
         $lock = isset($PERF) && is_object($PERF) ? (array) ($PERF->sessionlock ?? []) : [];
         if (isset($lock['wait']) && is_numeric($lock['wait'])) {
@@ -323,7 +332,7 @@ class request_trace {
      * Describe an exception: class, message, Moodle's error code and debug info, where it was thrown.
      *
      * @param \Throwable $e The exception.
-     * @return array
+     * @return array<mixed>
      */
     public static function describe(\Throwable $e): array {
         global $CFG;
@@ -335,7 +344,7 @@ class request_trace {
             'class' => get_class($e),
             'message' => self::redact_text($e->getMessage()),
             'errorcode' => $e instanceof \moodle_exception ? (string) $e->errorcode : '',
-            'debuginfo' => $e instanceof \moodle_exception ? self::redact_text((string) ($e->debuginfo ?? '')) : '',
+            'debuginfo' => $e instanceof \moodle_exception ? self::redact_text((string) $e->debuginfo) : '',
             'file' => $strip($e->getFile()),
             'line' => $e->getLine(),
         ];
@@ -356,7 +365,7 @@ class request_trace {
     /**
      * Append a line to the day's file.
      *
-     * @param array $line The line.
+     * @param mixed[] $line The line.
      * @return void
      */
     public static function write(array $line): void {
@@ -374,65 +383,236 @@ class request_trace {
         );
     }
 
-    /** @var string The directory, under DIRECTORY, of each execution's first failed request (#187 AK02/AK05). */
+    /** @var string The directory, under DIRECTORY, of each execution's failed requests (#187 AK02/AK05). */
     public const PRIMARY = 'primary';
 
+    /** @var string The name prefix, in PRIMARY, of an execution's open failure: the first since its last page (#187). */
+    public const OPEN = 'open-';
+
     /**
-     * Keep an execution's first failed request apart from the day's file (#187 AK02/AK05): an HTTP error, an exception
-     * behind the page or a fatal error. Its worker reports what it saw after it — a missing control, a page that was not
-     * the one it asked for —, the follow-up error; this is the primary one, read when the failure is reported, by the
-     * sitting and its execution, without scanning the day's file. The first one only: what failed after it follows
-     * from it. No token, no answer, no person: the line is redacted as the day's file is.
+     * @var string The name prefix, in PRIMARY, of a failed request carrying the execution's headers but made by an account
+     *     that is neither the sitting's person nor a worker (0.8.0, re-audit 0.7.99): kept to be read, never the primary
+     *     error and never a recovery.
+     */
+    public const UNBOUND = 'unbound-';
+
+    /**
+     * Keep an execution's failed requests apart from the day's file (#187 AK02/AK05): an HTTP error, an exception behind
+     * the page or a fatal error. Its worker reports what it saw after it — a missing control, a page that was not the one
+     * it asked for —, the follow-up error; the primary one is read when the failure is reported, by the sitting and its
+     * execution, without scanning the day's file.
      *
-     * @param array $line A line as record() made it.
-     * @return bool Whether it was kept.
+     * Two of them (re-audit 08.12.2026): the execution's first failed request, kept for the record, and its open one —
+     * the first failed request since the execution's last page that was served. A page served after a failure means the
+     * worker went on: that failure was recovered and caused nothing that follows, its open file goes; a failure after it
+     * opens the next. What failed after the open one follows from it. No token, no answer, no person: the line is
+     * redacted as the day's file is; the account that made the request is kept as its number only.
+     *
+     * Bound when written, not only when read (0.8.0, re-audit 0.7.99; the execution from 2026120900): the correlation headers
+     * are the client's to set, so only a request of the sitting's active execution — its identity, its try number and
+     * the correlation id its claim gave, as the server recorded them — made by the sitting's person, or a web service
+     * call of an account with the worker capability, opens a failure, writes the first one or recovers the open one
+     * (bound()). Anything else is kept apart (UNBOUND) and decides nothing: it cannot take the first writer's place, and
+     * a page served to it closes nothing. A recovery is confirmed, not assumed (2026120900): only a page begun after the open
+     * failure had ended closes it.
+     *
+     * @param mixed[] $line A line as record() made it, with the requesting account's userid.
+     * @return bool Whether a failure was kept (the first, or an open one).
      */
     public static function note_primary(array $line): bool {
         global $CFG;
 
         $status = (int) ($line['status'] ?? 0);
+        $path = (string) ($line['path'] ?? '');
         // A 4xx of a page, not of a file the page loads (an icon, a theme's image or script): those do not fail a sitting.
-        $page = !preg_match('#/(pluginfile\.php|draftfile\.php|theme/|lib/)#', (string) ($line['path'] ?? ''));
+        $page = !preg_match('#/(pluginfile\.php|draftfile\.php|theme/|lib/)#', $path);
         $failed = $status >= 500 || ($status >= 400 && $page) || !empty($line['exception']) || !empty($line['fatal']);
         $attemptid = (int) ($line['attemptid'] ?? 0);
-        if (!$failed || $attemptid <= 0) {
+        if ($attemptid <= 0) {
             return false;
         }
         $dir = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY;
+        $name = self::primary_name($attemptid, (int) ($line['execution'] ?? 0), (int) ($line['executionid'] ?? 0));
+        if (!$failed) {
+            // A page served — not a file it loads, not a web service or AJAX call, which are no navigation — recovers
+            // the open failure: the worker went on after it. Only a page of a bound account (the database is read only
+            // when there is an open failure to close).
+            $navigation = $page && $status > 0 && $status < 400 && (string) ($line['wsfunction'] ?? '') === ''
+                && !preg_match('#^/(webservice/|lib/ajax/)#', $path);
+            $openfile = $dir . '/' . self::OPEN . $name;
+            if ($navigation && file_exists($openfile) && self::bound($line)) {
+                // Confirmed, not assumed (2026120900, #187 AK02/AK04, re-audit 0.8.0): only a page of the same execution that
+                // began after the open failure had ended follows from it. A page already under way when the failure
+                // was answered — the worker's next request in parallel, a page the browser loads on its own — says
+                // nothing about whether the worker went on, and leaves the failure open.
+                $open = self::read_primary(self::OPEN . $name);
+                $ended = $open === null ? null : self::ended_ms($open);
+                $began = self::time_ms((string) ($line['time'] ?? ''));
+                if ($ended !== null && $began >= $ended) {
+                    @unlink($openfile);
+                }
+            }
+
+            return false;
+        }
         if (!is_dir($dir) && !@mkdir($dir, $CFG->directorypermissions ?? 02777, true) && !is_dir($dir)) {
             return false;
         }
-        $file = $dir . '/' . self::primary_name($attemptid, (int) ($line['execution'] ?? 0), (int) ($line['executionid'] ?? 0));
-        // Mode "x": only the first; a second failed request of the same execution finds the file there.
-        $handle = @fopen($file, 'x');
-        if ($handle === false) {
-            return false;
-        }
         $kept = array_intersect_key($line, array_flip(['time', 'correlationid', 'attemptid', 'execution', 'executionid',
-            'method', 'path', 'wsfunction', 'status', 'durationms', 'connection', 'peakmb', 'memorylimit', 'maxexecution']));
+            'method', 'path', 'wsfunction', 'status', 'durationms', 'connection', 'peakmb', 'memorylimit', 'maxexecution',
+            'userid']));
         $exception = (array) ($line['exception'] ?? []);
         $kept['exception'] = $exception === [] ? null : array_intersect_key($exception, array_flip(['class', 'errorcode',
             'message', 'file', 'line', 'previous']));
         $kept['fatal'] = $line['fatal'] ?? null;
-        fwrite($handle, json_encode($kept, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        $json = (string) json_encode($kept, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!self::bound($line)) {
+            return self::write_once($dir . '/' . self::UNBOUND . $name, $json);
+        }
+        $open = self::write_once($dir . '/' . self::OPEN . $name, $json);
+        $first = self::write_once($dir . '/' . $name, $json);
+
+        return $open || $first;
+    }
+
+    /**
+     * Whether a request belongs to the sitting's active execution and was made by an account the failure may be bound
+     * to (0.8.0, #187 AK02/AK04; the execution from 2026120900, re-audit 0.8.0). The request's headers are the client's to
+     * set, so each part is checked against the server's own record, the execution's start (attempt_history STARTED, its
+     * row id the execution's identity):
+     *
+     * - the execution named is the sitting's active one (local_catquizlab_attempt.executionid), and its start is of
+     *   this sitting with this try number;
+     * - the correlation id is the one the claim gave this execution (and only its worker): a request of another
+     *   execution — an earlier one of the same account, another worker with the worker capability — does not carry it;
+     * - the account is the sitting's person, or, for a web service call, one with the worker capability.
+     *
+     * Unknown is not bound: no account, no execution identity (a worker before 0.7.85), a sitting, start or person
+     * that cannot be read, a database that is gone at shutdown. What is not bound is kept apart, for diagnosis only.
+     *
+     * @param mixed[] $line A line as record() made it, with the requesting account's userid.
+     * @return bool
+     */
+    protected static function bound(array $line): bool {
+        global $DB;
+
+        $attemptid = (int) ($line['attemptid'] ?? 0);
+        $executionid = (int) ($line['executionid'] ?? 0);
+        $userid = (int) ($line['userid'] ?? 0);
+        $wsfunction = (string) ($line['wsfunction'] ?? '');
+        if ($attemptid <= 0 || $executionid <= 0 || $userid <= 0 || !($DB instanceof \moodle_database)) {
+            return false;
+        }
+        try {
+            $row = $DB->get_record_sql(
+                'SELECT a.executionid, p.moodleuserid, l.attemptid AS startattempt, l.tryno, l.outcome, l.correlationid
+                   FROM {local_catquizlab_attempt} a
+              LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid
+              LEFT JOIN {local_catquizlab_attemptlog} l ON l.id = a.executionid
+                  WHERE a.id = :id',
+                ['id' => $attemptid]
+            );
+            if (
+                !$row || (int) $row->executionid !== $executionid || (int) $row->startattempt !== $attemptid
+                || (string) $row->outcome !== attempt_history::STARTED
+                || (int) $row->tryno !== (int) ($line['execution'] ?? -1)
+                || (string) $row->correlationid === ''
+                || !hash_equals((string) $row->correlationid, (string) ($line['correlationid'] ?? ''))
+            ) {
+                return false;
+            }
+            if ((int) $row->moodleuserid > 0 && (int) $row->moodleuserid === $userid) {
+                return true;
+            }
+
+            return $wsfunction !== '' && has_capability('local/catquizlab:worker', \context_system::instance(), $userid);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * When a kept request ended, in milliseconds: its start and its duration; null when its start cannot be read.
+     *
+     * @param mixed[] $line A kept line.
+     * @return int|null
+     */
+    protected static function ended_ms(array $line): ?int {
+        $time = (string) ($line['time'] ?? '');
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/', $time)) {
+            return null;
+        }
+
+        return self::time_ms($time) + max(0, (int) ($line['durationms'] ?? 0));
+    }
+
+    /**
+     * A failed request carrying the execution's headers made by an account it is not bound to (0.8.0): informative only.
+     *
+     * @param int $attemptid The sitting.
+     * @param int $execution Its try number.
+     * @param int $executionid The execution's identity.
+     * @return array<mixed>|null
+     */
+    public static function unbound(int $attemptid, int $execution, int $executionid): ?array {
+        return self::read_primary(self::UNBOUND . self::primary_name($attemptid, $execution, $executionid));
+    }
+
+    /**
+     * Write a file that does not exist yet; one that does is left as it is (mode "x": the first writer wins).
+     *
+     * @param string $file The file.
+     * @param string $content Its content.
+     * @return bool Whether it was written.
+     */
+    protected static function write_once(string $file, string $content): bool {
+        $handle = @fopen($file, 'x');
+        if ($handle === false) {
+            return false;
+        }
+        fwrite($handle, $content);
         fclose($handle);
 
         return true;
     }
 
     /**
-     * The first failed request of an execution, as note_primary() kept it; null when none failed (or none was traced).
+     * The open failure of an execution (#187 AK02): its first failed request since the last page served to it, as
+     * note_primary() kept it — the failure what the worker reports followed from, if any. Null when none is open: none
+     * failed, the worker went on after each (recovered), or none was traced.
      *
      * @param int $attemptid The sitting.
      * @param int $execution Its try number.
      * @param int $executionid The execution's identity (0 from workers before 0.7.85).
-     * @return array|null
+     * @return array<mixed>|null
      */
     public static function primary(int $attemptid, int $execution, int $executionid): ?array {
+        return self::read_primary(self::OPEN . self::primary_name($attemptid, $execution, $executionid));
+    }
+
+    /**
+     * The first failed request of an execution, whether or not the worker went on after it (for the record: an earlier
+     * failure it recovered from is not the cause of a later one).
+     *
+     * @param int $attemptid The sitting.
+     * @param int $execution Its try number.
+     * @param int $executionid The execution's identity.
+     * @return array<mixed>|null
+     */
+    public static function first_failure(int $attemptid, int $execution, int $executionid): ?array {
+        return self::read_primary(self::primary_name($attemptid, $execution, $executionid));
+    }
+
+    /**
+     * A kept failure.
+     *
+     * @param string $name Its file name in PRIMARY.
+     * @return array<mixed>|null
+     */
+    protected static function read_primary(string $name): ?array {
         global $CFG;
 
-        $file = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY . '/'
-            . self::primary_name($attemptid, $execution, $executionid);
+        $file = $CFG->dataroot . '/' . self::DIRECTORY . '/' . self::PRIMARY . '/' . $name;
         if (!is_readable($file)) {
             return null;
         }
@@ -466,7 +646,7 @@ class request_trace {
      * @param int $from Unix time.
      * @param int $until Unix time.
      * @param int $limit The most lines to keep, newest; 0 for READ_LIMIT.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function read(int $from, int $until, int $limit = 0): array {
         $limit = $limit > 0 ? $limit : self::READ_LIMIT;
@@ -499,7 +679,7 @@ class request_trace {
      * @param int $from Unix time.
      * @param int $until Unix time.
      * @param int $maxbytes The budget; 0 for no limit.
-     * @return array files (list of [path, offset], oldest first), bytes (to read), skippedbytes (left out).
+     * @return array<mixed> files (list of [path, offset], oldest first), bytes (to read), skippedbytes (left out).
      */
     public static function scan_plan(int $from, int $until, int $maxbytes = 0): array {
         global $CFG;
@@ -510,7 +690,11 @@ class request_trace {
             return $plan;
         }
         $days = [];
-        for ($day = strtotime(gmdate('Y-m-d', $from) . ' 00:00:00 UTC'); $day <= $until; $day += 86400) {
+        $first = strtotime(gmdate('Y-m-d', $from) . ' 00:00:00 UTC');
+        if ($first === false) {
+            return $plan;
+        }
+        for ($day = $first; $day <= $until; $day += 86400) {
             $file = $dir . '/' . gmdate('Y-m-d', $day) . '.jsonl';
             if (is_readable($file)) {
                 $days[] = $file;
@@ -542,8 +726,8 @@ class request_trace {
      *
      * @param int $from Unix time.
      * @param int $until Unix time.
-     * @param array|null $plan A scan_plan() for the same window; the whole window when not given.
-     * @return \Generator<array> Each line, with 'unixms' added.
+     * @param mixed[]|null $plan A scan_plan() for the same window; the whole window when not given.
+     * @return \Generator<array<mixed>> Each line, with 'unixms' added.
      */
     public static function each(int $from, int $until, ?array $plan = null): \Generator {
         $plan ??= self::scan_plan($from, $until);
@@ -627,14 +811,14 @@ class request_trace {
         $dir = $CFG->dataroot . '/' . self::DIRECTORY;
         $removed = 0;
         $limit = gmdate('Y-m-d', time() - max(1, $days) * 86400);
-        foreach (glob($dir . '/*.jsonl') ?: [] as $file) {
+        foreach (paths::glob($dir . '/*.jsonl') as $file) {
             if (basename($file, '.jsonl') < $limit && @unlink($file)) {
                 $removed++;
             }
         }
         // The primary failures with them (#187): kept as long as the day's lines they come from.
         $before = time() - max(1, $days) * 86400;
-        foreach (glob($dir . '/' . self::PRIMARY . '/*.json') ?: [] as $file) {
+        foreach (paths::glob($dir . '/' . self::PRIMARY . '/*.json') as $file) {
             if ((int) @filemtime($file) < $before && @unlink($file)) {
                 $removed++;
             }
@@ -646,7 +830,7 @@ class request_trace {
     /**
      * A header's value from the server variables.
      *
-     * @param array $server The server variables.
+     * @param mixed[] $server The server variables.
      * @param string $name The header.
      * @return string
      */
@@ -659,7 +843,7 @@ class request_trace {
     /**
      * The web service function a request calls, '' for none (a name of lower-case letters, digits and underscores).
      *
-     * @param array $post The request's form fields.
+     * @param mixed[] $post The request's form fields.
      * @return string
      */
     public static function wsfunction(array $post): string {

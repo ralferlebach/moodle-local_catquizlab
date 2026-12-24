@@ -228,3 +228,11 @@ Recovery zählt (`attempt_scheduler::state_in_words()`, EN/DE). Der Status allei
     `attempt_collector::simulate('aftertrace')`), Host nicht lesbar (`host_reconciliation::simulate('assess')`),
     reiner Trockenlauf, Ergebnis-Pipeline mit 1 regulären und 9 technischen Enden.
   - Verwerfen mit offenem Host-Versuch.
+
+## Wechselwirkung mit der globalen Steuerung (#194, #175, seit 0.8.1)
+
+Pause und Stopp der gesamten Ausführung ändern keinen Abschluss: gesammelte Bearbeitungen bleiben COLLECTED vor dem
+Aufräumen der Personenparameter, fortsetzbare Bearbeitungen werden beim Stopp nur unterbrochen (QUEUED, ihr
+Engine-Versuch bleibt), nichts wird CANCELLED oder gelöscht. Recovery-Aktionen, die etwas zerstören oder neu
+provisionieren (Reset, Breaker-Freigabe, Verwerfen und Neustart), werden während eines globalen Halts abgelehnt; sie
+sind nach dem Fortsetzen wie zuvor verfügbar. Einzelheiten: `docs/dev/globale-steuerung.md`.

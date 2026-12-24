@@ -169,7 +169,7 @@ foreach (array_slice($found, 0, 20) as $where) {
 if ($options['server-log'] !== '' && is_readable($options['server-log'])) {
     $count = 0;
     foreach (new SplFileObject($options['server-log']) as $line) {
-        $count += stripos((string) $line, $probe) !== false ? 1 : 0;
+        $count += is_string($line) && stripos($line, $probe) !== false ? 1 : 0;
     }
     cli_writeln('  in the web server\'s own log (its configuration, not the plugin\'s): ' . $count . ' line(s)');
 }

@@ -28,14 +28,17 @@
  */
 
 import Ajax from 'core/ajax';
+import {reload, restore} from 'local_catquizlab/page_reload';
+import {createPoller} from 'local_catquizlab/poller';
+import {stale as markStale} from 'local_catquizlab/section';
 
-/** @var {number} How often to ask while the tab is visible. */
+/** @var {number} How often to ask while something is in play. */
 const INTERVAL = 2000;
 
-/** @var {number} How often to poll when the tab is not being looked at. */
-const BACKGROUND_INTERVAL = 30000;
+/** @var {number} How often to ask about a settled scope, with its revision (#199 AK06). */
+const SETTLED_INTERVAL = 30000;
 
-/** @var {number} Stop asking after this long without the page being looked at. */
+/** @var {number} Stop asking after this long. */
 const MAX_IDLE = 30 * 60 * 1000;
 
 /** @var {string|null} The shape the page was rendered with. */
@@ -47,14 +50,11 @@ let experimentId = 0;
 /** @type {number} The page of the overview's sections (#158). */
 let overviewPage = 0;
 
-/** @var {number} Consecutive failed polls. */
-let failures = 0;
+/** @var {object|null} The schedule (poller.js): one request at a time, stale answers discarded (#199 AK06). */
+let poller = null;
 
-/** @var {number} When polling started. */
-let startedAt = 0;
-
-/** @var {number|null} The timer. */
-let timer = null;
+/** @var {boolean} Whether the visibility listener is registered (once per page, #199 AK06). */
+let listening = false;
 
 /**
  * Write one value into its region, if the page has one.
@@ -276,6 +276,12 @@ const applyOverview = (overview) => {
         ['started', 'elapsed', 'finish', 'remaining', 'own'].forEach((key) => setRegion(`${prefix}-${key}`, e.time.text[key]));
         const section = document.querySelector(`[data-region="${prefix}"]`);
         if (section) {
+            // Its folded runs are of the state they were loaded at (#199 AK03): changed, they are asked for again.
+            const figures = [e.state, e.done, e.total, e.percent].join('|');
+            if (section.dataset.figures !== undefined && section.dataset.figures !== figures) {
+                markStale(section);
+            }
+            section.dataset.figures = figures;
             section.setAttribute('data-state', e.state);
         }
         applyRunRows(e.runs);
@@ -347,9 +353,10 @@ const applyProgress = (progress) => {
  *
  * Stopping silently left somebody watching a page that had quietly stopped being live, which is worse than a
  * transient network error: they read stale numbers as current ones.
+ *
+ * @param {number} failures Failed polls in a row (the poller stops after three; the button starts it again).
  */
-const pollFailed = () => {
-    failures++;
+const pollFailed = (failures) => {
 
     // The figures on the page are now older than they look (#125).
     setRegion('catquizlab-eta-stale', M.util.get_string('eta:stale', 'local_catquizlab'));
@@ -358,7 +365,6 @@ const pollFailed = () => {
         return;
     }
     setRegion('catquizlab-liveerror', M.util.get_string('live:interrupted', 'local_catquizlab'));
-    stop();
 
     // A way back that is not a full reload. The message said updating
     // had stopped and offered nothing but F5.
@@ -366,15 +372,30 @@ const pollFailed = () => {
     if (box && !box.querySelector('button')) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'btn btn-sm btn-outline-secondary ml-2';
+        button.className = 'btn btn-sm btn-outline-secondary ms-2';
         button.textContent = M.util.get_string('live:reconnect', 'local_catquizlab');
         button.addEventListener('click', () => {
-            failures = 0;
             setRegion('catquizlab-liveerror', '');
-            start();
+            poller.start();
         });
         box.appendChild(button);
     }
+};
+
+/**
+ * What of the installation stands on the page of a finished experiment: the workers, the pipeline. They go on moving
+ * for other experiments; the experiment's own figures do not, and are not sent (#199 AK06).
+ *
+ * @param {Object} answer The answer "unchanged".
+ */
+const applySite = (answer) => {
+    setRegion('catquizlab-liveerror', '');
+    if (answer.liveworkers !== undefined) {
+        setRegion('catquizlab-liveworkers', answer.liveworkers);
+    }
+    (answer.regions || []).forEach((region) => {
+        setRegion(region.name, region.text);
+    });
 };
 
 /**
@@ -383,7 +404,6 @@ const pollFailed = () => {
  * @param {Object} status The snapshot.
  */
 const applySnapshot = (status) => {
-    failures = 0;
     setRegion('catquizlab-liveerror', '');
 
     setRegion('catquizlab-liveworkers', status.liveworkers);
@@ -401,7 +421,7 @@ const applySnapshot = (status) => {
     applyRunCards(status.runs);
 
     if (status.status && applyStatusBar(status.status)) {
-        window.location.reload();
+        reload();
         return;
     }
 
@@ -425,57 +445,7 @@ const applySnapshot = (status) => {
     } else if (renderedShape !== status.shape) {
         // The page has more or fewer rows than it was rendered with. That
         // is the one change patching cannot make honestly.
-        window.location.reload();
-    }
-};
-
-/**
- * Ask the server and update the page.
- *
- * @returns {Promise<void>}
- */
-const poll = async() => {
-    // Nothing is gained by asking while nobody is looking, and a hidden tab
-    // that keeps polling is a hidden tab that keeps a server busy.
-    if (document.hidden) {
-        return;
-    }
-
-    if (Date.now() - startedAt > MAX_IDLE) {
-        stop();
-        return;
-    }
-
-    try {
-        const status = await Ajax.call([{
-            methodname: 'local_catquizlab_live_status',
-            // The experiment the page is showing. Polling globally while the
-            // table beside it showed one experiment made the two disagree by
-            // construction.
-            args: {experimentid: experimentId, page: overviewPage},
-        }])[0];
-        applySnapshot(status);
-    } catch (error) {
-        pollFailed();
-    }
-};
-
-/**
- * Resume polling at the rate the tab's visibility calls for.
- */
-const start = () => {
-    stop();
-    timer = window.setInterval(poll, document.hidden ? BACKGROUND_INTERVAL : INTERVAL);
-    poll();
-};
-
-/**
- * Stop polling.
- */
-const stop = () => {
-    if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
+        reload();
     }
 };
 
@@ -485,41 +455,52 @@ const stop = () => {
  * @param {string} shape The shape the page was rendered with.
  * @param {number} experimentid The experiment the page is showing, or 0.
  * @param {number} page The page of the overview's sections, with experiment 0.
+ * @param {string} known The revision the page was drawn at, where nothing was in play: the first poll asks only whether it
+ *     still holds.
  */
-export const init = (shape, experimentid, page) => {
+export const init = (shape, experimentid, page, known) => {
     renderedShape = shape || null;
     experimentId = parseInt(experimentid, 10) || 0;
     overviewPage = parseInt(page, 10) || 0;
     rememberSections();
-    failures = 0;
-    startedAt = Date.now();
+    restore();
 
-    stop();
-    timer = window.setInterval(poll, INTERVAL);
-
-    // A tab nobody is looking at does not need a request every two seconds.
-    // Polling a hidden tab at full rate is a cost paid by the server for
-    // nothing, and on a laptop it is paid by the battery.
-    document.addEventListener('visibilitychange', () => {
-        if (timer === null) {
-            return;
-        }
-
-        window.clearInterval(timer);
-        timer = window.setInterval(poll, document.hidden ? BACKGROUND_INTERVAL : INTERVAL);
-
-        // Coming back to the tab should show the current state, not a state up
-        // to thirty seconds old.
-        if (!document.hidden) {
-            poll();
-        }
+    if (poller !== null) {
+        poller.stop();
+    }
+    poller = createPoller({
+        // The experiment the page is showing. Polling globally while the table beside it showed one experiment made
+        // the two disagree by construction. A settled scope is asked with its revision: "unchanged" costs the server a
+        // few counts, not the view (#199 AK06).
+        request: ({scope, revision}) => Ajax.call([{
+            methodname: 'local_catquizlab_live_status',
+            args: {experimentid: scope.experimentid, page: scope.page, revision: revision},
+        }])[0],
+        apply: applySnapshot,
+        unchanged: applySite,
+        failed: pollFailed,
+        // Nothing is gained by asking while nobody is looking, and a hidden tab that keeps polling is a hidden tab
+        // that keeps a server busy (and, on a laptop, the battery).
+        hidden: () => document.hidden,
+        now: () => Date.now(),
+        setTimer: (fn, delay) => window.setTimeout(fn, delay),
+        clearTimer: (id) => window.clearTimeout(id),
+        interval: INTERVAL,
+        settled: SETTLED_INTERVAL,
+        maxIdle: MAX_IDLE,
     });
+    poller.setScope({experimentid: experimentId, page: overviewPage}, known || '');
+    poller.start();
 
-    // Ask as soon as the tab is looked at again, rather than waiting out the
-    // interval on a page that may be minutes stale.
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) {
-            poll();
-        }
-    });
+    // Coming back to the tab shows the current state once, not a state up to an interval old; leaving it stops the
+    // polls. One listener for the page, whatever init() is called again with (#199 AK06: there were two, and every
+    // return asked twice).
+    if (!listening) {
+        listening = true;
+        document.addEventListener('visibilitychange', () => {
+            if (poller !== null) {
+                poller.visible();
+            }
+        });
+    }
 };

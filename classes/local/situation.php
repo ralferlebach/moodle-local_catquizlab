@@ -61,8 +61,9 @@ class situation {
      * Assess the installation as a whole.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for the installation.
-     * @param array|null $breakdown The queue counts, when the caller has them.
-     * @return array{state: string, headline: string, detail: string, action: array|null}
+     * @param mixed[]|null $breakdown The queue counts, when the caller has them.
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     public static function assess(int $experimentid = 0, ?array $breakdown = null): array {
         global $DB;
@@ -103,7 +104,7 @@ class situation {
             // under what is actually holding it.
             'queued'     => (int) $breakdown['claimable'],
             'blocked'    => (int) $breakdown['blocked'],
-            'heldrun'    => $heldrun ? [
+            'heldrun'    => $heldrun instanceof \stdClass ? [
                 'id'      => (int) $heldrun->id,
                 'waiting' => (int) $heldrun->waiting,
                 'cause'   => (string) $heldrun->lasterror,
@@ -133,8 +134,9 @@ class situation {
      * The order is the point of this class, and an order that can only be tested
      * by building a whole installation into each state is an order nobody tests.
      *
-     * @param array $facts workers, queued, running, failedruns, wizard.
-     * @return array{state: string, headline: string, detail: string, action: array|null}
+     * @param mixed[] $facts workers, queued, running, failedruns, wizard.
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     public static function rank(array $facts): array {
         $component = 'local_catquizlab';
@@ -265,7 +267,8 @@ class situation {
      * @param string $detail Why, when that helps.
      * @param string $actionlabel What to do, when there is something.
      * @param \moodle_url|null $actionurl Where to do it.
-     * @return array
+     * @return array{state: string, headline: string, detail: string, ok: bool, warn: bool, problem: bool,
+     *     action: array{label: string, post: bool, url: string, params: list<array{name: string, value: string}>}|null}
      */
     protected static function verdict(
         string $state,

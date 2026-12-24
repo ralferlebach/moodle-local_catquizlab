@@ -90,7 +90,7 @@ final class results_export_test extends \advanced_testcase {
                     'status'       => 30,
                     'tracejson'    => json_encode([
                         'finaltheta' => $ability + 0.1,
-                        'finalse'    => 0.32,
+                        'finalse'    => 0.32, 'finalsesource' => 'engine-root',
                         'items'      => [101, 102],
                         'responses'  => [101 => 1.0, 102 => 0.0],
                         'nitems'     => 2,

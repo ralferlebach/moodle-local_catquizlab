@@ -71,6 +71,11 @@ foreach ($iterator as $file) {
     $content = file_get_contents($path);
     $name    = basename($path);
     $ok      = true;
+    if ($content === false) {
+        echo "ERROR [{$name}]: cannot be read\n";
+        ++$errors;
+        continue;
+    }
 
     // 1. File-level docblock present.
     if (!preg_match('/^\{\{!/', ltrim($content))) {

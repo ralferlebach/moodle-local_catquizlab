@@ -77,6 +77,8 @@ final class trace_integrity_test extends \advanced_testcase {
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
             'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
             'leaseowner' => 'w-1', 'leaseexpires' => time() + 300, 'timecreated' => time(), 'timemodified' => time()]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $generator->create_worker('w-1');
 
         return [$attemptid, $engine, (int) $run->id];
     }
@@ -176,7 +178,8 @@ final class trace_integrity_test extends \advanced_testcase {
 
         // Due, and the engine has it now: what the collector would write.
         $late = static function (int $id) use ($DB): ?array {
-            $trace = ['finaltheta' => 0.2, 'finalse' => 0.4, 'items' => [1, 2, 3], 'responses' => [1 => 1.0, 2 => 0.0,
+            $trace = ['finaltheta' => 0.2, 'finalse' => 0.4,
+                'finalsesource' => 'engine-root', 'items' => [1, 2, 3], 'responses' => [1 => 1.0, 2 => 0.0,
                 3 => 1.0], 'nitems' => 3, 'stopreason' => 'standarderror'];
             $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id,
                 'status' => attempt_scheduler::STATUS_COLLECTED, 'tracejson' => json_encode($trace)]);

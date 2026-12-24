@@ -36,8 +36,8 @@ namespace local_catquizlab\local;
  * marks the attempt collected.
  *
  * Reading the engine tables obviously needs the engine and the host activity, so
- * {@see self::collect()} returns null when either is absent (which keeps CI and
- * stand-alone installs green). The trace assembly itself, {@see self::build_trace()},
+ * {@see self::collect()} returns null when either is absent (so a unit test
+ * needs none). The trace assembly itself, {@see self::build_trace()},
  * is pure and testable without any engine.
  */
 class attempt_collector {
@@ -102,7 +102,8 @@ class attempt_collector {
      * Collect every attempt of a run that carries an engine attempt id.
      *
      * @param int $runid The run to collect.
-     * @return array{candidates: int, collected: int, runtimems: int} What was collected and how long it took.
+     * @return array{candidates: int, collected: int, runtimems: int, dbreads: int, dbwrites: int} What was collected,
+     *     how long it took, and the database reads and writes it made.
      */
     public static function collect_run(int $runid): array {
         global $DB;
@@ -169,7 +170,7 @@ class attempt_collector {
     /** @var string[] Why the last collect() stored nothing: the trace's defects (#138). */
     protected static array $lastdefects = [];
 
-    /** @var array|null The completion verdict of the last collection that reached the engine (completion_contract). */
+    /** @var array<mixed>|null The completion verdict of the last collection that reached the engine (completion_contract). */
     protected static ?array $lastcompletion = null;
 
     /** @var string The path collections are made on, for the verdict's provenance (set_source()). */
@@ -179,7 +180,7 @@ class attempt_collector {
      * Whether a trace holds what a sitting administered (#138): at least one answered question, and items and
      * responses that describe the same questions.
      *
-     * @param array $trace A built trace.
+     * @param mixed[] $trace A built trace.
      * @return bool
      */
     public static function usable(array $trace): bool {
@@ -204,8 +205,8 @@ class attempt_collector {
      * A sitting with defects is not collected: it waits for its trace and, if the defects stay, is given up as a
      * technical non-result; it never reaches a result, a figure or an export.
      *
-     * @param array $trace A built trace.
-     * @param array|null $engine What was read from the engine, when it was read.
+     * @param mixed[] $trace A built trace.
+     * @param mixed[]|null $engine What was read from the engine, when it was read.
      * @return string[] The codes, empty when the trace may be stored.
      */
     public static function defects(array $trace, ?array $engine = null): array {
@@ -258,7 +259,7 @@ class attempt_collector {
      * closed it — its timefinished, null when it keeps none, never made up — and when the lab found it.
      *
      * @param int $attemptid The sitting.
-     * @param array $verdict The completion verdict.
+     * @param mixed[] $verdict The completion verdict.
      * @return void
      */
     protected static function record_host_end(int $attemptid, array $verdict): void {
@@ -278,8 +279,8 @@ class attempt_collector {
         // Whose end it is, as the lab expects it (the sitting's bound attempt and execution) and as the host shows it:
         // correlated like the hygiene's decisions (#176 AK06, #178).
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, engineattemptid, executionid');
-        $expected = ['engineattemptid' => (int) ($sitting->engineattemptid ?? 0),
-            'executionid' => (int) ($sitting->executionid ?? 0)];
+        $expected = $sitting ? ['engineattemptid' => (int) ($sitting->engineattemptid ?? 0),
+            'executionid' => (int) ($sitting->executionid ?? 0)] : ['engineattemptid' => 0, 'executionid' => 0];
         $observed = ['engineattemptid' => $engine,
             'generation' => isset($verdict['host']['timecreated']) ? (int) $verdict['host']['timecreated'] : null];
         attempt_history::record($attemptid, attempt_history::HOST_CLOSED, [
@@ -300,7 +301,7 @@ class attempt_collector {
                 'detectedat' => gmdate('Y-m-d\TH:i:s\Z'),
                 'detectedby' => (string) $verdict['source'],
                 'answered' => $verdict['host']['answered'] ?? null,
-                'startedat' => isset($verdict['host']['timecreated']) && $verdict['host']['timecreated'] !== null
+                'startedat' => isset($verdict['host']['timecreated'])
                     ? gmdate('Y-m-d\TH:i:s\Z', (int) $verdict['host']['timecreated']) : null,
                 'expected' => $expected,
                 'observed' => $observed,
@@ -311,7 +312,7 @@ class attempt_collector {
     /**
      * The completion verdict of the last collect() that reached the engine, stored or not (completion_contract).
      *
-     * @return array|null
+     * @return array<mixed>|null
      */
     public static function last_completion(): ?array {
         return self::$lastcompletion;
@@ -332,7 +333,7 @@ class attempt_collector {
      * form the question ids of the run's pool — the form as materialised for this run, not a number.
      *
      * @param int $runid The run.
-     * @return array
+     * @return array<mixed>
      */
     public static function design_of(int $runid): array {
         global $DB;
@@ -385,7 +386,7 @@ class attempt_collector {
      *
      * @param \stdClass $attempt The sitting's row, with the engine attempt to read in engineattemptid.
      * @param string $source The path that asks, kept with the verdict.
-     * @return array{trace: ?array, engine: ?array, defects: string[], completion: ?array}
+     * @return array{trace: ?array<mixed>, engine: ?array<mixed>, defects: string[], completion: ?array<mixed>}
      */
     protected static function assemble(\stdClass $attempt, string $source): array {
         if (
@@ -427,16 +428,35 @@ class attempt_collector {
         // The precision the administered items imply, globally and per scale.
         // The engine's own standard errors would be preferred; they are absent,
         // and this is computable from what the lab generated.
+        $progress = self::read_progress((int) $attempt->engineattemptid);
+        // The questions the engine kept as pilots (its per-question record; null: none kept).
+        $trace['pilots'] = $engine['pilots'] ?? null;
         $precision = precision::for_attempt(
             (int) $attempt->runid,
             (array) ($trace['items'] ?? []),
             (float) ($trace['finaltheta'] ?? 0.0),
-            (array) $trace['scaleabilities']
+            (array) $trace['scaleabilities'],
+            (array) ($trace['responses'] ?? []),
+            is_array($progress['playedquestionsbyscale'] ?? null) ? $progress['playedquestionsbyscale'] : null,
+            $trace['pilots']
         );
         $trace['information'] = $precision['information'];
-        if (($trace['finalse'] ?? null) === null) {
-            $trace['finalse'] = $precision['global'];
-        }
+        // The global standard error is the engine's of the root scale of this attempt, or missing (#197 AK01): the
+        // lab's model value is a control beside it, with its own provenance, never in its place.
+        $trace['finalsesource'] = $engine['finalsesource'] ?? se_source::MISSING;
+        $trace['finalthetasource'] = (string) ($engine['finalthetasource'] ?? se_source::MISSING);
+        // The root and how the engine attempt was found (#197 AK01): the sitting's own root, not the run's newest one.
+        $trace['rootscaleid'] = (int) ($engine['rootscaleid'] ?? 0);
+        $trace['engineattemptsource'] = (string) ($engine['engineattemptsource'] ?? se_source::MISSING);
+        $trace['rootresult'] = $engine['rootresult'] ?? null;
+        $trace['thetarow'] = $engine['thetarow'] ?? null;
+        $trace['scaleresults'] = (array) ($engine['scaleresults'] ?? []);
+        $trace['finalsemodel'] = $precision['global'];
+        $trace['finalsemodelsource'] = $precision['source'];
+        // What the control could not count, and the same at the parameters the engine was given (#197 AK03).
+        $trace['finalsemodelpartial'] = $precision['partial'];
+        $trace['finalsemodelcoverage'] = $precision['coverage'];
+        $trace['finalsemodelstored'] = $precision['globalstored'];
         $trace['questionsperscale'] = $debug['questionsperscale'] ?? [];
         $trace['abilitypath'] = $debug['abilitypath'] ?? [];
         $trace['steps'] = $debug['steps'] ?? 0;
@@ -449,25 +469,28 @@ class attempt_collector {
         // the computed precision. Empty means "nothing usable", not "no rows":
         // the engine writes person parameters with a null standard error, so
         // the array arrives populated and useless.
-        $engineerrors = array_filter(
+        // The engine's per-scale errors of the same attempt only (#197 AK02); a scale without one is marked missing in
+        // scalesesource, and the lab's model value per scale is kept apart (scalestandarderrorsmodel), never filled in.
+        $trace['scalestandarderrors'] = array_filter(
             (array) ($engine['scalestandarderrors'] ?? []),
-            static fn($value): bool => $value !== null
+            static fn($value): bool => se_source::usable($value) !== null
         );
-        if ($engineerrors === []) {
-            $engineerrors = [];
-            foreach ($precision['scales'] as $scaleid => $scale) {
-                if ($scale['se'] !== null) {
-                    $engineerrors[$scaleid] = $scale['se'];
-                }
+        $trace['scalesesource'] = (array) ($engine['scalesesource'] ?? []);
+        foreach (array_keys((array) $trace['scaleabilities']) as $scaleid) {
+            $trace['scalesesource'][$scaleid] ??= se_source::MISSING;
+        }
+        $trace['scalestandarderrorsmodel'] = [];
+        foreach ($precision['scales'] as $scaleid => $scale) {
+            if ($scale['se'] !== null) {
+                $trace['scalestandarderrorsmodel'][$scaleid] = $scale['se'];
             }
         }
-        $trace['scalestandarderrors'] = $engineerrors;
         // The progress row carries what debug_info does not: which scales were
         // active, dropped or locked, and the item sequence. It survives the
         // attempt today, but only until the activity is deleted, and the engine
         // ships a delete() for it — so the lab keeps its own copy rather than
         // depending on someone else's retention decision.
-        $trace['progress'] = self::read_progress((int) $attempt->engineattemptid);
+        $trace['progress'] = $progress;
 
         // The engine's own per-question summary, where debug_info no longer
         // carries the path. From catquiz 1.2.1 (2026092612) on, debug_info is
@@ -500,8 +523,8 @@ class attempt_collector {
         $trace['consistency'] = [
             // What the host counts beside what was read, kept so the agreement can be measured on real runs.
             'hostattempted' => $engine['questionsattempted'],
-            'answered' => count(array_filter((array) $trace['responses'], static fn($f): bool => $f !== null)),
-            'presented' => count((array) $trace['responses']),
+            'answered' => count(array_filter((array) ($trace['responses'] ?? []), static fn($f): bool => $f !== null)),
+            'presented' => count((array) ($trace['responses'] ?? [])),
         ];
         $defects = self::defects($trace, $engine);
         // How it ended, told apart before anything is stored or removed (P0 "[ENGINE-LIFECYCLE]", re-audit
@@ -531,7 +554,7 @@ class attempt_collector {
      * @param int $attemptid The sitting.
      * @param int $engineattemptid The engine attempt to read; 0 for the bound one.
      * @param string $source The path that asks.
-     * @return array{defects: string[], completion: ?array, answered: ?int, state: ?string, collectable: bool}
+     * @return array{defects: string[], completion: ?array<mixed>, answered: ?int, state: ?string, collectable: bool}
      */
     public static function preview(int $attemptid, int $engineattemptid = 0, string $source = 'preview'): array {
         global $DB;
@@ -561,8 +584,8 @@ class attempt_collector {
      *
      * @param int $attemptid The lab attempt id (local_catquizlab_attempt).
      * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
-     * @param array $set Further fields of the sitting to write with the trace.
-     * @return array|null The stored trace, or null when the engine data is unavailable or does not satisfy the
+     * @param mixed[] $set Further fields of the sitting to write with the trace.
+     * @return array<mixed>|null The stored trace, or null when the engine data is unavailable or does not satisfy the
      *     contract (see last_defects()).
      */
     public static function collect(int $attemptid, int $engineattemptid = 0, array $set = []): ?array {
@@ -582,7 +605,7 @@ class attempt_collector {
         }
         $trace = $read['trace'];
         $engine = $read['engine'];
-        self::record_host_end($attemptid, self::$lastcompletion);
+        self::record_host_end($attemptid, $read['completion']);
         if (self::$lastdefects !== []) {
             return null;
         }
@@ -603,6 +626,7 @@ class attempt_collector {
             'paramcleanup'    => self::FINALISE_ALL,
             'timemodified'    => time(),
         ] + $set));
+        run_revision::bump_attempts($attemptid);
 
         // The engine's person parameters for this person have done their work:
         // the numbers are in this plugin's tables now. They go, so the next
@@ -639,7 +663,7 @@ class attempt_collector {
      * history row (or kept for it until it is written).
      *
      * @param int $attemptid The sitting.
-     * @param array $trace Its trace.
+     * @param mixed[] $trace Its trace.
      * @return string The code.
      */
     protected static function outcome_code(int $attemptid, array $trace): string {
@@ -843,7 +867,7 @@ class attempt_collector {
      * @param int $userid The account.
      * @param int $exclude The sitting asking.
      * @param int[] $contexts The contexts.
-     * @return array Up to 20 rows: id, status, runid.
+     * @return array<mixed> Up to 20 rows: id, status, runid.
      */
     public static function open_sittings_of_account(int $userid, int $exclude, array $contexts): array {
         global $DB;
@@ -881,7 +905,7 @@ class attempt_collector {
      *
      * @param int $attemptid The sitting.
      * @param string $decision done, deferred:…, blocked:… or nothing:….
-     * @param array $facts What it expected and found.
+     * @param mixed[] $facts What it expected and found.
      * @return void
      */
     protected static function cleanup_decision(int $attemptid, string $decision, array $facts): void {
@@ -896,7 +920,7 @@ class attempt_collector {
             1
         );
         $last = reset($last);
-        if ($last && (string) $last->reasoncode === $decision) {
+        if ($last !== false && (string) $last->reasoncode === $decision) {
             return;
         }
         attempt_history::record($attemptid, self::CLEANUP_EVENT, [
@@ -1001,9 +1025,9 @@ class attempt_collector {
      *
      * @param float $finaltheta The engine's final ability estimate.
      * @param float|null $finalse The final standard error, if known.
-     * @param array $responses Map of question id to response fraction (0..1), in item order.
+     * @param mixed[] $responses Map of question id to response fraction (0..1), in item order.
      * @param string $stopreason The engine's stop criterion, if any.
-     * @return array The trace (finaltheta, finalse, items, responses, nitems, stopreason).
+     * @return array<mixed> The trace (finaltheta, finalse, items, responses, nitems, stopreason).
      */
     public static function build_trace(float $finaltheta, ?float $finalse, array $responses, string $stopreason = ''): array {
         $items = array_keys($responses);
@@ -1028,7 +1052,7 @@ class attempt_collector {
      * and standard error.
      *
      * @param int $engineattemptid The adaptivequiz_attempt id.
-     * @return array|null The engine data, or null when the attempt is not found.
+     * @return array<mixed>|null The engine data, or null when the attempt is not found.
      */
     protected static function read_engine_attempt(int $engineattemptid): ?array {
         global $DB;
@@ -1041,15 +1065,35 @@ class attempt_collector {
         // Both spellings of the component (catquiz::component_names()): a sitting
         // whose result page was never saved keeps 'mod_adaptivequiz', and its
         // engine row — ability, SE, status — was not found under 'adaptivequiz'.
-        $catquiz = $DB->get_record_select(
+        // The CAT attempt of this host attempt, one and only one (#197 AK01, re-audit 2026121700): the host's attempt id
+        // and component, the same user and the same activity. Several rows are no choice to make (ambiguous), none is
+        // missing; either way the engine's results of this sitting are not taken from anywhere else.
+        $candidates = $DB->get_records_select(
             'local_catquiz_attempts',
             "attemptid = :attemptid AND component IN ('adaptivequiz', 'mod_adaptivequiz')",
-            ['attemptid' => $engineattemptid],
-            '*',
-            IGNORE_MULTIPLE
+            ['attemptid' => $engineattemptid]
         );
+        $catquiz = false;
+        $owned = array_filter($candidates, static fn(\stdClass $c): bool => (int) $c->userid === (int) ($aq->userid ?? -1)
+            && (!isset($c->instanceid) || !isset($aq->instance) || (int) $c->instanceid === (int) $aq->instance));
+        $engineattemptsource = $owned === [] ? se_source::MISSING
+            : (count($owned) > 1 ? se_source::AMBIGUOUS : 'unique');
+        if (count($owned) === 1) {
+            $catquiz = reset($owned);
+        }
+        // The engine's final results of this very attempt, one tuple per scale (θ, SE, N, validity, provenance).
+        $results = self::read_engine_results($catquiz);
+        $root = $catquiz ? ($results[(int) $catquiz->scaleid] ?? null) : null;
+        $rootse = self::final_standarderror($catquiz, $results);
+        $scaleerrors = self::read_scale_standarderrors($catquiz, $results);
+        // The θ is the attempt row's, at its full precision: the engine stores the root's result row rounded to two
+        // decimals (attempt_result_validator: "the precision they have always had"). The row of the SE is its check: one
+        // measurement when the two agree within that rounding, a conflict when they do not, the attempt alone without it.
         $finaltheta = $catquiz ? (float) $catquiz->personability_after_attempt : 0.0;
-        $finalse = self::final_standarderror($catquiz);
+        $thetasource = $catquiz ? 'engine-attempt' : se_source::MISSING;
+        if ($catquiz && $root !== null && $root['status'] === se_source::ENGINE_SCALE && $root['theta'] !== null) {
+            $thetasource = abs((float) $root['theta'] - $finaltheta) <= 0.005 + 1e-9 ? se_source::ENGINE_ROOT : se_source::CONFLICT;
+        }
 
         return [
             // For the contract (defects()): found, complete, recorded by the engine, and what the host counts.
@@ -1062,7 +1106,16 @@ class attempt_collector {
             'timecreated' => isset($aq->timecreated) ? (int) $aq->timecreated : null,
             'timefinished' => isset($aq->timefinished) && (int) $aq->timefinished > 0 ? (int) $aq->timefinished : null,
             'finaltheta' => $finaltheta,
-            'finalse'    => $finalse,
+            'finalse'    => $rootse['se'],
+            'finalsesource' => $rootse['status'],
+            'finalthetasource' => $thetasource,
+            // The measurement of the root as one tuple (#197 AK01): θ, SE, N, validity and the engine's status codes.
+            'rootscaleid' => $catquiz ? (int) $catquiz->scaleid : 0,
+            'engineattemptsource' => $engineattemptsource,
+            'rootresult' => $root,
+            'thetarow' => $catquiz ? (float) $catquiz->personability_after_attempt : null,
+            'pilots' => self::read_engine_pilots($catquiz),
+            'scaleresults' => $results,
             'responses'  => self::read_responses((int) $aq->uniqueid),
             'stopreason' => (string) ($aq->attemptstopcriteria ?? ''),
             // The engine's own end code beside its text (#118): the text is in
@@ -1071,10 +1124,11 @@ class attempt_collector {
             // The host's code of the end (mod_adaptivequiz #20, 2026100905 on); null before.
             'hoststopcode' => isset($aq->stopcode) && $aq->stopcode !== '' ? (string) $aq->stopcode : null,
             'debug'      => self::parse_debug_info(
-                (string) ($catquiz->debug_info ?? ''),
-                (int) ($catquiz->contextid ?? 0)
+                $catquiz ? (string) ($catquiz->debug_info ?? '') : '',
+                $catquiz ? (int) ($catquiz->contextid ?? 0) : 0
             ),
-            'scalestandarderrors' => self::read_scale_standarderrors($catquiz),
+            'scalestandarderrors' => $scaleerrors['errors'],
+            'scalesesource' => $scaleerrors['sources'],
             // Computed from the items the person actually saw, because the
             // engine leaves the person parameters' standard error empty and a
             // diagnosis without a precision is a number without a claim.
@@ -1091,7 +1145,7 @@ class attempt_collector {
      * The sitting's own engine progress, as the collector reads it (progress_provenance, #168).
      *
      * @param int $engineattemptid The activity's attempt.
-     * @return array The progress; empty when the engine has none.
+     * @return array<mixed> The progress; empty when the engine has none.
      */
     public static function progress_of(int $engineattemptid): array {
         return self::read_progress($engineattemptid);
@@ -1100,8 +1154,8 @@ class attempt_collector {
     /**
      * The ability path from an engine progress' ability trace, as the collector derives it (progress_provenance).
      *
-     * @param array $abilitytrace Scale id => list of {step, ability}.
-     * @return array[]
+     * @param mixed[] $abilitytrace Scale id => list of {step, ability}.
+     * @return array<array<mixed>>
      */
     public static function path_of(array $abilitytrace): array {
         return self::path_from_progress_trace($abilitytrace);
@@ -1117,7 +1171,7 @@ class attempt_collector {
      * ordinary rather than as an error.
      *
      * @param int $engineattemptid The engine attempt id.
-     * @return array The decoded snapshot, or an empty array when it is gone.
+     * @return array<mixed> The decoded snapshot, or an empty array when it is gone.
      */
     protected static function read_progress(int $engineattemptid): array {
         global $DB;
@@ -1195,8 +1249,8 @@ class attempt_collector {
      * response; falls back to the step count debug_info reports, which is all
      * that survives once the progress row is deleted.
      *
-     * @param array $trace The trace being assembled.
-     * @param array $debug The parsed debug_info.
+     * @param mixed[] $trace The trace being assembled.
+     * @param mixed[] $debug The parsed debug_info.
      * @return int The number of steps.
      */
     protected static function step_series(array $trace, array $debug): int {
@@ -1233,8 +1287,8 @@ class attempt_collector {
      * of {step, ability}. Turned round into one entry per step with every
      * scale's ability at that step — the shape the debug_info path had.
      *
-     * @param array $abilitytrace Scale id => list of {step, ability}.
-     * @return array[]
+     * @param mixed[] $abilitytrace Scale id => list of {step, ability}.
+     * @return array<array<mixed>>
      */
     protected static function path_from_progress_trace(array $abilitytrace): array {
         $bystep = [];
@@ -1265,7 +1319,7 @@ class attempt_collector {
      * The ability after each question, from the engine's attempt summary.
      *
      * @param int $engineattemptid The adaptivequiz attempt.
-     * @return array[] One entry per question: questionid, scaleid, ability.
+     * @return array<array<mixed>> One entry per question: questionid, scaleid, ability.
      */
     protected static function read_summary(int $engineattemptid): array {
         global $DB;
@@ -1319,51 +1373,60 @@ class attempt_collector {
     }
 
     /**
-     * Read the per-scale standard errors of a finished attempt.
-     *
-     * local_catquiz_personparams carries one row per scale with the ability and
-     * its standard error. Older engine builds shipped the table without the
-     * standarderror column, so a missing column is reported as no data rather
-     * than as a fatal.
+     * The questions the engine recorded as pilots in this attempt: its per-question record (graphicalsummary_data, one
+     * entry per played question with a pilot flag). The played lists of the progress keep pilots; the engine's
+     * standard error leaves them out (17.12.2026, experiment 160). Null where the engine kept no such record.
      *
      * @param \stdClass|false $catquiz The engine attempt row.
-     * @return array<int, float> Standard error keyed by engine scale id.
+     * @return int[]|null Question ids, sorted; null: no record.
      */
-    protected static function read_scale_standarderrors($catquiz): array {
-        global $DB;
-
-        if (!$catquiz || empty($catquiz->attemptid)) {
-            return [];
+    public static function read_engine_pilots($catquiz): ?array {
+        if (!$catquiz || empty($catquiz->json)) {
+            return null;
         }
-        $columns = $DB->get_columns('local_catquiz_personparams');
-        if (!isset($columns['standarderror']) || !isset($columns['attemptid'])) {
-            return [];
+        $decoded = json_decode((string) $catquiz->json, true);
+        $record = is_array($decoded) ? ($decoded['graphicalsummary_data'] ?? null) : null;
+        if (!is_array($record)) {
+            return null;
         }
-
-        // Keyed by attempt where the engine records one. It does not always:
-        // a completed attempt left its person parameters with a null attemptid,
-        // so asking by attempt alone found nothing at all. The user and context
-        // of the attempt identify the same rows.
-        $rows = $DB->get_records(
-            'local_catquiz_personparams',
-            ['attemptid' => (int) $catquiz->attemptid],
-            '',
-            'id, catscaleid, standarderror'
-        );
-
-        if (!$rows && !empty($catquiz->userid) && !empty($catquiz->contextid)) {
-            $rows = $DB->get_records(
-                'local_catquiz_personparams',
-                ['userid' => (int) $catquiz->userid, 'contextid' => (int) $catquiz->contextid],
-                '',
-                'id, catscaleid, standarderror'
-            );
+        $pilots = [];
+        foreach ($record as $entry) {
+            if (!is_array($entry) || !isset($entry['id']) || !array_key_exists('pilot', $entry)) {
+                return null;
+            }
+            if (!empty($entry['pilot'])) {
+                $pilots[] = (int) $entry['id'];
+            }
         }
+        sort($pilots);
 
-        $out = [];
-        foreach ($rows as $row) {
-            if ($row->standarderror !== null) {
-                $out[(int) $row->catscaleid] = (float) $row->standarderror;
+        return $pilots;
+    }
+
+    /**
+     * The engine's per-scale standard errors of this very CAT attempt (#197 AK02).
+     *
+     * local_catquiz_personparams carries one row per scale with the ability and its standard error, keyed by the
+     * engine's internal CAT attempt id (attempt_finalizer). Until build 2026121700 the lab asked with the host's
+     * attempt id — another id space, which can name another attempt — and, finding nothing, took every row of the
+     * user and context: neither bound to this attempt. Now: the internal id and the attempt's user; nothing else. A
+     * scale without a usable value is reported missing, not filled. Older engine builds shipped the table without the
+     * standarderror column: no data, not a fatal.
+     *
+     * @param \stdClass|false $catquiz The engine attempt row.
+     * @param mixed[]|null $results read_engine_results() of it, where read already.
+     * @return array{errors: array<int, float>, sources: array<int, string>} By engine scale id.
+     */
+    protected static function read_scale_standarderrors($catquiz, ?array $results = null): array {
+        $out = ['errors' => [], 'sources' => []];
+        if (!$catquiz || empty($catquiz->id)) {
+            return $out;
+        }
+        foreach ($results ?? self::read_engine_results($catquiz) as $scaleid => $result) {
+            $status = is_array($result) && is_string($result['status'] ?? null) ? $result['status'] : se_source::MISSING;
+            $out['sources'][(int) $scaleid] = $status;
+            if ($status === se_source::ENGINE_SCALE && is_numeric($result['se'] ?? null)) {
+                $out['errors'][(int) $scaleid] = (float) $result['se'];
             }
         }
 
@@ -1374,7 +1437,7 @@ class attempt_collector {
      * Parse an ability line of the form "Scale name: 0.42, Other scale: -1.3".
      *
      * @param string $line The rendered line, possibly wrapped in quotes.
-     * @param array $scalenames Scale name => engine scale id.
+     * @param mixed[] $scalenames Scale name => engine scale id.
      * @return array<int, float> Ability keyed by scale id; names that cannot be
      *         resolved are left out rather than guessed at.
      */
@@ -1434,7 +1497,7 @@ class attempt_collector {
      *
      * @param string $json The debug_info JSON.
      * @param int $contextid The CAT context, used to translate scale names.
-     * @return array{steps: int, scaleabilities: array<int, float>, questionsperscale: array}
+     * @return array{steps: int, scaleabilities: array<int, float>, questionsperscale: array<mixed>}
      */
     public static function parse_debug_info(string $json, int $contextid = 0): array {
         $scalenames = self::scale_names($contextid);
@@ -1466,7 +1529,7 @@ class attempt_collector {
                 continue;
             }
             $path[] = [
-                'step'      => $index + 1,
+                'step'      => (int) $index + 1,
                 'abilities' => self::normalise_abilities($row['personabilities'], $scalenames),
             ];
         }
@@ -1487,7 +1550,7 @@ class attempt_collector {
      * Accepts a map keyed by scale id or a list of rows with a scale id and value.
      *
      * @param mixed $abilities The raw personabilities value.
-     * @param array $scalenames Scale name => engine scale id, for rendered lines.
+     * @param mixed[] $scalenames Scale name => engine scale id, for rendered lines.
      * @return array<int, float>
      */
     protected static function normalise_abilities($abilities, array $scalenames = []): array {
@@ -1520,35 +1583,107 @@ class attempt_collector {
     }
 
     /**
-     * Read the latest standard error recorded for the engine attempt.
+     * The engine's standard error of the test's root scale, of this very CAT attempt (#197 AK01).
+     *
+     * The person parameters are asked for by the internal CAT attempt id, the attempt's root scale, its user and its
+     * context: the engine writes one row per scale of an attempt with one time stamp, so the newest row of an attempt
+     * (what was read until build 2026121700) is as often a subscale's. No matching row, or more than one with
+     * differing values, is no value: missing or ambiguous, never a value taken from another scale.
      *
      * @param \stdClass|false $catquiz The local_catquiz_attempts row, if any.
-     * @return float|null
+     * @param mixed[]|null $results read_engine_results() of it, where read already.
+     * @return array{se: ?float, status: string}
      */
-    protected static function final_standarderror($catquiz): ?float {
+    protected static function final_standarderror($catquiz, ?array $results = null): array {
+        $missing = ['se' => null, 'status' => se_source::MISSING];
+        if (!$catquiz || empty($catquiz->id) || empty($catquiz->scaleid)) {
+            return $missing;
+        }
+        $results ??= self::read_engine_results($catquiz);
+        $root = $results[(int) $catquiz->scaleid] ?? null;
+        if ($root === null) {
+            return $missing;
+        }
+        if ($root['status'] === se_source::AMBIGUOUS) {
+            return ['se' => null, 'status' => se_source::AMBIGUOUS];
+        }
+
+        return $root['se'] === null ? $missing : ['se' => $root['se'], 'status' => se_source::ENGINE_ROOT];
+    }
+
+    /**
+     * The engine's final results of one CAT attempt, one tuple per scale (#197 AK01/AK02, re-audit 2026121700).
+     *
+     * local_catquiz_personparams holds, per attempt and scale, the provisional estimates while it runs
+     * (validationstatus "provisional", no SE) and the final result at the end (attempt_finalizer: resultsource
+     * "current", θ, SE, N, isvalid, validationstatus). Only final rows of this attempt (its internal id), its user and
+     * its context count; several differing final rows of one scale are ambiguous, a scale without a usable SE is
+     * missing — never filled from another attempt, user, context or the provisional rows. An older engine without the
+     * columns: no result (not a fatal, not a guess).
+     *
+     * @param \stdClass|false $catquiz The engine attempt row.
+     * @return array<int, array{theta: ?float, se: ?float, n: ?int, valid: ?bool, validation: string, status: string}>
+     *     By engine scale id; status engine-scale, missing or ambiguous.
+     */
+    protected static function read_engine_results($catquiz): array {
         global $DB;
 
-        if (!$catquiz) {
-            return null;
+        if (!$catquiz || empty($catquiz->id)) {
+            return [];
         }
-        $params = $DB->get_records(
-            'local_catquiz_personparams',
-            ['attemptid' => $catquiz->id],
-            'timemodified DESC, id DESC',
-            'id, standarderror',
-            0,
-            1
-        );
-        $param = reset($params);
+        $columns = $DB->get_columns('local_catquiz_personparams');
+        if (!isset($columns['standarderror']) || !isset($columns['attemptid'])) {
+            return [];
+        }
+        $where = 'attemptid = :attemptid AND userid = :userid';
+        $params = ['attemptid' => (int) $catquiz->id, 'userid' => (int) $catquiz->userid];
+        if (!empty($catquiz->contextid)) {
+            $where .= ' AND contextid = :contextid';
+            $params['contextid'] = (int) $catquiz->contextid;
+        }
+        $fields = ['id', 'catscaleid', 'ability', 'standarderror'];
+        foreach (['n', 'isvalid', 'resultsource', 'validationstatus'] as $column) {
+            if (isset($columns[$column])) {
+                $fields[] = $column;
+            }
+        }
+        $byscale = [];
+        foreach ($DB->get_records_select('local_catquiz_personparams', $where, $params, 'id', implode(', ', $fields)) as $row) {
+            $validation = (string) ($row->validationstatus ?? '');
+            if (
+                $validation === 'provisional' || (isset($row->resultsource)
+                    && $row->resultsource !== '' && $row->resultsource !== 'current')
+            ) {
+                continue;
+            }
+            $byscale[(int) $row->catscaleid][] = [
+                'theta' => is_numeric($row->ability) ? round((float) $row->ability, 6) : null,
+                'se' => se_source::usable($row->standarderror),
+                'n' => isset($row->n) && is_numeric($row->n) ? (int) $row->n : null,
+                'valid' => isset($row->isvalid) ? (bool) $row->isvalid : null,
+                'validation' => $validation,
+            ];
+        }
+        $out = [];
+        foreach ($byscale as $scaleid => $rows) {
+            $distinct = array_unique(array_map(static fn(array $r): string => serialize($r), $rows));
+            if (count($distinct) > 1) {
+                $out[$scaleid] = ['theta' => null, 'se' => null, 'n' => null, 'valid' => null, 'validation' => '',
+                    'status' => se_source::AMBIGUOUS];
+                continue;
+            }
+            $out[$scaleid] = $rows[0] + ['status' => $rows[0]['se'] === null ? se_source::MISSING : se_source::ENGINE_SCALE];
+        }
+        ksort($out);
 
-        return $param && $param->standarderror !== null ? (float) $param->standarderror : null;
+        return $out;
     }
 
     /**
      * Read the per-item responses of a question usage, in slot order.
      *
      * @param int $questionusageid The question usage (adaptivequiz_attempt.uniqueid).
-     * @return array Map of question id to response fraction.
+     * @return array<mixed> Map of question id to response fraction.
      */
     protected static function read_responses(int $questionusageid): array {
         global $DB;

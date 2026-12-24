@@ -185,7 +185,8 @@ final class engine_validity_test extends \advanced_testcase {
         }
 
         $measure = engine_validity::measure_from_trace(['responses' => [11 => 1.0, 12 => 1.0, 13 => 0.0],
-            'scalestandarderrors' => [200 => 0.4]], (int) $run->id);
+            'scalestandarderrors' => [200 => 0.4],
+                'scalesesource' => array_fill_keys(array_keys([200 => 0.4]), 'engine-scale')], (int) $run->id);
         $this->assertSame([3, 2, 1], [$measure['scales'][100]['n'], $measure['scales'][200]['n'], $measure['scales'][300]['n']]);
         $this->assertEqualsWithDelta(1.0, $measure['scales'][200]['fraction'], 1e-9);
         $this->assertNull(engine_validity::engine_attempt($measure), 'no engine verdict without engine data');

@@ -71,7 +71,12 @@ if ($options['apply']) {
     }
     $results = [];
     foreach ($pairs as $sitting => $engine) {
-        $results[$sitting] = host_reconciliation::apply($sitting, $engine, (string) $options['note'], (int) get_admin()->id);
+        $results[$sitting] = host_reconciliation::apply(
+            $sitting,
+            $engine,
+            (string) $options['note'],
+            (int) \local_catquizlab\local\cli_admin::user()->id
+        );
     }
     if ($options['json']) {
         echo json_encode(['applied' => $results], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;

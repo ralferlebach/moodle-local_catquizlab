@@ -72,9 +72,9 @@ function local_catquizlab_render_navbar_output(\renderer_base $renderer): string
  * @param stdClass $cm The course module.
  * @param context $context The context.
  * @param string $filearea The file area.
- * @param array $args The remaining path arguments.
+ * @param mixed[] $args The remaining path arguments.
  * @param bool $forcedownload Whether to force download.
- * @param array $options Serving options.
+ * @param mixed[] $options Serving options.
  * @return bool False when the file is not served.
  */
 function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []): bool {
@@ -90,35 +90,11 @@ function local_catquizlab_pluginfile($course, $cm, $context, $filearea, $args, $
     $filename = array_pop($args);
     $fs = get_file_storage();
     $file = $fs->get_file($context->id, 'local_catquizlab', 'export', 0, '/', $filename);
-    if (!$file || $file->is_directory()) {
+    if (!$file instanceof \stored_file || $file->is_directory()) {
         return false;
     }
     send_stored_file($file, 0, 0, $forcedownload, $options);
     return true;
-}
-
-/**
- * The worker limit or its cap was changed in the admin settings: note it and drain (#124).
- *
- * @return void
- */
-function local_catquizlab_capacity_updated(): void {
-    \local_catquizlab\local\worker_capacity::note_change();
-    // The database's readiness for the new number of worker slots (#182 AK06): a hint after the change, never a block.
-    try {
-        $findings = \local_catquizlab\local\db_readiness::evaluate(
-            \local_catquizlab\local\db_readiness::facts(),
-            ['workers' => \local_catquizlab\local\worker_capacity::configured()]
-        );
-        $warns = array_column(array_filter($findings, static fn(array $f): bool => $f['status'] !== 'ok'
-            && $f['status'] !== 'na' && in_array($f['key'], ['connections', 'coverage', 'hostmemory'], true)), 'text');
-        if ($warns !== []) {
-            \core\notification::warning(get_string('dbready:capacitywarn', 'local_catquizlab', implode(' ', $warns)));
-        }
-    } catch (\Throwable $e) {
-        // A readiness that cannot be read is said on the readiness check, not here: the setting is saved regardless.
-        debugging('Database readiness after a capacity change: ' . $e->getMessage(), DEBUG_DEVELOPER);
-    }
 }
 
 /**

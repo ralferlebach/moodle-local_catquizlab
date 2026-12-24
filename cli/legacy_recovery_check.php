@@ -50,7 +50,7 @@ $seed = json_decode((string) @file_get_contents((string) $options['seed']), true
 if (!is_array($seed) || empty($seed['runid'])) {
     cli_error('--seed=FILE from seed_legacy_recovery.php is required');
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 $failures = [];
 $check = static function (bool $ok, string $what) use (&$failures): void {
@@ -71,7 +71,7 @@ $engine = static function () use ($DB, $seed): string {
         $DB->get_record('user', ['id' => (int) $seed['foreign']['userid']], 'id, username, deleted, suspended'),
     ];
 
-    return sha1(json_encode($rows));
+    return sha1(json_encode($rows, JSON_THROW_ON_ERROR));
 };
 $sittings = static fn(): array => $DB->get_records_list('local_catquizlab_attempt', 'id', array_merge(
     array_column($seed['run103'], 'sitting'),
@@ -132,7 +132,12 @@ $resume = \local_catquizlab\local\experiment_resume::resume((int) $seed['experim
 cli_writeln('      resume: ' . json_encode(array_intersect_key($resume, array_flip(['ok', 'reason', 'ambiguous', 'requeued',
     'collecting', 'runs']))));
 foreach ($seed['run103'] as $s) {
-    $row = $DB->get_record('local_catquizlab_attempt', ['id' => (int) $s['sitting']], 'id, status, engineattemptid, lasterror');
+    $row = $DB->get_record(
+        'local_catquizlab_attempt',
+        ['id' => (int) $s['sitting']],
+        'id, status, engineattemptid, lasterror',
+        MUST_EXIST
+    );
     // The queued sitting is examined by the resume and held with the identity reason; the failed one is not requeued by
     // a resume and keeps its own error.
     $queued = (int) ($s['status'] ?? 0) !== \local_catquizlab\local\attempt_scheduler::STATUS_FAILED;

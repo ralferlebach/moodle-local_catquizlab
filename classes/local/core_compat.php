@@ -49,7 +49,7 @@ final class core_compat {
     public static function create_user(\stdClass $user, bool $updatepassword = true, bool $triggerevent = true): int {
         global $CFG;
         if (method_exists(\core\user::class, 'create_user')) {
-            return (int) \core\user::create_user($user, $updatepassword, $triggerevent);
+            return \core\user::create_user($user, $updatepassword, $triggerevent);
         }
         require_once($CFG->dirroot . '/user/lib.php');
         return (int) user_create_user($user, $updatepassword, $triggerevent);

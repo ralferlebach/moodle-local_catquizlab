@@ -113,7 +113,7 @@ class job_complete extends external_api {
      * @param string $reason The failure's code (#175); '' to read it from the message.
      * @param int $execution The execution's identity the worker was handed the sitting with (#173).
      * @param string $generation The reporting process's generation (#184).
-     * @return array The acknowledgement.
+     * @return array<mixed> The acknowledgement.
      */
     public static function execute(
         int $attemptid,
@@ -165,8 +165,8 @@ class job_complete extends external_api {
     /**
      * Apply a report, with the sitting's lock held.
      *
-     * @param array $params The validated parameters of execute().
-     * @return array The acknowledgement.
+     * @param mixed[] $params The validated parameters of execute().
+     * @return array<mixed> The acknowledgement.
      */
     protected static function apply(array $params): array {
         global $DB;
@@ -185,16 +185,32 @@ class job_complete extends external_api {
         }
 
         // A report of an earlier process of the worker id (#184): under the sitting's lock, which a new registration
-        // of the id takes too when it voids that process's executions (worker_registry::acquire_slot()).
+        // of the id takes too when it voids that process's executions (worker_registry::acquire_slot()). Until 0.7.98
+        // this fence applied only when the report named a generation; a report without one was taken whatever process
+        // held the id now (re-audit 08.12.2026, AK01). Now a report without a generation is refused where the row has
+        // one; a row without one (a process registered before 0.7.98, still running across the upgrade) matches a
+        // report without one.
         $generation = (string) $params['generation'];
-        if (
-            $generation !== '' && (string) $params['workerid'] !== ''
-            && \local_catquizlab\local\worker_registry::generation_of((string) $params['workerid']) !== $generation
-        ) {
+        $reporterid = (string) $params['workerid'];
+        $holder = $reporterid === '' ? null : $DB->get_record(
+            'local_catquizlab_worker',
+            ['workerid' => $reporterid],
+            'id, status, generation'
+        );
+        if ($holder && (string) ($holder->generation ?? '') !== $generation) {
             return [
                 'acknowledged' => false,
                 'message'      => get_string('job:staleworker', 'local_catquizlab'),
             ];
+        }
+        // No positive result of an unknown or reaped process either (AK01): its report is fenced like one whose lease
+        // has gone — recorded, applied in nothing it says; what is left the server decides from its own state below
+        // (a complete engine attempt of the sitting's own is collected, once).
+        $unadmitted = '';
+        if ($reporterid !== '' && !$holder) {
+            $unadmitted = 'worker-unknown';
+        } else if ($holder && (int) $holder->status === \local_catquizlab\local\worker_registry::STATUS_CRASHED) {
+            $unadmitted = 'worker-reaped';
         }
 
         // Applied is only the report of the execution that holds the lease (#133, #173): this worker, the execution
@@ -207,10 +223,16 @@ class job_complete extends external_api {
         $reporter = (string) $params['workerid'];
         $execution = (int) $params['executionid'];
         $fence = \local_catquizlab\local\lease_fence::check($attempt, $reporter, $execution);
+        if ($fence === \local_catquizlab\local\lease_fence::HOLDS && $unadmitted !== '') {
+            // The lease holds, the process does not (unknown or reaped): fenced for that, said as such.
+            $fence = $unadmitted;
+        }
         if ($fence !== \local_catquizlab\local\lease_fence::HOLDS) {
             \local_catquizlab\local\attempt_history::record($attemptid, \local_catquizlab\local\attempt_history::STALE, [
                 'workerid' => $reporter !== '' ? $reporter : null,
                 'executionid' => $execution,
+                // The execution's own end, reported (#194 AK01: global_control::ENDING_STALE).
+                'reasoncode' => 'report_fenced',
                 'detail' => sprintf(
                     'report of %s, execution #%d (%s), fenced (%s), not applied: %s',
                     $reporter !== '' ? $reporter : '?',
@@ -267,17 +289,16 @@ class job_complete extends external_api {
                 . get_string('job:noengineidentity', 'local_catquizlab', $identityproblem)
                 . ($message !== '' ? ' | ' . $message : '');
         }
-        $extra = (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []);
-        // The first request of this execution that failed on the server (#187 AK02/AK05): its status and the exception
-        // behind it, kept with the worker's own report — the primary error beside the follow-up error the worker saw.
-        $primary = $finished ? null : \local_catquizlab\local\request_trace::primary(
-            $attemptid,
-            (int) $attempt->tries,
-            (int) $execution
+        // The worker's diagnosis, without what only the server says: the failed requests are the server's (#187 AK02).
+        $reported = array_diff_key(
+            (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []),
+            array_flip(['primary', 'primaryunbound', 'earlierfailure'])
         );
-        if ($primary !== null) {
-            $extra['primary'] = $primary;
-        }
+        // The request of this execution that failed on the server before what the worker reports (#187 AK02/AK05): its
+        // status and the exception behind it, kept with the worker's own report — the primary error beside the
+        // follow-up error the worker saw.
+        $failures = $finished ? [] : self::failed_requests($attempt, $execution);
+        $extra = $failures + $reported;
         $code = $finished ? '' : \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra);
 
         // Collected means: with a trace (#138). Set where the collector has one.
@@ -336,8 +357,7 @@ class job_complete extends external_api {
                 'reasoncode'      => $finished ? null : $code,
                 // The browser's own record, kept with the diagnosis (#100) —
                 // and how long the lease was held, from the claim (#133).
-                'extra'           => (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: [])
-                    + ($primary !== null ? ['primary' => $primary] : [])
+                'extra'           => $failures + $reported
                     + ['lease' => self::lease_held($attemptid, (int) $attempt->tries, (int) ($attempt->leaseexpires ?? 0)),
                         'server' => $server],
             ]
@@ -400,12 +420,62 @@ class job_complete extends external_api {
     }
 
     /**
+     * The execution's failed requests the server kept (#187 AK02), as the report keeps them: the primary error only where
+     * it is bound to the sitting and still open.
+     *
+     * - primary: the open failure — the first failed request since the last page served to the execution, made by the
+     *   sitting's person or by the worker reporting now. It decides the class of a navigation failure.
+     * - primaryunbound: a failure made by another account or by none (the correlation headers are the client's own;
+     *   anybody can send them): kept apart when it is written (request_trace::UNBOUND, 0.8.0), shown in the diagnosis,
+     *   deciding nothing. It neither takes the place of the execution's first failure nor closes an open one.
+     * - earlierfailure: the execution's first failed request where the worker went on after it (recovered): it did not
+     *   cause what is reported now.
+     *
+     * The account's number is not kept with them.
+     *
+     * @param \stdClass $attempt The sitting (id, personid, tries).
+     * @param int $execution The execution's identity.
+     * @return array<string, array<mixed>>
+     */
+    protected static function failed_requests(\stdClass $attempt, int $execution): array {
+        global $DB, $USER;
+
+        $attemptid = (int) $attempt->id;
+        $tries = (int) $attempt->tries;
+        $out = [];
+        $open = \local_catquizlab\local\request_trace::primary($attemptid, $tries, $execution);
+        $first = \local_catquizlab\local\request_trace::first_failure($attemptid, $tries, $execution);
+        if ($open !== null) {
+            $userid = (int) ($open['userid'] ?? 0);
+            $person = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => (int) $attempt->personid]);
+            $bound = $userid > 0 && ($userid === $person || $userid === (int) $USER->id);
+            unset($open['userid']);
+            $out[$bound ? 'primary' : 'primaryunbound'] = $open;
+        }
+        if ($first !== null) {
+            unset($first['userid']);
+            if ($open === null || $first != $open) {
+                $out['earlierfailure'] = $first + ['recovered' => true];
+            }
+        }
+        // A failure of an account the sitting is not bound to (0.8.0): kept apart when it was written, shown, never the
+        // primary error (circuit_breaker reads only 'primary').
+        $unbound = \local_catquizlab\local\request_trace::unbound($attemptid, $tries, $execution);
+        if ($unbound !== null && !isset($out['primaryunbound'])) {
+            unset($unbound['userid']);
+            $out['primaryunbound'] = $unbound;
+        }
+
+        return $out;
+    }
+
+    /**
      * How long this execution held its sitting, and how much lease it had left (#133).
      *
      * @param int $attemptid The sitting.
      * @param int $tryno The execution.
      * @param int $leaseexpires When its lease would have run out.
-     * @return array heldseconds, leftseconds.
+     * @return array<mixed> heldseconds, leftseconds.
      */
     protected static function lease_held(int $attemptid, int $tryno, int $leaseexpires): array {
         global $DB;

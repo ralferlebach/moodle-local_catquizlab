@@ -37,7 +37,7 @@ class worker_launcher {
     /**
      * Build the worker command argument vector from a config.
      *
-     * @param array $config node, script, baseurl, token, workerid, maxjobs.
+     * @param mixed[] $config node, script, baseurl, token, workerid, maxjobs.
      * @return string[] The argument vector.
      */
     public static function build_command(array $config): array {
@@ -89,7 +89,7 @@ class worker_launcher {
     /**
      * Read the worker config from the plugin settings.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function config_from_settings(): array {
         global $CFG;
@@ -144,7 +144,7 @@ class worker_launcher {
      * find Chrome as the web server user. Running it from here — same process
      * owner, same environment, same binary — is what makes the two comparable.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string, command: string}
      */
     public static function self_test(array $config): array {
@@ -158,7 +158,7 @@ class worker_launcher {
         @exec($command . ' 2>&1', $output, $exitcode);
 
         return [
-            'exitcode' => (int) $exitcode,
+            'exitcode' => $exitcode,
             'output'   => implode("\n", $output),
             // Shown so the same command can be repeated in a shell when the
             // result needs to be taken further.
@@ -176,7 +176,7 @@ class worker_launcher {
      * doing it from the interface keeps an operator out of a shell for what is
      * a one-line command with one easily-missed precondition.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string, command: string}
      */
     public static function install_browser(array $config): array {
@@ -189,11 +189,10 @@ class worker_launcher {
         // failed the same way npm did when npx was a link into somebody's home
         // directory, and where it worked it downloaded Puppeteer a second time
         // because it ran in the plugin directory, where no packages are.
-        $cli = self::runtime_dir() . '/node_modules/puppeteer/lib/cjs/puppeteer/node/cli.js';
-        if (!is_readable($cli)) {
-            $cli = $CFG->dirroot . '/local/catquizlab/worker/node_modules/puppeteer/lib/cjs/puppeteer/node/cli.js';
-        }
-        if (!is_readable($cli)) {
+        // From the package's own metadata ("bin"), not a file path inside it that a release of Puppeteer moves (#196:
+        // 26 has no lib/cjs). A developer's checkout keeps its modules beside the script.
+        $cli = runtime_installer::cli(self::runtime_dir()) ?? runtime_installer::cli($CFG->dirroot . '/local/catquizlab/worker');
+        if ($cli === null) {
             return [
                 'exitcode' => 127,
                 'output'   => get_string('runtime:nopuppeteercli', 'local_catquizlab'),
@@ -210,7 +209,7 @@ class worker_launcher {
         @exec($command . ' 2>&1', $output, $exitcode);
 
         return [
-            'exitcode' => (int) $exitcode,
+            'exitcode' => $exitcode,
             'output'   => implode("\n", $output),
             'command'  => $command,
         ];
@@ -219,7 +218,7 @@ class worker_launcher {
     /**
      * One shell command, with the browser's environment in front of it.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @param string[] $argv The argument vector.
      * @return string
      */
@@ -234,7 +233,7 @@ class worker_launcher {
      * write into the same cache the worker reads, or they install something
      * nobody will find.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return string
      */
     public static function environment_prefix(array $config = []): string {
@@ -248,7 +247,11 @@ class worker_launcher {
         // anyone.
         self::export_token($config);
 
-        return 'env ' . implode(' ', $env);
+        // The browser Puppeteer pins, from PUPPETEER_CACHE_DIR, and no other (re-audit 16.12.2026, #196 AK02): a
+        // PUPPETEER_EXECUTABLE_PATH inherited from the web server's or cron's environment would start another browser
+        // than the one runtime_installer::intact() checked (on the dev host the self-test found Chrome 158 from
+        // /usr/bin/google-chrome beside the pinned 159).
+        return 'env -u PUPPETEER_EXECUTABLE_PATH -u PUPPETEER_BROWSER_REVISION ' . implode(' ', $env);
     }
 
     /**
@@ -294,7 +297,7 @@ class worker_launcher {
 
         $dir = $CFG->dataroot . '/local_catquizlab/worker-logs';
         $found = ['n' => 0, 'lines' => []];
-        foreach (glob($dir . '/*.log') ?: [] as $path) {
+        foreach (paths::glob($dir . '/*.log') as $path) {
             clearstatcache(true, $path);
             if ((int) @filemtime($path) < $since) {
                 continue;
@@ -370,7 +373,7 @@ class worker_launcher {
     /**
      * Put the worker token into this process's environment, for the child.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return void
      */
     protected static function export_token(array $config): void {
@@ -378,6 +381,30 @@ class worker_launcher {
         if ($token !== '') {
             putenv('CATQUIZLAB_WORKER_TOKEN=' . $token);
         }
+    }
+
+    /**
+     * The runtime in this process's own context, before a slot is reserved (#196/#184): '' when workers can be started;
+     * otherwise the blocker as a code with its class — runtime-blocked:<missing|unwritable|readonly|failed>:<path>
+     * (user <account>).
+     *
+     * @param mixed[] $config The worker configuration.
+     * @return string
+     */
+    public static function runtime_preflight(array $config): string {
+        try {
+            self::runtime_environment($config);
+        } catch (\moodle_exception $e) {
+            $path = (string) ($e->a ?? '');
+            $class = $e->errorcode === 'worker:runtimedirunwritable' ? (is_dir($path) ? 'unwritable' : 'missing')
+                : (is_dir(dirname($path)) && !is_writable(dirname($path)) ? 'readonly' : 'failed');
+            run_log::record(0, run_log::WORKER_REFUSED, ['state' => 'runtime-blocked', 'class' => $class, 'path' => $path,
+                'user' => worker_runtime::process_user()]);
+
+            return 'runtime-blocked:' . $class . ':' . $path . ' (user ' . worker_runtime::process_user() . ')';
+        }
+
+        return '';
     }
 
     /**
@@ -396,7 +423,7 @@ class worker_launcher {
      * they cause otherwise (EACCES on mkdir) reads as a permissions problem
      * with the plugin.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return string[] name=value pairs for the command prefix.
      */
     public static function runtime_environment(array $config): array {
@@ -490,6 +517,8 @@ class worker_launcher {
             // falls back to NODE_PATH for anything it cannot find beside the
             // script, so the script itself needs no change.
             'NODE_PATH=' . self::runtime_dir() . '/node_modules',
+            // And the one Puppeteer is loaded from, nothing beside the script (re-audit rev2 16.12.2026, #196 AK02).
+            'CATQUIZLAB_RUNTIME=' . self::runtime_dir() . '/node_modules',
             'XDG_CACHE_HOME=' . $home . '/.cache',
             'XDG_CONFIG_HOME=' . $home . '/.config',
             'XDG_DATA_HOME=' . $home . '/.local/share',
@@ -499,20 +528,25 @@ class worker_launcher {
     }
 
     /**
-     * The directory the worker's dependencies are installed in.
+     * The directory the worker's dependencies are installed in: the released generation's.
      *
      * @return string
      */
     public static function runtime_dir(): string {
-        global $CFG;
+        // The released generation's own directory (#196); before generations, and on a site that never released one,
+        // the base directory the modules were installed in until then.
+        $released = runtime_generation::released();
+        if ($released !== '' && is_dir(runtime_installer::dir_for($released) . '/node_modules')) {
+            return runtime_installer::dir_for($released);
+        }
 
-        return $CFG->dataroot . '/local_catquizlab/worker-runtime';
+        return runtime_installer::base();
     }
 
     /**
      * Run one worker in the foreground and return what it reported.
      *
-     * @param array $config The worker configuration.
+     * @param mixed[] $config The worker configuration.
      * @return array{exitcode: int, output: string}|null Null when not configured.
      */
     public static function launch(array $config): ?array {
@@ -525,7 +559,7 @@ class worker_launcher {
         $exitcode = 0;
         exec($command . ' 2>&1', $output, $exitcode);
 
-        return ['exitcode' => (int) $exitcode, 'output' => implode("\n", $output)];
+        return ['exitcode' => $exitcode, 'output' => implode("\n", $output)];
     }
 
     /**
@@ -551,17 +585,40 @@ class worker_launcher {
      * Launch a pool of workers that drain the queue in parallel.
      *
      * All but the last worker are started in the background; the last runs in the
-     * foreground so its exit code is captured. Returns null when disabled or not
-     * configured, so it is a safe no-op in CI.
+     * foreground so its exit code is captured. Disabled or not configured, it starts
+     * none and says why (reason): a safe no-op in CI, never a silent null.
      *
-     * @param array $config The worker configuration (includes 'concurrency').
-     * @return array|null ['launched' => int, 'exitcode' => int, 'output' => string]
+     * @param mixed[] $config The worker configuration (includes 'concurrency').
+     * @return array{launched: int, reason: string, exitcode: int, output: string, skipped: int, failures?: array<mixed>,
+     *     plan?: array<mixed>}
      */
-    public static function launch_pool(array $config): ?array {
+    public static function launch_pool(array $config): array {
         // Never a silent null. The tick called this every five minutes for
         // fifteen minutes on an installation whose worker switch was off, got
         // null back, printed nothing, and the page said "stalled" with no word
         // about what was missing.
+        // The global control (#194 AK02): no worker and no new worker generation while paused, stopped or resuming — a
+        // hint here; the binding check is the slot reservation's own (worker_registry::register(): admit() in its commit).
+        if (!global_control::allows_new_work()) {
+            return ['launched' => 0, 'skipped' => 0, 'reason' => global_control::hold_reason(), 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
+        // No new generation on a runtime that is not released, or while a switch is pending (#196 AK03).
+        if (runtime_generation::switch_pending()) {
+            // A deployment without a version bump, or an upgrade whose task has not run yet: asked for once, by this
+            // start (runtime_installer::request() is idempotent and asks nothing while it is prepared or blocked).
+            runtime_installer::request('start');
+
+            return ['launched' => 0, 'skipped' => 0, 'reason' => 'runtime-switch-pending', 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
+        // Released, but is it still there as released (re-audit 16.12.2026, #196 AK02)? A damaged one is revoked and
+        // asked for again; no worker starts on it.
+        $defect = runtime_installer::verify_released('start');
+        if ($defect !== '') {
+            return ['launched' => 0, 'skipped' => 0, 'reason' => 'runtime-defect: ' . $defect, 'failures' => [],
+                'exitcode' => 0, 'output' => ''];
+        }
         $missing = self::missing($config);
         if ($missing !== []) {
             return [
@@ -610,6 +667,15 @@ class worker_launcher {
         // Workers above a lowered limit are asked to finish and stop (#124).
         worker_capacity::note_change();
 
+        // The runtime in the context that will run the workers, before any slot is reserved (#196/#184 incident
+        // 09.12.2026): its directories created and writable by this process's own account. A failure is a blocker said
+        // with its class and path — not a slot reserved for a process that cannot start, nor a reap wave after.
+        $preflight = self::runtime_preflight($config);
+        if ($preflight !== '') {
+            return ['launched' => 0, 'skipped' => $concurrency, 'reason' => $preflight, 'failures' => [], 'exitcode' => 0,
+                'output' => ''];
+        }
+
         // Only the slots nobody holds. Before this every dispatch started the
         // configured number of workers again, so a site limited to one job at a
         // time accumulated workers with each scheduler tick and claimed several
@@ -643,14 +709,38 @@ class worker_launcher {
         $launched = 0;
         $failures = [];
         $plan = [];
+        $pending = $planned;
         foreach ($planned as ['workerid' => $workerid, 'startsat' => $startsat]) {
-            // The generation its slot was taken with (#184): the process is that generation, nothing before it.
-            $generation = worker_registry::generation_of($workerid);
-            $command = self::command_with_environment(
-                $config,
-                self::build_command(['workerid' => $workerid, 'generation' => $generation,
-                    'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
-            );
+            // The generation its slot was taken with, from the authorised plan itself (re-audit 11.12.2026, #184): read
+            // again from the registry it could already be another holder's (a registration or adoption since), and the
+            // process, its handshake and any release would then name that holder. Plan, spawn, handshake and failure
+            // name one and the same generation.
+            $generation = (string) ($pending[0]['generation'] ?? '');
+            if (!self::still_planned($workerid, $generation)) {
+                // The slot is no longer this plan's: not spawned, nothing of the new holder touched.
+                array_shift($pending);
+                $failures[] = ['workerid' => $workerid, 'reason' => 'slot-taken-since-plan', 'output' => ''];
+                continue;
+            }
+            try {
+                $command = self::command_with_environment(
+                    $config,
+                    self::build_command(['workerid' => $workerid, 'generation' => $generation,
+                        'startdelayms' => max(0, $startsat - time()) * 1000] + $config)
+                );
+            } catch (\Throwable $e) {
+                // After the reservation after all (#184 incident): only this dispatch's own slots not started yet are
+                // given back — each by its generation; a process already confirmed keeps its slot and its leases.
+                foreach ($pending as $unstarted) {
+                    worker_registry::release(
+                        (string) $unstarted['workerid'],
+                        'not-started: ' . $e->getMessage(),
+                        (string) ($unstarted['generation'] ?? '')
+                    );
+                }
+                throw $e;
+            }
+            array_shift($pending);
 
             // Detached: the caller must not wait for a worker that plays
             // attempts for minutes. A blocking exec() is also why interrupting
@@ -662,7 +752,12 @@ class worker_launcher {
             // nowhere: the registry then showed a slot taken by a process that
             // no longer existed, with nothing to say why.
             $log = self::log_path($workerid);
-            exec($command . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
+            // Its pid recorded for its generation (build 2026122100): a worker killed without a stop report is seen
+            // gone by it, and its slot is given again (worker_registry::record_process()).
+            $pid = self::spawn($command, $log);
+            if ($pid > 0) {
+                worker_registry::record_process($workerid, $generation, $pid);
+            }
 
             // A successful exec() of a backgrounded command means the shell was
             // asked to start something. It does not mean Node ran, that
@@ -672,7 +767,7 @@ class worker_launcher {
             //
             // So the worker has to say so itself. It registers a heartbeat as
             // soon as it is up; until that arrives, nothing was started.
-            $handshake = self::await_handshake($workerid);
+            $handshake = self::await_handshake($workerid, $generation);
             if ($handshake['ok']) {
                 $launched++;
                 $plan[] = ['workerid' => $workerid, 'startsat' => $startsat];
@@ -704,8 +799,38 @@ class worker_launcher {
             'reason'   => $reason,
             'failures' => $failures,
             'exitcode' => 0,
-            'output'   => $failures === [] ? '' : (string) ($failures[0]['output'] ?? ''),
+            'output'   => $failures === [] ? '' : $failures[0]['output'],
         ];
+    }
+
+    /**
+     * Whether the slot a launch plan reserved is still the plan's: held under the generation the plan took it with
+     * (re-audit 11.12.2026, #184). A slot registered or adopted under another generation since is another holder's: it
+     * is not spawned into, and nothing of it is released.
+     *
+     * @param string $workerid The planned worker id.
+     * @param string $generation The generation the plan took the slot with.
+     * @return bool
+     */
+    public static function still_planned(string $workerid, string $generation): bool {
+        return $generation !== '' && worker_registry::generation_of($workerid) === $generation;
+    }
+
+    /**
+     * Start a worker detached and say its process (build 2026122100, #151/#184/#196).
+     *
+     * @param string $command The command, with its environment prefix.
+     * @param string $log The worker's own log, where its output goes.
+     * @return int The pid of the started process, 0 when the shell named none.
+     */
+    public static function spawn(string $command, string $log): int {
+        $output = [];
+        // The background job is the command itself (env execs node), so $! is the worker's own process. Its output
+        // goes to the log; only the pid comes back here, and exec() does not wait for the worker.
+        exec($command . ' >> ' . escapeshellarg($log) . ' 2>&1 & echo $!', $output);
+        $pid = (int) trim((string) end($output));
+
+        return $pid > 0 ? $pid : 0;
     }
 
     /**
@@ -722,7 +847,7 @@ class worker_launcher {
      * @param int $configured The configured concurrency.
      * @param int $concurrency How many may be started now.
      * @param string $prefix The worker id prefix.
-     * @return array|null free (slots), planned (workerid, startsat each); null while another planner plans.
+     * @return array<mixed>|null free (slots), planned (workerid, startsat each); null while another planner plans.
      */
     public static function plan_launch(int $configured, int $concurrency, string $prefix): ?array {
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_launch')->get_lock('plan', 10);
@@ -756,12 +881,16 @@ class worker_launcher {
                 // The next start time not yet given out: a slot lost to another start leaves no gap in the sequence.
                 $startsat = max($now, (int) array_shift($starts));
                 worker_registry::plan_start($workerid, $startsat);
-                $planned[] = ['workerid' => $workerid, 'slot' => $slot, 'startsat' => $startsat];
+                $planned[] = ['workerid' => $workerid, 'slot' => $slot, 'startsat' => $startsat,
+                    'generation' => worker_registry::generation_of($workerid)];
             }
             if ($planned !== []) {
-                // Plan apart from what happens (#184 AK06): the windows given out, the ones taken, the interval, the clock.
+                // Plan apart from what happens (#184 AK06): the windows given out, the ones taken, the interval, the clock;
+                // the generations as fingerprints, never themselves.
                 run_log::record(0, run_log::WORKER_PLANNED, ['now' => $now, 'stagger' => $stagger, 'taken' => $taken,
-                    'planned' => $planned]);
+                    'planned' => array_map(static fn(array $p): array => ['generation' => worker_registry::fingerprint(
+                        (string) $p['generation']
+                    )] + $p, $planned)]);
             }
         } finally {
             $lock->release();
@@ -885,8 +1014,10 @@ class worker_launcher {
                 $free += $n;
                 continue;
             }
-            $byscope[$scope]['queued'] = ($byscope[$scope]['queued'] ?? 0) + $n;
-            $byscope[$scope]['playing'] = ($byscope[$scope]['playing'] ?? 0) + (int) ($playing[$runid] ?? 0);
+            $entry = $byscope[$scope] ?? ['queued' => 0, 'playing' => 0];
+            $entry['queued'] += $n;
+            $entry['playing'] += (int) ($playing[$runid] ?? 0);
+            $byscope[$scope] = $entry;
         }
         foreach ($byscope as $scope => $b) {
             $free += min($b['queued'], max(0, (int) ($scopes['caps'][$scope] ?? 0) - $b['playing']));
@@ -937,9 +1068,9 @@ class worker_launcher {
      * tick knows is said: runs never started (and of which experiments), runs being set up, sittings not
      * due, held or paused, sittings in play, and who holds the execution queue.
      *
-     * @param array $breakdown attempt_scheduler::queue_breakdown().
-     * @param array $queue execution_queue::advance()'s result.
-     * @return array[] Each with code, n and, where it helps, experiments (ids) or since (time).
+     * @param mixed[] $breakdown attempt_scheduler::queue_breakdown().
+     * @param mixed[] $queue execution_queue::advance()'s result.
+     * @return array<array<mixed>> Each with code, n and, where it helps, experiments (ids) or since (time).
      */
     public static function idle_reasons(array $breakdown, array $queue = []): array {
         global $DB;
@@ -981,7 +1112,7 @@ class worker_launcher {
     /**
      * idle_reasons() in words.
      *
-     * @param array[] $why From idle_reasons().
+     * @param mixed[][] $why From idle_reasons().
      * @return string One sentence, parts separated by semicolons.
      */
     public static function idle_text(array $why): string {
@@ -1014,7 +1145,7 @@ class worker_launcher {
      * will be; what is missing from the setup; why a start did not report back.
      * And when the scheduler, which starts workers by itself, runs next.
      *
-     * @param array|null $result launch_pool()'s result.
+     * @param mixed[]|null $result launch_pool()'s result.
      * @param int|null $nexttick When the scheduler runs next; null to look it up.
      * @return array{message: string, type: string} The message and its notification type.
      */
@@ -1066,9 +1197,11 @@ class worker_launcher {
         }
         if ($reason === 'no-claimable-work') {
             $parts = [];
-            foreach (['running', 'notdue', 'blocked', 'paused'] as $kind) {
-                if ((int) ($breakdown[$kind] ?? 0) > 0) {
-                    $parts[] = get_string('workers:queue_' . $kind, $component, (int) $breakdown[$kind]);
+            $waitingby = ['running' => $breakdown['running'], 'notdue' => $breakdown['notdue'],
+                'blocked' => $breakdown['blocked'], 'paused' => $breakdown['paused']];
+            foreach ($waitingby as $kind => $n) {
+                if ($n > 0) {
+                    $parts[] = get_string('workers:queue_' . $kind, $component, $n);
                 }
             }
             if ((int) ($breakdown['waitingturn'] ?? 0) > 0) {
@@ -1120,7 +1253,7 @@ class worker_launcher {
     /**
      * When the workers just started begin, as a sentence (#120).
      *
-     * @param array $plan launch_pool()'s plan: workerid and startsat of each worker started.
+     * @param mixed[] $plan launch_pool()'s plan: workerid and startsat of each worker started.
      * @return string Empty where nothing waits: one worker beginning now, or no stagger.
      */
     public static function stagger_message(array $plan): string {
@@ -1228,10 +1361,11 @@ class worker_launcher {
      * diagnose.
      *
      * @param string $workerid The worker.
+     * @param string $generation The generation of its plan: only that process's report is its handshake (#184 AK04).
      * @param float $seconds How long to wait.
      * @return array{ok: bool, reason: string, waited: float}
      */
-    protected static function await_handshake(string $workerid, float $seconds = 8.0): array {
+    protected static function await_handshake(string $workerid, string $generation, float $seconds = 8.0): array {
         $started = microtime(true);
         $deadline = $started + $seconds;
 
@@ -1240,7 +1374,7 @@ class worker_launcher {
             // enough that this is not a busy loop against the database.
             usleep(200000);
 
-            if (worker_registry::has_reported($workerid)) {
+            if (worker_registry::has_reported($workerid, $generation)) {
                 return ['ok' => true, 'reason' => '', 'waited' => microtime(true) - $started];
             }
         }
@@ -1251,7 +1385,7 @@ class worker_launcher {
     /**
      * Whether the config has everything needed to launch.
      *
-     * @param array $config The worker config.
+     * @param mixed[] $config The worker config.
      * @return bool
      */
     protected static function is_configured(array $config): bool {
@@ -1261,7 +1395,7 @@ class worker_launcher {
     /**
      * What a launch would need and does not have, by name.
      *
-     * @param array $config The launch configuration.
+     * @param mixed[] $config The launch configuration.
      * @return string[]
      */
     public static function missing(array $config): array {

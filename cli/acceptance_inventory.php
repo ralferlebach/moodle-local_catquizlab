@@ -54,6 +54,9 @@ if ($options['json']) {
     echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . PHP_EOL;
 } else if ($options['csv']) {
     $out = fopen('php://stdout', 'w');
+    if ($out === false) {
+        cli_error('The standard output cannot be opened.');
+    }
     fputcsv($out, ['section', 'name', 'verdict', 'value']);
     foreach ($report['checks'] as $check) {
         fputcsv($out, [$check['section'], $check['name'], $check['verdict'],

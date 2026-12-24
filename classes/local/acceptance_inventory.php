@@ -43,7 +43,7 @@ final class acceptance_inventory {
     /** @var string Two things that cannot both be true. */
     public const CONTRADICTION = 'contradiction';
 
-    /** @var array[] The checks so far. */
+    /** @var array<array<mixed>> The checks so far. */
     protected array $checks = [];
 
     /** @var int The clock the report reads everything against. */
@@ -61,7 +61,7 @@ final class acceptance_inventory {
     /**
      * The whole inventory.
      *
-     * @return array{generated: string, now: int, checks: array[], summary: array, writes: int}
+     * @return array{generated: string, now: int, checks: array<array<mixed>>, summary: array<mixed>, writes: int}
      */
     public function run(): array {
         global $DB;
@@ -116,7 +116,7 @@ final class acceptance_inventory {
      * Counts of a grouped query as value => count.
      *
      * @param string $sql SELECT k, COUNT(1) AS n … GROUP BY k.
-     * @param array $params Its parameters.
+     * @param mixed[] $params Its parameters.
      * @return array<string, int>
      */
     protected function counts(string $sql, array $params = []): array {
@@ -162,12 +162,14 @@ final class acceptance_inventory {
         global $CFG, $DB;
 
         $file = new \xmldb_file($CFG->dirroot . '/local/catquizlab/db/install.xml');
-        if (!$file->loadXMLStructure() || !$file->getStructure()) {
+        // A file that loads leaves a loaded structure; one that does not leaves none or one that is not loaded.
+        $file->loadXMLStructure();
+        $structure = $file->getStructure();
+        if (!$structure instanceof \xmldb_structure || !$structure->isLoaded()) {
             $this->add('schema', 'db/install.xml readable', false, false);
             return;
         }
-        $structure = $file->getStructure();
-        $tables = array_map(static fn($table) => $table->getName(), $structure->getTables());
+        $tables = array_map(static fn(\xmldb_table $table): string => $table->getName(), $structure->getTables());
         $missing = array_values(array_filter($tables, static fn(string $table): bool => !$DB->get_manager()->table_exists($table)));
         $this->add('schema', 'tables of db/install.xml', count($tables));
         $this->add('schema', 'tables missing', $missing, !$missing);
@@ -524,8 +526,9 @@ final class acceptance_inventory {
             0,
             1
         );
-        $last = $last ? reset($last) : null;
-        $this->add('tasks', 'last dispatch the debug trace recorded', $last ? ['time' => (int) $last->timecreated,
+        $last = $last !== [] ? reset($last) : null;
+        $this->add('tasks', 'last dispatch the debug trace recorded', $last instanceof \stdClass ? [
+            'time' => (int) $last->timecreated,
             'action' => (string) $last->action, 'outcome' => (string) $last->outcome,
             'detail' => log_redactor::field((string) $last->detail)] : 'none recorded');
         $this->add('tasks', 'enabled', (bool) get_config('local_catquizlab', 'enabled'));

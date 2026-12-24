@@ -80,14 +80,18 @@ class run_contract {
     /** @var string[] Engine stop codes that mean the pool had nothing left to give. */
     public const POOL_EXHAUSTED = ['noremainingquestions', 'noremainingquestionsbeforeminimum', 'no_eligible_item_before_minimum'];
 
-    /** @var array<int, array> Per run, its effective options and pool size, read once. */
+    /**
+     * @var array<int, array{usesglobal: bool, minquestions: int, maxquestions: int, maxpersubscale: int,
+     *     minpersubscale: int, semax: float, poolsize: int}|null> Per run,
+     *     its effective options and pool size, read once; null for a run without a design.
+     */
     protected static array $limits = [];
 
     /**
      * The chain of one run: every parameter from request to observation.
      *
      * @param int $runid The run.
-     * @return array rows (param, requested, effective, provisioned, observed, status, note), violations (rule => n),
+     * @return array<mixed> rows (param, requested, effective, provisioned, observed, status, note), violations (rule => n),
      *      sittings (checked), ok (bool).
      */
     public static function chain(int $runid): array {
@@ -106,8 +110,8 @@ class run_contract {
         }
         $options = test_provisioner::options_from_definition($definition);
         $check = provisioning_check::compare($runid);
-        $provisioned = array_map(static fn(array $pair) => $pair['actual'], $check['checked']);
-        $observed = self::observed($runid);
+        $provisioned = array_map(static fn(array $pair): mixed => $pair['actual'], $check['checked']);
+        $observed = self::observed_of($runid, $record ? (int) $record->experimentid : 0);
         $na = (array) ($options['na'] ?? []);
         $strategy = (string) $definition['strategy'];
         $usesglobal = strategy_catalog::uses($strategy, 'globalmax');
@@ -249,7 +253,7 @@ class run_contract {
      * @param mixed $observed What the sittings showed, where it can be read.
      * @param bool $neutralised Whether the strategy does not use it.
      * @param int $violations Sittings that broke it.
-     * @return array
+     * @return array<mixed>
      */
     protected static function row(
         string $param,
@@ -291,10 +295,21 @@ class run_contract {
     }
 
     /**
+     * observed(), from its snapshot where the run has ended: read once, when it ends, not at every view of its page (#199).
+     *
+     * @param int $runid The run.
+     * @param int $experimentid Its experiment.
+     * @return array<mixed>
+     */
+    public static function observed_of(int $runid, int $experimentid): array {
+        return result_snapshots::of_run('contract', $runid, $experimentid, static fn(): array => self::observed($runid));
+    }
+
+    /**
      * What the run's collected sittings showed, and which of them broke a rule.
      *
      * @param int $runid The run.
-     * @return array sittings, minitems, maxitems, maxpersubscale, semin, semax, poolsize, violations (rule => n),
+     * @return array<mixed> sittings, minitems, maxitems, maxpersubscale, semin, semax, poolsize, violations (rule => n),
      *      violating (attempt id => rules).
      */
     protected static function observed(int $runid): array {
@@ -327,8 +342,9 @@ class run_contract {
             $n = (int) ($trace['nitems'] ?? count((array) ($trace['items'] ?? [])));
             $out['minitems'] = $out['minitems'] === null ? $n : min($out['minitems'], $n);
             $out['maxitems'] = $out['maxitems'] === null ? $n : max($out['maxitems'], $n);
-            if (isset($trace['finalse']) && is_numeric($trace['finalse'])) {
-                $finalse = round((float) $trace['finalse'], 4);
+            $se = se_source::global($trace)['se'];
+            if ($se !== null) {
+                $finalse = round($se, 4);
                 $out['semin'] = $out['semin'] === null ? $finalse : min($out['semin'], $finalse);
                 $out['semax'] = $out['semax'] === null ? $finalse : max($out['semax'], $finalse);
             }
@@ -351,8 +367,8 @@ class run_contract {
      * The rules a sitting broke, against the limits its run's test was given.
      *
      * @param int $runid The run.
-     * @param array $trace The sitting's trace.
-     * @param array|null $map Question id => scale chain; the run's own by default.
+     * @param mixed[] $trace The sitting's trace.
+     * @param mixed[]|null $map Question id => scale chain; the run's own by default.
      * @param string $endcode The engine's stop code of the sitting; '' reads it from the trace. A pool
      *     exhausted before the minimum (e.g. noremainingquestionsbeforeminimum, #141) is reported as
      *     pool_exhausted_before_min, not as an undercut — where the pool could not have given the minimum; where
@@ -405,14 +421,14 @@ class run_contract {
         // Stopped for its standard error, with a standard error above the target.
         if (
             $code === 'standarderror' && ($limits['semax'] ?? 0) > 0
-            && isset($trace['finalse']) && is_numeric($trace['finalse'])
-            && (float) $trace['finalse'] > $limits['semax'] + self::SE_TOLERANCE
+            && ($se = se_source::global($trace)['se']) !== null
+            && $se > $limits['semax'] + self::SE_TOLERANCE
         ) {
             $rules[] = 'se_stop_above_target';
         }
         // An active scale under its minimum, where the test ended on a criterion of its own.
         $criterionstop = $code !== '' && !in_array($code, self::POOL_EXHAUSTED, true)
-            && !($limits['maxquestions'] > 0 && $n >= $limits['maxquestions']);
+            && !(($limits['maxquestions'] ?? 0) > 0 && $n >= ($limits['maxquestions'] ?? 0));
         if (($limits['minpersubscale'] ?? 0) > 0 && $criterionstop && isset($trace['progress']['activescales'])) {
             $exposure = scale_exposure::reconstruct($trace, $runid, $map);
             if ($exposure['source'] === scale_exposure::SOURCE_STEPS) {
@@ -434,7 +450,7 @@ class run_contract {
     /**
      * The rules an observation of the results broke (#123 AK 4): for the sitting-level export.
      *
-     * @param array $observation runid, nitems, items, stopreason, endreasoncode.
+     * @param mixed[] $observation runid, nitems, items, stopreason, endreasoncode.
      * @return string[] Keys of RULES.
      */
     public static function check_observation(array $observation): array {
@@ -452,15 +468,15 @@ class run_contract {
         ], self::$maps[$runid], in_array($endcode, self::POOL_EXHAUSTED, true) ? $endcode : '');
     }
 
-    /** @var array<int, array> Per run, its question-to-scale map, read once. */
+    /** @var array<int, array<mixed>> Per run, its question-to-scale map, read once. */
     protected static array $maps = [];
 
     /**
      * The most items any subscale of its own got in a sitting: leaves only, read from the steps.
      *
-     * @param array $trace The trace.
+     * @param mixed[] $trace The trace.
      * @param int $runid The run.
-     * @param array|null $map Question id => scale chain.
+     * @param mixed[]|null $map Question id => scale chain.
      * @return int|null Null where the steps cannot say.
      */
     protected static function max_per_subscale(array $trace, int $runid, ?array $map): ?int {
@@ -479,18 +495,18 @@ class run_contract {
      * still allowed. Without a per-scale count of the sitting (no steps in the trace), only where no subscale maximum
      * applies: the pool less the items played. Null where it cannot be told.
      *
-     * @param array $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @param int $runid The run.
-     * @param array|null $map Question id => scale chain; the run's own by default.
+     * @param mixed[]|null $map Question id => scale chain; the run's own by default.
      * @param int $n Items played.
-     * @param array $limits The run's limits.
+     * @param mixed[] $limits The run's limits.
      * @return int|null
      */
     protected static function items_left(array $trace, int $runid, ?array $map, int $n, array $limits): ?int {
         $map = $map ?? engine_validity::question_scales($runid);
         $exposure = scale_exposure::reconstruct($trace, $runid, $map);
         if ($exposure['source'] !== scale_exposure::SOURCE_STEPS || $exposure['direct'] === []) {
-            return $limits['maxpersubscale'] > 0 || $limits['poolsize'] <= 0 ? null : max(0, $limits['poolsize'] - $n);
+            return $limits['maxpersubscale'] > 0 || $limits['poolsize'] <= 0 ? null : max(0, (int) $limits['poolsize'] - $n);
         }
         // The pool per scale an item is filed under, by the same mapping the sitting's counts were made with.
         $pool = [];
@@ -500,7 +516,7 @@ class run_contract {
         $left = 0;
         foreach ($pool as $scaleid => $pooled) {
             $played = (int) ($exposure['direct'][$scaleid] ?? 0);
-            $unplayed = max(0, (int) $pooled - $played);
+            $unplayed = max(0, $pooled - $played);
             $left += $limits['maxpersubscale'] > 0 ? min($unplayed, max(0, $limits['maxpersubscale'] - $played)) : $unplayed;
         }
 
@@ -511,16 +527,18 @@ class run_contract {
      * A run's effective limits, read once.
      *
      * @param int $runid The run.
-     * @return array|null usesglobal, minquestions, maxquestions, maxpersubscale, minpersubscale, semax, poolsize;
-     *      null without a definition.
+     * @param \stdClass|null $record Its row, where it is at hand.
+     * @param int|null $poolsize Its items, where they are counted.
+     * @return array{usesglobal: bool, minquestions: int, maxquestions: int, maxpersubscale: int,
+     *     minpersubscale: int, semax: float, poolsize: int}|null The limits; null without a definition.
      */
-    protected static function limits(int $runid): ?array {
+    protected static function limits(int $runid, ?\stdClass $record = null, ?int $poolsize = null): ?array {
         global $DB;
 
         if (array_key_exists($runid, self::$limits)) {
             return self::$limits[$runid];
         }
-        $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
+        $record ??= $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         try {
             $definition = $record ? run_registry::definition_for($record) : [];
         } catch (\Throwable $e) {
@@ -541,8 +559,20 @@ class run_contract {
                 ? (int) ($options['minquestionspersubscale'] ?? 0) : 0,
             'semax' => empty($options['na']['standarderror']) && (float) ($options['se_max'] ?? 0) > 0
                 ? (float) $options['se_max'] : 0.0,
-            'poolsize' => (int) $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
+            'poolsize' => $poolsize ?? (int) $DB->count_records('local_catquizlab_item', ['runid' => $runid]),
         ];
+    }
+
+    /**
+     * Take a run's limits from what a caller has read for several runs together.
+     *
+     * @param int $runid The run.
+     * @param \stdClass $record Its row.
+     * @param int $poolsize Its items.
+     * @return void
+     */
+    public static function remember(int $runid, \stdClass $record, int $poolsize): void {
+        self::limits($runid, $record, $poolsize);
     }
 
     /**

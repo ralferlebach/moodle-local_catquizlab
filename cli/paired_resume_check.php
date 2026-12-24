@@ -62,7 +62,7 @@ const FINAL_TOLERANCE = 5e-5;
  * Every collected sitting of an experiment by strategy and twin, its items by key.
  *
  * @param int $experimentid The experiment.
- * @return array<string, array> "strategy|stratum|twinindex" => sitting.
+ * @return array<string, array<mixed>> "strategy|stratum|twinindex" => sitting.
  */
 function paired_sittings(int $experimentid): array {
     global $DB;
@@ -112,8 +112,8 @@ function paired_sittings(int $experimentid): array {
 /**
  * Where two sittings of one twin part, or [] when they agree within the tolerance.
  *
- * @param array $a One.
- * @param array $b The other.
+ * @param mixed[] $a One.
+ * @param mixed[] $b The other.
  * @return string[]
  */
 function paired_differences(array $a, array $b): array {

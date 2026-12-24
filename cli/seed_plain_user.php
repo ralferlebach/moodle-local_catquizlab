@@ -45,7 +45,7 @@ if (!$user) {
     ];
     $user->id = \local_catquizlab\local\core_compat::create_user($user, false, false);
 }
-update_internal_user_password($DB->get_record('user', ['id' => $user->id]), $password);
+update_internal_user_password($DB->get_record('user', ['id' => $user->id], '*', MUST_EXIST), $password);
 
 cli_writeln('PLAIN_USER=' . $username);
 cli_writeln('PLAIN_PASSWORD=' . $password);

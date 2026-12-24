@@ -1,10 +1,12 @@
 # Testsystem-Setup: `local_catquizlab` installieren und verifizieren
 
-Diese Anleitung bringt den Stub auf ein Moodle-Testsystem (4.5+). Der Stub
-installiert bewusst ohne harte Abhängigkeiten; für spätere Experimentläufe
-müssen `local_catquiz` und der Wunderbyte-Fork von `mod_adaptivequiz`
-(inkl. `adaptivequizcatmodel_catquiz` und `local_wunderbyte_table`)
-vorhanden sein — der Umgebungsstatus auf der Einstellungsseite zeigt das an.
+Diese Anleitung bringt das Plugin auf ein Moodle-Testsystem (4.5 bis 5.3).
+`local_catquiz`, der Wunderbyte-Fork von `mod_adaptivequiz` und
+`adaptivequizcatmodel_catquiz` sind harte Abhängigkeiten (Mindestversionen in
+`version.php`) und müssen vorher oder gleichzeitig installiert werden, dazu
+`local_wunderbyte_table`, das `local_catquiz` braucht. Fehlen sie, bricht Moodle
+die Installation ab. Der Umgebungsstatus auf der Einstellungsseite zeigt, was
+gefunden wurde.
 
 ## 1. Installation
 
@@ -26,7 +28,7 @@ oder im Browser über *Website-Administration → Mitteilungen*.
 ## 2. Verifikation
 
 1. *Website-Administration → Plugins → Lokale Plugins → CAT-Experimenten-
-   Suite* öffnen. Erwartet: Umgebungsstatus (Engine gefunden/fehlend),
+   Suite* öffnen. Erwartet: Umgebungsstatus (Engine gefunden),
    „Experimentläufe aktivieren" = aus, „Instanz-Rolle" = Node.
 2. Datenbank: Tabelle `mdl_local_catquizlab_experiment` existiert
    (Präfix ggf. abweichend).

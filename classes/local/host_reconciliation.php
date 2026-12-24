@@ -107,7 +107,7 @@ final class host_reconciliation {
      * @param bool $ending Called by the execution being ended, with the sitting's lock held (before a retry or an
      *     abandon): its status is still "running" and its lease may still run.
      * @return array{sitting: int, action: string, reason: string, engineattemptid: int, status: int, tries: int,
-     *     host: ?array, outcome: string, verdict: ?string, technical: string, defects: string[]}
+     *     host: ?array<mixed>, outcome: string, verdict: ?string, technical: string, defects: string[]}
      */
     public static function assess(int $sittingid, ?int $now = null, bool $ending = false): array {
         global $DB;
@@ -173,7 +173,7 @@ final class host_reconciliation {
      * The sittings of a run the reconciliation looks at (failed or queued, bound), each assessed.
      *
      * @param int $runid The run.
-     * @return array[] assess() per sitting, by sitting id.
+     * @return array<array<mixed>> assess() per sitting, by sitting id.
      */
     public static function inventory(int $runid): array {
         global $DB;
@@ -372,7 +372,7 @@ final class host_reconciliation {
      * Collect, with the lock held and the state just assessed; record what was done.
      *
      * @param int $sittingid The sitting.
-     * @param array $state assess() of it, action COLLECT.
+     * @param mixed[] $state assess() of it, action COLLECT.
      * @param string $source The path (reconcile-cli, reconcile-sweep, reconcile-before-…), kept with the verdict.
      * @param string $note The operator's note, or what was about to happen.
      * @param int $userid Who applied it (0: the server on its own).

@@ -63,7 +63,7 @@ class sitting_state extends external_api {
      *
      * @param int $attemptid The catquizlab sitting.
      * @param int $qubaid The question usage the worker sees, or 0.
-     * @return array
+     * @return array<mixed>
      */
     public static function execute(int $attemptid, int $qubaid = 0): array {
         $params = self::validate_parameters(self::execute_parameters(), ['attemptid' => $attemptid, 'qubaid' => $qubaid]);
@@ -79,7 +79,7 @@ class sitting_state extends external_api {
      *
      * @param int $attemptid The catquizlab sitting.
      * @param int $qubaid The question usage the caller sees, or 0.
-     * @return array found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
+     * @return array<mixed> found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
      */
     public static function state(int $attemptid, int $qubaid = 0): array {
         return \local_catquizlab\local\engine_identity::resolve($attemptid, $qubaid);

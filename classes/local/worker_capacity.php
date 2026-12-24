@@ -42,6 +42,9 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class worker_capacity {
+    /** @var array<string, array<mixed>> A view's own evaluation of a stale load guard, by second and stored verdict. */
+    protected static array $viewverdict = [];
+
     /** @var int The load guard's window, in seconds. */
     public const GUARD_WINDOW = 300;
 
@@ -76,7 +79,7 @@ class worker_capacity {
      * @return array{window: int, minfailures: int, share: float, cooldown: int, enabled: bool}
      */
     public static function guard_thresholds(): array {
-        $read = static function (string $name, $default) {
+        $read = static function (string $name, int|float $default): mixed {
             $value = get_config('local_catquizlab', $name);
             return ($value === false || $value === '' || $value === null) ? $default : $value;
         };
@@ -113,7 +116,7 @@ class worker_capacity {
      * The limit in force now, and which of the three set it.
      *
      * @param int|null $now The clock.
-     * @return array{limit: int, configured: int, cap: int, guard: array, by: string}
+     * @return array{limit: int, configured: int, cap: int, guard: array<mixed>, by: string}
      */
     public static function effective(?int $now = null): array {
         $configured = self::configured();
@@ -138,21 +141,35 @@ class worker_capacity {
      *
      * @param int|null $now The clock.
      * @param int $limit The limit before the guard.
-     * @return array{throttled: bool, limit: int, failures: int, executions: int, share: float, until: int, causes: array}
+     * @return array{throttled: bool, limit: int, failures: int, executions: int, share: float, until: int,
+     *     causes: array<mixed>, checked: int, since: int, released: array<mixed>, noreleaseuntil: int}
      */
     public static function load_guard(?int $now = null, int $limit = 0): array {
         $now = $now ?? time();
+        global $DB;
+
         $limit = $limit > 0 ? $limit : self::configured();
         $kept = json_decode((string) get_config('local_catquizlab', 'loadguard'), true) ?: [];
 
-        if (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now) {
+        if (
+            request_mode::read_only()
+                && (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now)
+        ) {
+            // A view (#199, re-audit 2026122200): the verdict as it would be now, for this request only — nothing
+            // stored, no throttle entry logged, no lock taken; evaluated once per request and second. The heartbeats
+            // and the scheduled task keep it stored.
+            $memo = $now . '|' . json_encode($kept);
+            if (!isset(self::$viewverdict[$memo])) {
+                self::$viewverdict = [$memo => self::evaluate($now, $kept, false)];
+            }
+            $kept = self::$viewverdict[$memo];
+        } else if (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now) {
             // One evaluation at a time (CI d23b39c0: two heartbeats in the same second each found the guard untripped,
             // each logged "load_throttled"). Whoever does not get the lock at once uses the verdict as it stands; the
             // one holding it re-reads it first, in case it was renewed meanwhile.
             $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_loadguard')->get_lock('evaluate', 0);
             if ($lock) {
                 try {
-                    global $DB;
                     $kept = json_decode((string) $DB->get_field(
                         'config_plugins',
                         'value',
@@ -189,10 +206,11 @@ class worker_capacity {
      * Count the window and decide.
      *
      * @param int $now The clock.
-     * @param array $kept The previous verdict.
-     * @return array The new verdict.
+     * @param mixed[] $kept The previous verdict.
+     * @param bool $record Whether a change of the verdict is logged (false: a view's evaluation, kept by nobody).
+     * @return array<mixed> The new verdict.
      */
-    protected static function evaluate(int $now, array $kept): array {
+    protected static function evaluate(int $now, array $kept, bool $record = true): array {
         global $DB;
 
         $thresholds = self::guard_thresholds();
@@ -231,19 +249,23 @@ class worker_capacity {
             if ($inprobation) {
                 $noreleaseuntil = $until;
             }
-            if (!$was) {
+            if (!$was && $record) {
                 run_log::record(0, run_log::LOAD_THROTTLED, ['failures' => $failures, 'executions' => $executions,
                     'share' => round($share, 2), 'causes' => $causes, 'cooldown' => $cooldown,
                     'thresholds' => $thresholds, 'afterrelease' => $inprobation]);
             }
         } else if (!$thresholds['enabled'] && $was) {
             // Switched off (minimum failures 0): off now, not at the end of a cooldown it set before (#162 AK4).
-            run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions,
-                'by' => 'guard switched off']);
+            if ($record) {
+                run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions,
+                    'by' => 'guard switched off']);
+            }
             $until = 0;
         } else if (!$was && $until > 0) {
             // Released by time: said once, then forgotten.
-            run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions]);
+            if ($record) {
+                run_log::record(0, run_log::LOAD_RELEASED, ['failures' => $failures, 'executions' => $executions]);
+            }
             $until = 0;
         }
 
@@ -255,7 +277,7 @@ class worker_capacity {
     /**
      * Whether a person may release the throttle now, and if not, why (#162).
      *
-     * @param array $guard load_guard().
+     * @param mixed[] $guard load_guard().
      * @param int $now The clock.
      * @return string '' when a release is possible; else not-throttled, retripped.
      */
@@ -287,7 +309,7 @@ class worker_capacity {
      * @param int $userid Who releases it.
      * @param string $reason Why, in their words (required).
      * @param int|null $now The clock.
-     * @return array{ok: bool, reason: string, before: array, after: array}
+     * @return array{ok: bool, reason: string, before: array<mixed>, after: array<mixed>}
      */
     public static function release_guard(int $userid, string $reason, ?int $now = null): array {
         $now = $now ?? time();
@@ -335,10 +357,46 @@ class worker_capacity {
     }
 
     /**
-     * Ask the workers above the limit to finish their sitting and stop.
+     * The limit the operator set: the configured concurrency, or the safety cap where it is lower. The load guard is not
+     * in it — a throttle is temporary, and the workers above it wait (admission "guard"), they are not drained (#184,
+     * re-audit 08.12.2026).
      *
-     * Idempotent: a worker already asked is not asked again, and nothing is
-     * logged when nothing changed.
+     * @return int At least 1.
+     */
+    public static function static_limit(): int {
+        $configured = self::configured();
+        $cap = self::safety_cap();
+
+        return max(1, $cap > 0 ? min($configured, $cap) : $configured);
+    }
+
+    /**
+     * Whether a worker sits in a slot above the operator's limit (configured or capped), not merely above a temporary
+     * throttle: the one case for a drain.
+     *
+     * @param string $workerid The worker.
+     * @return bool false for a worker the registry does not know.
+     */
+    public static function above_static_limit(string $workerid): bool {
+        global $DB;
+
+        $slot = $DB->get_field('local_catquizlab_worker', 'slot', ['workerid' => $workerid]);
+
+        return $slot !== false && (int) $slot > self::static_limit();
+    }
+
+    /**
+     * Ask the workers above the operator's limit to finish their sitting and stop — an explicit scale-down: the
+     * configured concurrency or the safety cap lowered.
+     *
+     * Not the load guard (#184 AK02/AK04, re-audit 08.12.2026): until 0.7.98 a drain asked every worker above the
+     * throttled limit to stop, which turned a temporary throttle into a permanent stop of those processes — while
+     * admission() said the guard makes a worker wait, not drain. The workers above a throttle now wait in the admission
+     * state "guard" and claim again when it lifts.
+     *
+     * Each request is written only for the process read (compare-and-set on the row, its generation and its process
+     * start, and only where none was asked yet): a process registered under the same worker id since is not asked.
+     * Idempotent: a worker already asked is not asked again, and nothing is logged when nothing changed.
      *
      * @param int|null $now The clock.
      * @return int How many were newly asked.
@@ -346,7 +404,8 @@ class worker_capacity {
     public static function drain(?int $now = null): int {
         global $DB;
 
-        $effective = self::effective($now);
+        $now = $now ?? time();
+        $limit = self::static_limit();
         // One drain at a time (CI d23b39c0: three heartbeats in the same second asked 15, 6 and 21 workers to stop
         // at a limit of 25 — 42 "asked" for 25 workers, the same ones counted twice). Busy: another drain is asking
         // them now.
@@ -358,8 +417,10 @@ class worker_capacity {
         try {
             // Read under the lock: a worker another drain asked a moment ago shows it here.
             foreach (worker_registry::live() as $worker) {
-                if ((int) $worker->slot > $effective['limit'] && (int) $worker->stoprequested === 0) {
-                    $DB->set_field('local_catquizlab_worker', 'stoprequested', $now ?? time(), ['id' => $worker->id]);
+                if ((int) $worker->slot <= $limit || (int) $worker->stoprequested !== 0) {
+                    continue;
+                }
+                if (worker_registry::ask_to_stop($worker, $now)) {
                     $asked[] = (string) $worker->workerid;
                 }
             }
@@ -367,9 +428,11 @@ class worker_capacity {
             $lock->release();
         }
         if ($asked !== []) {
+            $effective = self::effective($now);
             run_log::record(0, run_log::WORKERS_DRAINING, [
-                'limit' => $effective['limit'], 'by' => $effective['by'], 'workers' => count($asked),
-                'first' => array_slice($asked, 0, 5),
+                'limit' => $limit, 'by' => self::safety_cap() > 0 && self::safety_cap() < self::configured() ? 'cap'
+                    : 'configured', 'workers' => count($asked), 'first' => array_slice($asked, 0, 5),
+                'inforce' => $effective['limit'],
             ]);
         }
 
@@ -394,7 +457,8 @@ class worker_capacity {
      *
      * @param string $workerid The worker.
      * @param int|null $now The clock.
-     * @return array{state: string, wait: int, slot: int, startsat: int, process: int}
+     * @return array{state: string, wait: int, slot: int, startsat: int, process: int, generation: string,
+     *     heartbeatage: ?int}
      */
     public static function admission(string $workerid, ?int $now = null): array {
         global $DB;
@@ -403,14 +467,18 @@ class worker_capacity {
         $worker = $DB->get_record(
             'local_catquizlab_worker',
             ['workerid' => $workerid],
-            'id, slot, status, stoprequested, heartbeat, startsat, timestarted'
+            'id, slot, status, stoprequested, heartbeat, startsat, timestarted, generation'
         );
         if (!$worker) {
-            return ['state' => 'unknown', 'wait' => 0, 'slot' => 0, 'startsat' => 0, 'process' => 0];
+            return ['state' => 'unknown', 'wait' => 0, 'slot' => 0, 'startsat' => 0, 'process' => 0, 'generation' => '',
+                'heartbeatage' => null];
         }
-        // The process generation (its registration's start time, #184 AK06) with every answer.
+        // The process with every answer (#184 AK05/AK06, re-audit 08.12.2026): its start ("process") and its generation's
+        // fingerprint — the start alone does not tell two processes of one second apart —, and its heartbeat's age.
         $out = ['wait' => 0, 'slot' => (int) $worker->slot, 'startsat' => (int) $worker->startsat,
-            'process' => (int) ($worker->timestarted ?? 0)];
+            'process' => (int) ($worker->timestarted ?? 0),
+            'generation' => worker_registry::fingerprint((string) ($worker->generation ?? '')),
+            'heartbeatage' => max(0, $now - (int) $worker->heartbeat)];
         $live = in_array((int) $worker->status, [worker_registry::STATUS_STARTING, worker_registry::STATUS_RUNNING], true)
             && (int) $worker->heartbeat >= $now - worker_registry::HEARTBEAT_TIMEOUT;
         if (!$live) {
@@ -420,7 +488,7 @@ class worker_capacity {
             return ['state' => 'draining'] + $out;
         }
         $effective = self::effective($now);
-        $static = $effective['cap'] > 0 ? min($effective['configured'], $effective['cap']) : $effective['configured'];
+        $static = self::static_limit();
         if ((int) $worker->slot > $static) {
             return ['state' => 'draining'] + $out;
         }
@@ -437,24 +505,18 @@ class worker_capacity {
     }
 
     /**
-     * Whether a worker may claim a sitting now: not asked to stop, and in a slot within the limit.
+     * Whether a worker may claim a sitting now: the server's admission says admitted (#184, re-audit 08.12.2026: one
+     * authoritative decision — until 0.7.98 this was a second, looser reading that ignored the planned start and a
+     * stale row).
      *
      * @param string $workerid The worker.
-     * @return bool
+     * @return bool A worker the registry does not know: true, as before — job_claim and the heartbeat register it
+     *     first; nothing is handed to it before that.
      */
     public static function may_claim(string $workerid): bool {
-        global $DB;
+        $state = self::admission($workerid)['state'];
 
-        $worker = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid], 'id, slot, stoprequested');
-        if (!$worker) {
-            // Unknown here: job_claim has always served these, and the heartbeat adopts them.
-            return true;
-        }
-        if ((int) $worker->stoprequested > 0) {
-            return false;
-        }
-
-        return (int) $worker->slot <= self::effective()['limit'];
+        return $state === self::ADMITTED || $state === 'unknown';
     }
 
     /**
@@ -499,10 +561,37 @@ class worker_capacity {
     }
 
     /**
+     * The worker limit or its cap was changed in the admin settings: note it and drain (#124), and hint at the
+     * database's readiness for the new number of slots (#182 AK06).
+     *
+     * The settings' change callback. A class method, not a function in lib.php: Moodle saves the settings before
+     * it loads the plugins' lib.php, and with warm caches it does not load it at all on that request (#190 AK01,
+     * found by Psalm), so a function there was not called and the change waited for the next launcher tick.
+     *
+     * @param string $fullname The setting's full name (unused).
+     * @return void
+     */
+    public static function settings_updated(string $fullname = ''): void {
+        self::note_change();
+        // A hint after the change, never a block.
+        try {
+            $findings = db_readiness::evaluate(db_readiness::facts(), ['workers' => self::configured()]);
+            $warns = array_column(array_filter($findings, static fn(array $f): bool => $f['status'] !== 'ok'
+                && $f['status'] !== 'na' && in_array($f['key'], ['connections', 'coverage', 'hostmemory'], true)), 'text');
+            if ($warns !== []) {
+                \core\notification::warning(get_string('dbready:capacitywarn', 'local_catquizlab', implode(' ', $warns)));
+            }
+        } catch (\Throwable $e) {
+            // A readiness that cannot be read is said on the readiness check, not here: the setting is saved regardless.
+            debugging('Database readiness after a capacity change: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
+
+    /**
      * Configured, effective, live, starting, waiting, draining, above the limit, free — for one installation.
      *
      * @param int|null $now The clock.
-     * @return array
+     * @return array<mixed>
      */
     public static function snapshot(?int $now = null): array {
         $now = $now ?? time();
@@ -515,7 +604,7 @@ class worker_capacity {
         $counts = ['live' => $summary['live'], 'starting' => $summary['starting'], 'waiting' => $summary['waiting'],
             'draining' => $summary['draining'], 'playing' => $summary['playing'], 'ready' => $summary['ready'],
             'playingdraining' => $summary['playingdraining'], 'early' => $summary['early'], 'stale' => $summary['stale'],
-            'orphanleases' => $summary['orphanleases'], 'above' => 0];
+            'orphanleases' => $summary['orphanleases'], 'guardwaiting' => $summary['guardwaiting'], 'above' => 0];
         foreach (worker_registry::live() as $worker) {
             if ((int) $worker->slot > $effective['limit']) {
                 $counts['above']++;
@@ -535,9 +624,9 @@ class worker_capacity {
     /**
      * The load guard as a person deciding about it needs to see it (#162 AK1, AK2, AK9, AK10).
      *
-     * @param array $effective effective().
+     * @param mixed[] $effective effective().
      * @param int $now The clock.
-     * @return array
+     * @return array<mixed>
      */
     public static function guard_view(array $effective, int $now): array {
         $component = 'local_catquizlab';
@@ -582,18 +671,117 @@ class worker_capacity {
                 $utc((int) $guard['noreleaseuntil'])
             ) : '',
             'sesskey' => sesskey(),
+            // The guard's count taken apart and the native load indicators (#189 AK03/AK04): for operators, diagnostic.
+            'native' => has_capability('local/catquizlab:execute', \context_system::instance())
+                ? self::native_view($guard, $thresholds, $now) : null,
             'url' => (new \moodle_url('/local/catquizlab/operations.php'))->out(false),
             'settingsurl' => (new \moodle_url('/admin/settings.php', ['section' => registry::SETTINGS_SECTION]))->out(false),
         ];
     }
 
     /**
+     * The native load indicators and the guard's count taken apart, in words (#189 AK03/AK04): load, PHP CPU time, the
+     * database and the guard's timeouts and failures, each apart, each with its unit, scope and age. Diagnostic: the
+     * guard and the claim read none of it.
+     *
+     * @param mixed[] $guard load_guard().
+     * @param mixed[] $thresholds guard_thresholds().
+     * @param int $now The clock.
+     * @return array{load: string, cost: string, db: string, age: string, events: string, executions: string,
+     *     open: string, small: string, answers: string, counted: string}
+     */
+    public static function native_view(array $guard, array $thresholds, int $now): array {
+        $component = 'local_catquizlab';
+        $start = native_telemetry::start();
+        // Taken centrally, at most every guard_metrics::TTL seconds (0.8.0, #189 AK04): not per view. Kept under the
+        // release's own time, not the guard's window start, which moves with every evaluation (2026120900).
+        $released = (array) ($guard['released'] ?? []);
+        $counted = guard_metrics::cached(
+            (int) $thresholds['window'],
+            (int) $thresholds['minfailures'],
+            (int) ($released['at'] ?? 0),
+            $now
+        );
+        $metrics = $counted['metrics'];
+        $snapshot = native_telemetry::snapshot($now);
+        $cost = native_telemetry::since($start);
+        $state = static fn(string $status): string => get_string('native:status' . $status, $component);
+        $number = static fn(?float $value): string => $value === null ? '–' : format_float($value, 2);
+        $load = (array) $snapshot['load'];
+        $db = (array) $snapshot['db'];
+        $time = static fn(int $at): string => $at > 0 ? gmdate('H:i:s', $at) . ' UTC' : '–';
+        if ($metrics === null) {
+            // Nothing counted for this window: unknown, not zero (2026120900, #189 AK04).
+            $events = get_string('loadguard:eventsunknown', $component);
+            $executions = get_string('loadguard:executionsunknown', $component);
+        } else {
+            $e = $metrics['events'];
+            $x = $metrics['executions'];
+            $events = get_string('loadguard:events', $component, (object) ['capacity' => $e['capacity'],
+                'failed' => $e['failedcapacity'], 'recovered' => $e['recoveredcapacity'], 'ended' => $e['ended'],
+                'share' => (int) round(100 * $e['share'])]);
+            $executions = get_string('loadguard:executions', $component, (object) ['withcapacity' => $x['withcapacity'],
+                'ended' => $x['ended'], 'failed' => $x['failedcapacity'], 'recoveredonly' => $x['recoveredonly'],
+                'share' => $x['share'] === null ? '–' : (int) round(100 * $x['share']) . ' %']);
+        }
+        if ($counted['status'] === guard_metrics::CHANGED) {
+            $line = get_string('loadguard:countchanged', $component);
+        } else if ($metrics === null) {
+            $line = $counted['error'] !== ''
+                ? get_string('loadguard:notcountedfailed', $component, (object) [
+                    'attempted' => $time($counted['attempted']), 'error' => $counted['error']])
+                : get_string('loadguard:notcounted', $component, '–');
+        } else {
+            $line = get_string('loadguard:countcentral', $component, (object) [
+                'measured' => $time($counted['measured']), 'age' => $counted['age'],
+                'minutes' => (int) round($counted['window'] / 60), 'ms' => $number($counted['ms']),
+                'queries' => $counted['queries'] ?? '?',
+                'error' => $counted['status'] === guard_metrics::FAILED ? ' ' . get_string(
+                    'loadguard:countfailed',
+                    $component,
+                    (object) ['attempted' => $time($counted['attempted']), 'error' => $counted['error'],
+                        'measured' => $time($counted['measured'])]
+                ) : '',
+            ]);
+        }
+
+        return [
+            'load' => ($load['status'] ?? '') === native_telemetry::OK ? get_string('native:load', $component, (object) [
+                'one' => $number($load['one']), 'five' => $number($load['five']), 'fifteen' => $number($load['fifteen']),
+            ]) : get_string('native:loadmissing', $component, $state((string) ($load['status'] ?? 'unknown'))),
+            'cost' => get_string('native:cost', $component, (object) [
+                'user' => $cost['cpustatus'] === native_telemetry::OK ? $number($cost['userms']) : $state($cost['cpustatus']),
+                'system' => $cost['cpustatus'] === native_telemetry::OK ? $number($cost['systemms']) : '–',
+                'wall' => $number($cost['wallms']),
+                'memory' => $cost['memory'] === null ? '–' : display_size($cost['memory']),
+                'peak' => $cost['peak'] === null ? '–' : display_size($cost['peak']),
+            ]),
+            'db' => ($db['status'] ?? '') === native_telemetry::OK ? get_string('native:db', $component, (object) [
+                'scope' => (string) $db['scope'], 'connections' => $db['connections'] ?? '?',
+                'max' => $db['maxconnections'] ?? '?',
+                'measured' => (int) $db['measured'] > 0 ? gmdate('H:i:s', (int) $db['measured']) . ' UTC' : '–',
+            ]) : get_string('native:dbmissing', $component, $state((string) ($db['status'] ?? 'unknown'))),
+            'age' => $snapshot['measured'] > 0 ? get_string('native:age', $component, (object) [
+                'measured' => gmdate('H:i:s', $snapshot['measured']) . ' UTC', 'age' => $snapshot['age'],
+                'source' => $snapshot['source'],
+            ]) : get_string('native:agenone', $component),
+            'events' => $events,
+            'executions' => $executions,
+            'open' => $metrics !== null && $metrics['open'] > 0 ? get_string('loadguard:open', $component, $metrics['open'])
+                : '',
+            'small' => $metrics !== null && $metrics['small'] ? get_string('loadguard:small', $component) : '',
+            'answers' => get_string('loadguard:answers', $component),
+            'counted' => $line,
+        ];
+    }
+
+    /**
      * The snapshot in words: one line, and the reason for a limit below the configured one.
      *
-     * @param array $effective The effective limit.
-     * @param array $counts The worker counts.
+     * @param mixed[] $effective The effective limit.
+     * @param mixed[] $counts The worker counts.
      * @param int $free Free slots.
-     * @return array{line: string, why: string}
+     * @return array{line: string, why: string, slots: string}
      */
     protected static function describe(array $effective, array $counts, int $free): array {
         $component = 'local_catquizlab';
@@ -601,6 +789,7 @@ class worker_capacity {
             'configured' => $effective['configured'], 'limit' => $effective['limit'], 'live' => $counts['live'],
             'playing' => $counts['playing'], 'starting' => $counts['starting'], 'waiting' => $counts['waiting'],
             'draining' => $counts['draining'], 'ready' => $counts['ready'] ?? 0, 'free' => $free,
+            'guardwaiting' => $counts['guardwaiting'] ?? 0,
         ]) . ' ' . get_string('capacity:overlaps', $component, (object) [
             'playingdraining' => $counts['playingdraining'] ?? 0, 'early' => $counts['early'] ?? 0,
             'stale' => $counts['stale'] ?? 0, 'orphanleases' => $counts['orphanleases'] ?? 0,

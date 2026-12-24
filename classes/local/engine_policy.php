@@ -50,7 +50,7 @@ class engine_policy {
     /**
      * The policy in force, as the engine reads it.
      *
-     * @return array{population: array, timepenalty: array}
+     * @return array{population: array<mixed>, timepenalty: array<mixed>}
      */
     public static function read(): array {
         return ['population' => population_guard::policy(), 'timepenalty' => static::time_penalty()];
@@ -85,7 +85,7 @@ class engine_policy {
      * What decides a run's conditions: the states and values, not where they came from (an unset minimum and a set 50
      * are the same condition).
      *
-     * @param array $policy As read().
+     * @param mixed[] $policy As read().
      * @return string
      */
     public static function fingerprint(array $policy): string {
@@ -95,14 +95,14 @@ class engine_policy {
         return json_encode([
             'population' => [$p['state'] ?? 'unknown', $p['threshold'] ?? null],
             'timepenalty' => [$t['state'] ?? 'unknown', $t['days'] ?? null],
-        ]);
+        ], JSON_THROW_ON_ERROR);
     }
 
     /**
      * Whether a run may hand out under the policy in force; records it on the run's first claim.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, reason: string, policy: array, recorded: ?array}
+     * @return array{ok: bool, reason: string, policy: array<mixed>, recorded: ?array<mixed>}
      */
     public static function check(int $runid): array {
         global $DB;
@@ -156,7 +156,7 @@ class engine_policy {
      *
      * @param int $runid The run.
      * @param string $note Why (kept with the entry).
-     * @return array The policy accepted.
+     * @return array<mixed> The policy accepted.
      */
     public static function accept(int $runid, string $note): array {
         $policy = static::read();

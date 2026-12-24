@@ -73,7 +73,7 @@ class build_research_package extends \core\task\adhoc_task {
     /**
      * Queue a package.
      *
-     * @param array $filter The results filter; names the experiment.
+     * @param mixed[] $filter The results filter; names the experiment.
      * @param int $userid Who asked.
      * @return void
      */
@@ -90,7 +90,7 @@ class build_research_package extends \core\task\adhoc_task {
      * The packages of an experiment that are queued or being built.
      *
      * @param int $experimentid The experiment.
-     * @return array[] running (bool), failed (bool: an earlier try failed, the next is due at since) and since (Unix
+     * @return array<array<mixed>> running (bool), failed (bool: an earlier try failed, the next is due at since) and since (Unix
      *      time: started, or due).
      */
     public static function pending(int $experimentid): array {

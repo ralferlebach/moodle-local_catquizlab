@@ -47,7 +47,7 @@ class transfer_package {
      * @return array{payload: string, hash: string}
      */
     public static function build(int $runid): array {
-        $payload = json_encode(self::assemble($runid), JSON_UNESCAPED_SLASHES);
+        $payload = json_encode(self::assemble($runid), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         return ['payload' => $payload, 'hash' => hash('sha256', $payload)];
     }
 
@@ -66,7 +66,7 @@ class transfer_package {
      * Ingest a package payload as a new local run (hub side).
      *
      * @param string $payload The JSON payload.
-     * @param array $options 'experimentid' to attach to (defaults to the ingest experiment).
+     * @param mixed[] $options 'experimentid' to attach to (defaults to the ingest experiment).
      * @return int|null The new local run id, or null on a malformed payload.
      */
     public static function ingest(string $payload, array $options = []): ?int {
@@ -80,7 +80,7 @@ class transfer_package {
         $now = time();
         $experimentid = (int) ($options['experimentid'] ?? self::ingest_experiment());
         $run = $data['run'];
-        $runid = $DB->insert_record('local_catquizlab_run', (object) [
+        $runid = run_revision::start((int) $DB->insert_record('local_catquizlab_run', (object) [
             'experimentid' => $experimentid,
             'cellkey'      => $run['cellkey'] ?? 'ingested',
             'seed'         => (int) ($run['seed'] ?? 0),
@@ -90,7 +90,7 @@ class transfer_package {
             'usermodified' => 0,
             'timecreated'  => $now,
             'timemodified' => $now,
-        ]);
+        ]));
 
         $personids = self::ingest_persons($runid, $data['persons'] ?? [], $now);
         self::ingest_attempts($runid, $data['attempts'] ?? [], $personids, $now);
@@ -148,7 +148,7 @@ class transfer_package {
      * Assemble the package data structure for a run.
      *
      * @param int $runid The run.
-     * @return array
+     * @return array<mixed>
      */
     protected static function assemble(int $runid): array {
         global $DB;
@@ -215,7 +215,7 @@ class transfer_package {
      * Insert the ingested persons and return index => new id.
      *
      * @param int $runid The new run id.
-     * @param array $persons The package persons.
+     * @param mixed[] $persons The package persons.
      * @param int $now Timestamp.
      * @return array<int, int>
      */
@@ -240,8 +240,8 @@ class transfer_package {
      * Insert the ingested attempts, mapping person references by index.
      *
      * @param int $runid The new run id.
-     * @param array $attempts The package attempts.
-     * @param array $personids The index => new person id map.
+     * @param mixed[] $attempts The package attempts.
+     * @param mixed[] $personids The index => new person id map.
      * @param int $now Timestamp.
      * @return void
      */
@@ -274,7 +274,7 @@ class transfer_package {
      * Insert the ingested result rows.
      *
      * @param int $runid The new run id.
-     * @param array $results The package results.
+     * @param mixed[] $results The package results.
      * @param int $now Timestamp.
      * @return void
      */
@@ -331,8 +331,8 @@ class transfer_package {
      * @param string $huburl The hub wwwroot.
      * @param string $token The web-service token.
      * @param string $function The web-service function name.
-     * @param array $params The function parameters.
-     * @return array|null The decoded response, or null on failure.
+     * @param mixed[] $params The function parameters.
+     * @return array<mixed>|null The decoded response, or null on failure.
      */
     protected static function post(string $huburl, string $token, string $function, array $params): ?array {
         $url = rtrim($huburl, '/') . '/webservice/rest/server.php';

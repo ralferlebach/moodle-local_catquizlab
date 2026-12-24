@@ -34,7 +34,10 @@
  *
  * Prints every step; exit 0 with PASS, 1 with FAIL.
  *
- *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5]
+ *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] [--no-recovery]
+ *
+ * With --no-recovery it ends after step 2: the closed attempt stays what the sitting is, with its last question presented
+ * and not answered — the unanswered case of the SE regression (#197, cli/se_unanswered.sh).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -53,13 +56,17 @@ use local_catquizlab\local\execution_queue;
 use local_catquizlab\local\sitting_integrity;
 use local_catquizlab\local\sitting_recovery;
 
-[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5], ['h' => 'help']);
+[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5,
+    'no-recovery' => false], ['h' => 'help']);
 $experimentid = (int) $options['experimentid'];
 if ($options['help'] || $experimentid <= 0) {
     cli_writeln('php timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] (see the file header)');
     exit($options['help'] ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
+global $DB, $CFG;
 $t0 = time();
 $problems = [];
 $say = static function (string $what) use ($t0): void {
@@ -113,9 +120,15 @@ $say("runs: timed {$timed->id} ({$timed->cellkey}, sitting {$a->id}), control {$
     . "sitting {$b->id})");
 
 // The installation, ready to play, as continue_check.php makes it; the experiment in the line.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -144,7 +157,7 @@ $hostbefore = $DB->get_record('adaptivequiz_attempt', ['id' => $host]);
 $say("timed sitting {$a->id}: engine attempt {$host}, {$hostbefore->attemptstate}, {$hostbefore->questionsattempted} answered");
 
 // The engine's own clean-up closes it: a policy of one second for the run of its task, then "none" again.
-$policyclass = '\\local_catquiz\\local\\attempt\\expiry_policy';
+$policyclass = \local_catquiz\local\attempt\expiry_policy::class;
 $taskclass = '\\local_catquiz\\task\\cancel_expired_attempts';
 if (!class_exists($taskclass)) {
     cli_error('The engine has no cancel_expired_attempts task: the host\'s time limit cannot be tested here.');
@@ -165,8 +178,8 @@ if (class_exists($policyclass) && method_exists($policyclass, 'set_for_activity'
     $tasklog = ob_get_clean();
     set_config('maximum_attempt_duration_hours', $hours === false ? null : $hours, 'local_catquiz');
 }
-$say('engine task: ' . trim(preg_replace('/\s+/', ' ', (string) $tasklog)));
-$closed = $DB->get_record('adaptivequiz_attempt', ['id' => $host]);
+$say('engine task: ' . trim((string) preg_replace('/\s+/', ' ', (string) $tasklog)));
+$closed = $DB->get_record('adaptivequiz_attempt', ['id' => $host], '*', MUST_EXIST);
 if ($closed->attemptstate !== 'complete') {
     $problems[] = "the engine's task did not close engine attempt {$host} ({$closed->attemptstate})";
 }
@@ -206,13 +219,26 @@ if ((int) $counts['valid'] !== 0) {
     $problems[] = 'the technical end counts as a valid result';
 }
 
+if ($options['no-recovery']) {
+    $check = sitting_integrity::check($host);
+    $say("engine attempt {$host}: {$check['answered']} answered, {$check['presented']} presented");
+    if ($check['presented'] !== $check['answered'] + 1) {
+        $problems[] = 'the closed attempt has no question left unanswered';
+    }
+    foreach ($problems as $problem) {
+        $say('PROBLEM: ' . $problem);
+    }
+    cli_writeln($problems === [] ? 'PASS (closed mid-question, not recovered)' : 'FAIL');
+    exit($problems === [] ? 0 : 1);
+}
+
 // 3. A person's explicit recovery: a new generation, the sitting put back as the run page does.
 $decided = sitting_recovery::decide(
     (int) $a->id,
     sitting_recovery::NEW_GENERATION,
     'closed by the time limit (#179)',
     0,
-    (int) get_admin()->id
+    (int) \local_catquizlab\local\cli_admin::user()->id
 );
 $say('decision: ' . json_encode(array_intersect_key($decided, array_flip(['ok', 'reason', 'retired']))));
 if (empty($decided['ok'])) {

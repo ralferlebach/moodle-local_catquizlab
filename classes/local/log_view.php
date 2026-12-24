@@ -46,9 +46,9 @@ class log_view {
     /**
      * The merged log.
      *
-     * @param array $filter since, until, channel, experimentid, runid, attemptid, workerid, search.
+     * @param mixed[] $filter since, until, channel, experimentid, runid, attemptid, workerid, search.
      * @param int $limit How many lines.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function lines(array $filter = [], int $limit = self::PAGE): array {
         return self::window($filter, $limit, 0)['lines'];
@@ -63,10 +63,10 @@ class log_view {
      * whole; the newest lines of the merged log are always among the newest of
      * each source, so nothing that belongs on the page is lost.
      *
-     * @param array $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param int $limit Lines per page.
      * @param int $page 0 for the newest page, 1 for the one before it, …
-     * @return array lines (array[]), page, limit, hasolder, hasnewer, scan (what was read, how long, how much memory).
+     * @return array<mixed> lines (array[]), page, limit, hasolder, hasnewer, scan (what was read, how long, how much memory).
      */
     public static function window(array $filter = [], int $limit = self::PAGE, int $page = 0): array {
         $started = microtime(true);
@@ -120,7 +120,7 @@ class log_view {
                 'requestlines' => (int) ($scan['lines'] ?? 0),
                 'requestbytes' => (int) ($scan['bytes'] ?? 0),
                 'skippedbytes' => (int) ($scan['skippedbytes'] ?? 0),
-                'partial' => !empty($scan['partial']),
+                'partial' => (bool) ($scan['partial'] ?? false),
                 'seconds' => round(microtime(true) - $started, 3),
                 'peakmb' => round(memory_get_peak_usage() / 1048576, 1),
             ],
@@ -133,9 +133,9 @@ class log_view {
      * Newest last: a log is read downwards, and a person pasting the tail of
      * it wants the end to be the end.
      *
-     * @param array[] $lines Lines in any order.
+     * @param mixed[][] $lines Lines in any order.
      * @param int $keep How many.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function newest(array $lines, int $keep): array {
         usort($lines, static function (array $a, array $b): int {
@@ -152,7 +152,7 @@ class log_view {
     /**
      * The whole filtered selection as one block of text.
      *
-     * @param array $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param int $limit How many lines.
      * @return string
      */
@@ -176,7 +176,7 @@ class log_view {
      * made it was not in the file. Now each file names its filter, time range,
      * line limit, whether it is cut, and what was read to make it.
      *
-     * @param array $filter As for lines().
+     * @param mixed[] $filter As for lines().
      * @param string $format 'txt' or 'json'.
      * @param int $limit The most lines.
      * @return string
@@ -203,9 +203,9 @@ class log_view {
     /**
      * What a download holds: filter, time range, limit, truncation, order, what was read.
      *
-     * @param array $filter The filter.
-     * @param array $window The window() it was made from.
-     * @return array
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $window The window() it was made from.
+     * @return array<mixed>
      */
     public static function export_metadata(array $filter, array $window): array {
         $until = (int) ($filter['until'] ?? 0);
@@ -226,8 +226,8 @@ class log_view {
             // the lines span — a cut file starts later than asked.
             'requested' => ['from' => $since > 0 ? gmdate('Y-m-d\TH:i:s\Z', $since) : null,
                 'to' => gmdate('Y-m-d\TH:i:s\Z', $until > 0 ? $until : time())],
-            'covered' => ['first' => $first ? self::utc_ms((int) $first['ms']) : null,
-                'last' => $last ? self::utc_ms((int) $last['ms']) : null],
+            'covered' => ['first' => is_array($first) ? self::utc_ms((int) $first['ms']) : null,
+                'last' => is_array($last) ? self::utc_ms((int) $last['ms']) : null],
             'order' => get_string(!empty($filter['newestfirst']) ? 'logs:ordernewest' : 'logs:orderoldest', 'local_catquizlab'),
             // The time zone of the stamps (#131).
             'timezone' => usertimezone(),
@@ -258,7 +258,7 @@ class log_view {
     /**
      * The position of a line in the merged log (#176): milliseconds, then the source's own sequence, then the source.
      *
-     * @param array $line A line.
+     * @param mixed[] $line A line.
      * @return string ms:seq:source
      */
     public static function cursor_of(array $line): string {
@@ -268,8 +268,8 @@ class log_view {
     /**
      * Whether a line comes after a cursor in the merged order.
      *
-     * @param array $line A line.
-     * @param array|null $cursor [ms, seq, source]; null for the beginning.
+     * @param mixed[] $line A line.
+     * @param mixed[]|null $cursor [ms, seq, source]; null for the beginning.
      * @return bool
      */
     protected static function after_cursor(array $line, ?array $cursor): bool {
@@ -290,7 +290,7 @@ class log_view {
      * selection. A limit ends the file early and says where to go on: the next call with 'after' => nextcursor
      * gives exactly the lines after it — none twice, none left out, also within one millisecond.
      *
-     * @param array $filter As for lines(); 'after' a cursor (cursor_of()) to start behind.
+     * @param mixed[] $filter As for lines(); 'after' a cursor (cursor_of()) to start behind.
      * @param callable $emit Called with each line.
      * @param int $limit The most lines; 0 for all.
      * @return array{count: int, nextcursor: ?string, first: ?string, last: ?string}
@@ -304,6 +304,8 @@ class log_view {
         }
         $since = max((int) ($filter['since'] ?? 0), $cursor ? intdiv($cursor[0], 1000) : 0);
         $until = (int) ($filter['until'] ?? 0);
+        // The open sources, by name.
+        /** @var array<string, \moodle_recordset> $sources */
         $sources = [];
         foreach (['attempt' => 'local_catquizlab_attemptlog', 'lifecycle' => 'local_catquizlab_runlog'] as $source => $table) {
             if (!empty($filter['channel']) && $filter['channel'] !== $source) {
@@ -332,6 +334,8 @@ class log_view {
             $sources[$source] = $DB->get_recordset_select($table, implode(' AND ', $where), $params, $order);
         }
         $build = ['attempt' => 'attemptlog_line', 'lifecycle' => 'runlog_line'];
+        // The next line of each source, by name.
+        /** @var array<string, array<string, mixed>> $heads */
         $heads = [];
         $next = static function (string $source) use (&$sources, &$heads, $build, $cursor, $filter): void {
             $set = $sources[$source];
@@ -360,7 +364,8 @@ class log_view {
             $source = array_key_first($heads);
             $line = $heads[$source];
             if ($limit > 0 && $count >= $limit) {
-                $nextcursor = self::cursor_of($last);
+                // The line written before is there: the limit is at least one.
+                $nextcursor = $last === null ? null : self::cursor_of($last);
                 break;
             }
             $line['stamp'] = self::stamp($line);
@@ -376,8 +381,8 @@ class log_view {
         }
 
         return ['count' => $count, 'nextcursor' => $nextcursor,
-            'first' => $first ? self::utc_ms((int) $first['ms']) : null,
-            'last' => $last ? self::utc_ms((int) $last['ms']) : null];
+            'first' => $first !== null ? self::utc_ms((int) $first['ms']) : null,
+            'last' => $last !== null ? self::utc_ms((int) $last['ms']) : null];
     }
 
     /** @var string[] Patterns of secrets a log line must not carry, and what replaces them (#131). */
@@ -435,10 +440,10 @@ class log_view {
      * Streamed and bounded (#132): the whole filter is applied to each line as
      * it is read, and only the newest $keep matching lines are held.
      *
-     * @param array $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many matching lines to keep, newest.
-     * @param array|null $scan Filled with what was read: lines, bytes, skipped bytes, partial, seconds.
-     * @return array[]
+     * @param mixed[]|null $scan Filled with what was read: lines, bytes, skipped bytes, partial, seconds.
+     * @return array<array<mixed>>
      */
     protected static function from_requests(array $filter, int $keep = self::PAGE, ?array &$scan = null): array {
         global $DB;
@@ -463,9 +468,10 @@ class log_view {
                 $where[] = 'a.runid = :runid';
                 $params['runid'] = (int) $filter['runid'];
             }
-            if (!empty($filter['experimentid'])) {
+            $experimentid = (int) ($filter['experimentid'] ?? 0);
+            if ($experimentid !== 0) {
                 $where[] = 'r.experimentid = :experimentid';
-                $params['experimentid'] = (int) $filter['experimentid'];
+                $params['experimentid'] = $experimentid;
             }
             $allowed = array_flip(array_map('intval', $DB->get_fieldset_sql(
                 'SELECT a.id FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid WHERE '
@@ -576,6 +582,8 @@ class log_view {
         if ($ids !== []) {
             [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'att');
             $runs = $DB->get_records_select_menu('local_catquizlab_attempt', 'id ' . $insql, $params, '', 'id, runid');
+            // The worker of each attempt and try ("attemptid.tryno").
+            /** @var array<string, string> $workers */
             $workers = [];
             $startrows = $DB->get_recordset_select(
                 'local_catquizlab_attemptlog',
@@ -613,9 +621,9 @@ class log_view {
     /**
      * Lines from the debug trace.
      *
-     * @param array $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function from_debug(array $filter, int $keep = self::PAGE): array {
         global $DB;
@@ -691,9 +699,9 @@ class log_view {
      * collected, put back — in the same chronology as the worker and the run
      * lifecycle (#90).
      *
-     * @param array $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function from_attemptlog(array $filter, int $keep = self::PAGE): array {
         global $DB;
@@ -744,7 +752,7 @@ class log_view {
      * One line of a sitting's history (#90, #176).
      *
      * @param \stdClass $row A local_catquizlab_attemptlog row.
-     * @return array
+     * @return array<mixed>
      */
     protected static function attemptlog_line(\stdClass $row): array {
         $failed = in_array($row->outcome, [attempt_history::FAILED, attempt_history::ABANDONED, attempt_history::HELD], true);
@@ -776,7 +784,7 @@ class log_view {
      * One line of a run's lifecycle record.
      *
      * @param \stdClass $row A local_catquizlab_runlog row.
-     * @return array
+     * @return array<mixed>
      */
     protected static function runlog_line(\stdClass $row): array {
         $detail = json_decode((string) $row->detail, true) ?: [];
@@ -847,7 +855,7 @@ class log_view {
      * (the engine attempt as the server read it), each only when the row has it.
      *
      * @param string $diagnosis The row's diagnosis JSON.
-     * @return array
+     * @return array<mixed>
      */
     public static function progress_fields(string $diagnosis): array {
         // Only rows that carry one are decoded: a browser record can be long.
@@ -871,8 +879,12 @@ class log_view {
         }
         // The execution's first failed request on the server (#187 AK05): the primary error beside the reason code, the
         // follow-up error. Redacted when written; said again through the export's redaction.
-        if (!empty($decoded['primary']) && is_array($decoded['primary'])) {
-            $out['primary'] = $decoded['primary'];
+        // Beside it, a failed request nobody bound to the sitting and an earlier one the worker went on after: not the
+        // cause, said as what they are (re-audit 08.12.2026).
+        foreach (['primary', 'primaryunbound', 'earlierfailure'] as $key) {
+            if (!empty($decoded[$key]) && is_array($decoded[$key])) {
+                $out[$key] = $decoded[$key];
+            }
         }
 
         return $out;
@@ -881,9 +893,9 @@ class log_view {
     /**
      * Lines from the per-run execution log.
      *
-     * @param array $filter The filter.
+     * @param mixed[] $filter The filter.
      * @param int $keep How many lines the page needs, newest (#132).
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function from_runlog(array $filter, int $keep = self::PAGE): array {
         global $DB;
@@ -942,8 +954,8 @@ class log_view {
      * control and the part people most often need to see: a task waiting out an
      * eight-hour retry looks like nothing happening at all.
      *
-     * @param array $filter The filter.
-     * @return array[]
+     * @param mixed[] $filter The filter.
+     * @return array<array<mixed>>
      */
     protected static function from_tasks(array $filter): array {
         global $DB;
@@ -985,8 +997,8 @@ class log_view {
      * one line that answers "why is nothing running", and it used to exist
      * only in cron's output.
      *
-     * @param array $filter The filter.
-     * @return array[]
+     * @param mixed[] $filter The filter.
+     * @return array<array<mixed>>
      */
     protected static function from_dispatch(array $filter): array {
         if (!empty($filter['channel']) && $filter['channel'] !== 'task') {
@@ -1078,9 +1090,9 @@ class log_view {
     /**
      * Add the time window to a query.
      *
-     * @param array $filter The filter.
-     * @param array $where Conditions, by reference.
-     * @param array $params Parameters, by reference.
+     * @param mixed[] $filter The filter.
+     * @param mixed[] $where Conditions, by reference.
+     * @param mixed[] $params Parameters, by reference.
      * @return void
      */
     protected static function apply_time(array $filter, array &$where, array &$params): void {
@@ -1102,8 +1114,8 @@ class log_view {
      * @param int $seq A tiebreaker within the same second.
      * @param string $source Which log it came from.
      * @param string $text What it says.
-     * @param array $meta Run, correlation and whether it failed.
-     * @return array
+     * @param mixed[] $meta Run, correlation and whether it failed.
+     * @return array<mixed>
      */
     protected static function line(int $time, int $seq, string $source, string $text, array $meta = []): array {
         return [
@@ -1115,7 +1127,7 @@ class log_view {
             'stamp'  => '',
             'hasms'  => isset($meta['ms']) && $meta['ms'] > 0,
             // A source without milliseconds for this row (0 or none) is placed at its second, not at 1970 (#176).
-            'ms'     => (int) ($meta['ms'] ?? 0) > 0 ? (int) $meta['ms'] : (int) $time * 1000,
+            'ms'     => (int) ($meta['ms'] ?? 0) > 0 ? (int) $meta['ms'] : $time * 1000,
             'workerid' => (string) ($meta['workerid'] ?? ''),
             'taskid'   => (int) ($meta['taskid'] ?? 0),
             'runid'  => (int) ($meta['runid'] ?? 0),
@@ -1140,7 +1152,7 @@ class log_view {
      *
      * A support thread is read by somebody in another timezone as often as not.
      *
-     * @param array $line A line.
+     * @param mixed[] $line A line.
      * @return string
      */
     protected static function stamp(array $line): string {
@@ -1187,8 +1199,8 @@ class log_view {
      * answer in SQL. Line by line, so that a source can drop what does not
      * match while it reads instead of after it has read everything (#132).
      *
-     * @param array $line A line.
-     * @param array $filter The filter.
+     * @param mixed[] $line A line.
+     * @param mixed[] $filter The filter.
      * @return bool
      */
     protected static function matches(array $line, array $filter): bool {

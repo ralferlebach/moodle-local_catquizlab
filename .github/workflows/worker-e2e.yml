@@ -63,15 +63,16 @@ jobs:
     name: "Worker toolchain and unit tests"
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: Install worker dependencies (Puppeteer + Chromium)
         working-directory: worker
-        run: npm install --no-audit --no-fund
+        # Exactly the lockfile (#196): no install, no update, no newest-of-the-morning.
+        run: npm ci --no-audit --no-fund
 
       - name: Check worker syntax
         working-directory: worker
@@ -80,12 +81,62 @@ jobs:
       # With the long sittings of #172/#173 against a stand-in for Moodle: the real worker process and a real browser,
       # 999, 1000, 1001 and 2500 answers in one sitting, a retry from 264 to 2500, and the faults that end an
       # execution before any answer (test/long_run.test.js, about 20 minutes).
+      # The same run (npm test is "node --test") also measures the worker's JavaScript coverage (#190 AK05): Node's own
+      # V8 coverage, LCOV, the tests and their stand-ins (test/, testlib/) excluded. JavaScript coverage is reported
+      # here, apart; it is not part of the PHP figure and not sent to Coveralls.
       - name: Run worker unit tests
         working-directory: worker
         timeout-minutes: 45
         env:
           CATQUIZLAB_LONG_RUN: '1'
-        run: npm test
+        run: |
+          set -o pipefail
+          mkdir -p coverage
+          node --test --experimental-test-coverage \
+              --test-coverage-exclude='test/**' --test-coverage-exclude='testlib/**' \
+              --test-reporter=spec --test-reporter-destination=stdout \
+              --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+
+      # The worker's productive files are its top-level scripts; one that no test loads is named, not counted as covered.
+      - name: "Issue 190 — worker JavaScript coverage (separate from PHP)"
+        if: always()
+        working-directory: worker
+        run: |
+          set -o pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, os
+          files, cur = {}, None
+          for line in open('coverage/lcov.info'):
+              line = line.strip()
+              if line.startswith('SF:'):
+                  cur = os.path.relpath(line[3:])
+              elif line.startswith('LF:'):
+                  files.setdefault(cur, [0, 0])[0] = int(line[3:])
+              elif line.startswith('LH:'):
+                  files.setdefault(cur, [0, 0])[1] = int(line[3:])
+          # A productive script no test loads counts with all its lines, uncovered (#190 AK05: the whole denominator).
+          missing = sorted(f for f in glob.glob('*.js') if f not in files)
+          for name in missing:
+              files[name] = [sum(1 for text in open(name, encoding='utf-8') if text.strip()), 0]
+          found = sum(v[0] for v in files.values())
+          hit = sum(v[1] for v in files.values())
+          print('### Worker JavaScript coverage (Node test runner, LCOV)\n')
+          print(f'{hit} of {found} lines in {len(files)} productive scripts, untested ones included: '
+                f'{round(100.0 * hit / found, 2) if found else 0} % (not part of the PHP coverage)\n')
+          for name, (lf, lh) in sorted(files.items()):
+              print(f'- {name}: {lh}/{lf}')
+          print(f'\nProductive scripts no test loads (in the figure, uncovered): {", ".join(missing) or "none"}')
+          PY
+
+      - name: Keep the worker JavaScript coverage
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          overwrite: true
+          name: coverage-js-worker
+          path: worker/coverage
+          retention-days: 90
+          if-no-files-found: warn
 
       # This is what the old step was actually meant to prove: that Puppeteer
       # resolved and its Chromium download works on this runner. It contacts no
@@ -103,7 +154,7 @@ jobs:
     outputs:
       include: ${{ steps.sets.outputs.include }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - id: sets
         run: |
           set -o pipefail
@@ -120,8 +171,9 @@ jobs:
           python3 .github/scripts/engine-sets.py .github/engine-pins.env .github/engine-pins-candidate.env matrix.json \
               | tee -a "$GITHUB_OUTPUT"
           cat engine-sets.json >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: engine-sets
           path: engine-sets.json
           retention-days: 90
@@ -129,6 +181,8 @@ jobs:
   e2e:
     name: "Worker end-to-end (${{ matrix.stack }}, ${{ matrix.pins }} engine set)"
     runs-on: ubuntu-24.04
+    # Bounded (#188 AK04): 41–55 minutes per leg in the 0.7.98 gate; the long steps have limits of their own.
+    timeout-minutes: 180
     needs: [toolchain, engine-sets]
     # By hand, and as the release gate: every push and pull request to main.
     if: >-
@@ -173,7 +227,7 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
@@ -183,11 +237,11 @@ jobs:
           PREFLIGHT_REPORT: ${{ github.workspace }}/preflight.json
         run: bash plugin/.github/scripts/preflight.sh --min-mem-mib 3072 --min-disk-mib 6144 --min-cpus 2 --db pgsql
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: pgsql, gd, soap, intl, mbstring, curl, zip, bcmath
@@ -336,9 +390,24 @@ jobs:
           cat /tmp/webserver.log >&2
           exit 1
 
+      # A stall is diagnosed where it happens (#188 AK04; restart_changed, 0.7.98 gate): a catquizlab CLI call running
+      # longer than 20 minutes (this job's long sittings run for minutes by design), or the web server silent for 5
+      # minutes while a worker runs, is dumped once — processes, wait channels, sockets, the database's sessions and
+      # locks — to hang/. It stops nothing, ends by itself and is recorded as this job's own process, so that the owned
+      # cleanup at the end stops it and nothing else.
+      - name: Issue 188 — stall watch (evidence only)
+        env:
+          PGPASSWORD: moodle
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/hang" "$GITHUB_WORKSPACE/owned-pids"
+          nohup bash plugin/.github/scripts/hang-watch.sh --out "$GITHUB_WORKSPACE/hang/hang-watch.txt" \
+              --log /tmp/webserver.log --busy 'run_attempt\.js' --cli-seconds 1200 --silent-seconds 300 --port 8000 \
+              --db pgsql --dbname moodle --dbuser postgres --max-seconds 10800 > /dev/null 2>&1 &
+          bash plugin/.github/scripts/own-process.sh "$GITHUB_WORKSPACE/owned-pids" "$!"
+
       - name: Install worker dependencies
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Play one attempt through the real UI
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
@@ -386,7 +455,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$GITHUB_WORKSPACE/evidence"
-          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=16 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
+          runid=$(php local/catquizlab/cli/e2e_prepare.php --persons=22 --name="identity race" | grep -E '^runid=' | cut -d= -f2)
           php local/catquizlab/cli/identity_race.php --runid="$runid" --processes=6 \
             --report="$GITHUB_WORKSPACE/evidence/identity-race.json" | tee "$GITHUB_WORKSPACE/evidence/identity-race.txt"
 
@@ -445,6 +514,91 @@ jobs:
           MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
           MINUTES: 4
         run: bash local/catquizlab/cli/smoke_all.sh
+
+      # R for the research package's re-analysis in the steps of #197 and #198, as in moodle-ci.yml: pinned to the version
+      # of Ubuntu 24.04 (4.3.3); another one fails the install instead of passing unnoticed. Base R only.
+      - name: Install R for the re-analysis of the SE and CLASSIC reference steps (pinned)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends r-base-core=4.3.3-2build2
+          Rscript --version
+
+      # Issue 197 DoD02 (re-audit 2026121700): the global θ and SE of real sittings everywhere they are shown. CLASSIC,
+      # CAT (fastest) and ALLSUBS on the same persons and seeded pool, four pilot questions per run set before any
+      # worker; then, per sitting, the engine's root θ/SE against trace, results row (pages), attempt CSV and research
+      # package, and the Fisher reference 1/sqrt(I) at the engine's θ over the productive root items (pilots by the
+      # engine's own record and unanswered questions out). Fails on any mismatch and when no pilot was played as one.
+      # Re-audit 2026122100: exactly the expected sittings (every one collected, also one without a trace), every local
+      # scale the engine estimated (engine, trace, subscale CSV, package), and the package's R re-analysis must
+      # reproduce the dashboard's SE figures.
+      - name: Issue 197 — SE regression, paired CLASSIC/CAT/ALLSUBS with pilots, engine to trace, pages, CSV and R
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 20
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-se
+          RSCRIPT: Rscript
+        run: bash local/catquizlab/cli/se_paired.sh
+
+      - name: Issue 197 — SE with a presented question left unanswered (closed by the time limit), pilots, root and subscales
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 20
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-se-unanswered
+          RSCRIPT: Rscript
+        run: bash local/catquizlab/cli/se_unanswered.sh
+
+      # Issue 198 DoD03: the CLASSIC reference across campaigns with real workers. Three experiments of one design
+      # (seed, 2PL, pool, persons): Short plays CLASSIC once beside lowestsub, Middle and Long play lowestsub with larger
+      # budgets, Long has one twin more than Short. Short is assigned as the reference of both, then checked: CLASSIC
+      # played once, every valid target sitting paired with the same Short sittings in both contrasts, the items both
+      # answered scored the same by the real stored scores, Long's extra twin said as without a reference, a pooled
+      # selection pairing nothing across the campaigns, Short's sittings unchanged; results page, reference page,
+      # pair list CSV and research package alike, and the package's R re-analysis reproducing the dashboard. The SE
+      # check of #197 runs over the same real sittings. R as in moodle-ci.yml, pinned.
+      - name: Issue 198 — CLASSIC played once, two target campaigns of other budgets, pages, CSV, package and R
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 25
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CORE_ROOT: ${{ github.workspace }}/${{ matrix.coreroot }}
+          OUT: /tmp/catquizlab-classicref
+          RSCRIPT: Rscript
+        run: bash local/catquizlab/cli/classic_reference_e2e.sh
+
+      # Issue 183 DoD02: golden pairs of real sittings. One design (smoke.php's, seed 42), CLASSIC and an adaptive
+      # strategy, two twins, played twice: A one sitting at a time and undisturbed; B four at once, every sitting's
+      # execution ended at its fifteenth answer and resumed by a retry, and its seventh answer's response held back past
+      # the worker's waits and reconciled (a late completion). Both kept; then every sitting of A against B — each step's
+      # item, answer, θ and SE and each end (how, validity, items, θ, SE, stop reason) — must be identical.
+      - name: Issue 183 — golden pairs, one sitting at a time against four in parallel with retry and late completion
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 30
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          cfg --component=local_catquizlab --name=loadguard_minfailures --set=0
+          trap 'cfg --component=local_catquizlab --name=retry_spread --unset;
+                cfg --component=local_catquizlab --name=loadguard_minfailures --unset' EXIT
+          mkdir -p /tmp/catquizlab-golden
+          php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=2 --minanswers=30 \
+            --concurrency=1 --minutes=12 --no-navigation-failures --keep | tee /tmp/catquizlab-golden/a.log
+          a=$(sed -n 's/.*Defined experiment \([0-9]*\)\..*/\1/p' /tmp/catquizlab-golden/a.log | head -1)
+          CATQUIZLAB_FAULTS=endexecution@15,slowresponse@7 php local/catquizlab/cli/smoke.php \
+            --strategies=classic,fastest --persons=2 --minanswers=30 --concurrency=4 --minutes=15 \
+            --no-navigation-failures --expect-injected-ends=4 --keep | tee /tmp/catquizlab-golden/b.log
+          b=$(sed -n 's/.*Defined experiment \([0-9]*\)\..*/\1/p' /tmp/catquizlab-golden/b.log | head -1)
+          test -n "$a" && test -n "$b"
+          php local/catquizlab/cli/golden_pairs.php --list --experimentid="$a" --out=/tmp/catquizlab-golden/a.csv
+          php local/catquizlab/cli/golden_pairs.php --list --experimentid="$b" --out=/tmp/catquizlab-golden/b.csv
+          php local/catquizlab/cli/golden_pairs.php --compare /tmp/catquizlab-golden/a.csv /tmp/catquizlab-golden/b.csv \
+            | tee /tmp/catquizlab-golden/compare.txt
 
 
       # Issue 138 AK3: the order engine attempt → trace → collected under real
@@ -568,9 +722,19 @@ jobs:
           cfg --component=local_catquizlab --name=loadguard_minfailures --set=0
           trap 'cfg --component=local_catquizlab --name=retry_spread --unset;
                 cfg --component=local_catquizlab --name=loadguard_minfailures --unset' EXIT
+          # Beside it one CLASSIC sitting on hold (#181 DoD04): its identity in doubt while it waits for its retry, held by
+          # the worker's report, forty seconds on hold while the others are played, then a person's decision and the
+          # same engine attempt played to its end (cli/hold_sitting_check.php). Its verdict counts as the step's. Put
+          # back with its tries at zero, as the run page does, its next execution is a first one and ends once more by
+          # the fault: seven injected ends.
+          php local/catquizlab/cli/hold_sitting_check.php --strategy=classic --hold=40 --minutes=24 \
+            > /tmp/hold-sitting.txt 2>&1 &
+          hold=$!
           php local/catquizlab/cli/smoke.php --strategies=classic,fastest --persons=3 \
-            --minanswers=60 --concurrency=4 --minutes=25 --no-navigation-failures --expect-injected-ends=6 \
+            --minanswers=60 --concurrency=4 --minutes=25 --no-navigation-failures --expect-injected-ends=7 \
             --eta-probe=/tmp/eta-probe.jsonl --watch-page=/tmp/watch-page.jsonl --pairs=/tmp/pairs.csv
+          wait "$hold" || { cat /tmp/hold-sitting.txt; exit 1; }
+          cat /tmp/hold-sitting.txt
 
       - name: AK 6 — one long ALLSUBS sitting, 100+ questions, at the production memory limit
         working-directory: ${{ matrix.dirroot }}
@@ -723,6 +887,17 @@ jobs:
               /tmp/php-rss.csv | tee /tmp/php-rss-summary.txt
           php local/catquizlab/cli/request_report.php --from="$from" --max-5xx=0 --max-fatals=0 | tee /tmp/request-report.txt
 
+      # Evidence before anything is cleaned up (#188 AK04): a failed, timed-out or cancelled step gets its process and
+      # lock dump now, while its processes still run; it goes into the evidence below with the preflight's history.
+      - name: Issue 188 — process and lock dump of a failed or hanging step
+        if: failure() || cancelled()
+        env:
+          PGPASSWORD: moodle
+        run: |
+          bash plugin/.github/scripts/hang-dump.sh --out "$GITHUB_WORKSPACE/hang/failure-dump.txt" \
+              --tag "job ${{ job.status }} before its evidence was packaged" --log /tmp/webserver.log --port 8000 \
+              --db pgsql --dbname moodle --dbuser postgres || true
+
       - name: Keep the evidence
         if: always()
         run: |
@@ -731,7 +906,7 @@ jobs:
               /tmp/eta-probe.jsonl /tmp/eta-probe.jsonl.summary.json /tmp/watch-page.jsonl /tmp/watch-page.jsonl.log \
               /tmp/pairs.csv /tmp/pairs-recovery.csv /tmp/log-secrets.txt /tmp/race-collect.json \
               /tmp/deep-delete-before.json /tmp/deep-delete-check.txt /tmp/one-start.txt /tmp/resume-check.txt \
-              /tmp/claim-bench.txt /tmp/line-order.txt \
+              /tmp/claim-bench.txt /tmp/line-order.txt /tmp/hold-sitting.txt \
               evidence/ 2>/dev/null || true
           if [ "${{ steps.web.outcome }}" != "success" ]; then
             # Said in the artefact itself, so that nobody reads an empty report as a clean one.
@@ -742,11 +917,19 @@ jobs:
           fi
           cp /tmp/webserver.log evidence/ 2>/dev/null || true
           echo "memory_limit=${PHP_MEMORY_LIMIT}" > evidence/php-settings.txt
+          cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
+          cp -r /tmp/catquizlab-se evidence/se-regression 2>/dev/null || true
+          cp -r /tmp/catquizlab-se-unanswered evidence/se-unanswered 2>/dev/null || true
+          cp -r /tmp/catquizlab-classicref evidence/classic-reference 2>/dev/null || true
+          cp -r /tmp/catquizlab-golden evidence/golden-pairs 2>/dev/null || true
+          rm -rf evidence/classic-reference/package-middle
 
       - name: Upload the evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}
           path: evidence
           retention-days: 14
@@ -762,9 +945,10 @@ jobs:
         run: |
           mkdir -p manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}.json"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-worker-e2e-${{ matrix.stack }}-${{ matrix.pins }}
           path: manifest
           retention-days: 90
@@ -781,3 +965,9 @@ jobs:
             echo "=== $log ==="
             tail -50 "$log" || true
           done
+
+      # The job's own processes (the stall watch) stopped, nothing looked up by name, nothing else touched (#188 AK04);
+      # the evidence was uploaded and the logs printed above.
+      - name: Issue 188 — owned cleanup
+        if: always()
+        run: bash plugin/.github/scripts/owned-cleanup.sh "$GITHUB_WORKSPACE/owned-pids"

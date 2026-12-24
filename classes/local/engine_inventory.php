@@ -96,11 +96,13 @@ class engine_inventory {
         foreach ($kinds as $kind => [$table, $alias, $join, $where, $params, $time, $component]) {
             // An item has no time of its own (its lastupdated is a flag): counted, not dated.
             $span = $time === null ? 'NULL AS oldest, NULL AS newest' : "MIN($time) AS oldest, MAX($time) AS newest";
+            // An aggregate without GROUP BY: always one row.
             $row = $DB->get_record_sql(
                 "SELECT COUNT(1) AS n, $span
                    FROM {{$table}} $alias $join
                   WHERE $where",
-                $params
+                $params,
+                MUST_EXIST
             );
             $components = [];
             if ($component !== null && (int) $row->n > 0) {

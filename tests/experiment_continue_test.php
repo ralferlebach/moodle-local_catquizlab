@@ -113,7 +113,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * One accepted setup owns one task (#186, re-audit 05.12.2026 P03/P10): SCHEDULED and the setup task are written
      * together, a second start neither changes the status nor queues a second task.
      *
-     * @covers \local_catquizlab\local\run_lifecycle::start
      * @return void
      */
     public function test_a_start_is_scheduled_with_exactly_one_setup_task(): void {
@@ -134,7 +133,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * A Continue the line does not take changes nothing (#186 AK03, re-audit 05.12.2026 P06): with the line's lock held
      * elsewhere it is refused as busy, and no run is reset, released or resumed.
      *
-     * @covers \local_catquizlab\local\experiment_continue::continue
      * @return void
      */
     public function test_a_continue_the_line_refuses_changes_nothing(): void {
@@ -929,8 +927,6 @@ final class experiment_continue_test extends \advanced_testcase {
     /**
      * Every start writes a fresh setup generation, and its one task carries it (re-audit 05.12.2026 P03/P10).
      *
-     * @covers \local_catquizlab\local\run_lifecycle::start
-     * @covers \local_catquizlab\task\orchestrate_run::queue
      * @return void
      */
     public function test_a_start_persists_one_setup_generation_and_its_task(): void {
@@ -950,8 +946,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * A setup task of an earlier start does nothing to the run's later start, nor does a legacy task without a
      * generation; the current task sets the run up and publishes READY (re-audit 05.12.2026 P03).
      *
-     * @covers \local_catquizlab\task\orchestrate_run::execute
-     * @covers \local_catquizlab\local\run_orchestrator::setup
      * @return void
      */
     public function test_a_setup_task_of_an_earlier_start_does_nothing(): void {
@@ -1002,7 +996,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * A setup task that finds the setup lock taken is not ended as done: it throws, and Moodle runs it again
      * (re-audit 05.12.2026 P03, "Setup-Lock-Konflikt wird native Retry").
      *
-     * @covers \local_catquizlab\task\orchestrate_run::execute
      * @return void
      */
     public function test_a_setup_task_that_finds_the_lock_taken_is_retried(): void {
@@ -1027,7 +1020,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * A reset shares the setup lock and takes the generation with it (re-audit 05.12.2026 P03): while a setup holds
      * the lock the reset is refused, unchanged; after it the generation is gone.
      *
-     * @covers \local_catquizlab\local\run_lifecycle::reset
      * @return void
      */
     public function test_a_reset_waits_for_the_setup_lock_and_retires_the_generation(): void {
@@ -1056,8 +1048,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * READY is a compare-and-set from the state a setup starts in: a run stopped or failed in between keeps that
      * state, and two compare-and-sets from the same state change it once (re-audit 05.12.2026 P03, set_status_if).
      *
-     * @covers \local_catquizlab\local\run_lifecycle::provisioned
-     * @covers \local_catquizlab\local\run_lifecycle::set_status_if
      * @return void
      */
     public function test_ready_never_overwrites_a_stop_and_a_status_changes_once(): void {
@@ -1079,9 +1069,6 @@ final class experiment_continue_test extends \advanced_testcase {
      * Continue on — the run set up again —; a Continue that finishes takes its task back; and after a stop, a Continue
      * task of the earlier line entry does nothing.
      *
-     * @covers \local_catquizlab\local\experiment_continue::continue
-     * @covers \local_catquizlab\local\experiment_continue::continue_work
-     * @covers \local_catquizlab\task\prepare_experiment::execute
      * @return void
      */
     public function test_a_continue_that_dies_is_carried_on_by_its_task(): void {
@@ -1130,10 +1117,19 @@ final class experiment_continue_test extends \advanced_testcase {
         $this->drop_setup_tasks();
         $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
 
-        // A Continue that finishes leaves no task behind.
+        // A Continue that finishes leaves its order done: its task finds nothing pending.
         run_lifecycle::set_status($runs[1], registry::STATUS_FAILED, 'setup_failed');
         $this->assertTrue(experiment_continue::continue($experimentid)['ok']);
-        $this->assertSame([], $intents(), 'carried out: its task taken back');
+        // Carried out by the request: the order's intent is done (#186); its task is not deleted, it ends without
+        // doing anything when it runs (#194: no task row is taken back).
+        $done = $intents();
+        $this->assertCount(1, $done);
+        $carrier = new \local_catquizlab\task\prepare_experiment();
+        $carrier->set_custom_data($done[0]);
+        ob_start();
+        $carrier->execute();
+        $this->assertStringContainsString('was carried out already', ob_get_clean());
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
 
         // Stopped, and a Continue task of the earlier entry turns up: nothing.
         $stale = ['experimentid' => $experimentid, 'entryid' => (int) execution_queue::entry_of($experimentid)->id,
@@ -1151,5 +1147,23 @@ final class experiment_continue_test extends \advanced_testcase {
             'id',
             'id, status'
         ), 'a stop is not undone');
+    }
+
+    /**
+     * Setting a run up now says the stage it failed at (#190 AK01: found by the static analysis — provision_now() said
+     * only ok and reason, so the preparation's blocker line read "Run #… (…) at : …").
+     */
+    public function test_provision_now_names_the_failed_stage(): void {
+        $runs = $this->experiment();
+        $runid = $runs[0];
+        run_lifecycle::start($runid);
+        $this->drop_setup_tasks();
+        $this->unstable_pools();
+
+        $outcome = run_lifecycle::provision_now($runid);
+
+        $this->assertFalse($outcome['ok']);
+        $this->assertArrayHasKey('stage', $outcome);
+        $this->assertSame(run_orchestrator::STAGE_MATERIALISE, $outcome['stage']);
     }
 }

@@ -103,7 +103,7 @@ echo \local_catquizlab\output\shell::render('results', optional_param('experimen
 echo $OUTPUT->heading(get_string('heading:compare', $component, format_string($experiment->name)));
 
 // Choosing what to compare and on which metric.
-$selector = html_writer::start_tag('form', ['method' => 'get', 'class' => 'form-inline mb-3']);
+$selector = html_writer::start_tag('form', ['method' => 'get', 'class' => 'd-flex flex-wrap align-items-center mb-3']);
 $selector .= html_writer::empty_tag('input', [
     'type' => 'hidden', 'name' => 'experimentid', 'value' => $experimentid,
 ]);
@@ -112,14 +112,14 @@ foreach ($groupfactors as $factor) {
     $groupmenu[$factor] = get_string('form:' . $factor, $component);
 }
 $selector .= html_writer::select($groupmenu, 'groupby', $groupby, false, [
-    'class' => 'custom-select mr-2', 'aria-label' => get_string('compare:groupby', $component),
+    'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:groupby', $component),
 ]);
 $metricmenu = [];
 foreach ($comparablemetrics as $name) {
     $metricmenu[$name] = $name;
 }
 $selector .= html_writer::select($metricmenu, 'metric', $metric, false, [
-    'class' => 'custom-select mr-2', 'aria-label' => get_string('compare:metric', $component),
+    'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:metric', $component),
 ]);
 $selector .= html_writer::empty_tag('input', [
     'type' => 'submit', 'class' => 'btn btn-secondary', 'value' => get_string('filter:apply', $component),

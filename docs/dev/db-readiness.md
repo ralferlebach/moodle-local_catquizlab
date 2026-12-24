@@ -45,7 +45,7 @@ begrenzt; keine Tabelle wird gescannt. Eine Abfrage, die scheitert, macht nur ih
 
 Zähler (`DELTAS`: log_waits, row_lock_waits, buffer_pool_reads/_read_requests, aborted_connects) werden gegen den
 vorigen Schnappschuss verglichen, wenn dieser mindestens 10 s und höchstens 24 h alt ist und der Zähler nicht kleiner
-geworden ist (sonst Neustart): `since = snapshot`. Ohne passenden Schnappschuss gilt der Wert seit Serverstart
+geworden ist und dieselbe Zählerbasis hat (sonst Neustart oder Reset, siehe unten): `since = snapshot`. Ohne passenden Schnappschuss gilt der Wert seit Serverstart
 (`since = start`, mit Uptime). Eine Rate wird nie behauptet.
 
 ## Befunde und Formeln
@@ -105,15 +105,20 @@ Antworten (`adaptivequiz_attempt.questionsattempted`), eine der Pools; je Run da
 
 `need($plan, …, $facts)`:
 
-- Byte je Antwort der Question Engine: `perquba` = 1 × (Byte/Zeile von question_attempts) + 2 × (… steps) + 2 ×
-  (… step_data); Byte = Daten + Indizes, Zeilen = Schätzung des Servers
-- `quba` = answers × perquba, `qubamin` = answersmin × perquba
+- Byte je Antwort, auf dieser Website kalibriert (0.7.99, Re-Audit 08.12.2026): `perquba` = Σ Byte der Tabellen, in
+  die eine Antwort schreibt (`ANSWER_TABLES`: question_attempts, question_attempt_steps, question_attempt_step_data
+  und, wo die Engine sie führt, local_catquiz_progress_steps), geteilt durch die Zeilen von question_attempts. Die
+  Schritte und Daten je Antwort gehen so mit, wie viele es hier wirklich sind. Bis 0.7.98 waren zwei Schritte und zwei
+  Datenzeilen angenommen. Byte = Daten + Indizes; Zeilen = Schätzung des Servers. Der Indexanteil steht getrennt
+  daneben (`perindex`, `qubaindex`). Fehlt eine der drei Tabellen der Question Engine, ist die Schätzung `partial`.
+  Fehlende Fortschrittsereignisse sind kein Mangel, denn eine Engine ohne sie schreibt keine.
+- `quba` = answers × perquba (davon `qubaindex` = answers × perindex), `qubamin` = answersmin × perquba
 - `traces` = offene Bearbeitungen × (Trace-Byte / gesammelte Bearbeitungen mit Trace)
 - `bytes` = quba + traces, `reserve` = 20 % von bytes (Freiraum, Wachstum der Indizes), getrennt ausgewiesen
 - `basis`: `none` (keine gespeicherten Antworten zum Messen), `partial` (keine Traces), `estimate`
 
 Der Bedarf ist Platte, nicht RAM. Die Bestätigungsseite „Fortsetzen“ ruft `need($plan, 0, $facts)` mit dem Plan des
-Runs; nach einer Kapazitätsänderung (`local_catquizlab_capacity_updated`) wird bei Warnungen `dbready:capacitywarn`
+Runs; nach einer Kapazitätsänderung (`worker_capacity::settings_updated()`, ein Klassen-Callback, weil Moodle lib.php beim Speichern der Einstellungen nicht lädt) wird bei Warnungen `dbready:capacitywarn`
 angezeigt.
 
 ## auto_min = 0 — beobachtet, nicht angenommen (#182 AK02)
@@ -174,7 +179,22 @@ Servers stammen (`db_readiness::comparable()`): dieselbe Familie, dieselbe Versi
 (`time − Uptime`), unter PostgreSQL `pg_postmaster_start_time()`; daraus wird unter PostgreSQL auch `uptime`
 abgeleitet. Fehlt der Start auf einer Seite, gab es dazwischen einen Neustart (auch wenn der Zähler danach schon über
 dem alten Wert liegt, wie am 29.11.2026 auf CLARA) oder eine andere Version, gilt der Zähler als „seit Start“: genannt,
-nicht bewertet. Ein Zähler unter dem alten Wert gilt wie bisher als „seit Start“.
+nicht bewertet.
+
+**Zähler-Resets ohne Neustart (0.7.99, Re-Audit 08.12.2026):** Zum selben Serverlauf gehört auch dieselbe Zählerbasis
+(`db_readiness::counter_base()`).
+- **PostgreSQL:** `stats_reset` von `pg_stat_checkpointer` bzw. `pg_stat_bgwriter`.
+- **MariaDB/MySQL:** der Zeitpunkt des letzten `FLUSH STATUS` aus `Uptime_since_flush_status`.
+- **Sonst:** der Serverstart.
+
+Ein Reset zwischen zwei Messungen ergibt keine Differenz. Der Wert gilt dann „seit Start“, und als Zeit zählt die seit
+dem Reset, nicht die Uptime.
+
+Fällt ein Zähler innerhalb eines Laufs unter den alten Wert, wurde er von Hand zurückgesetzt, ohne dass der Server es
+ausweist. Der Befund ist dann `unknown`, weder eine Rate noch ein Wert „seit Start“. Bis 0.7.98 wurde ein solcher Wert
+als „seit Start“ gezählt.
+
+Test: `db_readiness_test::test_a_counter_reset_is_no_delta`, rot mit 0.7.98.
 
 Neu lesen nur mit Sitzungsschlüssel: Der Link „Erneut lesen“ auf der Einstellungsseite trägt `sesskey`; ohne ihn liefert
 `dbrefresh=1` die gespeicherten Werte. Die Befunde sieht nur, wer Experimente ausführen darf

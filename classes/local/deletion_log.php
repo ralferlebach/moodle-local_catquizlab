@@ -46,7 +46,7 @@ class deletion_log {
      *
      * @param int $experimentid The experiment.
      * @param string $event queued, started, engine-before, engine-after, failed or finished.
-     * @param array $data What belongs to it.
+     * @param mixed[] $data What belongs to it.
      * @return void
      */
     public static function event(int $experimentid, string $event, array $data = []): void {
@@ -72,7 +72,7 @@ class deletion_log {
      * The events of an experiment's deletion, oldest first.
      *
      * @param int $experimentid The experiment.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function events(int $experimentid): array {
         $file = self::file($experimentid);
@@ -80,7 +80,8 @@ class deletion_log {
             return [];
         }
         $out = [];
-        foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        foreach ($lines === false ? [] : $lines as $line) {
             $decoded = json_decode($line, true);
             if (is_array($decoded)) {
                 $out[] = $decoded;
@@ -95,7 +96,7 @@ class deletion_log {
      * attempt failed), running (started, not ended), queued, or none.
      *
      * @param int $experimentid The experiment.
-     * @return array{state: string, events: int, lastevent: ?array}
+     * @return array{state: string, events: int, lastevent: ?array<mixed>}
      */
     public static function state(int $experimentid): array {
         $events = self::events($experimentid);

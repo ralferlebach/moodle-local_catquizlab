@@ -17,9 +17,10 @@
 /**
  * Coverage scope for this plugin.
  *
- * Limited to the code that carries the behaviour worth measuring: the classes and the plugin's
- * library/callback files. Entry-point scripts are exercised by Behat rather than PHPUnit, so
- * including them would depress the figure without saying anything about test quality.
+ * Every productive PHP file of the plugin is in the denominator, the untested ones too (#190 AK05): version.php and
+ * every other *.php at the plugin's top level, and every *.php below classes/, cli/ and db/. The same scope as
+ * .github/scripts/coverage_check.py, which fails a report that misses one of these files or holds any other
+ * (Moodle core, tests/, tests/generator/, lang/, tools/, worker/).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -43,8 +44,24 @@ return new class extends \phpunit_coverage_info {
     /** @var array Directories whose files are included in coverage. */
     protected $includelistfolders = [
         'classes',
+        'cli',
+        'db',
     ];
 
-    /** @var array Individual files included in coverage. */
+    /** @var array Individual files included in coverage: every top-level *.php, set in the constructor. */
     protected $includelistfiles = [];
+
+    /** @var array Directories excluded: Moodle includes tests/generator by default, it is test code. */
+    protected $excludelistfolders = [
+        'tests/generator',
+    ];
+
+    /**
+     * Lists the top-level files from the plugin directory, so that a new page is in the denominator without an edit here.
+     */
+    public function __construct() {
+        $files = glob(dirname(__DIR__) . '/*.php');
+        $this->includelistfiles = array_map('basename', $files === false ? [] : $files);
+        sort($this->includelistfiles);
+    }
 };

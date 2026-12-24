@@ -59,7 +59,7 @@ class hub_submit_run extends external_api {
      *
      * @param string $payload Run package as a JSON string.
      * @param string $hash SHA-256 hash of the payload.
-     * @return array The submission result.
+     * @return array<mixed> The submission result.
      */
     public static function execute(string $payload, string $hash): array {
         $params = self::validate_parameters(self::execute_parameters(), [

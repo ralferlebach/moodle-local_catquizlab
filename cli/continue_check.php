@@ -58,7 +58,7 @@ if ($options['help'] || $experimentid <= 0 || $finishedrunid <= 0) {
     cli_writeln('php continue_check.php --experimentid=N --finishedrunid=M [--runners=5 --minutes=60 --every=20]');
     exit($options['help'] ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $t0 = time();
 $timeline = [];
 $say = static function (string $what) use (&$timeline, $t0): void {
@@ -93,7 +93,7 @@ $fingerprint = static function (int $runid): string {
         $s->tracejson = $s->tracejson === null ? null : sha1((string) $s->tracejson);
         $s->digestjson = $s->digestjson === null ? null : sha1((string) $s->digestjson);
     }
-    $hosts = array_filter(array_map(static fn($s): int => (int) $s->engineattemptid, $sittings));
+    $hosts = array_filter(array_map(static fn(\stdClass $s): int => (int) $s->engineattemptid, $sittings));
     $hostrows = $hosts === [] ? [] : $DB->get_records_list(
         'adaptivequiz_attempt',
         'id',
@@ -101,7 +101,7 @@ $fingerprint = static function (int $runid): string {
         'id',
         'id, userid, instance, uniqueid, attemptstate, questionsattempted, measure, standarderror, timecreated'
     );
-    $usages = array_filter(array_map(static fn($h): int => (int) $h->uniqueid, $hostrows));
+    $usages = array_filter(array_map(static fn(\stdClass $h): int => (int) $h->uniqueid, $hostrows));
     $users = $DB->get_fieldset_select('local_catquizlab_person', 'moodleuserid', 'runid = ?', [$runid]);
 
     return sha1(json_encode([
@@ -134,14 +134,20 @@ $fingerprint = static function (int $runid): string {
             'id',
             'id, userid, catscaleid, contextid, ability, standarderror'
         ),
-    ]));
+    ], JSON_THROW_ON_ERROR));
 };
 $problems = [];
 
 // The installation, not the experiment: ready to play, as the smoke test and one_start_check.php make it.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -200,6 +206,9 @@ if (!empty($options['play-only'])) {
 // Before: what a person sees.
 $before = $fingerprint($finishedrunid);
 $status = experiment_status::snapshot($experimentid, true);
+if ($status === null) {
+    cli_error("No experiment {$experimentid}.");
+}
 $say("before: phase {$status['phase']}, {$status['sittings']}, next {$status['next']['kind']}");
 if (in_array($status['phase'], ['complete', 'completefailures'], true)) {
     $problems[] = 'before the Continue the experiment read ' . $status['phase'];
@@ -232,14 +241,18 @@ if (empty($result['ok'])) {
 
 // Nobody from here on: the setups in parallel task processes, then cron.
 $adhoc = $core('adhoc_task.php');
+/** @var list<array{0: resource, 1: array<int, resource>}> $processes */
 $processes = [];
 for ($i = 0; $i < max(1, (int) $options['runners']); $i++) {
-    $processes[] = proc_open(
+    $handle = proc_open(
         [PHP_BINARY, $adhoc, '--execute', '--classname=\\local_catquizlab\\task\\orchestrate_run'],
         [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
         $pipes
     );
-    $processes[count($processes) - 1] = [$processes[count($processes) - 1], $pipes];
+    if (!is_resource($handle)) {
+        cli_error('Could not start a task runner.');
+    }
+    $processes[] = [$handle, $pipes];
 }
 $tasklog = '';
 foreach ($processes as [$handle, $pipes]) {
@@ -255,6 +268,9 @@ $phase = '';
 while (time() < $deadline) {
     experiment_status::reset();
     $status = experiment_status::snapshot($experimentid, true);
+    if ($status === null) {
+        cli_error("The experiment {$experimentid} is gone.");
+    }
     if ($status['phase'] !== $phase) {
         $phase = $status['phase'];
         $say("phase {$phase} — {$status['sittings']}");
@@ -284,8 +300,7 @@ if ($collected !== $plannedtotal) {
 }
 $runs = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id');
 $perrun = [];
-foreach (array_keys($runs) as $runid) {
-    $runid = (int) $runid;
+foreach (array_map('intval', array_keys($runs)) as $runid) {
     $items = $DB->count_records('local_catquizlab_item', ['runid' => $runid]);
     $questions = $DB->count_records_select('question_bank_entries', $DB->sql_like('idnumber', ':p'), ['p' => 'r' . $runid . '-%']);
     $results = $DB->count_records('local_catquizlab_result', ['runid' => $runid]);

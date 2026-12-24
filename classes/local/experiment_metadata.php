@@ -56,7 +56,7 @@ class experiment_metadata {
         self::ksort_deep($normalised);
 
         return hash('sha256', json_encode($normalised, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
-            | JSON_PRESERVE_ZERO_FRACTION));
+            | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
     }
 
     /**
@@ -72,7 +72,7 @@ class experiment_metadata {
         global $DB, $USER;
 
         require_capability('local/catquizlab:edit', \context_system::instance());
-        $name = trim(preg_replace('/\s+/u', ' ', $name));
+        $name = trim((string) preg_replace('/\s+/u', ' ', $name));
         $description = trim(str_replace("\r\n", "\n", $description));
         if ($name === '') {
             return ['ok' => false, 'error' => 'metadata:errorempty', 'timemodified' => $seen];
@@ -108,7 +108,7 @@ class experiment_metadata {
             $definition['name'] = $name;
             $definition['description'] = $description;
             $configjson = json_encode($definition, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
-                | JSON_PRESERVE_ZERO_FRACTION);
+                | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
             $after = self::design_hash($configjson);
             if ($before !== $after) {
                 // Cannot happen with only these two fields; if it does, nothing is written.
@@ -137,7 +137,7 @@ class experiment_metadata {
      *
      * @param int $experimentid The experiment.
      * @param int $limit How many.
-     * @return array[] when, who, oldname, newname. Empty where the standard log is off.
+     * @return array<array<mixed>> when, who, oldname, newname. Empty where the standard log is off.
      */
     public static function history(int $experimentid, int $limit = 10): array {
         global $DB;
@@ -179,7 +179,7 @@ class experiment_metadata {
      * history shows are taken, each a string: names and descriptions, old and new.
      *
      * @param string|null $raw The column as stored.
-     * @return array|null oldname, newname, olddescription, newdescription; null when the value is missing, not
+     * @return array<mixed>|null oldname, newname, olddescription, newdescription; null when the value is missing, not
      *     readable, or not of this event (no old and new name) — then nothing is read into it.
      */
     public static function decode_other(?string $raw): ?array {
@@ -205,7 +205,7 @@ class experiment_metadata {
         $out = [];
         foreach (['oldname', 'newname', 'olddescription', 'newdescription'] as $key) {
             $item = $value[$key] ?? '';
-            if (!is_scalar($item) && $item !== null) {
+            if (!is_scalar($item)) {
                 return null;
             }
             $out[$key] = (string) $item;
@@ -217,7 +217,7 @@ class experiment_metadata {
     /**
      * Sort an array's keys at every level, so a hash does not depend on key order.
      *
-     * @param array $value The array.
+     * @param mixed[] $value The array.
      * @return void
      */
     protected static function ksort_deep(array &$value): void {

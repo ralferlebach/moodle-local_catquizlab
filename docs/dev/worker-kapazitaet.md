@@ -162,6 +162,50 @@ Daneben steht die vorsichtige Alternative: das Limit senken (Link zu den Einstel
 **Offen** (Betrieb, nicht Code): Messreihe 1/5/10/12/25 Worker auf CLARA oder einer gleichwertigen Umgebung (DoD-05),
 mit `cli/load_matrix.sh` (`WORKERS="1 5 10 12 25"`) und der Webserver-Auslastung.
 
+## Lebenszyklus wartender Prozesse und ihre Kosten (#184 AK06, 0.7.99)
+
+**Maschinenlesbare Diagnostik:** Im Run-Log (`local_catquizlab_runlog`, runid 0, in der Logansicht
+lesbar) steht je Prozess ein Ereignis mit JSON-Daten:
+- `worker_registered`: Identität, Slot, Prozessgeneration und was den Slot vorher hielt
+- `worker_planned`: geplante Starts einer Launch-Welle, belegte Fenster und Intervall
+- `worker_admitted`: erster Claim einer Generation, Plan und tatsächliche Zulassung getrennt, mit Differenz
+- `worker_refused`: abgelehnter Claim eines unbekannten oder veralteten Prozesses, mit Zustand, Slot und Generation;
+  einmal je Worker und Zustand in zehn Minuten
+- `worker_reaped`: abgeräumt, mit Grund (Heartbeat-Alter oder Prozess weg) und zurückgegebenen Leases
+- `worker_stopped`: Grund, ob angefordert, Laufzeit und gespielte Sittings
+
+**Was ein wartender Worker kostet:**
+
+Gemessen 08.12.2026 mit `github-src/scripts/waiting_worker_cost.js`: der echte `worker/run_attempt.js`, fünf Prozesse,
+180 s, gegen einen lokalen Stellvertreter des REST-Servers. Der Server antwortet „noch nicht, in einer Stunde“. Rohdaten
+in `nachweise/184-ak06-wartende-worker-kosten.json`.
+
+| Größe | je wartendem Worker |
+|---|---|
+| CPU | 0,06–0,08 s in 180 s ≈ 0,04 % eines Kerns |
+| Speicher (RSS) | 74 MB (Spitze 77 MB): Node und das geladene Puppeteer-Modul |
+| Browser | keiner (0 Kindprozesse; der Browser startet erst mit dem ersten Sitting) |
+| Web-Service-Aufrufe | 3 Heartbeats und 1 Claim je Minute |
+| Server je Heartbeat („waiting“) | 7 Queries, 2 Schreibzugriffe (PostgreSQL, Test `test_a_waiting_worker_costs_a_bounded_handful_of_queries`, Budget 10) |
+| Server je abgelehntem Claim („notyet“) | 2 Queries, 0 Schreibzugriffe (Budget 5) |
+
+**Hochrechnung** für 340 wartende Prozesse (die CLARA-Konstellation vom 06.12.2026):
+- etwa 25 GB RSS
+- 0,14 Kerne
+- 1360 Aufrufe je Minute, also 23 je Sekunde, mit rund 120 Queries je Sekunde
+
+Den Hauptteil trägt der Speicher und nicht die CPU. Deshalb startet der Launcher nur so viele Prozesse, wie zugelassen
+werden können (#184 AK02/AK04).
+
+**Ursache des Heartbeat-Ausfalls der 188 Prozesse (CLARA 06.12.2026): unbekannt.** Worker-, Apache- und Reaper-Logs
+dieses Zeitraums liegen nicht vor, und die Registry-Abfrage zeigt nur die Heartbeat-Alter (bis 565 s). Bekannt ist nur,
+was die heutige Version daraus macht:
+- Ein Prozess ohne Heartbeat über 300 s wird mit seiner Generation abgeräumt (`worker_reaped`).
+- Kehrt er zurück, wird er abgewiesen (`worker-reaped`).
+- Ein Ersatz im selben Slot hat eine neue Generation.
+
+Belegt durch `worker_generation_cas_test` und `cli/identity_race.php` Fall 10.
+
 ## Verwandte Issues (#124 DoD-LOAD-03)
 
 - **#110 (HTTP 500, Zeitüberschreitung, Speicher):** was ein fehlgeschlagener oder zu später Antwort-POST beim Worker

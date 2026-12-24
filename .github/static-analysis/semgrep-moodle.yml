@@ -1,0 +1,206 @@
+# Semgrep rules for Moodle code in local_catquizlab (#190 AK01-AK03), beside the pinned registry rules for PHP,
+# JavaScript and secrets (run.sh semgrep). Each rule has positive and negative fixtures in fixtures/semgrep/, checked by
+# run.sh fixtures. A finding is fixed, or listed with its reason in semgrep-exceptions.json (one site each, no
+# nosemgrep comments in the code); semgrep-report.php fails on any other finding and on an exception that no longer
+# matches.
+rules:
+  - id: moodle-sql-from-request
+    message: >-
+      A request value reaches SQL text or an SQL fragment of the DML API (also through intermediate variables).
+      Pass it as a bound parameter, through get_in_or_equal() or an sql_*() builder, or choose the SQL from an
+      allowlist. PARAM_RAW and PARAM_TEXT values are not SQL-safe.
+    severity: ERROR
+    languages: [php]
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|INTEGER|FLOAT|NUMBER|LOCALISEDFLOAT|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA|ACTION|FORMAT|THEME)$)
+      - pattern: data_submitted()
+      - pattern: $FORM->get_data()
+      - pattern: $FORM->get_submitted_data()
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+    pattern-sanitizers:
+      - pattern: (int) $X
+      - pattern: (float) $X
+      - pattern: (bool) $X
+      - pattern: intval($X)
+      - pattern: floatval($X)
+      - patterns:
+          - pattern: clean_param($X, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^PARAM_(INT|INTEGER|FLOAT|NUMBER|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($SQL, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(execute|get_records_sql|get_records_sql_menu|get_recordset_sql|get_record_sql|get_field_sql|get_fieldset_sql|count_records_sql|record_exists_sql|get_counted_records_sql|get_counted_recordset_sql)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_records_select|get_records_select_menu|get_recordset_select|get_record_select|count_records_select|record_exists_select|delete_records_select|get_fieldset_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $RETURN, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_field_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $FIELD, $VALUE, $SELECT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(set_field_select)$
+          - focus-metavariable: $SELECT
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($TABLE, $CONDITIONS, $SORT, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_records|get_recordset|get_records_menu)$
+          - focus-metavariable: $SORT
+
+  - id: moodle-html-from-request
+    message: >-
+      A request value is written into the page without escaping. Escape it with s(), format_string() or
+      format_text(), or let a Mustache template with {{ }} print it. PARAM_TEXT and PARAM_NOTAGS are not HTML-safe.
+    severity: ERROR
+    languages: [php]
+    mode: taint
+    # Within a page script: a value handed to a function (a renderer, a query) is followed by Psalm's taint run, which
+    # analyses the functions themselves; this rule catches what is written out on the page directly.
+    options:
+      taint_assume_safe_functions: true
+      taint_assume_safe_indexes: false
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: optional_param($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param($NAME, $TYPE)
+              - pattern: optional_param_array($NAME, $DEFAULT, $TYPE)
+              - pattern: required_param_array($NAME, $TYPE)
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(?!PARAM_(INT|INTEGER|FLOAT|NUMBER|LOCALISEDFLOAT|BOOL|ALPHA|ALPHAEXT|ALPHANUM|ALPHANUMEXT|SEQUENCE|SAFEDIR|PLUGIN|COMPONENT|AREA|ACTION|FORMAT|THEME)$)
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+    # Function calls end the trace here (taint_assume_safe_functions), so a function named as a sanitizer would be
+    # redundant: format_text() with 'noclean' or 'trusted' and json_encode() without JSON_HEX_TAG put HTML out as it is,
+    # and each has a rule of its own below (0.8.0, #190 AK03), not a pass as a sanitizer.
+    pattern-sanitizers:
+      - pattern: (int) $X
+    pattern-sinks:
+      - pattern: echo $X;
+      - pattern: print($X)
+      - pattern: html_writer::tag($T, $X, ...)
+      - pattern: \html_writer::tag($T, $X, ...)
+      - pattern: html_writer::div($X, ...)
+      - pattern: \html_writer::div($X, ...)
+      - pattern: html_writer::span($X, ...)
+      - pattern: \html_writer::span($X, ...)
+
+  # 0.8.0 (#190 AK03): format_text() cleans the HTML with HTML Purifier, unless 'noclean' or 'trusted' is set: then
+  # the text is put out as it is, and only text the site itself controls may go there. Every such site is listed with
+  # where its text comes from in semgrep-exceptions.json.
+  - id: moodle-format-text-noclean
+    message: >-
+      format_text() with 'noclean' or 'trusted' set puts the HTML out uncleaned. Only for text the site itself
+      wrote (a language string, the plugin's own markup); a site is listed with where its text comes from.
+    severity: ERROR
+    languages: [php]
+    pattern-either:
+      - pattern: format_text($X, $F, [..., 'noclean' => true, ...], ...)
+      - pattern: format_text($X, $F, [..., 'trusted' => true, ...], ...)
+
+  # 0.8.0 (#190 AK03): json_encode() is no HTML escaping: a "</script>" or "<!--" in a string comes out as it is and
+  # ends the script block. In a page, JSON goes through js_call_amd(), an attribute escaped with s(), or json_encode()
+  # with JSON_HEX_TAG. Output that is the response itself (an AJAX or download endpoint that sends JSON) is listed with
+  # that reason.
+  - id: moodle-json-into-html
+    message: >-
+      json_encode() output written out without JSON_HEX_TAG: in an HTML page a "</script>" in a value ends the
+      script block. Use $PAGE->requires->js_call_amd(), an attribute (html_writer escapes it), s(), or
+      JSON_HEX_TAG | JSON_HEX_AMP; a JSON response (its own Content-Type) is listed with that reason.
+    severity: ERROR
+    languages: [php]
+    # Command-line scripts write to a terminal or a file, never into a page.
+    paths:
+      exclude:
+        - "cli/"
+    patterns:
+      - pattern: json_encode(...)
+      - pattern-either:
+          - pattern-inside: echo ...;
+          - pattern-inside: html_writer::$M(...)
+          - pattern-inside: \html_writer::$M(...)
+      - pattern-not: json_encode($X, <... JSON_HEX_TAG ...>, ...)
+      # Escaped after all, or not HTML: s()/htmlspecialchars(), base64 in a data: URI, an attribute value of
+      # html_writer (html_writer::attribute() escapes it).
+      - pattern-not-inside: s(...)
+      - pattern-not-inside: htmlspecialchars(...)
+      - pattern-not-inside: base64_encode(...)
+      - pattern-not-inside: "[..., $KEY => json_encode(...), ...]"
+
+  - id: mustache-unescaped-output
+    message: >-
+      Unescaped Mustache output ({{{ }}} or {{& }}). Allowed only for HTML that a renderer or a Moodle form produced
+      and escaped itself; such a site is listed with that reason in semgrep-exceptions.json.
+    severity: WARNING
+    languages: [generic]
+    paths:
+      include:
+        - "*.mustache"
+    pattern-regex: '\{\{\{\s*[^}]+\}\}\}|\{\{&\s*[^}]+\}\}'
+
+  - id: js-dom-html-from-value
+    message: >-
+      HTML from a non-literal value is written into the DOM (innerHTML, outerHTML, insertAdjacentHTML,
+      document.write, jQuery .html()). Use textContent, or Moodle's Templates to render; a server-rendered fragment
+      is listed with its reason in semgrep-exceptions.json.
+    severity: ERROR
+    languages: [javascript]
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $V
+          - pattern: $EL.outerHTML = $V
+          - pattern: $EL.insertAdjacentHTML($POS, $V)
+          - pattern: document.write($V)
+          - pattern: $Q.html($V)
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+      - pattern-not: $EL.insertAdjacentHTML($POS, "...")
+      - pattern-not: document.write("...")
+      - pattern-not: $Q.html("...")
+
+  - id: moodle-exec-use
+    message: >-
+      Executing a non-constant command. Pass the command as an argument array to proc_open(), or quote every variable
+      part with escapeshellarg(); list the site with its reason in semgrep-exceptions.json. This rule replaces the
+      registry's php.lang.security.exec-use, whose unanchored name pattern also matches any function or class whose
+      name merely contains "exec" or "system" (execution_queue::, system_health::).
+    severity: ERROR
+    languages: [php]
+    patterns:
+      - pattern: $FUNC(...);
+      - pattern-not: $FUNC('...', ...);
+      - metavariable-regex:
+          metavariable: $FUNC
+          regex: ^(?i)(exec|passthru|proc_open|popen|shell_exec|system|pcntl_exec)$

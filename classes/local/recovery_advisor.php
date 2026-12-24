@@ -40,7 +40,7 @@ class recovery_advisor {
      * The first thing standing in the way, if anything is.
      *
      * @param int $experimentid The experiment in view, or 0.
-     * @return array|null problem, action and command, or null when all is well.
+     * @return array<mixed>|null problem, action and command, or null when all is well.
      */
     public static function advise(int $experimentid = 0): ?array {
         global $DB;
@@ -175,7 +175,7 @@ class recovery_advisor {
      * @param string $label What the button should say.
      * @param string|null $command The posted action, where it is one.
      * @param string|null $url Where it goes, for actions that only navigate.
-     * @return array
+     * @return array<mixed>
      */
     protected static function problem(
         string $problem,

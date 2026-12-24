@@ -63,16 +63,31 @@ class sitting_recovery {
      * What is known of a sitting, for a decision. Reads only.
      *
      * @param int $sittingid The sitting.
-     * @return array sitting, owner, candidates (every attempt of the person on the activity), bound, retired,
-     *     completion, resolved (engine_identity::resolve()), decidable.
+     * @return array<string, mixed> As state(), or found => false when there is no such sitting.
      */
     public static function inspect(int $sittingid): array {
+        return self::state($sittingid) ?? ['found' => false];
+    }
+
+    /**
+     * What is known of an existing sitting, for a decision. Reads only.
+     *
+     * @param int $sittingid The sitting.
+     * @return array{found: true, sitting: array{id: int, runid: int, status: int, tries: int,
+     *     executionid: int, engineattemptid: int, lasterror: string}, owner: array{userid: int, instance: int,
+     *     reason: string}, candidates: list<array{engineattemptid: int, qubaid: int, state: string, answered: int,
+     *     timecreated: int, timemodified: int, bound: bool, retired: bool}>, retired: int[], completion: mixed,
+     *     resolved: array<mixed>, decidable: bool}|null The sitting, its owner, the candidates (every attempt of the
+     *     person on the activity), the attempts retired from it, its completion, what engine_identity::resolve()
+     *     finds, and whether a decision can be made now; null when there is no such sitting.
+     */
+    public static function state(int $sittingid): ?array {
         global $DB;
 
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $sittingid], 'id, runid, personid, status, tries, '
             . 'executionid, engineattemptid, leaseowner, leaseexpires, lasterror, completionjson');
         if (!$sitting) {
-            return ['found' => false];
+            return null;
         }
         [$userid, $instance, $why] = engine_identity::owner($sitting);
         $retired = engine_identity::retired($sittingid);
@@ -135,6 +150,10 @@ class sitting_recovery {
         if (!isset(self::CODES[$decision])) {
             return ['ok' => false, 'changed' => false, 'reason' => 'unknown-decision', 'retired' => []];
         }
+        // A person's recovery decision changes what is played next (#194): not while all execution is held.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'changed' => false, 'reason' => global_control::hold_reason(), 'retired' => []];
+        }
         if (trim($note) === '') {
             return ['ok' => false, 'changed' => false, 'reason' => 'no-note', 'retired' => []];
         }
@@ -176,6 +195,11 @@ class sitting_recovery {
     public static function discard_and_restart(int $sittingid, string $note, int $userid = 0, ?array $expected = null): array {
         global $DB;
 
+        // A recovery that starts a new engine generation is new work (#194): refused while all execution is paused,
+        // stopped or resuming — said, not queued for later.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'changed' => false, 'reason' => global_control::hold_reason(), 'retired' => []];
+        }
         if (trim($note) === '') {
             return ['ok' => false, 'changed' => false, 'reason' => 'no-note', 'retired' => []];
         }
@@ -194,7 +218,10 @@ class sitting_recovery {
                 if (!self::restartable((int) $sitting->runid)) {
                     return ['ok' => false, 'changed' => false, 'reason' => 'not-restartable', 'retired' => []];
                 }
-                $state = self::inspect($sittingid);
+                $state = self::state($sittingid);
+                if ($state === null) {
+                    return ['ok' => false, 'changed' => false, 'reason' => 'sitting-not-found', 'retired' => []];
+                }
                 $open = array_values(array_filter($state['candidates'], static fn(array $c): bool => !$c['retired']));
                 if ($expected !== null) {
                     $now = array_column($open, 'engineattemptid');
@@ -236,6 +263,7 @@ class sitting_recovery {
                     'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
                     'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
                 ]);
+                run_revision::bump_attempts($sittingid);
                 run_lifecycle::reopen_for_work((int) $sitting->runid);
 
                 return ['changed' => true] + $decided;
@@ -259,7 +287,7 @@ class sitting_recovery {
     protected static function end_on_host(int $runid, int $userid, int $engineattemptid): string {
         global $DB, $CFG;
 
-        $actions = '\\mod_adaptivequiz\\local\\attempt\\resume_actions';
+        $actions = \mod_adaptivequiz\local\attempt\resume_actions::class;
         $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
         $cm = $cmid > 0 ? get_coursemodule_from_id('adaptivequiz', $cmid, 0, false, IGNORE_MISSING) : false;
         if (!$cm || !class_exists($actions) || !method_exists($actions, 'restart')) {
@@ -323,14 +351,14 @@ class sitting_recovery {
      * @param string $note Why.
      * @param int $engineattemptid For BIND.
      * @param int $userid Who decides.
-     * @return array
+     * @return array<mixed>
      */
     protected static function apply(int $sittingid, string $decision, string $note, int $engineattemptid, int $userid): array {
         global $DB;
 
-        $state = self::inspect($sittingid);
+        $state = self::state($sittingid);
         $refuse = static fn(string $why): array => ['ok' => false, 'changed' => false, 'reason' => $why, 'retired' => []];
-        if (!$state['found']) {
+        if ($state === null) {
             return $refuse('sitting-not-found');
         }
         if (!$state['decidable']) {
@@ -359,6 +387,7 @@ class sitting_recovery {
                 }
                 if ($bound !== $engineattemptid) {
                     $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $engineattemptid, ['id' => $sittingid]);
+                    run_revision::bump_attempts($sittingid);
                     $changed = true;
                 }
                 break;
@@ -375,6 +404,7 @@ class sitting_recovery {
                 }
                 if ($bound > 0 || $retired !== []) {
                     $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $sittingid]);
+                    run_revision::bump_attempts($sittingid);
                     $changed = true;
                 }
                 break;

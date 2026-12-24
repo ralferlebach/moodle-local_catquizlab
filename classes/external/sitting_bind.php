@@ -64,7 +64,7 @@ class sitting_bind extends external_api {
      * @param int $qubaid The question usage the browser shows.
      * @param string $workerid The calling worker.
      * @param int $execution The execution's identity it was handed the sitting with.
-     * @return array
+     * @return array<mixed>
      */
     public static function execute(int $attemptid, int $qubaid, string $workerid, int $execution = 0): array {
         $params = self::validate_parameters(self::execute_parameters(), [
@@ -108,8 +108,8 @@ class sitting_bind extends external_api {
      * The history rows of a bind call, written with the sitting's lock held: a fence, a refusal once per execution and
      * reason, the baseline once per execution.
      *
-     * @param array $params The validated parameters.
-     * @param array $answer engine_identity::bind()'s answer.
+     * @param mixed[] $params The validated parameters.
+     * @param mixed[] $answer engine_identity::bind()'s answer.
      * @return void
      */
     protected static function record_answer(array $params, array $answer): void {
@@ -121,6 +121,8 @@ class sitting_bind extends external_api {
             $history::record((int) $params['attemptid'], $history::STALE, [
                 'workerid' => (string) $params['workerid'] !== '' ? (string) $params['workerid'] : null,
                 'executionid' => (int) $params['executionid'],
+                // Not an end of the execution (#194 AK01): it was starting something.
+                'reasoncode' => 'bind_fenced',
                 'detail' => sprintf(
                     'bind of usage %d by %s, execution #%d, fenced (%s): nothing bound',
                     (int) $params['qubaid'],

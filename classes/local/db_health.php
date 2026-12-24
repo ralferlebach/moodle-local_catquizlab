@@ -36,7 +36,7 @@ final class db_health {
     /**
      * The database's limits and counters now.
      *
-     * @return array{family: string, limits: array, counters: array, connections: int|null}
+     * @return array{family: string, limits: array<mixed>, counters: array<mixed>, connections: int|null}
      */
     public static function snapshot(): array {
         global $DB;
@@ -91,12 +91,14 @@ final class db_health {
     /**
      * What a step did to the database: the counters' growth, and the database layer's exceptions in its requests.
      *
-     * @param array $before snapshot() before the step.
-     * @param array $after snapshot() after it.
-     * @param array[] $lines The step's request lines.
-     * @return array{limits: array, delta: array, deadlocks: int|null, dmlerrors: array, failedwrites: int, readable: bool}
+     * @param mixed[] $before snapshot() before the step.
+     * @param mixed[] $after snapshot() after it.
+     * @param iterable $lines The step's request lines (each mixed[]), read one by one (a generator: a long step's lines are
+     *     not held in memory at once — 290 minutes of 20 workers ended the command line with a fatal, CI 134224899386).
+     * @return array{family: string, limits: array<mixed>, connections: array{before: mixed, after: mixed},
+     *     delta: array<mixed>, deadlocks: int|null, dmlerrors: array<mixed>, failedwrites: int, readable: bool}
      */
-    public static function step(array $before, array $after, array $lines): array {
+    public static function step(array $before, array $after, iterable $lines): array {
         $delta = [];
         foreach ($after['counters'] ?? [] as $key => $value) {
             if (isset($before['counters'][$key])) {
@@ -122,7 +124,7 @@ final class db_health {
             'delta' => $delta,
             'deadlocks' => $deadlocks,
             'dmlerrors' => $dml,
-            'failedwrites' => (int) ($dml['dml_write_exception'] ?? 0),
+            'failedwrites' => ($dml['dml_write_exception'] ?? 0),
             'readable' => ($after['counters'] ?? []) !== [] && !isset($after['limits']['unreadable']),
         ];
     }

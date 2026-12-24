@@ -40,7 +40,7 @@ class run_cleanup {
      * Clean up a run.
      *
      * @param int $runid The run to clean up.
-     * @param array $options Optional: 'users' (default true) delete linked users,
+     * @param mixed[] $options Optional: 'users' (default true) delete linked users,
      *                       'course' (default false) delete a suite-created course,
      *                       'run' (default false) delete the run row too.
      * @return array{attempts: int, results: int, persons: int, users: int, course: int, items: int, run: bool} What was removed.
@@ -48,9 +48,9 @@ class run_cleanup {
     public static function cleanup(int $runid, array $options = []): array {
         global $DB;
 
-        $deleteusers = $options['users'] ?? true;
-        $deletecourse = $options['course'] ?? false;
-        $deleterun = $options['run'] ?? false;
+        $deleteusers = (bool) ($options['users'] ?? true);
+        $deletecourse = (bool) ($options['course'] ?? false);
+        $deleterun = (bool) ($options['run'] ?? false);
 
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], '*', MUST_EXIST);
 
@@ -78,11 +78,13 @@ class run_cleanup {
 
         $DB->delete_records('local_catquizlab_attemptlog', ['runid' => $runid]);
         $DB->delete_records('local_catquizlab_attempt', ['runid' => $runid]);
+        run_revision::bump($runid);
         $DB->delete_records('local_catquizlab_result', ['runid' => $runid]);
         // The twins' claims go with their persons: left behind they were orphans once the run went (220 found by the
         // acceptance inventory), and with the run kept they stopped the next provisioning from storing the persons.
         $DB->delete_records('local_catquizlab_twinclaim', ['runid' => $runid]);
         $DB->delete_records('local_catquizlab_person', ['runid' => $runid]);
+        run_revision::bump($runid);
         // The scale map is a lab-store table and is always safe to remove.
         $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
 
@@ -95,6 +97,8 @@ class run_cleanup {
 
         if ($deleterun) {
             $DB->delete_records('local_catquizlab_run', ['id' => $runid]);
+            $DB->delete_records('local_catquizlab_revision', ['runid' => $runid]);
+            result_snapshots::drop(0, $runid);
             $counts['run'] = true;
         } else {
             self::reset_run($runid, $counts['course'] > 0);
@@ -141,7 +145,7 @@ class run_cleanup {
         $deleted = 0;
         foreach ($userids as $userid) {
             $user = $DB->get_record('user', ['id' => $userid, 'deleted' => 0]);
-            if ($user) {
+            if ($user !== false) {
                 delete_user($user);
                 $deleted++;
             }

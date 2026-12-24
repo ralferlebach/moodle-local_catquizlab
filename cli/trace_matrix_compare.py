@@ -56,7 +56,7 @@ PROBLEMS = []
 
 def load_json(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             value = json.load(f)
     except (OSError, ValueError) as e:
         PROBLEMS.append(f'{os.path.basename(path)}: {e}')
@@ -109,7 +109,7 @@ def bootstrap_diff(a, b, stat, seed):
 def samples(path):
     out = []
     try:
-        for line in open(path):
+        for line in open(path, encoding='utf-8'):
             try:
                 out.append(json.loads(line))
             except ValueError:
@@ -123,7 +123,7 @@ def cell(out, prefix):
     meta = load_json(f'{out}/{prefix}-cell.json')
     rows = []
     try:
-        rows = list(csv.DictReader(open(f'{out}/{prefix}-requests.csv')))
+        rows = list(csv.DictReader(open(f'{out}/{prefix}-requests.csv', encoding='utf-8')))
     except OSError:
         PROBLEMS.append(f'{prefix}: request rows missing')
     allms = [float(r['durationms']) for r in rows if r['durationms'] not in ('', '-1')]
@@ -133,7 +133,7 @@ def cell(out, prefix):
     s = samples(f'{out}/{prefix}-samples.jsonl')
     log = ''
     try:
-        log = open(f'{out}/{prefix}.log').read()
+        log = open(f'{out}/{prefix}.log', encoding='utf-8').read()
     except OSError:
         pass
     m = re.findall(r'(\d+) collected, (\d+) failed', log)
@@ -219,13 +219,13 @@ def main(out):
         PROBLEMS.append('no cell')
     report = {'cells': cells, 'effects': effects, 'selector_shares': shares, 'resamples': RESAMPLES,
               'problems': PROBLEMS}
-    with open(f'{out}/report.json', 'w') as f:
+    with open(f'{out}/report.json', 'w', encoding='utf-8') as f:
         json.dump(report, f, indent=2)
 
     md = ['# Trace matrix: engine tracing × lab debug (#164)', '',
-          'Every request of every cell, measured by the server (request_trace), not a top-n. Answer requests = '
+          'Every request of every cell, measured by the server (request_trace), not a top-n. Answer requests = ' +
           'attempt.php POST. Intervals: bootstrap, 95 %, ' + str(RESAMPLES) + ' resamples.', '',
-          '| cell | result | requests | answers n | p50 [95 % CI] | p95 | p99 | mean [95 % CI] | 5xx | CDP timeouts | '
+          '| cell | result | requests | answers n | p50 [95 % CI] | p95 | p99 | mean [95 % CI] | 5xx | CDP timeouts | ' +
           'selector p50 (n) | traces / KiB | sittings ok/failed | CPU % | web RSS MB | disk MB |',
           '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|']
     for c in cells:
@@ -251,14 +251,14 @@ def main(out):
            '| cell | selector p50 (ms) | answer request p50 (ms) | share |', '|---|---|---|---|']
     for s in shares:
         md.append(f"| {s['cell']} | {s['selector_p50_ms']} | {s['answer_request_p50_ms']} | {s['selector_share_of_median']} |")
-    md += ['', 'What these numbers do not contain: time a request spends outside the server (the worker\'s browser, '
-           'CDP, navigation, retries) — that is measured per sitting in the decomposition below, with the database time, '
-           'the session lock and the engine trace\'s own INSERT (#164 AK02). The worker\'s CDP timeouts are counted per '
-           'cell; a request the server never saw has no line here. A query-log cell ("debugquerylog") runs with Moodle\'s '
+    md += ['', 'What these numbers do not contain: time a request spends outside the server (the worker\'s browser, ' +
+           'CDP, navigation, retries) — that is measured per sitting in the decomposition below, with the database time, ' +
+           'the session lock and the engine trace\'s own INSERT (#164 AK02). The worker\'s CDP timeouts are counted per ' +
+           'cell; a request the server never saw has no line here. A query-log cell ("debugquerylog") runs with Moodle\'s ' +
            'query log on and is in no comparison. No effect is claimed where its interval contains 0.']
     if PROBLEMS:
         md += ['', '## Problems: this report is not complete', ''] + [f'- {p}' for p in PROBLEMS]
-    with open(f'{out}/report.md', 'w') as f:
+    with open(f'{out}/report.md', 'w', encoding='utf-8') as f:
         f.write('\n'.join(md) + '\n')
     print('\n'.join(md))
     return 1 if PROBLEMS else 0
@@ -276,17 +276,17 @@ def self_test():
             name = f'{i}-trace{trace}-debug{debug}-fastest'
             if name == skip:
                 continue
-            with open(f'{out}/{name}-cell.json', 'w') as f:
+            with open(f'{out}/{name}-cell.json', 'w', encoding='utf-8') as f:
                 json.dump({'cell': name, 'trace': trace, 'debug': debug, 'strategy': 'fastest', 'result': 'PASS'}, f)
-            with open(f'{out}/{name}-requests.csv', 'w') as f:
+            with open(f'{out}/{name}-requests.csv', 'w', encoding='utf-8') as f:
                 f.write('unixms,page,method,status,durationms\n')
                 if name != empty:
                     for k in range(20):
                         f.write(f'{k},/mod/adaptivequiz/attempt.php,POST,200,{100 + k + 5 * trace}\n')
-            with open(f'{out}/{name}-traces.json', 'w') as f:
+            with open(f'{out}/{name}-traces.json', 'w', encoding='utf-8') as f:
                 json.dump({'traces': 0, 'spans': spans if spans is not None and trace else {}, 'debug': {},
                            'capacitycauses': {}}, f)
-            with open(f'{out}/{name}-samples.jsonl', 'w') as f:
+            with open(f'{out}/{name}-samples.jsonl', 'w', encoding='utf-8') as f:
                 f.write('{"cpupercent": 10, "writtenmb": 1}\n{"cpupercent": 20, "writtenmb": 2}\n')
 
     cases = [('clean', {}, 0), ('a cell missing', {'skip': '3-trace1-debugtrace-fastest'}, 1),

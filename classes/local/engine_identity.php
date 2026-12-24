@@ -144,7 +144,7 @@ class engine_identity {
      * @param int $qubaid The question usage the caller sees, or 0 when it has none to compare.
      * @param bool $countslots Whether to count the usage's slots ("slots"); the oracle does not (order of 01.12.2026
      *     §2.3: a count over all slots is no constant work per answer) and gets -1.
-     * @return array found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
+     * @return array<mixed> found, reason, engineattemptid, qubaid, bound, state, questionsattempted, slots, timemodified.
      */
     public static function resolve(int $sittingid, int $qubaid = 0, bool $countslots = true): array {
         // A database that cannot be asked is not an answer about the attempt (#173 AK09): transient, unknown.
@@ -219,7 +219,7 @@ class engine_identity {
      *
      * @param int $sittingid The sitting.
      * @param int $qubaid The question usage the caller sees, or 0.
-     * @return array As resolve().
+     * @return array<mixed> As resolve().
      */
     protected static function resolve_unguarded(int $sittingid, int $qubaid): array {
         global $DB;
@@ -228,8 +228,9 @@ class engine_identity {
         if (!$sitting) {
             return self::none(self::SITTING_NOT_FOUND);
         }
-        // Without the activity module there is no activity attempt to find.
-        if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
+        // Without the activity module there is no activity attempt to find. Asked of the plugin, not of the database: the
+        // database's answer was the list of all its tables, for every answer of every sitting (#183 AK04).
+        if (!environment::adaptivequiz_available()) {
             return self::none(self::NO_ENGINE_ATTEMPT);
         }
         [$userid, $instance, $why] = self::owner($sitting);
@@ -244,7 +245,7 @@ class engine_identity {
                 'id, userid, instance, uniqueid, attemptstate, questionsattempted, timemodified'
             );
             $why = self::foreign($attempt, $userid, $instance);
-            if ($why !== '') {
+            if ($why !== '' || !$attempt) {
                 return self::none($why, $bound);
             }
             $answer = self::describe($attempt, true);
@@ -293,7 +294,7 @@ class engine_identity {
      * @param int $qubaid The question usage the browser shows.
      * @param string $workerid The calling worker.
      * @param int $execution The execution's identity (the claim's "executionid").
-     * @return array As resolve(), plus 'newly' (true when this call made the binding) and 'fence' (why the caller does
+     * @return array<mixed> As resolve(), plus 'newly' (true when this call made the binding) and 'fence' (why the caller does
      *     not hold the lease, '' when it does).
      */
     public static function bind(int $sittingid, int $qubaid, string $workerid, int $execution): array {
@@ -315,7 +316,7 @@ class engine_identity {
      * @param string $workerid The calling worker.
      * @param int $execution The execution's identity.
      * @param bool $writing Set to true right before the write of a first binding.
-     * @return array As bind().
+     * @return array<mixed> As bind().
      */
     protected static function bind_unguarded(int $sittingid, int $qubaid, string $workerid, int $execution, bool &$writing): array {
         global $DB;
@@ -335,7 +336,7 @@ class engine_identity {
             return $refuse(self::NOT_LEASE_HOLDER, 0, $fence);
         }
         [$why, $shown, $userid, $instance] = self::classify_shown($sitting, $qubaid);
-        if ($why !== '') {
+        if ($why !== '' || !$shown) {
             return $refuse($why, $shown ? (int) $shown->id : 0);
         }
         // Its count and usage as the readers will take them: a binding is only made to what describe() finds.
@@ -383,16 +384,21 @@ class engine_identity {
             ['shown' => (int) $shown->id, 'id' => $sittingid, 'execution' => $execution, 'owner' => $workerid,
                 'running' => attempt_scheduler::STATUS_RUNNING]
         );
+        run_revision::bump_attempts($sittingid);
         $writing = false;
         $after = $DB->get_record(
             'local_catquizlab_attempt',
             ['id' => $sittingid],
             'id, engineattemptid, status, leaseowner, executionid, leaseexpires'
         );
-        if (!$after || (int) $after->engineattemptid !== (int) $shown->id) {
+        if (!$after) {
+            // Gone in between: no lease this execution could still hold (the worker's lease:lost).
+            return $refuse(self::NOT_LEASE_HOLDER, 0, lease_fence::NOT_RUNNING);
+        }
+        if ((int) $after->engineattemptid !== (int) $shown->id) {
             // Changed in between: a lease this execution no longer holds is said as such (the worker's lease:lost),
             // anything else is a binding lost to another writer.
-            $fence = $after ? lease_fence::check($after, $workerid, $execution) : lease_fence::NOT_RUNNING;
+            $fence = lease_fence::check($after, $workerid, $execution);
             if ($fence !== lease_fence::HOLDS) {
                 return $refuse(self::NOT_LEASE_HOLDER, 0, $fence);
             }
@@ -452,7 +458,7 @@ class engine_identity {
         ) : false;
         // Not one of the account's attempts on the activity: which way it is not, said apart (#173 AK09).
         $why = self::foreign($shown, $userid, $instance);
-        if ($why !== '') {
+        if ($why !== '' || !$shown) {
             return [$why, false, $userid, $instance];
         }
         if (in_array((int) $shown->id, self::retired((int) $sitting->id), true)) {
@@ -504,7 +510,7 @@ class engine_identity {
      *
      * @param int $sittingid The sitting.
      * @param string $source The path that read it (job_complete, sitting_bind, lease-recovery, fenced-report-recovery).
-     * @return array
+     * @return array<mixed>
      */
     public static function snapshot(int $sittingid, string $source): array {
         $state = self::resolve($sittingid);
@@ -549,7 +555,7 @@ class engine_identity {
      * A condition leaving out the retired attempts of a sitting, for a select on adaptivequiz_attempt.
      *
      * @param int $sittingid The sitting.
-     * @return array{0: string, 1: array} ' AND id NOT IN (...)' or '', and its parameters.
+     * @return array{0: string, 1: array<mixed>} ' AND id NOT IN (...)' or '', and its parameters.
      */
     protected static function not_retired(int $sittingid): array {
         global $DB;
@@ -568,7 +574,7 @@ class engine_identity {
      *
      * @param \stdClass $attempt The adaptivequiz_attempt row.
      * @param bool $bound Whether it is the sitting's bound attempt.
-     * @return array
+     * @return array<mixed>
      */
     protected static function describe(\stdClass $attempt, bool $bound): array {
         global $DB;
@@ -605,7 +611,7 @@ class engine_identity {
      * An attempt of the sitting that the engine completed and whose question usage is gone (#173 AK09, #138): not
      * found — nothing to continue or answer — but ended; collected, and the collector says the trace is missing.
      *
-     * @param array $state As resolve().
+     * @param mixed[] $state As resolve().
      * @return bool
      */
     public static function ended_without_usage(array $state): bool {
@@ -639,7 +645,7 @@ class engine_identity {
      *
      * @param string $reason The reason code.
      * @param int $engineattemptid The attempt it concerns, when there is one.
-     * @return array
+     * @return array<mixed>
      */
     protected static function none(string $reason, int $engineattemptid = 0): array {
         return ['found' => false, 'reason' => $reason, 'engineattemptid' => $engineattemptid, 'qubaid' => 0,

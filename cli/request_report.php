@@ -26,8 +26,8 @@
  *
  * Options: --from=UNIXTIME (required), --until=UNIXTIME (default now), --json,
  *          --max-5xx=N, --max-fatals=N, --max-peak-mb=N,
- *          --raw=FILE (every request of the window as a CSV line: page, status, duration, peak, RSS, queries — for
- *          statistics over the whole sample, #164),
+ *          --raw=FILE (every request of the window as a CSV line: page, status, duration, peak, RSS, queries, DB time,
+ *          DB reads and writes — for statistics over the whole sample, #164, #183),
  *          --peak-seconds=N (10: the width of the windows in which slow requests of several sittings are counted
  *          together, #177).
  *
@@ -82,7 +82,7 @@ $pagedurations = [];
 $raw = (string) $options['raw'] !== '' ? fopen((string) $options['raw'], 'w') : null;
 if ($raw) {
     fputcsv($raw, ['unixms', 'page', 'method', 'status', 'durationms', 'peakmb', 'rssmb', 'queries', 'connection', 'pid',
-        'attemptid', 'correlationid', 'wsfunction']);
+        'attemptid', 'correlationid', 'wsfunction', 'dbms', 'dbreads', 'dbwrites']);
 }
 $weblimits = [];
 foreach (request_trace::each($from, $until) as $line) {
@@ -100,7 +100,9 @@ foreach (request_trace::each($from, $until) as $line) {
             (string) ($line['method'] ?? ''), (int) ($line['status'] ?? 0), (int) ($line['durationms'] ?? -1),
             (float) ($line['peakmb'] ?? 0), $line['rssmb'] ?? '', $line['queries'] ?? '',
             (string) ($line['connection'] ?? 'normal'), (int) ($line['pid'] ?? 0), (int) ($line['attemptid'] ?? 0),
-            (string) ($line['correlationid'] ?? ''), (string) ($line['wsfunction'] ?? '')]);
+            (string) ($line['correlationid'] ?? ''), (string) ($line['wsfunction'] ?? ''),
+            // The database's time and reads/writes of the request (#183 DoD03 per endpoint; empty where not measured).
+            $line['dbms'] ?? '', $line['dbreads'] ?? '', $line['dbwrites'] ?? '']);
     }
     $status = (int) ($line['status'] ?? 0);
     $figures['status'][$status] = ($figures['status'][$status] ?? 0) + 1;
@@ -132,9 +134,11 @@ foreach (request_trace::each($from, $until) as $line) {
     }
     // The page without its query: attempt.php, not attempt.php?cmid=…; a web service call by its function.
     $page = request_report_page($line);
-    $figures['bypage'][$page]['n'] = ($figures['bypage'][$page]['n'] ?? 0) + 1;
-    $figures['bypage'][$page]['peakmb'] = max((float) ($figures['bypage'][$page]['peakmb'] ?? 0), $peak);
-    $figures['bypage'][$page]['http5xx'] = ($figures['bypage'][$page]['http5xx'] ?? 0) + ($status >= 500 ? 1 : 0);
+    $entry = $figures['bypage'][$page] ?? ['n' => 0, 'peakmb' => 0.0, 'http5xx' => 0];
+    $entry['n']++;
+    $entry['peakmb'] = max($entry['peakmb'], $peak);
+    $entry['http5xx'] += $status >= 500 ? 1 : 0;
+    $figures['bypage'][$page] = $entry;
     if ($status >= 400 || !empty($line['exception']) || !empty($line['fatal']) || ($line['connection'] ?? 'normal') !== 'normal') {
         if (count($figures['problems']) >= $maxproblems) {
             $figures['problemsomitted']++;
@@ -170,7 +174,7 @@ $quantiles = static function (array $values): array {
         return ['max' => null, 'p50' => null, 'p95' => null];
     }
     sort($values);
-    $at = static fn(float $q) => $values[(int) min(count($values) - 1, floor($q * (count($values) - 1) + 0.5))];
+    $at = static fn(float $q): mixed => $values[(int) min(count($values) - 1, floor($q * (count($values) - 1) + 0.5))];
     return ['max' => end($values), 'p50' => $at(0.5), 'p95' => $at(0.95)];
 };
 $figures['rssmb'] = $quantiles($rss);
@@ -224,6 +228,7 @@ foreach ($pagedurations as $page => $values) {
 unset($pagedurations);
 $width = max(1, (int) $options['peak-seconds']) * 1000;
 $outliers = [];
+/** @var array<int, array{slow: int, sittings: array<int, true>, pages: array<string, int>, maxms: int}> $buckets */
 $buckets = [];
 foreach ($thresholds === [] ? [] : request_trace::each($from, $until) as $line) {
     if (!isset($line['durationms'])) {
@@ -242,10 +247,12 @@ foreach ($thresholds === [] ? [] : request_trace::each($from, $until) as $line) 
             'execution' => (int) ($line['execution'] ?? 0), 'pid' => (int) ($line['pid'] ?? 0)];
     }
     $key = intdiv($at, $width);
-    $buckets[$key]['slow'] = ($buckets[$key]['slow'] ?? 0) + 1;
-    $buckets[$key]['sittings'][(int) ($line['attemptid'] ?? 0)] = true;
-    $buckets[$key]['pages'][$page] = ($buckets[$key]['pages'][$page] ?? 0) + 1;
-    $buckets[$key]['maxms'] = max((int) ($buckets[$key]['maxms'] ?? 0), $ms);
+    $bucket = $buckets[$key] ?? ['slow' => 0, 'sittings' => [], 'pages' => [], 'maxms' => 0];
+    $bucket['slow']++;
+    $bucket['sittings'][(int) ($line['attemptid'] ?? 0)] = true;
+    $bucket['pages'][$page] = ($bucket['pages'][$page] ?? 0) + 1;
+    $bucket['maxms'] = max($bucket['maxms'], $ms);
+    $buckets[$key] = $bucket;
 }
 usort($outliers, static fn(array $a, array $b): int => $b['durationms'] <=> $a['durationms']);
 $figures['outliers'] = ['n' => count($outliers), 'top' => array_slice($outliers, 0, 20)];
@@ -265,7 +272,7 @@ $figures['synchronouspeaks'] = ['n' => count($peaks2), 'top' => array_slice($pea
 // (local run 22.11.2026: 1024M beside the web server's 512M). Now the web requests' own, the most frequent first,
 // and the command line's apart.
 arsort($weblimits);
-$figures['memorylimit'] = $weblimits === [] ? null : (string) array_key_first($weblimits);
+$figures['memorylimit'] = $weblimits === [] ? null : array_key_first($weblimits);
 $figures['memorylimits'] = $weblimits;
 $figures['clilimit'] = (string) ini_get('memory_limit');
 
@@ -305,9 +312,9 @@ if (!empty($options['json'])) {
     ));
     cli_writeln(sprintf(
         'PHP peak memory (MB): max %s, p95 %s, p50 %s (the requests\' memory_limit %s; the command line\'s %s)',
-        $figures['peakmb']['max'] ?? '-',
-        $figures['peakmb']['p95'] ?? '-',
-        $figures['peakmb']['p50'] ?? '-',
+        (string) ($figures['peakmb']['max'] ?? '-'),
+        (string) ($figures['peakmb']['p95'] ?? '-'),
+        (string) ($figures['peakmb']['p50'] ?? '-'),
         $figures['memorylimit'] ?? 'not reported',
         $figures['clilimit']
     ));
@@ -347,9 +354,9 @@ if (!empty($options['json'])) {
         cli_writeln(sprintf(
             '  %-48s n=%-6d peak %6.1f MB  5xx %d%s',
             substr($page, 0, 48),
-            $p['n'],
-            $p['peakmb'],
-            $p['http5xx'],
+            $p['n'] ?? 0,
+            $p['peakmb'] ?? 0.0,
+            $p['http5xx'] ?? 0,
             $d ? sprintf('  ms p50 %d p95 %d p99 %d max %d', $d['p50'], $d['p95'], $d['p99'], $d['max']) : ''
         ));
     }
@@ -411,7 +418,7 @@ exit($broken === [] ? 0 : 1);
  * The page a request is counted under: its path without the query, and for a web service call its function
  * (server.php#local_catquizlab_oracle_answer) — every function measured apart (#183 AK04, #177; since 0.7.89).
  *
- * @param array $line A request trace line.
+ * @param mixed[] $line A request trace line.
  * @return string
  */
 function request_report_page(array $line): string {

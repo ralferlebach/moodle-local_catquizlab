@@ -61,7 +61,7 @@ if ($options['help']) {
     exit(0);
 }
 global $CFG, $DB;
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $ids = static fn(string $list): array => array_values(array_unique(array_filter(array_map(
     'intval',
     explode(',', $list)
@@ -171,7 +171,7 @@ if ($options['json']) {
             ? sprintf(
                 '   (%d last changed before 0.7.75 was installed, %s)',
                 $report['beforefix'][$verdict],
-                $report['fixedsince']
+                (string) $report['fixedsince']
             ) : ''));
     }
     foreach ($report['ids'] as $verdict => $list) {

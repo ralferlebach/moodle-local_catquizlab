@@ -35,7 +35,7 @@ class accessible_table {
      * @return string
      */
     public static function render(\html_table $table, string $label = ''): string {
-        $label = trim($label !== '' ? $label : strip_tags((string) ($table->caption ?? '')));
+        $label = trim($label !== '' ? $label : strip_tags((string) $table->caption));
         $responsive = $table->responsive;
         $table->responsive = false;
         $html = \html_writer::table($table);

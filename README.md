@@ -1,6 +1,21 @@
 # moodle-local_catquizlab
 
 [![Moodle Plugin CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-ci.yml/badge.svg?branch=development)](https://github.com/ralferlebach/moodle-local_catquizlab/actions?query=workflow%3A%22Moodle+Plugin+CI%22)
+[![Moodle Plugin Release CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml?query=branch%3Amain)
+[![Worker CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml?query=branch%3Amain)
+[![Interface end-to-end](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml?query=branch%3Amain)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17731/badge)](https://www.bestpractices.dev/projects/17731)
+<!--
+  The Best Practices badge shows the project's real state on bestpractices.dev (project 17731, registered; the
+  self-assessment is the owner's, see docs/dev/betreiberaufgaben-190.md). It is not a passing certification by itself.
+  Badges that exist only after a first successful publication (#190) are left out until then rather than shown as a
+  placeholder:
+  - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main
+    (api.scorecard.dev answered 404 on 08.12.2026):
+    [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ralferlebach/moodle-local_catquizlab/badge)](https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab)
+  - Coveralls, after the first upload of coverage-publish.yml:
+    [![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-local_catquizlab/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-local_catquizlab?branch=main)
+-->
 
 The **CAT experiment suite** (`local_catquizlab`) is a Moodle local plugin
 that manages the complete lifecycle of simulation experiments for the
@@ -46,7 +61,7 @@ tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
 
 ## Status
 
-**0.6.0** (`MATURITY_BETA`). The whole chain — definition, sweep expansion,
+**0.8.0** (`MATURITY_BETA`). The whole chain — definition, sweep expansion,
 provisioning, engine materialisation, played attempt, trace collection,
 evaluation and export — has been exercised end to end **against a real CAT
 engine**, not only against guard paths: a simulated person sits an adaptive
@@ -70,36 +85,52 @@ compare cells, and exchange settings as JSON. The command line
 (`cli/sweep.php`) and the web interface use the same service layer, so an
 identical definition expands to identical cells either way.
 
-What remains instance-dependent is the first real run against an installed
-engine: the four engine-facing points (materialisation, test creation, attempt,
-trace collection) are so far exercised only with the engine absent.
-
 ## Requirements
 
-- Moodle **4.5+** (developed and CI-tested against 4.5, 5.2 and 5.3 on
-  PHP 8.2–8.4 with MariaDB and PostgreSQL; PHP 8.4 with Moodle 5.3).
-  PHP 8.1 is no longer tested: it has been out of support since 31.12.2025.
-- For actual experiment runs (not needed to install the plugin):
-  [`local_catquiz`](https://github.com/Wunderbyte-GmbH/moodle-local_catquiz)
-  and the Wunderbyte fork of `mod_adaptivequiz` including the
-  `adaptivequizcatmodel_catquiz` bridge, plus their own dependency
-  `local_wunderbyte_table`.
-- For the Puppeteer worker: Node.js 20+ on the worker host.
+- Moodle **4.5 or newer**, declared as supported up to **5.3** (`version.php`: `requires`, `supported`). The PHPUnit
+  jobs of the CI run exactly these combinations, each on MariaDB and on PostgreSQL:
 
-The engine plugins are **deliberately not declared as hard dependencies**:
-the suite detects them at runtime (`classes/local/environment.php`) and shows
-the result on the settings page, so it installs stand-alone — notably in CI,
-where the engine is absent and every engine-facing path is a guard path.
-Without the engine the plugin is installable and testable but cannot
-provision or play a run.
+  | Moodle | PHP | MariaDB | PostgreSQL |
+  |---|---|---|---|
+  | 4.5 | 8.2, 8.3 | 10.11 | 16 |
+  | 5.2 | 8.3 | 10.11 | 16 |
+  | 5.3 | 8.3, 8.4 | 11.4 | 17 |
+
+  Moodle 5.0 and 5.1 lie within the declared range and are not tested. PHP 8.1, which Moodle 4.5 still accepts, is no
+  longer tested: it has been out of support since 31.12.2025.
+- The CAT engine: three plugins are **hard dependencies**, declared in `version.php`. Moodle does not install or upgrade
+  this plugin without them, in at least these versions:
+
+  | Plugin | At least | What it is |
+  |---|---|---|
+  | `local_catquiz` | 2026090553 | the CAT engine ([Wunderbyte](https://github.com/Wunderbyte-GmbH/moodle-local_catquiz)) |
+  | `mod_adaptivequiz` | 2026090604 | the host activity, in Wunderbyte's fork |
+  | `adaptivequizcatmodel_catquiz` | 2026082704 | the bridge between the two |
+
+  `local_catquiz` itself needs `local_wunderbyte_table`. The release gate plays against this engine set
+  (`.github/engine-pins.env`):
+
+  | Moodle | `local_catquiz` | `mod_adaptivequiz` | bridge |
+  |---|---|---|---|
+  | 4.5 | `ALiSe-v-1.2.0-legacy` b59e40da | `ALiSe-v-1.2.0-legacy` d4139530 | `ALiSe-v-1.2.0-legacy` 4b23376d |
+  | 5.2, 5.3 | `migration-zu-moodle-5.x` df008129 | `v-3.0` 06b68d6f | `v-3.0` bdb34b5b |
+
+  The Worker CI also plays a **candidate** set, the current heads of the same branches: a preview of the engine, not a
+  supported version. A red cell of either set is a red cell, whatever this page says: the state of a commit is in its
+  CI runs.
+- For the Puppeteer worker: Node.js 22.12.0 or newer on the worker host (Puppeteer 26.1.0, pinned with its lockfile).
+
+Beside the declared dependency the suite looks at the engine at runtime (`classes/local/environment.php`) and shows the
+result on the settings page: an installed plugin may be older or newer than what a strategy needs, or its files may have
+been removed since. What cannot be played is then said and refused instead of failing half way.
 
 ## Installation
 
-Install like any other local plugin into
+Install the engine plugins listed above first, or together with this one; then this plugin like any other local plugin into
 
     /local/catquizlab
 
-then visit *Site administration → Notifications* (or run
+(from Moodle 5.1 on `/public/local/catquizlab`), then visit *Site administration → Notifications* (or run
 `php admin/cli/upgrade.php`). See
 [`docs/dev/testsystem-setup.md`](docs/dev/testsystem-setup.md) for the
 test-system walkthrough including verification steps.
@@ -249,6 +280,7 @@ alive, `-` closed. The last two fields tie a line to the sitting.
 
 ## Development
 
+    make qs             # mandatory local QS before a delivery (tools/qs.sh)
     make check          # PHPCS + worker syntax check
     make fix            # phpcbf auto-fix
     make phpunit        # plugin test suite (initialised phpunit env required)
@@ -261,11 +293,13 @@ worker.
 
 The PHPUnit and Behat jobs install the CAT engine as well
 (`.github/scripts/fetch-engine.sh` fetches `local_catquiz`,
-`mod_adaptivequiz` at `v-3.0`, the `adaptivequizcatmodel_catquiz` bridge and
-`local_wunderbyte_table`). The plugin still installs without them — the lint
-jobs run engine-free on purpose — but the guard paths are not the interesting
-ones: the first run against a real engine found five defects that testing
-without it could not have shown.
+`mod_adaptivequiz`, the `adaptivequizcatmodel_catquiz` bridge and
+`local_wunderbyte_table`, on the branch that fits the Moodle version): Moodle
+would not install the plugin without them, and only a real engine shows what
+matters — the first run against one found five defects that testing without it
+could not have shown. The lint jobs read files and install no plugin; they run
+without the engine on purpose, so that a broken engine checkout cannot make the
+coding standard look red.
 
 `worker-e2e.yml` holds the worker's own pipeline and keeps two things apart
 that answer different questions. Its toolchain job needs no Moodle, no token
@@ -277,6 +311,33 @@ token, plays one attempt through the real `mod_adaptivequiz` interface and
 verifies the queue afterwards. The preparation lives in
 `cli/e2e_prepare.php`, so the end-to-end path uses the same provisioning an
 operator does.
+
+## Feedback and contributing
+
+- **Bug reports and enhancement requests**: GitHub issues,
+  <https://github.com/ralferlebach/moodle-local_catquizlab/issues>. Please name the plugin version
+  (`$plugin->release`), Moodle, PHP and database, and the steps that show the problem. Reports in English or German
+  are welcome. Security problems: not as an issue, see [SECURITY.md](SECURITY.md).
+- **Contributions**: pull requests against `main`. The CI must be green on the pull request: the Moodle coding style
+  (moodle-plugin-ci PHPCS and PHPDoc, no warnings), the static analysis (PHPStan level 8, Psalm level 2 with taint
+  analysis, Semgrep — no new finding), PHPUnit and Behat on the Moodle/PHP/database matrix.
+- **Tests with every change**: new or changed functionality comes with tests that show it (PHPUnit; Behat or
+  Playwright for the interface; Node tests for the worker), and a fixed defect with a test that fails without the fix.
+  How the plugin is tested: [`docs/dev/testen.md`](docs/dev/testen.md).
+- **Obtaining it**: the source from this repository (`git clone`, or GitHub's ZIP of `main`); installation as
+  described above.
+
+## Quality and security
+
+- **Static analysis** (every push and pull request, release CI before PHPUnit): PHPStan level 8, Psalm error level 2
+  with a taint analysis of Moodle's request, SQL, HTML, JavaScript, header and shell APIs, and Semgrep. Configuration
+  and limits: [`.github/static-analysis/README.md`](.github/static-analysis/README.md).
+- **Coverage**: PHP coverage of the plugin's productive files from one PHPUnit cell of the release CI (artifact
+  `coverage-php`); the worker's JavaScript coverage separately (artifact `coverage-js-worker`). Publication to
+  Coveralls after each green release CI on `main`.
+- **OpenSSF Scorecard**: on every push to `main` and weekly —
+  <https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab>.
+- **Reporting a vulnerability**: privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 

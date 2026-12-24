@@ -48,9 +48,11 @@ class import_form extends \moodleform {
         $mform = $this->_form;
         $component = 'local_catquizlab';
 
+        // One JSON definition, or a ZIP archive of several (#195): the archive's own limits are checked entry by entry
+        // (archive_import), the upload's here.
         $mform->addElement('filepicker', 'definitionfile', get_string('import:file', $component), null, [
-            'maxbytes'   => experiment_io::MAX_BYTES,
-            'accepted_types' => ['.json'],
+            'maxbytes'   => \local_catquizlab\local\archive_import::MAX_ARCHIVE,
+            'accepted_types' => ['.json', '.zip'],
         ]);
         $mform->addRule('definitionfile', null, 'required', null, 'client');
         $mform->addHelpButton('definitionfile', 'import:file', $component);

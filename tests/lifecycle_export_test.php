@@ -32,6 +32,7 @@ use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\sitting_recovery;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
+use local_catquizlab\local\worker_registry;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
@@ -144,7 +145,7 @@ final class lifecycle_export_test extends \advanced_testcase {
         $first = job_claim::execute(
             'w1',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('w1')
+            worker_registry::generation_of('w1')
         );
         [$a, $usagea] = $this->world_engine($sitting, 3, 'inprogress', 4);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $first['executionid'])['found']);
@@ -157,7 +158,8 @@ final class lifecycle_export_test extends \advanced_testcase {
             '',
             'w1',
             'budget_violation',
-            (int) $first['executionid']
+            (int) $first['executionid'],
+            worker_registry::generation_of('w1')
         );
         $this->assertSame(1, run_lifecycle::requeue_failed((int) $run->id));
 
@@ -165,14 +167,25 @@ final class lifecycle_export_test extends \advanced_testcase {
         $second = job_claim::execute(
             'w1',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('w1')
+            worker_registry::generation_of('w1')
         );
         $this->assertSame(1, (int) $second['execution']);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $second['executionid'])['found']);
         $DB->update_record('adaptivequiz_attempt', (object) (['id' => $a, 'attemptstate' => 'complete',
             'attemptstopcriteria' => 'attemptclosedbytimelimit'] + (isset($columns['stopcode']) ? ['stopcode' => 'timelimit'] : [])
             + (isset($columns['timefinished']) ? ['timefinished' => time() - 30] : [])));
-        job_complete::execute($sitting, 'finished', 10, $a, '', '', 'w1', '', (int) $second['executionid']);
+        job_complete::execute(
+            $sitting,
+            'finished',
+            10,
+            $a,
+            '',
+            '',
+            'w1',
+            '',
+            (int) $second['executionid'],
+            worker_registry::generation_of('w1')
+        );
         $verdict = json_decode((string) $DB->get_field('local_catquizlab_attempt', 'completionjson', ['id' => $sitting]), true);
         $this->assertSame(
             [completion_contract::TECHNICAL, completion_contract::HOST_TIMEOUT],
@@ -186,14 +199,25 @@ final class lifecycle_export_test extends \advanced_testcase {
         $third = job_claim::execute(
             'w2',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('w2')
+            worker_registry::generation_of('w2')
         );
         [$c, $usagec] = $this->world_engine($sitting, 0, 'inprogress', 1);
         $bound = sitting_bind::execute($sitting, $usagec, 'w2', (int) $third['executionid']);
         $this->assertTrue($bound['found'], $bound['reason']);
         $DB->update_record('adaptivequiz_attempt', (object) ['id' => $c, 'attemptstate' => 'complete',
             'questionsattempted' => 12]);
-        job_complete::execute($sitting, 'finished', 10, $c, '', '', 'w2', '', (int) $third['executionid']);
+        job_complete::execute(
+            $sitting,
+            'finished',
+            10,
+            $c,
+            '',
+            '',
+            'w2',
+            '',
+            (int) $third['executionid'],
+            worker_registry::generation_of('w2')
+        );
 
         // The export, as cli/export_lifecycle.php writes it.
         $lines = [];
@@ -263,7 +287,7 @@ final class lifecycle_export_test extends \advanced_testcase {
         $claim = static fn(string $w): array => job_claim::execute(
             $w,
             job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of($w)
+            worker_registry::generation_of($w)
         );
 
         // Execution 1: bound to generation A; the server fails the view of the activity (#187), the worker sees no
@@ -272,7 +296,8 @@ final class lifecycle_export_test extends \advanced_testcase {
         [$a, $usagea] = $this->world_engine($sitting, 3, 'inprogress', 4);
         $this->assertTrue(sitting_bind::execute($sitting, $usagea, 'w1', (int) $first['executionid'])['found']);
         request_trace::note_primary(request_trace::record(
-            ['correlationid' => 'c1', 'attemptid' => $sitting,
+            // The correlation id the claim gave this execution (bound to it since 2026120900, #187).
+            ['correlationid' => (string) $first['correlationid'], 'attemptid' => $sitting,
             'execution' => (int) $first['execution'], 'executionid' => (int) $first['executionid'], 'method' => 'GET',
             'path' => '/mod/adaptivequiz/view.php?id=1&sesskey=abc', 'started' => microtime(true) - 1],
             500,
@@ -282,9 +307,22 @@ final class lifecycle_export_test extends \advanced_testcase {
             ['class' => 'dml_read_exception', 'errorcode' => 'dmlreadexception',
             'message' => 'password=hunter2'],
             null
-        ));
-        job_complete::execute($sitting, 'failed', 10, 0, '[nav:no-continue] Back at the activity, engine attempt ' . $a
-            . ' was in progress and the page offers none to continue.', '', 'w1', '', (int) $first['executionid']);
+        ) + ['userid' => (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['id' => $person->id])]);
+        // The person's account: a page of the sitting is requested by it, and only a bound account's failure is the
+        // primary error (#187 AK02; since 0.8.0 bound when written).
+        job_complete::execute(
+            $sitting,
+            'failed',
+            10,
+            0,
+            '[nav:no-continue] Back at the activity, engine attempt ' . $a
+            . ' was in progress and the page offers none to continue.',
+            '',
+            'w1',
+            '',
+            (int) $first['executionid'],
+            worker_registry::generation_of('w1')
+        );
         $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(
             'local_catquizlab_attempt',
             'status',
@@ -298,7 +336,18 @@ final class lifecycle_export_test extends \advanced_testcase {
         $DB->update_record('adaptivequiz_attempt', (object) (['id' => $a, 'attemptstate' => 'complete',
             'attemptstopcriteria' => 'attemptclosedbytimelimit']
             + (isset($columns['stopcode']) ? ['stopcode' => 'timelimit'] : [])));
-        job_complete::execute($sitting, 'finished', 10, $a, '', '', 'w1', '', (int) $second['executionid']);
+        job_complete::execute(
+            $sitting,
+            'finished',
+            10,
+            $a,
+            '',
+            '',
+            'w1',
+            '',
+            (int) $second['executionid'],
+            worker_registry::generation_of('w1')
+        );
 
         // A person decides for a new generation (the retry reset); execution 3 binds C and ends regularly.
         $this->assertTrue(sitting_recovery::decide($sitting, sitting_recovery::NEW_GENERATION, 'play it again', 0, 2)['ok']);
@@ -326,7 +375,18 @@ final class lifecycle_export_test extends \advanced_testcase {
         $bound = sitting_bind::execute($sitting, $usagec, 'w2', (int) $third['executionid']);
         $this->assertTrue($bound['found'], $bound['reason']);
         $DB->update_record('adaptivequiz_attempt', (object) ['id' => $c, 'attemptstate' => 'complete', 'questionsattempted' => 12]);
-        job_complete::execute($sitting, 'finished', 10, $c, '', '', 'w2', '', (int) $third['executionid']);
+        job_complete::execute(
+            $sitting,
+            'finished',
+            10,
+            $c,
+            '',
+            '',
+            'w2',
+            '',
+            (int) $third['executionid'],
+            worker_registry::generation_of('w2')
+        );
 
         // The export, whole and by cursor.
         $all = [];

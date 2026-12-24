@@ -1587,6 +1587,39 @@ final class worker_registry_test extends \advanced_testcase {
     }
 
     /**
+     * The launcher's handshake is the planned process's own report (re-audit 16.12.2026, #184 AK04): a report under the
+     * same worker id with another generation is no handshake, and the cleanup by the plan's generation leaves that other
+     * process's row alone.
+     *
+     * @return void
+     */
+    public function test_the_handshake_is_the_planned_generations_own(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        worker_registry::acquire_slot(1, 'w-h');
+        $planned = worker_registry::generation_of('w-h');
+        $this->assertFalse(worker_registry::has_reported('w-h', $planned), 'still starting');
+        // Another process takes the worker id and reports it is up.
+        $DB->delete_records('local_catquizlab_worker', ['workerid' => 'w-h']);
+        worker_registry::acquire_slot(1, 'w-h');
+        $other = worker_registry::generation_of('w-h');
+        $this->assertNotSame($planned, $other);
+        $this->assertTrue(worker_registry::report('w-h', 0, 'working', $other));
+        $this->assertTrue(worker_registry::has_reported('w-h'), 'some process reported');
+        $this->assertFalse(worker_registry::has_reported('w-h', $planned), 'not the planned one');
+        $wait = new \ReflectionMethod(\local_catquizlab\local\worker_launcher::class, 'await_handshake');
+        $this->assertFalse($wait->invoke(null, 'w-h', $planned, 0.3)['ok']);
+        $this->assertTrue($wait->invoke(null, 'w-h', $other, 0.3)['ok']);
+        // The cleanup of the planned process: by its generation, nothing of the other changed.
+        worker_registry::release('w-h', '', $planned);
+        $row = $DB->get_record('local_catquizlab_worker', ['workerid' => 'w-h']);
+        $this->assertSame(worker_registry::STATUS_RUNNING, (int) $row->status);
+        $this->assertSame($other, $row->generation);
+    }
+
+    /**
      * A replacement is launched only for a rotation, never for a requested stop.
      *
      * @return void
@@ -1765,5 +1798,70 @@ final class worker_registry_test extends \advanced_testcase {
         $this->assertGreaterThan(100, $summary['nextadmission']);
         $this->assertLessThanOrEqual(120, $summary['nextadmission']);
         $this->assertSame(1, $summary['stopped']);
+    }
+
+    /**
+     * The heartbeat reaper marks only the process it read, by its generation (re-audit 11.12.2026, #184): a process that
+     * took the same worker id under a new generation between the read and the write keeps its row and its sitting, also
+     * when its heartbeat and start time are equal to the old one's (no time heuristic: the generation decides).
+     *
+     * @return void
+     */
+    public function test_the_reaper_releases_only_the_generation_it_read(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $id = worker_registry::acquire_slot(1, 'w-gen');
+        $old = (string) $DB->get_field('local_catquizlab_worker', 'generation', ['id' => $id]);
+        $DB->set_field('local_catquizlab_worker', 'heartbeat', time() - worker_registry::HEARTBEAT_TIMEOUT - 60, ['id' => $id]);
+        $claim = $this->add_attempt(attempt_scheduler::STATUS_RUNNING, 'w-gen', time() + 300);
+
+        worker_registry::simulate('afterread', static function (\stdClass $worker) use ($DB): void {
+            // Same heartbeat, same start: only the generation differs.
+            $DB->set_field('local_catquizlab_worker', 'generation', 'g-newer', ['id' => $worker->id]);
+        });
+        try {
+            $reaped = worker_registry::reap();
+        } finally {
+            worker_registry::simulate('afterread', null);
+        }
+        $this->assertSame(0, $reaped['attempts']);
+        $this->assertNotSame(worker_registry::STATUS_CRASHED, (int) $DB->get_field(
+            'local_catquizlab_worker',
+            'status',
+            ['id' => $id]
+        ), 'the newer generation is not marked');
+        $this->assertSame(attempt_scheduler::STATUS_RUNNING, $this->attempt_status($claim), 'its sitting stays');
+        $this->assertNotSame('', $old);
+
+        // Without anything in between: the generation read is reaped, its exact lease set given back.
+        $reaped = worker_registry::reap();
+        $this->assertSame(1, $reaped['attempts']);
+        $this->assertSame(worker_registry::STATUS_CRASHED, (int) $DB->get_field(
+            'local_catquizlab_worker',
+            'status',
+            ['id' => $id]
+        ));
+        $this->assertSame(attempt_scheduler::STATUS_QUEUED, $this->attempt_status($claim));
+    }
+
+    /**
+     * A launch spawns only into the slot its plan took, under the plan's generation (#184): one re-taken since is not
+     * the plan's.
+     *
+     * @return void
+     */
+    public function test_a_spawn_is_bound_to_the_planned_generation(): void {
+        global $DB;
+        $this->resetAfterTest();
+
+        $id = worker_registry::acquire_slot(1, 'w-plan');
+        $planned = (string) $DB->get_field('local_catquizlab_worker', 'generation', ['id' => $id]);
+        $this->assertTrue(\local_catquizlab\local\worker_launcher::still_planned('w-plan', $planned));
+        $this->assertFalse(\local_catquizlab\local\worker_launcher::still_planned('w-plan', ''));
+        $DB->set_field('local_catquizlab_worker', 'generation', 'g-adopted', ['id' => $id]);
+        $this->assertFalse(\local_catquizlab\local\worker_launcher::still_planned('w-plan', $planned));
+        $DB->delete_records('local_catquizlab_worker', ['id' => $id]);
+        $this->assertFalse(\local_catquizlab\local\worker_launcher::still_planned('w-plan', $planned));
     }
 }

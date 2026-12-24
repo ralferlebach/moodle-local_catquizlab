@@ -493,6 +493,8 @@ final class provisioning_test extends \advanced_testcase {
             'tries' => 1, 'executionid' => 1, 'leaseowner' => 'w', 'leaseexpires' => time() + 300, 'timecreated' => time(),
             'timemodified' => time(),
         ]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
 
         // From the lease holder (#173): a report of anybody else is not applied at all.
         \local_catquizlab\external\job_complete::execute($attemptid, 'finished', 1200, 0, '', '', 'w', '', 1);

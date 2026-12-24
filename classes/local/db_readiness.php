@@ -64,11 +64,19 @@ class db_readiness {
 
     /** @var string[] MariaDB/MySQL status counters read (#182 AK05). */
     public const MARIADB_STATUS = ['threads_connected', 'max_used_connections', 'innodb_buffer_pool_reads',
-        'innodb_buffer_pool_read_requests', 'innodb_log_waits', 'innodb_row_lock_waits', 'aborted_connects', 'uptime'];
+        'innodb_buffer_pool_read_requests', 'innodb_log_waits', 'innodb_row_lock_waits', 'aborted_connects', 'uptime',
+        'uptime_since_flush_status'];
 
     /** @var string[] Counters compared as deltas between two snapshots. */
     public const DELTAS = ['innodb_log_waits', 'innodb_row_lock_waits', 'innodb_buffer_pool_reads',
         'innodb_buffer_pool_read_requests', 'aborted_connects'];
+
+    /**
+     * @var string[] The tables an answer writes to, read for the bytes per answer (#182 AK04): the question engine's
+     *     three, and the CAT engine's progress events where the engine keeps them (local_catquiz #177).
+     */
+    public const ANSWER_TABLES = ['question_attempts', 'question_attempt_steps', 'question_attempt_step_data',
+        'local_catquiz_progress_steps'];
 
     /** @var string[] PostgreSQL settings read. */
     public const POSTGRES_SETTINGS = ['shared_buffers', 'max_connections', 'effective_cache_size', 'server_version',
@@ -149,7 +157,7 @@ class db_readiness {
      * The facts, kept for TTL seconds (the one write of this class: the plugin's config).
      *
      * @param bool $refresh Read again now.
-     * @return array
+     * @return array<mixed>
      */
     public static function facts(bool $refresh = false): array {
         $kept = json_decode((string) get_config('local_catquizlab', self::KEPT), true);
@@ -177,7 +185,7 @@ class db_readiness {
     /**
      * Whether the snapshot before is of the same run of the same server as these facts (#182 AK05, re-audit 05.12.2026).
      *
-     * @param array $facts facts() with 'previous'.
+     * @param mixed[] $facts facts() with 'previous'.
      * @return bool
      */
     public static function comparable(array $facts): bool {
@@ -197,21 +205,53 @@ class db_readiness {
             return false;
         }
 
-        return abs((int) $now - (int) $before) <= self::EPOCH_TOLERANCE;
+        if (abs((int) $now - (int) $before) > self::EPOCH_TOLERANCE) {
+            return false;
+        }
+
+        // The same counter base too (re-audit 08.12.2026): PostgreSQL's stats_reset, MariaDB's FLUSH STATUS. A reset
+        // between the two snapshots starts the counters again without a restart.
+        $base = self::counter_base($facts);
+        $basebefore = self::counter_base($previous);
+
+        return $base !== null && $basebefore !== null && abs($base - $basebefore) <= self::EPOCH_TOLERANCE;
+    }
+
+    /**
+     * When the counters of a snapshot started, as far as the server says: PostgreSQL's last stats_reset, MariaDB's
+     * time of the last FLUSH STATUS (from Uptime_since_flush_status), else the server's start.
+     *
+     * @param mixed[] $facts A snapshot (facts() or its 'previous').
+     * @return int|null An epoch (whole seconds, within EPOCH_TOLERANCE of another reading of the same base); null when not
+     *     known.
+     */
+    public static function counter_base(array $facts): ?int {
+        $status = (array) ($facts['status'] ?? []);
+        if (is_numeric($status['statsreset'] ?? null)) {
+            return (int) $status['statsreset'];
+        }
+        if (is_numeric($status['uptime_since_flush_status'] ?? null) && isset($facts['time'])) {
+            return (int) $facts['time'] - (int) $status['uptime_since_flush_status'];
+        }
+        $boot = $facts['bootepoch'] ?? null;
+
+        return is_numeric($boot) ? (int) $boot : null;
     }
 
     /**
      * Read the facts now. Writes nothing.
      *
-     * @return array{time: int, family: string, vendor: string, version: string, variables: array, absent: string[],
-     *     status: array, sizes: array, traces: array, errors: array<string, string>}
+     * @return array{time: int, family: string, vendor: string, version: string, variables: array<mixed>, absent: string[],
+     *     status: array<mixed>, sizes: array<mixed>, traces: array<mixed>, errors: array<string, string>, bootepoch?: int}
      */
     public static function read(): array {
         global $DB;
 
         $family = $DB->get_dbfamily();
+        /** @var array<string, string> $errors */
+        $errors = [];
         $facts = ['time' => time(), 'family' => $family, 'vendor' => '', 'version' => '', 'variables' => [], 'absent' => [],
-            'status' => [], 'sizes' => static::nosizes(), 'traces' => ['bytes' => null, 'sittings' => 0], 'errors' => []];
+            'status' => [], 'sizes' => static::nosizes(), 'traces' => ['bytes' => null, 'sittings' => 0], 'errors' => $errors];
         try {
             $facts['vendor'] = (string) $DB->get_dbvendor();
             $info = $DB->get_server_info();
@@ -223,10 +263,7 @@ class db_readiness {
         if ($family === 'mysql') {
             // Which server: the driver's vendor, or the version string (MariaDB says so in it).
             if (
-                $facts['vendor'] !== 'mariadb' && stripos(
-                    $facts['version'] . ' ' . ($facts['variables']['version'] ?? ''),
-                    'mariadb'
-                ) !== false
+                $facts['vendor'] !== 'mariadb' && stripos($facts['version'], 'mariadb') !== false
             ) {
                 $facts['vendor'] = 'mariadb';
             }
@@ -285,18 +322,30 @@ class db_readiness {
             // Checkpoint pressure (#182 AK05, re-audit 05.12.2026): checkpoints the server had to request because the WAL
             // filled up, beside those of its timer — PostgreSQL 17 keeps them in pg_stat_checkpointer, before in
             // pg_stat_bgwriter. A counter, judged only as a delta between two snapshots (evaluate()); not readable:
-            // unknown, never fine. Readable for every role (no pg_monitor needed).
-            foreach (
-                [
-                    "SELECT num_requested AS requested, num_timed AS timed FROM pg_stat_checkpointer",
-                    "SELECT checkpoints_req AS requested, checkpoints_timed AS timed FROM pg_stat_bgwriter",
-                ] as $sql
-            ) {
+            // unknown, never fine. Readable for every role (no pg_monitor needed). The view by the server's version, as the
+            // connection reports it (no query): a failed first try cost PostgreSQL 16 a query beyond the budget (2026120900,
+            // #182 DoD03, readiness adapters on Moodle 5.3: 9 queries for 8). The other view stays the fallback.
+            $major = (int) ($DB->get_server_info()['version'] ?? 0);
+            $views = [
+                "SELECT num_requested AS requested, num_timed AS timed,
+                        FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_checkpointer",
+                "SELECT checkpoints_req AS requested, checkpoints_timed AS timed,
+                        FLOOR(EXTRACT(EPOCH FROM stats_reset)) AS statsreset FROM pg_stat_bgwriter",
+            ];
+            if ($major > 0 && $major < 17) {
+                $views = array_reverse($views);
+            }
+            foreach ($views as $sql) {
                 try {
                     $row = $DB->get_record_sql($sql);
                     if ($row) {
                         $facts['status']['checkpoints_req'] = (int) $row->requested;
                         $facts['status']['checkpoints_timed'] = (int) $row->timed;
+                        // When these counters were last reset (re-audit 08.12.2026): a reset without a restart starts them
+                        // again from 0; two snapshots across it are not a delta.
+                        if (is_numeric($row->statsreset ?? null)) {
+                            $facts['status']['statsreset'] = (int) $row->statsreset;
+                        }
                         break;
                     }
                 } catch (\dml_exception $e) {
@@ -320,7 +369,8 @@ class db_readiness {
             $trace = $DB->get_record_sql(
                 "SELECT SUM(COALESCE(tracebytes, 0)) AS bytes, COUNT(1) AS n FROM {local_catquizlab_attempt}
                   WHERE status IN (:collected, :validated) AND tracebytes > 0",
-                ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED]
+                ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED],
+                MUST_EXIST
             );
             $facts['traces'] = ['bytes' => (int) ($trace->n ?? 0) > 0 ? (int) $trace->bytes : null,
                 'sittings' => (int) ($trace->n ?? 0)];
@@ -348,7 +398,7 @@ class db_readiness {
      *
      * @param string $show SHOW GLOBAL VARIABLES or SHOW GLOBAL STATUS.
      * @param string[] $names The names.
-     * @param array $errors Where a failure is said.
+     * @param string[] $errors Where a failure is said.
      * @param string $what Which read.
      * @return array<string, string>
      */
@@ -361,7 +411,7 @@ class db_readiness {
             $out = [];
             foreach ($rows as $row) {
                 $row = array_values((array) $row);
-                $out[strtolower((string) $row[0])] = (string) ($row[1] ?? '');
+                $out[strtolower((string) ($row[0] ?? ''))] = (string) ($row[1] ?? '');
             }
             $rows->close();
 
@@ -378,7 +428,7 @@ class db_readiness {
      *
      * @param string $sql The query, up to "name " (the IN list follows).
      * @param string[] $names The names.
-     * @param array $errors Where a failure is said.
+     * @param string[] $errors Where a failure is said.
      * @param string $what Which read, for $errors.
      * @return array<string, string>
      */
@@ -403,7 +453,7 @@ class db_readiness {
     /**
      * Sizes not read.
      *
-     * @return array
+     * @return array<mixed>
      */
     protected static function nosizes(): array {
         return ['total' => null, 'data' => null, 'index' => null, 'schema' => null, 'schemainnodb' => null, 'groups' => [],
@@ -417,8 +467,8 @@ class db_readiness {
      *
      * @param string $sql The query (name, databytes, indexbytes, nrows, engine).
      * @param string $prefix The site's table prefix.
-     * @param array $errors Where a failure is said.
-     * @return array
+     * @param string[] $errors Where a failure is said.
+     * @return array<mixed>
      */
     protected static function sizes(string $sql, string $prefix, array &$errors): array {
         global $DB;
@@ -461,8 +511,8 @@ class db_readiness {
                     break;
                 }
             }
-            if (in_array($name, ['question_attempts', 'question_attempt_steps', 'question_attempt_step_data'], true)) {
-                $out['rows'][$name] = ['bytes' => $bytes, 'rows' => (int) $row->nrows];
+            if (in_array($name, self::ANSWER_TABLES, true)) {
+                $out['rows'][$name] = ['bytes' => $bytes, 'rows' => (int) $row->nrows, 'index' => (int) $row->indexbytes];
             }
             if ($engine === null) {
                 // A table whose engine the server does not say (a view, a broken table): not counted as InnoDB.
@@ -479,16 +529,20 @@ class db_readiness {
      * What the planned work adds to the database (#182 AK04): answers and bytes, from the plan and what this site has
      * stored so far. Writes nothing; reads nothing beyond the facts.
      *
-     * The question engine's bytes per answer: its three tables' size (data and indexes) over their row estimates —
-     * one question attempt, about two steps and their data per answer. The lab's trace bytes per sitting from what it
-     * collected. A range from the plan's least and most remaining answers; a reserve for free space and growth said
-     * apart. Without stored answers there is nothing to measure from: unknown; without traces: partial.
+     * The bytes per answer, calibrated on this site (re-audit 08.12.2026: no longer one question attempt with an assumed
+     * two steps and two data rows): the size (data and indexes) of each table an answer writes to over the question
+     * attempts stored — what an answer has cost here, steps and data as many as there really are, the CAT engine's
+     * progress events included where it keeps them. Its index part apart (qubaindex). The lab's trace bytes per sitting
+     * from what it collected. A range from the plan's least and most remaining answers; a reserve for free space and
+     * growth said apart. Without stored answers there is nothing to measure from: unknown; without traces or a table of
+     * the question engine: partial.
      *
-     * @param int|array $plan As plan(), or (older callers) the answers at most.
+     * @param int|mixed[] $plan As plan(), or (older callers) the answers at most.
      * @param int $sittings With an int $plan: the sittings.
-     * @param array $facts As facts().
-     * @return array{answers: int, answersmin: int, sittings: int, perquba: ?float, pertrace: ?float, quba: ?int,
-     *     qubamin: ?int, traces: ?int, reserve: ?int, bytes: ?int, basis: string}
+     * @param mixed[] $facts As facts().
+     * @return array{answers: int, answersmin: int, sittings: int, perquba: ?float, perindex: ?float, pertrace: ?float,
+     *     quba: ?int, qubaindex: ?int, qubamin: ?int, traces: ?int, reserve: ?int, bytes: ?int, basis: string,
+     *     missingbasis: string[]}
      */
     public static function need($plan, int $sittings, array $facts): array {
         if (!is_array($plan)) {
@@ -498,17 +552,20 @@ class db_readiness {
         $answersmin = (int) ($plan['answersmin'] ?? $answers);
         $sittings = (int) ($plan['sittings'] ?? $sittings);
         $rows = $facts['sizes']['rows'] ?? [];
-        $perquba = null;
-        // Which of the three tables the estimate stands on: one without rows (or not read) is a missing basis, not 0
-        // bytes (re-audit 03.12.2026 §3.12, #182 AK04) — the estimate is then partial, and says which is missing.
+        $perquba = $perindex = null;
+        // Which of the question engine's three tables the estimate stands on: one without rows (or not read) is a missing
+        // basis, not 0 bytes (re-audit 03.12.2026 §3.12, #182 AK04) — the estimate is then partial, and says which is
+        // missing. The CAT engine's progress events count where they are; an engine without them writes none.
         $missingbasis = [];
-        if (!empty($rows['question_attempts']['rows'])) {
-            $perquba = 0.0;
-            foreach (['question_attempts' => 1, 'question_attempt_steps' => 2, 'question_attempt_step_data' => 2] as $t => $k) {
+        $attempts = is_array($rows) ? (int) ($rows['question_attempts']['rows'] ?? 0) : 0;
+        if ($attempts > 0) {
+            $perquba = $perindex = 0.0;
+            foreach (self::ANSWER_TABLES as $t) {
                 $r = $rows[$t] ?? null;
                 if ($r !== null && (int) $r['rows'] > 0) {
-                    $perquba += $k * (int) $r['bytes'] / (int) $r['rows'];
-                } else {
+                    $perquba += (int) $r['bytes'] / $attempts;
+                    $perindex += (int) ($r['index'] ?? 0) / $attempts;
+                } else if ($t !== 'local_catquiz_progress_steps') {
                     $missingbasis[] = $t;
                 }
             }
@@ -517,13 +574,15 @@ class db_readiness {
         $pertrace = $traced > 0 && ($facts['traces']['bytes'] ?? null) !== null ? (float) $facts['traces']['bytes'] / $traced
             : null;
         $quba = $perquba === null ? null : (int) round($answers * $perquba);
+        $qubaindex = $perindex === null ? null : (int) round($answers * $perindex);
         $qubamin = $perquba === null ? null : (int) round($answersmin * $perquba);
         $traces = $pertrace === null ? null : (int) round($sittings * $pertrace);
         $bytes = $quba === null ? null : $quba + (int) $traces;
         $reserve = $bytes === null ? null : (int) round($bytes * self::DISK_RESERVE);
 
         return ['answers' => $answers, 'answersmin' => $answersmin, 'sittings' => $sittings, 'perquba' => $perquba,
-            'pertrace' => $pertrace, 'quba' => $quba, 'qubamin' => $qubamin, 'traces' => $traces, 'reserve' => $reserve,
+            'perindex' => $perindex, 'pertrace' => $pertrace, 'quba' => $quba, 'qubaindex' => $qubaindex,
+            'qubamin' => $qubamin, 'traces' => $traces, 'reserve' => $reserve,
             'bytes' => $bytes, 'missingbasis' => $missingbasis,
             // Planned sittings whose answer budget is not known (a run not set up whose design has no maximum): the
             // estimate is partial, never complete (#182 AK04).
@@ -540,7 +599,8 @@ class db_readiness {
      *
      * @param int $experimentid The experiment (0: use $runid).
      * @param int $runid The run (with $experimentid 0).
-     * @return array{workers: int, sittings: int, budget: int, stored: int, answers: int, answersmin: int, runs: array}
+     * @return array{workers: int, live: int, sittings: int, unbuilt: int, budget: int, stored: int, answers: int,
+     *     answersmin: int, runs: array<int, array<string, int>>, missingruns?: int, budgetunknown?: int}
      */
     public static function plan(int $experimentid, int $runid = 0): array {
         global $DB;
@@ -592,11 +652,11 @@ class db_readiness {
             $row = $rows[$id] ?? null;
             $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
             $planned = setup_evidence::planned_sittings($manifest);
-            $total = $row ? (int) $row->total : 0;
+            $total = $row !== null ? (int) $row->total : 0;
             // Planned and not created: open work of a run not (or not wholly) set up, unless it is finished or stopped.
             $unbuilt = in_array((int) $run->status, [registry::STATUS_FINISHED, registry::STATUS_CANCELLED], true) ? 0
                 : max(0, $planned - $total);
-            $n = ($row ? (int) $row->n : 0) + $unbuilt;
+            $n = ($row !== null ? (int) $row->n : 0) + $unbuilt;
             if ($n === 0) {
                 continue;
             }
@@ -607,7 +667,7 @@ class db_readiness {
             $max = $max > 0 ? $max : $pool;
             $min = (int) ($options['minquestions'] ?? 0);
             $min = $min > 0 ? min($min, $max) : $max;
-            $stored = $row ? (int) $row->stored : 0;
+            $stored = $row !== null ? (int) $row->stored : 0;
             $out['sittings'] += $n;
             $out['unbuilt'] += $unbuilt;
             $out['budget'] += $n * max(0, $max);
@@ -621,8 +681,9 @@ class db_readiness {
         // budget of their own design — the pool of a run not set up is not known, so a design without a maximum adds
         // its sittings and says the budget is unknown (budgetunknown), never 0 answers.
         if ($experimentid > 0) {
-            foreach (experiment_service::missing_runs($experimentid, $runs) as $cell) {
-                $definition = (array) ($cell['definition'] ?? []);
+            // Before the first row, the whole plan: the need of an experiment not created yet (re-audit 08.12.2026).
+            foreach (experiment_service::planned_without_rows($experimentid, $runs) as $cell) {
+                $definition = ($cell['definition'] ?? []);
                 $options = $definition === [] ? [] : test_provisioner::options_from_definition($definition);
                 $max = (int) ($options['maxquestions'] ?? 0);
                 $max = max(0, $max);
@@ -649,26 +710,40 @@ class db_readiness {
      * configured (#182 AK06, a change of parallelism). Without an experiment in the line: the workers and nothing
      * planned — the connections are judged, the growth is not.
      *
-     * @return array As plan().
+     * @return array<mixed> As plan().
      */
     public static function plan_site(): array {
         global $DB;
 
-        $out = null;
         $ids = $DB->get_manager()->table_exists('local_catquizlab_execqueue') ? $DB->get_fieldset_select(
             'local_catquizlab_execqueue',
             'DISTINCT experimentid',
             'state IN (:waiting, :running)',
             ['waiting' => execution_queue::WAITING, 'running' => execution_queue::RUNNING]
         ) : [];
-        foreach ($ids as $id) {
+
+        return self::plan_for(array_map('intval', $ids));
+    }
+
+    /**
+     * The plan of several experiments together (#182, #195): a batch start judged as what will be in the line with it,
+     * the same way a single start is — not a second rule.
+     *
+     * @param int[] $experimentids The experiments.
+     * @return array<mixed> As plan().
+     */
+    public static function plan_for(array $experimentids): array {
+        $out = null;
+        foreach (array_values(array_unique(array_map('intval', $experimentids))) as $id) {
             $plan = self::plan((int) $id);
             if ($out === null) {
                 $out = $plan;
                 continue;
             }
             foreach (['sittings', 'budget', 'stored', 'answers', 'answersmin', 'unbuilt', 'missingruns', 'budgetunknown'] as $key) {
-                $out[$key] = (int) ($out[$key] ?? 0) + (int) ($plan[$key] ?? 0);
+                $mine = $out[$key] ?? 0;
+                $theirs = $plan[$key] ?? 0;
+                $out[$key] = (is_int($mine) ? $mine : 0) + (is_int($theirs) ? $theirs : 0);
             }
             $out['runs'] += $plan['runs'];
         }
@@ -680,7 +755,7 @@ class db_readiness {
      * The findings for the whole site's plan (plan_site()), with the growth only when something is planned.
      *
      * @param bool $refresh Read the facts again now.
-     * @return array As evaluate().
+     * @return array<mixed> As evaluate().
      */
     public static function site_findings(bool $refresh = false): array {
         $facts = static::facts($refresh);
@@ -730,10 +805,10 @@ class db_readiness {
     /**
      * The findings for the facts and the plan.
      *
-     * @param array $facts As facts().
-     * @param array $plan The planned worker slots (workers), answers and sittings (plan()).
-     * @param array $need As need(), or [] when not asked.
-     * @return array<int, array{key: string, status: string, value: ?string, wanted: ?string, unit: string, a: array,
+     * @param mixed[] $facts As facts().
+     * @param mixed[] $plan The planned worker slots (workers), answers and sittings (plan()).
+     * @param mixed[] $need As need(), or [] when not asked.
+     * @return array<int, array{key: string, status: string, value: ?string, wanted: ?string, unit: string, a: array<mixed>,
      *     text: string}>
      */
     public static function evaluate(array $facts, array $plan, array $need = []): array {
@@ -742,9 +817,16 @@ class db_readiness {
         $s = $facts['status'] ?? [];
         $absent = (array) ($facts['absent'] ?? []);
         $errors = (array) ($facts['errors'] ?? []);
-        $add = static function (string $key, string $status, $value, $wanted, string $unit, array $a = []) use (&$out): void {
+        $add = static function (
+            string $key,
+            string $status,
+            mixed $value,
+            mixed $wanted,
+            string $unit,
+            array $a = []
+        ) use (&$out): void {
             $out[] = ['key' => $key, 'status' => $status, 'value' => $value === null ? null : (string) $value,
-                'wanted' => $wanted === null ? null : (string) $wanted, 'unit' => $unit, 'a' => $a];
+                'wanted' => $wanted === null ? null : (string) $wanted, 'unit' => $unit, 'a' => $a, 'text' => ''];
         };
         $sizes = $facts['sizes'] ?? static::nosizes();
         // The coverage compares the pool with this site's InnoDB tables (#182 AK03); for PostgreSQL the site's tables.
@@ -766,13 +848,26 @@ class db_readiness {
                 return null;
             }
             $before = $facts['previous']['status'][$name] ?? null;
-            if ($comparable && $before !== null && is_numeric($before) && (int) $s[$name] >= (int) $before) {
+            if ($comparable && $before !== null && is_numeric($before)) {
+                if ((int) $s[$name] < (int) $before) {
+                    // The counter went back within one run of the server: reset by hand. No rate, no total — unknown.
+                    return null;
+                }
                 return ['n' => (int) $s[$name] - (int) $before,
                     'seconds' => (int) $facts['time'] - (int) $facts['previous']['time'],
                     'since' => 'snapshot'];
             }
+            // Since the counters started: the last reset where the server says it, else its start (re-audit 08.12.2026).
+            $seconds = null;
+            if (is_numeric($s['statsreset'] ?? null)) {
+                $seconds = max(0, (int) $facts['time'] - (int) $s['statsreset']);
+            } else if (is_numeric($s['uptime_since_flush_status'] ?? null)) {
+                $seconds = (int) $s['uptime_since_flush_status'];
+            } else if (isset($s['uptime'])) {
+                $seconds = (int) $s['uptime'];
+            }
 
-            return ['n' => (int) $s[$name], 'seconds' => isset($s['uptime']) ? (int) $s['uptime'] : null, 'since' => 'start'];
+            return ['n' => (int) $s[$name], 'seconds' => $seconds, 'since' => 'start'];
         };
         $read = static function (string $name) use ($v, $absent, $errors): array {
             if (array_key_exists($name, $v)) {
@@ -965,14 +1060,15 @@ class db_readiness {
             $off = [];
             $unread = [];
             foreach ($names as $part => $variable) {
-                if ($profile[$part] === null) {
+                $want = $profile[$part] ?? null;
+                if ($want === null) {
                     continue;
                 }
                 if (!isset($v[$variable]) || !is_numeric($v[$variable])) {
                     $unread[] = $variable;
-                } else if ((int) $v[$variable] !== $profile[$part]) {
+                } else if ((int) $v[$variable] !== $want) {
                     $off[] = $variable . ' ' . static::human((string) $v[$variable], 'bytes') . ' ≠ '
-                        . static::human((string) $profile[$part], 'bytes');
+                        . static::human((string) $want, 'bytes');
                 }
             }
             $add(
@@ -1009,6 +1105,7 @@ class db_readiness {
                     'answers' => $need['answers'], 'answersmin' => $need['answersmin'] ?? $need['answers'],
                     'perquba' => round((float) $need['perquba']),
                     'quba' => static::human((string) $need['quba'], 'bytes'),
+                    'qubaindex' => static::human($need['qubaindex'] === null ? null : (string) $need['qubaindex'], 'bytes'),
                     'qubamin' => static::human((string) ($need['qubamin'] ?? $need['quba']), 'bytes'),
                     'traces' => static::human($need['traces'] === null ? null : (string) $need['traces'], 'bytes'),
                     'reserve' => static::human((string) $need['reserve'], 'bytes'),
@@ -1029,7 +1126,7 @@ class db_readiness {
     /**
      * The worst status of the findings: warn before unknown before ok; na alone is na.
      *
-     * @param array $findings As evaluate().
+     * @param mixed[] $findings As evaluate().
      * @return string
      */
     public static function overall(array $findings): string {

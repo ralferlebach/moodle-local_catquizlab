@@ -51,7 +51,7 @@ class model_catalog {
     /**
      * Every model: engine key, family, required item parameters, oracle family and label.
      *
-     * @var array<string, array>
+     * @var array<string, array<mixed>>
      */
     protected const CATALOG = [
         '1pl'  => [

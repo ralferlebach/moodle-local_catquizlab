@@ -61,9 +61,27 @@ class worker_access {
      * Read-only: this runs on page loads, and a check that changes the site is
      * not a check.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
+        // A page says it in several places and asked eight queries for each (#199 AK02); a view changes nothing of it.
+        if (!request_mode::read_only()) {
+            self::$verified = [];
+            return self::check();
+        }
+
+        return self::$verified[current_language()] ??= self::check();
+    }
+
+    /** @var array<string, array{ok: bool, steps: array<array<mixed>>, missing: string[]}> verify() of this view. */
+    protected static array $verified = [];
+
+    /**
+     * verify(), asked.
+     *
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
+     */
+    protected static function check(): array {
         global $DB;
 
         $component = 'local_catquizlab';
@@ -126,13 +144,13 @@ class worker_access {
         $assigned = $role && $user && $DB->record_exists('role_assignments', [
             'roleid' => $role->id, 'userid' => $user->id, 'contextid' => $context->id,
         ]);
-        $steps[] = self::step('assignment', get_string('access:assignment', $component), (bool) $assigned);
+        $steps[] = self::step('assignment', get_string('access:assignment', $component), $assigned);
 
         $authorised = $service && $user && ((int) $service->restrictedusers !== 1
             || $DB->record_exists('external_services_users', [
                 'externalserviceid' => $service->id, 'userid' => $user->id,
             ]));
-        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), (bool) $authorised);
+        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), $authorised);
 
         // The token has to belong to this user *and* this service. A token for
         // the right service and the wrong account fails with the same silence
@@ -171,7 +189,7 @@ class worker_access {
      * it twice is the same as running it once, and running it after a partial
      * manual setup completes that setup rather than duplicating it.
      *
-     * @return array{ok: bool, changed: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $DB, $CFG;
@@ -298,7 +316,7 @@ class worker_access {
         $id = core_compat::create_user($new, false, false);
         $changed[] = 'user';
 
-        return $DB->get_record('user', ['id' => $id]);
+        return $DB->get_record('user', ['id' => $id]) ?: null;
     }
 
     /**
@@ -329,7 +347,7 @@ class worker_access {
             $existing = $DB->get_record('role_capabilities', [
                 'roleid' => $role->id, 'capability' => $capability, 'contextid' => $context->id,
             ]);
-            if (!$existing || (int) $existing->permission !== CAP_ALLOW) {
+            if ($existing === false || (int) $existing->permission !== CAP_ALLOW) {
                 assign_capability($capability, CAP_ALLOW, $role->id, $context->id, true);
                 $changed[] = 'capabilities';
             }
@@ -392,7 +410,7 @@ class worker_access {
      * @param string $id Stable identifier.
      * @param string $label What it checks.
      * @param bool $ok Whether it holds.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok];

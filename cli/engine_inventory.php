@@ -98,8 +98,8 @@ foreach ($report['orphans'] ?? [] as $kind => $o) {
         '%-40s %7d  %s – %s  %s',
         $kind,
         $o['count'],
-        $o['oldest'] ? date('Y-m-d', $o['oldest']) : '-',
-        $o['newest'] ? date('Y-m-d', $o['newest']) : '-',
+        (int) ($o['oldest'] ?? 0) !== 0 ? date('Y-m-d', (int) $o['oldest']) : '-',
+        (int) ($o['newest'] ?? 0) !== 0 ? date('Y-m-d', (int) $o['newest']) : '-',
         implode(', ', array_map(static fn($k, $v) => $k . ' ' . $v, array_keys($o['components']), $o['components']))
     ));
 }

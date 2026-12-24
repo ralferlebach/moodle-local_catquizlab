@@ -79,20 +79,38 @@ class analysis_population {
      * The sittings of a selection, from the plan to the valid ones.
      *
      * @param results_query $query The selection; read once if it has not been.
-     * @return array planned, scheduled, started, failed, cancelled, collected, valid, invalid, unknown, unknownreasons,
+     * @return array<mixed> planned, scheduled, started, failed, cancelled, collected, valid, invalid, unknown, unknownreasons,
      *      engine (the engine's verdicts: valid, invalid, unknown), invalidreasons (code => n),
      *      runs (run id => strategy, cellkey, planned, scheduled, started, failed, cancelled, collected, valid),
      *      strategies (strategy => the same, summed), runids, filter, rule, pairs (complete, twins, strategies).
      */
     public static function funnel(results_query $query): array {
+        // The filter as this reader gave it: one snapshot serves a default said and the same default left out.
+        return ['filter' => $query->get_filter()]
+            + $query->snapshot('funnel', [self::threshold()], static fn(): array => self::compute($query));
+    }
+
+    /**
+     * funnel(), computed.
+     *
+     * @param results_query $query The selection.
+     * @return array<mixed>
+     */
+    protected static function compute(results_query $query): array {
         global $DB;
 
         $runs = $query->runs();
         $counts = $query->validity_counts();
         $perrun = [];
+        // The runs' rows in one read (#199 AK02: one get_record a run).
+        $records = [];
+        $configs = [];
+        foreach (array_chunk(array_map('intval', array_keys($runs)), 500) as $chunk) {
+            $records += $DB->get_records_list('local_catquizlab_run', 'id', $chunk);
+        }
         foreach ($runs as $runid => $run) {
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-            $definition = $record ? run_registry::definition_for($record) : [];
+            $record = $records[(int) $runid] ?? null;
+            $definition = $record ? run_registry::definition_for($record, $configs) : [];
             $perrun[(int) $runid] = [
                 'strategy' => (string) $run['strategy'],
                 'cellkey' => (string) $run['cellkey'],
@@ -127,33 +145,38 @@ class analysis_population {
                 $runid = (int) $row->runid;
                 $n = (int) $row->n;
                 $status = (int) $row->status;
-                $perrun[$runid]['scheduled'] += $n;
+                $entry = $perrun[$runid];
+                $entry['scheduled'] += $n;
                 if ($status !== attempt_scheduler::STATUS_QUEUED || (int) $row->begun === 1) {
-                    $perrun[$runid]['started'] += $n;
+                    $entry['started'] += $n;
                 }
                 if ($status === attempt_scheduler::STATUS_FAILED) {
-                    $perrun[$runid]['failed'] += $n;
+                    $entry['failed'] += $n;
                 }
                 if ($status === attempt_scheduler::STATUS_CANCELLED) {
-                    $perrun[$runid]['cancelled'] += $n;
+                    $entry['cancelled'] += $n;
                 }
                 if (
                     in_array($status, [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED], true)
                     && (int) $row->traced === 1
                 ) {
-                    $perrun[$runid]['collected'] += $n;
+                    $entry['collected'] += $n;
                 } else if (in_array($status, [attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED], true)) {
-                    $perrun[$runid]['withouttrace'] += $n;
+                    $entry['withouttrace'] += $n;
                 }
                 if ($status === attempt_scheduler::STATUS_TRACEPENDING) {
-                    $perrun[$runid]['tracepending'] += $n;
+                    $entry['tracepending'] += $n;
                 }
+                $perrun[$runid] = $entry;
             }
             $rows->close();
+            $excludedbyrun = progress_provenance::excluded_counts(array_keys($perrun));
             foreach (array_keys($perrun) as $runid) {
-                $excluded = progress_provenance::excluded_count([$runid]);
-                $perrun[$runid]['excluded'] = $excluded;
-                $perrun[$runid]['collected'] -= $excluded;
+                $excluded = $excludedbyrun[(int) $runid] ?? 0;
+                $entry = $perrun[$runid];
+                $entry['excluded'] = $excluded;
+                $entry['collected'] -= $excluded;
+                $perrun[$runid] = $entry;
             }
         }
 
@@ -212,10 +235,10 @@ class analysis_population {
     /**
      * Where the design has lost something — each as a code and what it concerns.
      *
-     * @param array $funnel From funnel().
-     * @param array|null $scales A scale coverage (results_query::scale_coverage()), on views made of scale results.
+     * @param mixed[] $funnel From funnel().
+     * @param mixed[]|null $scales A scale coverage (results_query::scale_coverage()), on views made of scale results.
      * @param int|null $threshold The warning threshold in percent; the setting by default.
-     * @return array[] Each: code, a (the string's parameters).
+     * @return array<array<mixed>> Each: code, a (the string's parameters).
      */
     public static function design_loss(array $funnel, ?array $scales = null, ?int $threshold = null): array {
         $threshold = $threshold ?? self::threshold();
@@ -263,7 +286,7 @@ class analysis_population {
     /**
      * A loss as a sentence.
      *
-     * @param array $loss One of design_loss()'s.
+     * @param mixed[] $loss One of design_loss()'s.
      * @return string
      */
     public static function message(array $loss): string {
@@ -274,8 +297,8 @@ class analysis_population {
      * The population as an export's metadata carries it: counts, reasons, losses — machine-readable.
      *
      * @param results_query $query The selection.
-     * @param array|null $scales A scale coverage, where the export is made of scale results.
-     * @return array
+     * @param mixed[]|null $scales A scale coverage, where the export is made of scale results.
+     * @return array<mixed>
      */
     public static function metadata(results_query $query, ?array $scales = null): array {
         $funnel = self::funnel($query);

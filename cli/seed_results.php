@@ -44,7 +44,7 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\test_flow;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 [$options] = cli_get_params(['persons' => 20, 'label' => 'PLOTS', 'invalid' => false, 'strategies' => 'fastest,allsubs',
     'length' => 6, 'identical' => false]);
@@ -55,7 +55,8 @@ $identical = !empty($options['identical']);
 // Option --invalid: collected, but without a final ability — none of them valid (#130).
 $invalid = !empty($options['invalid']);
 $persons = max(1, (int) $options['persons']);
-$label = preg_replace('/[^A-Z0-9_]/', '', strtoupper((string) $options['label'])) ?: 'PLOTS';
+$label = (string) preg_replace('/[^A-Z0-9_]/', '', strtoupper((string) $options['label']));
+$label = $label !== '' ? $label : 'PLOTS';
 
 $definition = experiment_definition::example_baseline();
 $definition['name'] = ucfirst(strtolower($label)) . ' ' . date('Ymd-His');
@@ -113,7 +114,8 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
             $estimate = round($truth + (mt_rand() / mt_getrandmax() - 0.5) * 2 / ($k + 1), 4);
             $path[] = ['step' => $k + 1, 'abilities' => ['1' => $estimate, '5' => $estimate]];
         }
-        $final = end($path)['abilities']['1'];
+        $last = end($path);
+        $final = $last === false ? $truth : $last['abilities']['1'];
         $finaltheta = $invalid ? [] : ['finaltheta' => $final];
         $information = 0.0;
         foreach ($played as $item) {
@@ -131,7 +133,7 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
             'runid' => $run->id, 'personid' => $personid, 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
             'runtimems' => 4000, 'timecreated' => time(), 'timemodified' => time(),
             'tracejson' => json_encode([
-                'finalse' => 1 / sqrt($information), 'information' => $information,
+                'finalse' => 1 / sqrt($information), 'finalsesource' => 'engine-root', 'information' => $information,
                 'items' => array_keys($played), 'nitems' => count($played),
                 'stopreason' => 'Reached maximum number of questions', 'scaleabilities' => [],
                 'abilitypath' => $path,

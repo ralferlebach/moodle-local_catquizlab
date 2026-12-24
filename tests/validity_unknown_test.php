@@ -52,7 +52,8 @@ final class validity_unknown_test extends \advanced_testcase {
             $DB->insert_record('local_catquizlab_attempt', (object) [
                 'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
                 'tries' => 1, 'engineattemptid' => 0, 'timecreated' => time(), 'timemodified' => time(),
-                'tracejson' => json_encode(['finaltheta' => 0.1 * $i, 'finalse' => 0.4, 'items' => [1, 2, 3, 4],
+                'tracejson' => json_encode(['finaltheta' => 0.1 * $i, 'finalse' => 0.4,
+                    'finalsesource' => 'engine-root', 'items' => [1, 2, 3, 4],
                     'responses' => [1 => 1.0, 2 => 0.0, 3 => 1.0, 4 => 0.0], 'nitems' => 4, 'stopreason' => '']),
             ]);
         }

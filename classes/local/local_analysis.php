@@ -51,9 +51,9 @@ class local_analysis {
     /**
      * Per-subscale observations for one attempt.
      *
-     * @param array $observation One row from {@see results_query::observations()}.
-     * @param array $scalemapindex Engine scale id => "category:subscale".
-     * @return array[] One row per aligned subscale, empty when nothing aligns.
+     * @param mixed[] $observation One row from {@see results_query::observations()}.
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
+     * @return array<array<mixed>> One row per aligned subscale, empty when nothing aligns.
      */
     public static function subscale_rows(array $observation, array $scalemapindex): array {
         $profile = (array) ($observation['profile'] ?? []);
@@ -64,7 +64,8 @@ class local_analysis {
             (array) ($trace['scaleabilities'] ?? []),
             $scalemapindex
         );
-        $ses = self::map_by_subscale((array) ($trace['scalestandarderrors'] ?? []), $scalemapindex);
+        // The engine's per-scale errors of the same attempt only (#197 AK02): a missing one stays missing.
+        $ses = self::map_by_subscale(se_source::scale_map($trace), $scalemapindex);
         // Validity per scale by the engine's definitions (#112): from the
         // engine's measures where the trace keeps them, from the trace's own
         // responses otherwise.
@@ -76,14 +77,35 @@ class local_analysis {
         if ($measure === false) {
             $measure = $trace['enginevalidity'] ?? engine_validity::measure_from_trace($trace, $runid);
         }
+        // The engine's measures, or none: what is not an array has none of them.
+        $measure = is_array($measure) ? $measure : [];
         $thresholds = engine_validity::thresholds($runid);
-        $scaleids = array_flip($scalemapindex);
+        // The engine scale of each subscale key: the one this sitting estimated, where a run has two generations of
+        // scales (CI 50873200366, Moodle 4.5 PHP 8.2 pgsql: array_flip() took whichever row the database listed last,
+        // the earlier generation in one cell, and the engine's verdict on the sitting's own scale was lost). Without
+        // such a choice, the last listed as before — scale_maps() lists by id, the later generation last.
+        $used = (array) ($trace['scaleabilities'] ?? []);
+        $scaleids = [];
+        foreach ($scalemapindex as $mapped => $mappedkey) {
+            $current = $scaleids[$mappedkey] ?? null;
+            if ($current === null || !array_key_exists($current, $used) || array_key_exists($mapped, $used)) {
+                $scaleids[$mappedkey] = $mapped;
+            }
+        }
         // More than one engine scale for one subscale of the design: whose
         // estimate would it be?
         $keycounts = array_count_values($scalemapindex);
 
         $trueglobal = (float) $truth['global'];
-        $estglobal = (float) ($trace['finaltheta'] ?? $observation['esttheta'] ?? 0.0);
+        // The global reference of every local deviation: the final θ from the same decision as the results row
+        // (#197 AK03, re-audit 2026121702). Where it is not known — contradicting the engine's root row, or none —
+        // there is no deviation, no error and no coverage: they stay empty and say why, never measured against 0.
+        $estglobal = se_source::theta($trace);
+        if ($estglobal === null && !isset($trace['finaltheta']) && is_numeric($observation['esttheta'] ?? null)) {
+            $estglobal = (float) $observation['esttheta'];
+        }
+        $reference = $estglobal !== null ? null : (($trace['finalthetasource'] ?? '') === se_source::CONFLICT
+            ? result_validity::THETA_CONFLICT : result_validity::NO_FINAL_THETA);
 
         $rows = [];
         foreach ($truth['subscales'] as $key => $truetheta) {
@@ -103,10 +125,12 @@ class local_analysis {
             // where every such decision is (#112).
             $reasons = result_validity::scale_reasons($measured, $itemcount, $thresholds, ($keycounts[$key] ?? 0) > 1);
             $enginescale = $measure['engine']['scales'][$catscaleid] ?? null;
+            $enginescale = is_array($enginescale) ? $enginescale : null;
             [$category, $subscale] = array_map('intval', explode(':', $key));
             $esttheta = (float) $estimates[$key];
             $truedelta = $truetheta - $trueglobal;
-            $estdelta = $esttheta - $estglobal;
+            $estdelta = $estglobal === null ? null : $esttheta - $estglobal;
+            $error = $estdelta === null ? null : $estdelta - $truedelta;
             $se = $ses[$key] ?? null;
 
             $rows[] = [
@@ -125,8 +149,10 @@ class local_analysis {
                 'truetheta'   => round($truetheta, 6),
                 'esttheta'    => round($esttheta, 6),
                 'truedelta'   => round($truedelta, 6),
-                'estdelta'    => round($estdelta, 6),
-                'error'       => round($estdelta - $truedelta, 6),
+                'estdelta'    => $estdelta === null ? null : round($estdelta, 6),
+                'error'       => $error === null ? null : round($error, 6),
+                // Why there is no deviation: the sitting's global reference is not known (#197 AK03).
+                'referencereason' => $reference,
                 'localse'     => $se === null ? null : round($se, 6),
                 // The items administered on the scale, from the sitting's own
                 // steps (#113): null where that is not known, 0 only where it
@@ -145,8 +171,8 @@ class local_analysis {
                 'enginescalevalid' => $enginescale === null ? null : (bool) $enginescale['valid'],
                 // The engine's own reasons, word for word (max_questions_exceeded among them; #136 AK 5).
                 'enginescalereasons' => array_values(array_map('strval', (array) ($enginescale['reasons'] ?? []))),
-                'within1se'   => $se === null ? null : abs($estdelta - $truedelta) <= $se,
-                'within2se'   => $se === null ? null : abs($estdelta - $truedelta) <= 2 * $se,
+                'within1se'   => $se === null || $error === null ? null : abs($error) <= $se,
+                'within2se'   => $se === null || $error === null ? null : abs($error) <= 2 * $se,
             ];
         }
 
@@ -163,10 +189,10 @@ class local_analysis {
      * is unique, and the scale result is valid — by the uniform rules or by the
      * engine's own verdict, as the view's rule says.
      *
-     * @param array $observation An observation with its detail (profile, trace).
-     * @param array $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $observation An observation with its detail (profile, trace).
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
-     * @return array[] The rows of subscale_rows() that are valid; none for a sitting that is not.
+     * @return array<array<mixed>> The rows of subscale_rows() that are valid; none for a sitting that is not.
      */
     public static function valid_rows(
         array $observation,
@@ -189,12 +215,17 @@ class local_analysis {
     /**
      * Whether a scale result is valid by the rule asked for, and has an administered item.
      *
-     * @param array $row A row of subscale_rows().
+     * @param mixed[] $row A row of subscale_rows().
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @return bool
      */
     public static function row_is_valid(array $row, string $rule = engine_validity::RULE_UNIFORM): bool {
         if ($row['items'] === null || (int) $row['items'] <= 0) {
+            return false;
+        }
+        // Without the sitting's global reference there is no deviation to put in any figure, by either rule
+        // (#197 AK03): the scale's own estimate and the engine's verdict stay in the row.
+        if (array_key_exists('estdelta', $row) && $row['estdelta'] === null) {
             return false;
         }
 
@@ -208,8 +239,9 @@ class local_analysis {
      * Per-subscale observations across a set of attempts.
      *
      * @param iterable $observations Rows, or a stream of rows, from {@see results_query::each_observation()}.
-     * @param array $scalemaps Run id => engine scale id => "category:subscale".
-     * @return array[] All subscale observations.
+     *     (Shape: iterable<mixed>.)
+     * @param mixed[] $scalemaps Run id => engine scale id => "category:subscale".
+     * @return array<array<mixed>> All subscale observations.
      */
     public static function rows(iterable $observations, array $scalemaps): array {
         return iterator_to_array(self::each_row($observations, $scalemaps), false);
@@ -223,9 +255,9 @@ class local_analysis {
      * own gave every sitting an empty profile — the subscale tab and the
      * subscale export were empty on real data from then until this.
      *
-     * @param iterable $observations Rows or a stream of rows.
-     * @param array $scalemaps Run id => engine scale id => "category:subscale".
-     * @return \Generator<array>
+     * @param iterable $observations Rows or a stream of rows. (Shape: iterable<mixed>.)
+     * @param mixed[] $scalemaps Run id => engine scale id => "category:subscale".
+     * @return \Generator<array<mixed>>
      */
     public static function each_row(iterable $observations, array $scalemaps): \Generator {
         foreach ($observations as $observation) {
@@ -248,8 +280,8 @@ class local_analysis {
      * of true and estimated deviation, per class of item count. The classes do
      * not say what is enough — they are for the diagnosis, not for a verdict.
      *
-     * @param iterable $rows Subscale observations.
-     * @return array[] One row per class of scale_exposure::CLASSES and one for an unknown count,
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
+     * @return array<array<mixed>> One row per class of scale_exposure::CLASSES and one for an unknown count,
      *      each: class, label, and summarise()'s measures; classes without a row are left out.
      */
     public static function by_item_class(iterable $rows): array {
@@ -259,7 +291,7 @@ class local_analysis {
         );
         $out = [];
         foreach (array_merge(array_column(scale_exposure::CLASSES, 'key'), [scale_exposure::CLASS_UNKNOWN]) as $key) {
-            if (empty($groups[$key]) || $groups[$key]['n'] === 0) {
+            if (($groups[$key]['n'] ?? 0) === 0) {
                 continue;
             }
             $out[] = ['class' => $key, 'label' => scale_exposure::class_label($key)] + $groups[$key];
@@ -271,8 +303,8 @@ class local_analysis {
     /**
      * Summarise the local recovery of a set of subscale observations.
      *
-     * @param iterable $rows Subscale observations.
-     * @return array The summary: n, bias, rmse, correlation, agreement, mean local SE.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
+     * @return array<mixed> The summary: n, bias, rmse, correlation, agreement, mean local SE.
      */
     public static function summarise(iterable $rows): array {
         return self::summarise_groups($rows, static fn(array $row): string => '')[''] ?? self::summary_of(self::sums());
@@ -282,13 +314,17 @@ class local_analysis {
      * Summarise rows by group in one reading of them (#147): what {@see summarise()} gives for each group's rows,
      * computed from the same numbers in the same order, without holding the rows.
      *
-     * @param iterable $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @param callable $groupof Row => its group.
-     * @return array<string, array> Group => summary, in the order first seen.
+     * @return array<string, array<mixed>> Group => summary, in the order first seen.
      */
     public static function summarise_groups(iterable $rows, callable $groupof): array {
         $sums = [];
         foreach ($rows as $row) {
+            // No global reference, no deviation (#197 AK03): such a row is in no summary (counted where coverage is).
+            if (array_key_exists('estdelta', $row) && $row['estdelta'] === null) {
+                continue;
+            }
             $group = (string) $groupof($row);
             $sums[$group] = $sums[$group] ?? self::sums();
             $sums[$group]['errors'][] = (float) $row['error'];
@@ -302,13 +338,13 @@ class local_analysis {
             }
         }
 
-        return array_map([self::class, 'summary_of'], $sums);
+        return array_map(static fn(array $sum): array => self::summary_of($sum), $sums);
     }
 
     /**
      * What a group's summary is made of, before any row.
      *
-     * @return array
+     * @return array<mixed>
      */
     protected static function sums(): array {
         return ['errors' => [], 'truedeltas' => [], 'estdeltas' => [], 'ses' => [], 'within1' => 0, 'within2' => 0,
@@ -318,8 +354,8 @@ class local_analysis {
     /**
      * The summary of what was gathered for a group.
      *
-     * @param array $sums What {@see sums()} started and the rows filled in.
-     * @return array
+     * @param mixed[] $sums What {@see sums()} started and the rows filled in.
+     * @return array<mixed>
      */
     protected static function summary_of(array $sums): array {
         ['errors' => $errors, 'truedeltas' => $truedeltas, 'estdeltas' => $estdeltas, 'ses' => $ses,
@@ -356,9 +392,9 @@ class local_analysis {
     /**
      * Group subscale observations and summarise each group.
      *
-     * @param iterable $rows Subscale observations.
+     * @param iterable $rows Subscale observations. (Shape: iterable<mixed>.)
      * @param string $groupby A field of the observations, e.g. 'key' or 'category'.
-     * @return array[] One row per group.
+     * @return array<array<mixed>> One row per group.
      */
     public static function group(iterable $rows, string $groupby): array {
         $groups = self::summarise_groups($rows, static fn(array $row): string => (string) $row[$groupby]);
@@ -375,12 +411,15 @@ class local_analysis {
     /**
      * Ranking measures for one attempt: did the strategy find the right subscales?
      *
-     * @param array $rows The attempt's subscale observations.
+     * @param mixed[] $rows The attempt's subscale observations.
      * @param string $strategy The strategy key, which decides what "first" means.
      * @param float $threshold The deficit threshold in logits.
-     * @return array|null The measures, or null with fewer than two subscales.
+     * @return array<mixed>|null The measures, or null with fewer than two subscales.
      */
     public static function ranking(array $rows, string $strategy, float $threshold = self::DEFAULT_DEFICIT_THRESHOLD): ?array {
+        // Only deviations against a known global reference can be ranked (#197 AK03).
+        $rows = array_values(array_filter($rows, static fn(array $r): bool => !array_key_exists('estdelta', $r)
+            || $r['estdelta'] !== null));
         if (count($rows) < 2) {
             return null;
         }
@@ -431,8 +470,8 @@ class local_analysis {
     /**
      * Aggregate ranking measures across attempts.
      *
-     * @param array $rankings Results of {@see self::ranking()}, nulls filtered out.
-     * @return array The aggregate: spearman, rank error, per-k measures and the pooled confusion matrix.
+     * @param mixed[] $rankings Results of {@see self::ranking()}, nulls filtered out.
+     * @return array<mixed> The aggregate: spearman, rank error, per-k measures and the pooled confusion matrix.
      */
     public static function aggregate_ranking(array $rankings): array {
         $rankings = array_values(array_filter($rankings));
@@ -484,7 +523,7 @@ class local_analysis {
     /**
      * Precision, recall and specificity of a pooled confusion matrix.
      *
-     * @param array $confusion With tp, fp, fn and tn.
+     * @param mixed[] $confusion With tp, fp, fn and tn.
      * @return array{precision: float|null, recall: float|null, specificity: float|null, accuracy: float|null}
      */
     public static function confusion_rates(array $confusion): array {
@@ -515,8 +554,8 @@ class local_analysis {
     /**
      * Re-key a per-engine-scale map onto subscale keys.
      *
-     * @param array $values Engine scale id => value.
-     * @param array $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $values Engine scale id => value.
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @return array<string, float>
      */
     protected static function map_by_subscale(array $values, array $scalemapindex): array {
@@ -534,8 +573,8 @@ class local_analysis {
     /**
      * The mean absolute difference between true and estimated rank.
      *
-     * @param array $truevalues True values, higher is first.
-     * @param array $estvalues Estimated values, higher is first.
+     * @param mixed[] $truevalues True values, higher is first.
+     * @param mixed[] $estvalues Estimated values, higher is first.
      * @return float|null
      */
     protected static function mean_rank_error(array $truevalues, array $estvalues): ?float {
@@ -557,7 +596,7 @@ class local_analysis {
     /**
      * Ranks of a list, 1 for the highest value.
      *
-     * @param array $values The values.
+     * @param mixed[] $values The values.
      * @return array<int, int> Index => rank.
      */
     protected static function ranks(array $values): array {
@@ -576,8 +615,8 @@ class local_analysis {
     /**
      * Pearson correlation of two equally long lists.
      *
-     * @param array $a First list.
-     * @param array $b Second list.
+     * @param mixed[] $a First list.
+     * @param mixed[] $b Second list.
      * @return float|null Null when it is undefined.
      */
     protected static function correlation(array $a, array $b): ?float {

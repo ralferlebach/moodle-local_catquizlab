@@ -157,7 +157,7 @@ class mode_detection {
      * Everything but the strategy — and the budget, which a strategy may have
      * of its own. Empty where the sitting has no twin: it cannot be paired.
      *
-     * @param array $observation An observation.
+     * @param mixed[] $observation An observation.
      * @return string
      */
     public static function pair_key(array $observation): string {
@@ -175,11 +175,11 @@ class mode_detection {
     /**
      * What one sitting contributes: compact, because fifty thousand of them are held at once.
      *
-     * @param array $observation An observation of every validity, with its detail (profile, trace).
-     * @param array $scalemapindex Engine scale id => "category:subscale".
+     * @param mixed[] $observation An observation of every validity, with its detail (profile, trace).
+     * @param mixed[] $scalemapindex Engine scale id => "category:subscale".
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
      * @param float $threshold The threshold in logits.
-     * @return array|null role, strategy, pairkey, valid, attemptid, twinid, withitems, truth (per target: number of true
+     * @return array<mixed>|null role, strategy, pairkey, valid, attemptid, twinid, withitems, truth (per target: number of true
      *      targets), scales (subscale key => [true deviation, estimated deviation]) — of valid scale results;
      *      null for a strategy without a role.
      */
@@ -225,6 +225,7 @@ class mode_detection {
             'pairkey' => self::pair_key($observation),
             'valid' => $valid,
             'attemptid' => (int) ($observation['attemptid'] ?? 0),
+            'runid' => (int) ($observation['runid'] ?? 0),
             // Who the point is (#144 AK6): the simulated person, the same in both sittings of a pair.
             'twinid' => (string) ($observation['twinid'] ?? ''),
             'withitems' => $withitems,
@@ -238,7 +239,7 @@ class mode_detection {
     /**
      * Scale results as one string: twenty bytes each instead of an array each.
      *
-     * @param array $scales Subscale key "category:subscale" => [true deviation, estimated deviation].
+     * @param mixed[] $scales Subscale key "category:subscale" => [true deviation, estimated deviation].
      * @return string
      */
     public static function pack_scales(array $scales): string {
@@ -254,8 +255,8 @@ class mode_detection {
     /**
      * The scale results of a sitting again.
      *
-     * @param string|array $packed From pack_scales(); an array is returned as it is.
-     * @return array Subscale key => [true deviation, estimated deviation].
+     * @param string|mixed[] $packed From pack_scales(); an array is returned as it is.
+     * @return array<mixed> Subscale key => [true deviation, estimated deviation].
      */
     public static function unpack_scales($packed): array {
         if (is_array($packed)) {
@@ -264,6 +265,9 @@ class mode_detection {
         $scales = [];
         for ($offset = 0, $length = strlen($packed); $offset < $length; $offset += 20) {
             $part = unpack('Vkey/etrue/eest', $packed, $offset);
+            if ($part === false) {
+                throw new \coding_exception('mode_detection: packed scales cut short at byte ' . $offset);
+            }
             $scales[intdiv($part['key'], 100000) . ':' . ($part['key'] % 100000)] = [$part['true'], $part['est']];
         }
 
@@ -273,9 +277,9 @@ class mode_detection {
     /**
      * Evaluate every targeted mode, and compare it with every baseline.
      *
-     * @param iterable $sittings Results of sitting(); nulls are skipped.
+     * @param iterable $sittings Results of sitting(); nulls are skipped. (Shape: iterable<mixed>.)
      * @param float $threshold The threshold in logits.
-     * @return array roles (role => sittings, valid, withitems, included), targets (target => own, baselines),
+     * @return array<mixed> roles (role => sittings, valid, withitems, included), targets (target => own, baselines),
      *      threshold, unassigned.
      */
     public static function analyse(
@@ -334,11 +338,11 @@ class mode_detection {
     /**
      * A set of sittings against the ground truth, for one mode's targets.
      *
-     * @param array $sittings Valid sittings.
+     * @param mixed[] $sittings Valid sittings.
      * @param string $target One of TARGETS: whose targets are looked for.
      * @param float $threshold The threshold in logits.
-     * @param array|null $onlyscales Sitting index => the scale keys to use; all valid ones by default.
-     * @return array sittings, scales, truetargets, targetscovered, tp, fp, fn, precision, recall, f1, bias, rmse,
+     * @param mixed[]|null $onlyscales Sitting index => the scale keys to use; all valid ones by default.
+     * @return array<mixed> sittings, scales, truetargets, targetscovered, tp, fp, fn, precision, recall, f1, bias, rmse,
      *      mae, correlation, targetrmse, targetn, spearman, ranked, topk (k => agreement, ndcg).
      */
     public static function evaluate(array $sittings, string $target, float $threshold, ?array $onlyscales = null): array {
@@ -387,14 +391,14 @@ class mode_detection {
             if ($defined && count($true) >= 2) {
                 $rho = diagnostics::spearman($true, $est);
                 if ($rho !== null) {
-                    $spearman[] = (float) $rho;
+                    $spearman[] = $rho;
                 }
                 foreach (self::TOPK as $k) {
                     if ($k > count($true)) {
                         continue;
                     }
                     $topk[$k]['agreement'][] = (float) diagnostics::topk_agreement($true, $est, $k)['fraction'];
-                    $topk[$k]['ndcg'][] = (float) diagnostics::ndcg_at_k($true, $est, $k);
+                    $topk[$k]['ndcg'][] = diagnostics::ndcg_at_k($true, $est, $k);
                 }
             }
         }
@@ -407,8 +411,8 @@ class mode_detection {
         $mean = static fn(array $values): ?float => $values === [] ? null : round(array_sum($values) / count($values), 6);
         $ranking = [];
         foreach ($topk as $k => $measures) {
-            $ranking[$k] = ['agreement' => $mean($measures['agreement'] ?? []), 'ndcg' => $mean($measures['ndcg'] ?? []),
-                'n' => count($measures['agreement'] ?? [])];
+            $ranking[$k] = ['agreement' => $mean($measures['agreement']), 'ndcg' => $mean($measures['ndcg']),
+                'n' => count($measures['agreement'])];
         }
         ksort($ranking);
 
@@ -442,11 +446,11 @@ class mode_detection {
     /**
      * A targeted mode beside a baseline: paired over the same simulated people where there are any.
      *
-     * @param array $own The mode's valid sittings.
-     * @param array $baseline The baseline's valid sittings.
+     * @param mixed[] $own The mode's valid sittings.
+     * @param mixed[] $baseline The baseline's valid sittings.
      * @param string $target One of TARGETS.
      * @param float $threshold The threshold in logits.
-     * @return array paired (bool), pairs, pairable (the mode's sittings that could have a twin), ambiguous,
+     * @return array<mixed> paired (bool), pairs, pairable (the mode's sittings that could have a twin), ambiguous,
      *      commonscales, pairwithitems, mode and baseline (evaluate() of each side on the pairs), common (each side on the scales
      *      valid in both: mode, baseline), points (one per twin and common subscale: x the baseline's signed local
      *      error Δ̂ − Δ, y the mode's; #144), personpoints (x baseline, y mode: mean absolute local error per person
@@ -454,20 +458,25 @@ class mode_detection {
      *      figures, where nothing pairs).
      */
     public static function compare(array $own, array $baseline, string $target, float $threshold): array {
-        // The baseline's sittings by person. A second sitting of the same
-        // person in the same conditions is not a second twin: the first stands.
+        // The baseline's sittings by person. A second sitting of the same person in the same conditions is not a
+        // second twin, and which of the two is the one is not guessed (#198 AK04: no first- or last-wins): the person
+        // has no baseline sitting then, and the pair is counted as ambiguous.
         $bykey = [];
+        $doubled = [];
         $ambiguous = 0;
         foreach ($baseline as $sitting) {
             if ($sitting['pairkey'] === '') {
                 continue;
             }
-            if (isset($bykey[$sitting['pairkey']])) {
+            if (isset($bykey[$sitting['pairkey']]) || isset($doubled[$sitting['pairkey']])) {
                 $ambiguous++;
+                $doubled[$sitting['pairkey']] = true;
+                unset($bykey[$sitting['pairkey']]);
                 continue;
             }
             $bykey[$sitting['pairkey']] = $sitting;
         }
+        $excluded = [];
 
         $modeside = [];
         $baseside = [];
@@ -476,13 +485,25 @@ class mode_detection {
         $scalepoints = [];
         $pairable = 0;
         $seen = [];
+        // The mode's sittings by key too: a twin that sat the mode twice in the same conditions pairs with neither
+        // (re-audit 2026122200 AK04: the first one used to stay paired).
+        $times = [];
+        foreach ($own as $sitting) {
+            if ($sitting['pairkey'] !== '') {
+                $times[$sitting['pairkey']] = ($times[$sitting['pairkey']] ?? 0) + 1;
+            }
+        }
         foreach ($own as $sitting) {
             $key = $sitting['pairkey'];
             if ($key === '') {
                 continue;
             }
-            if (isset($seen[$key])) {
-                $ambiguous++;
+            if (($times[$key] ?? 0) > 1) {
+                if (!isset($seen[$key])) {
+                    $ambiguous += $times[$key];
+                    $excluded[] = ['attemptid' => $sitting['attemptid'], 'reason' => 'twin-sat-' . $times[$key] . '-times'];
+                }
+                $seen[$key] = true;
                 continue;
             }
             $seen[$key] = true;
@@ -492,6 +513,11 @@ class mode_detection {
                 continue;
             }
             $twin = $bykey[$key];
+            if (($twin['role'] ?? '') === self::CLASSIC && !empty($sitting['noclassic'])) {
+                // The reference and this sitting disagree on an item both answered (#198): no pair, said.
+                $excluded[] = ['attemptid' => $sitting['attemptid'], 'reason' => (string) $sitting['noclassic']];
+                continue;
+            }
             $index = count($modeside);
             $modeside[] = $sitting;
             $baseside[] = $twin;
@@ -528,7 +554,8 @@ class mode_detection {
         $pairs = count($modeside);
         if ($pairs === 0) {
             return [
-                'paired' => false, 'pairs' => 0, 'pairable' => $pairable, 'ambiguous' => $ambiguous, 'commonscales' => 0,
+                'paired' => false, 'pairs' => 0, 'pairable' => $pairable, 'ambiguous' => $ambiguous,
+                'excluded' => $excluded, 'commonscales' => 0,
                 'points' => [], 'personpoints' => [], 'meandifference' => null,
                 // Nothing pairs: the baseline's own sittings, which are other people — and said to be.
                 'unpaired' => self::evaluate($baseline, $target, $threshold),
@@ -541,6 +568,7 @@ class mode_detection {
             'pairs' => $pairs,
             'pairable' => $pairable,
             'ambiguous' => $ambiguous,
+            'excluded' => $excluded,
             'commonscales' => array_sum(array_map('count', $common)),
             // What the mode's paired sittings had: every scale result with an administered item.
             'pairwithitems' => array_sum(array_column($modeside, 'withitems')),
@@ -560,11 +588,21 @@ class mode_detection {
     }
 
     /**
+     * analyse() of a selection, from its snapshot where its runs have finished (#199 AK04).
+     *
+     * @param results_query $query The selection.
+     * @return array<mixed>
+     */
+    public static function analysis_of(results_query $query): array {
+        return $query->snapshot('modes', [], static fn(): array => self::analyse(self::sittings($query)));
+    }
+
+    /**
      * The sittings of a selection, read once: every validity, so that what went in can be said against all.
      *
      * @param results_query $query The selection.
      * @param float $threshold The threshold in logits.
-     * @return \Generator<array|null>
+     * @return \Generator<array<mixed>|null>
      */
     public static function sittings(
         results_query $query,
@@ -574,13 +612,53 @@ class mode_detection {
         $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
         $all = new results_query(['validity' => result_validity::ALL] + $filter);
         $maps = $all->scale_maps();
+        $reference = self::reference_of($filter, $rule, $threshold);
+        $wanted = [];
         foreach ($all->each_observation() as $observation) {
             $map = $maps[$observation['runid']] ?? [];
             if ($map === [] || self::role((string) $observation['strategy']) === null) {
                 continue;
             }
-            yield self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
+            $sitting = self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
+            if ($sitting !== null && $reference !== null && in_array($sitting['role'], self::TARGETS, true)) {
+                $wanted[(string) $sitting['pairkey']] = true;
+                // The pair with the reference holds only for a twin compatible in this run, whose answers are keyed
+                // once and whose common items carry the reference's scores (#198; the pair list's own rule).
+                $problem = classic_reference::pair_problem($reference, $sitting, $observation);
+                if ($problem !== null) {
+                    $sitting['noclassic'] = $problem;
+                }
+            }
+            yield $sitting;
         }
+        // The CLASSIC reference of another experiment, keyed as this experiment's twins (#198): its sittings are read
+        // from the source, never copied; a target's own classical sitting of the same twin makes the pair ambiguous.
+        // Only those of the twins this selection holds a targeted sitting of (re-audit 2026122200 AK04): a filtered
+        // selection gets no reference sittings of conditions or twins it does not show.
+        foreach ($reference['sittings'] ?? [] as $key => $sitting) {
+            if (isset($wanted[(string) $key])) {
+                yield $sitting;
+            }
+        }
+    }
+
+    /**
+     * The checked CLASSIC reference of a selection, or null: only a selection of exactly one experiment has one, so
+     * that two campaigns compared with one reference stay two contrasts and no CLASSIC sitting counts twice (#198).
+     *
+     * @param mixed[] $filter The selection's filter.
+     * @param string $rule The validity rule.
+     * @param float $threshold The threshold in logits.
+     * @return array<mixed>|null classic_reference::sittings() of the experiment, when it is active and current.
+     */
+    public static function reference_of(array $filter, string $rule, float $threshold): ?array {
+        $experimentid = (int) ($filter['experimentid'] ?? 0);
+        if ($experimentid <= 0) {
+            return null;
+        }
+        $reference = classic_reference::sittings($experimentid, $rule, $threshold);
+
+        return $reference['active'] && $reference['current'] ? $reference : null;
     }
 
     /**
@@ -613,20 +691,51 @@ class mode_detection {
             'scalevalid', 'scalereasons', 'enginescalevalid', 'included',
             'truedelta', 'estdelta', 'error', 'localse', 'threshold',
             'truedeficit', 'estdeficit', 'truestrength', 'eststrength',
-            'baseline_allsubs', 'baseline_classic',
+            'baseline_allsubs', 'baseline_classic', 'baseline_classic_experiment', 'baseline_classic_status',
+            'baseline_classic_reason', 'baseline_classic_assignment',
         ];
         $rows = (static function () use ($query, $threshold): \Generator {
             $filter = $query->get_filter();
             $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
             $all = new results_query(['validity' => result_validity::ALL] + $filter);
             $maps = $all->scale_maps();
-            // First the twins each baseline has a valid sitting of.
+            // First the twins each baseline has a valid sitting of: one, or none (two are ambiguous, #198 AK04 —
+            // the last one used to stand); and the CLASSIC reference of another experiment, where one is assigned.
             $twins = [self::ALLSUBS => [], self::CLASSIC => []];
+            $sources = [];
+            $add = static function (string $role, string $key, int $attemptid, int $experimentid) use (&$twins, &$sources): void {
+                if (array_key_exists($key, $twins[$role])) {
+                    $twins[$role][$key] = null;
+                    return;
+                }
+                $twins[$role][$key] = $attemptid;
+                $sources[$role][$key] = $experimentid;
+            };
+            // The selection's own sittings, for the one decision (classic_reference::decide()).
+            $tally = classic_reference::tally();
             foreach ($all->each_observation() as $observation) {
                 $role = self::role((string) $observation['strategy']);
-                if (in_array($role, self::BASELINES, true) && $observation['valid']) {
-                    $twins[$role][self::pair_key($observation)] = (int) $observation['attemptid'];
+                if ($role !== null) {
+                    classic_reference::count($tally, ['role' => $role, 'pairkey' => self::pair_key($observation),
+                        'valid' => $observation['valid']]);
                 }
+                if (in_array($role, self::BASELINES, true) && $observation['valid']) {
+                    $add(
+                        $role,
+                        self::pair_key($observation),
+                        (int) $observation['attemptid'],
+                        (int) $observation['experimentid']
+                    );
+                }
+            }
+            $reference = classic_reference::sittings((int) ($filter['experimentid'] ?? 0), $rule, $threshold);
+            foreach ($reference['current'] ? $reference['sittings'] : [] as $key => $sitting) {
+                $add(
+                    self::CLASSIC,
+                    (string) $key,
+                    (int) $sitting['attemptid'],
+                    (int) $sitting['reference']['sourceexperimentid']
+                );
             }
             foreach ($all->each_observation() as $observation) {
                 $role = self::role((string) $observation['strategy']);
@@ -636,6 +745,26 @@ class mode_detection {
                 }
                 $pairkey = self::pair_key($observation);
                 $full = $observation + results_query::detail($observation);
+                // The reference's CLASSIC sitting of this twin is its baseline only where the pair holds — the rule of
+                // the dashboard and the pair list (re-audit 2026122200 AK05: the export named it regardless).
+                $classic = $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null;
+                $allsubs = $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null;
+                $classicstatus = '';
+                $classicreason = '';
+                if (in_array($role, self::TARGETS, true)) {
+                    $sitting = ['role' => $role, 'pairkey' => $pairkey, 'runid' => $observation['runid'],
+                        'twinid' => $observation['twinid'], 'valid' => $observation['valid']];
+                    $sitting['noclassic'] = $reference['current']
+                        ? classic_reference::pair_problem($reference, $sitting, $observation) : null;
+                    [$classicstatus, $classicreason] = classic_reference::decide($reference, $sitting, $tally);
+                    if ($classicstatus === classic_reference::EXCLUDED) {
+                        $classic = null;
+                    }
+                    // Not valid, or the twin sat the mode twice: no partner in the other baseline either, as on the dashboard.
+                    if (!$observation['valid'] || ($tally['times'][$role . '|' . $pairkey] ?? 0) > 1) {
+                        $allsubs = null;
+                    }
+                }
                 foreach (local_analysis::subscale_rows($full, $map) as $row) {
                     $true = (float) $row['truedelta'];
                     $est = (float) $row['estdelta'];
@@ -664,12 +793,22 @@ class mode_detection {
                         'localse' => $row['localse'],
                         'threshold' => abs($threshold),
                         'truedeficit' => (int) self::is_target($true, self::DEFICIT, $threshold),
-                        'estdeficit' => (int) self::is_target($est, self::DEFICIT, $threshold),
+                        'estdeficit' => $row['estdelta'] === null ? null : (int) self::is_target($est, self::DEFICIT, $threshold),
                         'truestrength' => (int) self::is_target($true, self::STRENGTH, $threshold),
-                        'eststrength' => (int) self::is_target($est, self::STRENGTH, $threshold),
+                        'eststrength' => $row['estdelta'] === null ? null
+                            : (int) self::is_target($est, self::STRENGTH, $threshold),
                         // The twin's sitting in each baseline, where it has a valid one.
-                        'baseline_allsubs' => $pairkey !== '' ? ($twins[self::ALLSUBS][$pairkey] ?? null) : null,
-                        'baseline_classic' => $pairkey !== '' ? ($twins[self::CLASSIC][$pairkey] ?? null) : null,
+                        'baseline_allsubs' => $allsubs,
+                        'baseline_classic' => $classic,
+                        // Where the CLASSIC sitting is from: this experiment, or the assigned reference (#198 AK05).
+                        'baseline_classic_experiment' => $classic !== null ? ($sources[self::CLASSIC][$pairkey] ?? null)
+                            : null,
+                        // The pair list's decision on this sitting and its reason (classic_reference::decide()), and
+                        // the fingerprint of the assignment it was made under.
+                        'baseline_classic_status' => $classicstatus,
+                        'baseline_classic_reason' => $classicreason,
+                        'baseline_classic_assignment' => $classic !== null && $classicstatus === classic_reference::PAIRED
+                            ? (string) ($reference['assignment']->compathash ?? '') : '',
                     ];
                 }
             }
@@ -685,8 +824,8 @@ class mode_detection {
     /**
      * The points of every paired comparison as rows: exactly what the plots draw, one per twin and common subscale.
      *
-     * @param array $analysis From analyse().
-     * @return array{columns: string[], rows: array[]}
+     * @param mixed[] $analysis From analyse().
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function point_rows(array $analysis): array {
         $rows = [];
@@ -713,8 +852,8 @@ class mode_detection {
     /**
      * The summary as rows: every mode against the truth, and each side of every comparison — for the export.
      *
-     * @param array $analysis From analyse().
-     * @return array{columns: string[], rows: array[]}
+     * @param mixed[] $analysis From analyse().
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function summary_rows(array $analysis): array {
         $columns = ['mode', 'compared', 'baseline', 'pairing', 'sittings', 'sittingsall', 'pairs', 'pairable',

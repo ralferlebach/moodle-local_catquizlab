@@ -286,8 +286,6 @@ final class db_readiness_test extends \advanced_testcase {
      * rate, whatever the counters do — said since the start, not judged. RED with 0.7.97: the restart with the higher
      * counter gave a "rate" over the 600 s.
      *
-     * @covers \local_catquizlab\local\db_readiness::comparable
-     * @covers \local_catquizlab\local\db_readiness::evaluate
      * @return void
      */
     public function test_no_rate_across_a_restart_of_the_server(): void {
@@ -642,7 +640,6 @@ final class db_readiness_test extends \advanced_testcase {
      * #182 AK05 (re-audit 05.12.2026): PostgreSQL's checkpoint pressure — checkpoints requested because the WAL was
      * full against the timed ones — judged only between two readings; since the server started it is said, not judged.
      *
-     * @covers \local_catquizlab\local\db_readiness::evaluate
      * @return void
      */
     public function test_postgresql_checkpoint_pressure_only_between_two_readings(): void {
@@ -675,10 +672,88 @@ final class db_readiness_test extends \advanced_testcase {
     }
 
     /**
+     * #182 AK04 (re-audit 08.12.2026: "QUBA×step assumptions instead of calibrated costs"): the bytes per answer are what
+     * an answer has cost on this site — every table an answer writes to over the question attempts stored, as many steps
+     * and data rows as there really are, the CAT engine's progress events included, the index part apart. RED with
+     * db_readiness.php of 0.7.98: one attempt, two steps and two data rows assumed, 2988.4 bytes instead of 5242.9.
+     *
+     * @return void
+     */
+    public function test_the_bytes_per_answer_are_calibrated_on_this_site(): void {
+        $this->resetAfterTest();
+        $facts = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB);
+        // Four steps per question attempt and one data row each here; the engine's events 30 MiB, 10 MiB of it indexes.
+        $facts['sizes']['rows'] = [
+            'question_attempts' => ['bytes' => 100 * self::MIB, 'rows' => 100000, 'index' => 40 * self::MIB],
+            'question_attempt_steps' => ['bytes' => 200 * self::MIB, 'rows' => 400000, 'index' => 80 * self::MIB],
+            'question_attempt_step_data' => ['bytes' => 170 * self::MIB, 'rows' => 400000, 'index' => 50 * self::MIB],
+            'local_catquiz_progress_steps' => ['bytes' => 30 * self::MIB, 'rows' => 100000, 'index' => 10 * self::MIB],
+        ];
+        $facts['traces'] = ['bytes' => 100 * 40000, 'sittings' => 100];
+        $need = db_readiness::need(['answers' => 1000, 'answersmin' => 500, 'sittings' => 10], 10, $facts);
+        $this->assertEqualsWithDelta(500 * self::MIB / 100000, $need['perquba'], 0.01, 'all the bytes over the attempts');
+        $this->assertEqualsWithDelta(180 * self::MIB / 100000, $need['perindex'], 0.01);
+        $this->assertSame((int) round(1000 * 180 * self::MIB / 100000), $need['qubaindex']);
+        $this->assertSame(['estimate', []], [$need['basis'], $need['missingbasis']]);
+        // An engine without progress events: none counted, not a missing basis.
+        unset($facts['sizes']['rows']['local_catquiz_progress_steps']);
+        $need = db_readiness::need(['answers' => 1000, 'answersmin' => 500, 'sittings' => 10], 10, $facts);
+        $this->assertEqualsWithDelta(470 * self::MIB / 100000, $need['perquba'], 0.01);
+        $this->assertSame('estimate', $need['basis']);
+        $growth = $this->finding(db_readiness::evaluate($facts, ['workers' => 10], $need), 'growth');
+        $this->assertStringContainsString('indexes', $growth['text']);
+    }
+
+    /**
+     * #182 AK05 (re-audit 08.12.2026: counter resets, PostgreSQL's stats_reset): counters reset without a restart are no
+     * delta — between two readings across a reset nothing is judged, and since the reset the time is the reset's, not
+     * the server's uptime. A counter that went back within one run is unknown, not a count since the start. MariaDB's
+     * FLUSH STATUS likewise (Uptime_since_flush_status). RED with db_readiness.php of 0.7.98: a delta over the reset.
+     *
+     * @return void
+     */
+    public function test_a_counter_reset_is_no_delta(): void {
+        $this->resetAfterTest();
+        $pg = ['time' => 100000, 'family' => 'postgres', 'vendor' => 'postgres', 'version' => '16.4', 'errors' => [],
+            'variables' => ['shared_buffers' => (string) (128 * self::MIB), 'max_connections' => '100',
+                'max_wal_size' => (string) self::GIB], 'absent' => [],
+            'status' => ['connections' => 7, 'checkpoints_req' => 12, 'checkpoints_timed' => 4, 'uptime' => 90000,
+                'statsreset' => 99000],
+            'bootepoch' => 100000 - 90000,
+            'traces' => ['bytes' => null, 'sittings' => 0],
+            'sizes' => ['total' => 4 * self::GIB, 'data' => 3 * self::GIB, 'index' => self::GIB, 'schema' => 4 * self::GIB,
+                'schemainnodb' => 4 * self::GIB, 'groups' => [], 'rows' => [], 'noninnodb' => 0, 'tables' => 600]];
+        // The reading before, of the same server run, before the reset: no delta across it.
+        $pg['previous'] = ['time' => 99400, 'status' => ['checkpoints_req' => 3, 'checkpoints_timed' => 1,
+            'statsreset' => 50000], 'bootepoch' => 100000 - 90000, 'version' => '16.4', 'family' => 'postgres'];
+        $this->assertFalse(db_readiness::comparable($pg));
+        $redo = $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo');
+        $this->assertSame(['unknown', 'pgstart'], [$redo['status'], $redo['a']['rule']]);
+        // After the reset on both sides: a delta again.
+        $pg['previous']['status']['statsreset'] = 99000;
+        $this->assertTrue(db_readiness::comparable($pg));
+        $this->assertSame('pgsnapshot', $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo')['a']['rule']);
+        // A counter that went back within one run (reset by hand, the reset time not readable): unknown, no count.
+        unset($pg['status']['statsreset'], $pg['previous']['status']['statsreset']);
+        $pg['previous']['status']['checkpoints_req'] = 30;
+        $back = $this->finding(db_readiness::evaluate($pg, ['workers' => 20]), 'redo');
+        $this->assertSame('unknown', $back['status']);
+        $this->assertArrayNotHasKey('rule', $back['a'], 'not counted since the start either');
+
+        // MariaDB: FLUSH STATUS between the two readings.
+        $now = $this->mariadb(8 * self::GIB, 16 * self::GIB, 4 * self::GIB, [], ['innodb_log_waits' => '5',
+            'uptime' => '86400', 'uptime_since_flush_status' => '100']);
+        $now['previous'] = ['time' => $now['time'] - 600, 'status' => ['innodb_log_waits' => '1',
+            'uptime_since_flush_status' => '86000'], 'bootepoch' => $now['bootepoch'], 'version' => $now['version'],
+            'family' => $now['family']];
+        $this->assertFalse(db_readiness::comparable($now));
+        $this->assertSame(['unknown', ''], $this->verdict(db_readiness::evaluate($now, ['workers' => 10]), 'redo'));
+    }
+
+    /**
      * #182 AK04 (re-audit 05.12.2026): an engine attempt bound to two sittings credits neither — its answers are not
      * taken off the open work twice.
      *
-     * @covers \local_catquizlab\local\db_readiness::plan
      * @return void
      */
     public function test_an_engine_attempt_bound_twice_is_credited_to_neither(): void {

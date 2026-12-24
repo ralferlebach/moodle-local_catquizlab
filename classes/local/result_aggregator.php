@@ -57,7 +57,7 @@ class result_aggregator {
      * Read stored results of a run as flat rows ready for export.
      *
      * @param int $runid The run.
-     * @return array List of rows (metric, scope, value, detail).
+     * @return array<mixed> List of rows (metric, scope, value, detail).
      */
     public static function results(int $runid): array {
         global $DB;
@@ -98,7 +98,7 @@ class result_aggregator {
      * Build the metrics-ready attempt list from a run's traces.
      *
      * @param int $runid The run.
-     * @return array Attempts with truetheta, esttheta, se, nitems, items and stratum.
+     * @return array<mixed> Attempts with truetheta, esttheta, se, nitems, items and stratum.
      */
     protected static function collect_attempts(int $runid): array {
         // From the one place every view reads (#118): the same end, the same
@@ -130,7 +130,7 @@ class result_aggregator {
      * Replace a run's result rows with run-scope and per-stratum-scope metrics.
      *
      * @param int $runid The run.
-     * @param array $attempts The run's attempts (each carrying a 'stratum').
+     * @param mixed[] $attempts The run's attempts (each carrying a 'stratum').
      * @param int|null $poolsize Total pool items, for exposure.
      * @return int The number of rows written.
      */
@@ -168,7 +168,7 @@ class result_aggregator {
      *
      * @param int $runid The run.
      * @param string $scope The aggregation scope.
-     * @param array $attempts The attempts of that scope.
+     * @param mixed[] $attempts The attempts of that scope.
      * @param int $now Timestamp.
      * @return int The number of rows written.
      */
@@ -202,7 +202,7 @@ class result_aggregator {
             'stopsuccess',
             $scope,
             round($stopped / $n, 6),
-            json_encode($reasons, JSON_UNESCAPED_SLASHES),
+            json_encode($reasons, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
             $now
         );
 
@@ -222,7 +222,10 @@ class result_aggregator {
             'validshare',
             $scope,
             round($validcount / $n, 6),
-            json_encode(['valid' => $validcount, 'total' => $n, 'excluded' => $excluded], JSON_UNESCAPED_SLASHES),
+            json_encode(
+                ['valid' => $validcount, 'total' => $n, 'excluded' => $excluded],
+                JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+            ),
             $now
         );
 
@@ -234,7 +237,7 @@ class result_aggregator {
      *
      * @param int $runid The run.
      * @param string $scope The aggregation scope (run, stratum:name).
-     * @param array $summary The {@see metrics::summarise()} output.
+     * @param mixed[] $summary The {@see metrics::summarise()} output.
      * @param int $now Timestamp.
      * @return int The number of rows written.
      */
@@ -263,7 +266,7 @@ class result_aggregator {
             'exposure',
             $scope,
             $summary['exposure']['maxrate'],
-            json_encode($summary['exposure'], JSON_UNESCAPED_SLASHES),
+            json_encode($summary['exposure'], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
             $now
         );
         $count++;

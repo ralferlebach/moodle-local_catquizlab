@@ -40,6 +40,7 @@ use local_catquizlab\local\circuit_breaker;
 use local_catquizlab\local\worker_capacity;
 
 [$options] = cli_get_params(['hours' => 2, 'json' => false]);
+global $DB, $CFG;
 $hours = max(1, (int) $options['hours']);
 $now = time();
 $since = $now - $hours * HOURSECS;
@@ -47,6 +48,7 @@ $since = $now - $hours * HOURSECS;
 $snapshot = worker_capacity::snapshot($now);
 
 // Per five minutes: executions finished, capacity failures, other failures, recovered submissions.
+/** @var array<int, array{executions: int, capacity: int, other: int, recovered: int}> $buckets */
 $buckets = [];
 $rows = $DB->get_recordset_select(
     'local_catquizlab_attemptlog',
@@ -58,14 +60,13 @@ $rows = $DB->get_recordset_select(
 );
 foreach ($rows as $row) {
     $bucket = (int) (floor((int) $row->timecreated / 300) * 300);
-    $b = &$buckets[$bucket];
-    $b = $b ?? ['executions' => 0, 'capacity' => 0, 'other' => 0, 'recovered' => 0];
+    $b = $buckets[$bucket] ?? ['executions' => 0, 'capacity' => 0, 'other' => 0, 'recovered' => 0];
     if ($row->outcome === attempt_history::RECOVERED) {
         $b['recovered']++;
         if (in_array((string) $row->reasoncode, circuit_breaker::CAPACITY_CAUSES, true)) {
             $b['capacity']++;
         }
-        unset($b);
+        $buckets[$bucket] = $b;
         continue;
     }
     $b['executions']++;
@@ -73,7 +74,7 @@ foreach ($rows as $row) {
         $capacity = in_array((string) $row->reasoncode, circuit_breaker::CAPACITY_CAUSES, true);
         $b[$capacity ? 'capacity' : 'other']++;
     }
-    unset($b);
+    $buckets[$bucket] = $b;
 }
 $rows->close();
 

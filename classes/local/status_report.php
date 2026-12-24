@@ -74,7 +74,7 @@ class status_report {
      * The card of a run the circuit breaker holds: its cause, the way to its log, and the way on (#133, #131).
      *
      * @param \stdClass $run The run.
-     * @return array
+     * @return array<mixed>
      */
     protected static function held_card(\stdClass $run): array {
         $component = 'local_catquizlab';
@@ -115,10 +115,10 @@ class status_report {
      * the card then asks the database nothing per run for them (#160 AK12, #158 AK6).
      *
      * @param int|\stdClass $run The run or its id.
-     * @param array|null $figures Its entry of run_figures::read(), or null to count here.
-     * @param array|null $fleet worker_registry::summary(), or null to read it here.
-     * @param array|null $breakdown attempt_scheduler::queue_breakdown() of the site, or null to read it here.
-     * @return array
+     * @param mixed[]|null $figures Its entry of run_figures::read(), or null to count here.
+     * @param mixed[]|null $fleet worker_registry::summary(), or null to read it here.
+     * @param mixed[]|null $breakdown attempt_scheduler::queue_breakdown() of the site, or null to read it here.
+     * @return array<mixed>
      */
     public static function run($run, ?array $figures = null, ?array $fleet = null, ?array $breakdown = null): array {
         global $DB;
@@ -282,7 +282,7 @@ class status_report {
 
             // Nothing queued and nothing in play, some on hold or failed for good (R2, #181 DoD03, CLARA rows 120/121):
             // no worker will pick anything up — a decision is what it waits for, or there is nothing left to play.
-            if ($counts['open'] === 0 && (int) ($counts['held'] ?? 0) > 0) {
+            if ($counts['open'] === 0 && ($counts['held'] ?? 0) > 0) {
                 return self::card(
                     self::WATCH,
                     get_string('report:rundecision', $component),
@@ -340,7 +340,7 @@ class status_report {
      * The state of one worker, with what it is playing.
      *
      * @param \stdClass $worker The registry row.
-     * @return array
+     * @return array<mixed>
      */
     public static function worker(\stdClass $worker): array {
         global $DB;
@@ -409,13 +409,13 @@ class status_report {
     /**
      * The state of the attempt queue.
      *
-     * @param array|null $breakdown The queue counts, when the caller has
+     * @param mixed[]|null $breakdown The queue counts, when the caller has
      *      already taken them. A page that draws this card beside the same
      *      numbers used to count twice, a fraction of a second apart, and on a
      *      moving queue the two disagreed: "7074 claimable" in the headline
      *      and "7134" three lines below it, with two different numbers for the
      *      sittings waiting out a retry delay.
-     * @return array
+     * @return array<mixed>
      */
     public static function queue(?array $breakdown = null): array {
         $component = 'local_catquizlab';
@@ -457,7 +457,7 @@ class status_report {
     /**
      * The state of the pipeline itself.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function pipeline(): array {
         $component = 'local_catquizlab';
@@ -512,7 +512,7 @@ class status_report {
     /**
      * Why the queue looks the way it does.
      *
-     * @param array $breakdown The queue breakdown.
+     * @param mixed[] $breakdown The queue breakdown.
      * @param string $component For the strings.
      * @return string
      */
@@ -534,7 +534,7 @@ class status_report {
      *
      * @param int $runid The run.
      * @param string $classname The task class.
-     * @return array|null
+     * @return array<mixed>|null
      */
     protected static function pending_task_for(int $runid, string $classname): ?array {
         global $DB;
@@ -565,8 +565,8 @@ class status_report {
      * @param string $level GOOD, WATCH or BAD.
      * @param string $state What it is.
      * @param string $reason The evidence.
-     * @param array|null $action The one thing to do, or null.
-     * @return array
+     * @param mixed[]|null $action The one thing to do, or null.
+     * @return array<mixed>
      */
     protected static function card(string $level, string $state, string $reason, ?array $action): array {
         return [
@@ -586,7 +586,7 @@ class status_report {
      * work still in hand. The hundred-odd sittings that gave up after their
      * third try are the whole difference, and they were invisible.
      *
-     * @param array $counts The attempt counts of the run.
+     * @param mixed[] $counts The attempt counts of the run.
      * @param string $component For the strings.
      * @return string
      */

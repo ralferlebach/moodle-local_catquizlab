@@ -66,12 +66,12 @@ class item_identity {
     /**
      * The two fingerprints of an item, from its spec and its rendered question.
      *
-     * @param array $spec The item spec (materialiser::plan_items()), with itemkey.
-     * @param array $rendered The rendered question (question_template::render()).
+     * @param mixed[] $spec The item spec (materialiser::plan_items()), with itemkey.
+     * @param mixed[] $rendered The rendered question (question_template::render()).
      * @return array{contentfp: string, fingerprint: string}
      */
     public static function fingerprints(array $spec, array $rendered): array {
-        $number = static fn($value): string => sprintf('%.5f', (float) $value);
+        $number = static fn(mixed $value): string => sprintf('%.5f', (float) $value);
         // The item as generated: what the blueprint made of it. Not its text, which shows what the engine is told.
         $content = [
             'itemkey' => (string) ($spec['itemkey'] ?? ''),
@@ -85,7 +85,8 @@ class item_identity {
             'truecategory' => (int) ($spec['truecategory'] ?? 0),
             'truesubscale' => (int) ($spec['truesubscale'] ?? 0),
         ];
-        $contentfp = hash('sha256', json_encode($content, JSON_UNESCAPED_UNICODE));
+        // What cannot be encoded fails here: an empty string would give every such item the same fingerprint.
+        $contentfp = hash('sha256', json_encode($content, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
         // The item as realised: plus what the engine was told, the errors injected, and the question as a person
         // sees it (its ID number carries the run and is no part of the item).
         $realised = [
@@ -104,13 +105,14 @@ class item_identity {
             ),
         ];
 
-        return ['contentfp' => $contentfp, 'fingerprint' => hash('sha256', json_encode($realised, JSON_UNESCAPED_UNICODE))];
+        return ['contentfp' => $contentfp,
+            'fingerprint' => hash('sha256', json_encode($realised, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR))];
     }
 
     /**
      * The fingerprint of a pool: its (key, fingerprint) pairs, sorted by key.
      *
-     * @param array $items Item key => item fingerprint (strings).
+     * @param mixed[] $items Item key => item fingerprint (strings).
      * @return string
      */
     public static function pool_fingerprint(array $items): string {
@@ -163,7 +165,8 @@ class item_identity {
      * share replication and model, which items keep their content and which were changed by the variant.
      *
      * @param int $experimentid The experiment.
-     * @return array{schema: int, groups: array[], problems: string[], legacy: int[], ok: bool}
+     * @return array{schema: int, groups: array<array<mixed>>, problems: string[], legacy: int[], ok: bool,
+     *     factors?: array<string, array<mixed>>, contrasts?: array<array<mixed>>}
      */
     public static function compare(int $experimentid): array {
         global $DB;
@@ -201,8 +204,10 @@ class item_identity {
             $c = $counts[(int) $run->id] ?? null;
             $entry = ['runid' => (int) $run->id, 'cellkey' => (string) $run->cellkey,
                 'strategy' => (string) ($manifest['config']['strategy']['key'] ?? ''),
-                'items' => $c ? (int) $c->n : 0, 'keyed' => $c ? (int) $c->keyed : 0,
-                'distinct' => $c ? (int) $c->distinctkeys : 0, 'fingerprint' => $pools[(int) $run->id] ?? null];
+                'items' => $c instanceof \stdClass ? (int) $c->n : 0,
+                'keyed' => $c instanceof \stdClass ? (int) $c->keyed : 0,
+                'distinct' => $c instanceof \stdClass ? (int) $c->distinctkeys : 0,
+                'fingerprint' => $pools[(int) $run->id] ?? null];
             if ($entry['items'] === 0) {
                 // Not materialised yet: nothing to compare.
                 continue;
@@ -252,7 +257,7 @@ class item_identity {
      * Which items of each run differ from the first run's, by key.
      *
      * @param int[] $runids Runs that should share their pool, the reference first.
-     * @return array[] One per run after the first: runid, reference, changed, missing and extra keys (at most
+     * @return array<array<mixed>> One per run after the first: runid, reference, changed, missing and extra keys (at most
      *      LISTED of each, with the counts complete).
      */
     protected static function differences(array $runids): array {
@@ -292,8 +297,8 @@ class item_identity {
      * which items keep their content, which the variant changed, which it removed or added (#154 AK3). Groups of
      * different replications or models share no items by design and are not compared.
      *
-     * @param array[] $groups From compare().
-     * @return array[] reference, variant (group labels), same, contentchanged, realisedchanged, removed, added counts.
+     * @param mixed[][] $groups From compare().
+     * @return array<array<mixed>> reference, variant (group labels), same, contentchanged, realisedchanged, removed, added counts.
      */
     protected static function contrasts(array $groups): array {
         $byset = [];
@@ -352,8 +357,8 @@ class item_identity {
     /**
      * What varies between the groups: the factors the design changes on purpose.
      *
-     * @param array[] $groups From compare().
-     * @return array<string, array> Factor => its values.
+     * @param mixed[][] $groups From compare().
+     * @return array<string, array<mixed>> Factor => its values.
      */
     protected static function factors(array $groups): array {
         $out = [];

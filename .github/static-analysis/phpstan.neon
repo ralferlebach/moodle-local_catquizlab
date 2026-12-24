@@ -1,0 +1,146 @@
+# PHPStan for local_catquizlab (#190 AK01): level 8, the plugin's own production PHP, Moodle core as type reference
+# through phpstan-moodle (its class loader and aliases). Paths: MOODLE_ROOT (the Moodle code root with vendor/),
+# PLUGIN_DIR (this plugin inside it), PHPSTAN_MOODLE_DIR (the extension at its pinned tag). See README.md here.
+includes:
+    - %env.PHPSTAN_MOODLE_DIR%/extension.neon
+parameters:
+    level: 8
+    # The oldest PHP the plugin runs on (Moodle 4.5: PHP 8.1).
+    phpVersion: 80100
+    moodle:
+        rootDirectory: %env.MOODLE_ROOT%
+    paths:
+        - %env.PLUGIN_DIR%
+    excludePaths:
+        analyseAndScan:
+            - %env.PLUGIN_DIR%/tests/*
+            - %env.PLUGIN_DIR%/worker/*
+            - %env.PLUGIN_DIR%/node_modules/*
+            - %env.PLUGIN_DIR%/amd/*
+            - %env.PLUGIN_DIR%/.github/*
+            # Test files of Composer packages are never loaded by Moodle; scanning them declares their global helpers,
+            # and one of them (laravel/serializable-closure tests/Pest.php: s(Closure)) shadowed Moodle's s() under
+            # Moodle 5.3 (0.8.0). Their sources stay scanned.
+            - %env.MOODLE_ROOT%/vendor/*/*/tests/*
+    # Constants whose value depends on how the code runs (web, CLI, test), not fixed for the analysis.
+    dynamicConstantNames:
+        - CLI_SCRIPT
+        - PHPUNIT_TEST
+        - BEHAT_SITE_RUNNING
+        - AJAX_SCRIPT
+        - NO_MOODLE_COOKIES
+        - ABORT_AFTER_CONFIG
+    # Return types of Moodle core that its docblocks state too widely (MUST_EXIST), shared with Psalm.
+    stubFiles:
+        - moodle-core.stub
+        # The core classes the stubs name, declared for PHPStan's own validation of stub files (see the file).
+        - phpstan-stub-symbols.stub
+    tmpDir: %env.PHPSTAN_TMP%
+    reportUnmatchedIgnoredErrors: true
+    ignoreErrors:
+        # Generators and arrays passed as "iterable" (2026120900, #188/#190): Moodle's PHPDoc check (local_moodlecheck 1.3.2)
+        # takes a @param type only as the native "iterable", not "iterable<...>", and moodle-cs forbids
+        # @phpstan-param; the value types stand in the description. Only these parameters, counted per file.
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/local_analysis.php
+            count: 6
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/research_package.php
+            count: 2
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/output/results_page.php
+            count: 2
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/mode_detection.php
+            count: 1
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/results_export.php
+            count: 1
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$lines with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/db_health.php
+            count: 1
+        # settings.php is included by Moodle's admin tree (admin_get_root()) inside a function that defines it.
+        -
+            message: '#^Variable \$hassiteconfig might not be defined\.$#'
+            identifier: variable.undefined
+            path: %env.PLUGIN_DIR%/settings.php
+            count: 1
+        # Guards for the engine plugin's API, which differs between the engine sets the plugin runs with (previous,
+        # release): the analysis sees only the one installed, where the method exists.
+        -
+            message: '#^Call to function method_exists\(\) with ''local_catquiz\\\\#'
+            identifier: function.alreadyNarrowedType
+            paths:
+                - %env.PLUGIN_DIR%/classes/local/cat_item_provisioner.php
+                - %env.PLUGIN_DIR%/classes/local/engine_information.php
+                - %env.PLUGIN_DIR%/classes/local/engine_validity.php
+                - %env.PLUGIN_DIR%/classes/local/population_guard.php
+                - %env.PLUGIN_DIR%/cli/timeout_recovery_check.php
+                - %env.PLUGIN_DIR%/cli/engine_session_seed.php
+        # Core API guards: the analysis runs in two API contexts, Moodle 4.5 (the oldest) and Moodle 5.3 (the newest).
+        # A guard for an API of the newer Moodle is "impossible" or "undefined" under 4.5 and "always true" under 5.3; each
+        # entry names one guard in one file and is matched in only one of the two contexts (reportUnmatched: false).
+        # Moodle 5.0's question bank transfer (question_bank_helper): under 4.5 nothing is pending.
+        -
+            message: '#^Call to function method_exists\(\) with ''core_question\\\\#'
+            identifier: function.impossibleType
+            path: %env.PLUGIN_DIR%/classes/local/environment.php
+            count: 1
+            reportUnmatched: false
+        -
+            message: '#^Call to function method_exists\(\) with ''core_question\\\\local…'' and ''has_bank_migration…'' will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/environment.php
+            count: 1
+            reportUnmatched: false
+        # Moodle 5.2's way to delete a course module (core_courseformat cmactions::delete()): under 4.5
+        # core_compat::delete_module() takes course_delete_module().
+        -
+            message: '#^Call to an undefined method core_courseformat\\local\\cmactions::delete\(\)\.$#'
+            identifier: method.notFound
+            path: %env.PLUGIN_DIR%/classes/local/core_compat.php
+            count: 1
+            reportUnmatched: false
+        # Moodle 5.2/5.3 core API (cmactions::delete(), core\user::create_user(), core\user::get_users_by_id()): under
+        # 5.3 the guard is always true, under 4.5 the older function is taken.
+        -
+            message: '#^Call to function method_exists\(\) with ''(core_courseformat\\\\local\\\\cmactions'' and ''delete''|core\\\\user'' and ''(create_user|get_users_by_id)'') will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/core_compat.php
+            count: 3
+            reportUnmatched: false
+        # The engine's own reader of a progress (local_catquiz #177, 2026112700), which an older engine does not have:
+        # there the progress's JSON is read as before.
+        -
+            message: '#^Call to function is_callable\(\) with array\{''local_catquiz\\\\teststrategy\\\\progress'', ''stored_structure''\} will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/attempt_collector.php
+            count: 1
+        # The adapter's deletion of an activity's CAT rows (adaptivequizcatmodel_catquiz attempt_cleanup, #161 AK7),
+        # which an older adapter does not have: there a deep deletion is refused.
+        -
+            message: '#^Call to function method_exists\(\) with ''adaptivequizcatmodel_catquiz\\\\local\\\\attempt_cleanup#'
+            identifier: function.alreadyNarrowedType
+            path: %env.PLUGIN_DIR%/classes/local/purger.php
+            count: 1
+        # The host's own ways for an attempt (mod_adaptivequiz resume_actions::restart() for a new start, lifecycle::
+        # abort_initialization() for one never begun), which an older host does not have: there the decision is refused,
+        # or the attempt left to the host, which the analysis of the one installed cannot see.
+        -
+            message: '#^Call to function method_exists\(\) with ''mod_adaptivequiz\\\\local\\\\attempt\\\\#'
+            identifier: function.alreadyNarrowedType
+            paths:
+                - %env.PLUGIN_DIR%/classes/local/sitting_recovery.php
+                - %env.PLUGIN_DIR%/classes/local/engine_hygiene.php

@@ -36,7 +36,7 @@ use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\preset_library;
 
-$id = optional_param('id', 0, PARAM_INT);
+$id = (int) optional_param('id', 0, PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
 // Recorded where the action is known and before it is carried out, so a
@@ -48,7 +48,7 @@ if ($action !== '') {
         array_diff_key($_REQUEST, array_flip(['sesskey'])),
         'ok',
         [],
-        (int) ($id ?? 0)
+        $id
     );
 }
 
@@ -56,7 +56,7 @@ admin_externalpage_setup('local_catquizlab_manage');
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
-$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id ? ['id' => $id] : []);
+$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id !== 0 ? ['id' => $id] : []);
 $manageurl = new moodle_url('/local/catquizlab/index.php');
 $PAGE->set_url($pageurl);
 
@@ -105,16 +105,18 @@ if ($action === 'delete' && $id > 0) {
 
         // A deep deletion names the rows of others it will not touch and checks afterwards (#161 AK1); one that is not
         // deep says what it keeps in the engine (#161 AK5).
-        if (!empty($preview['atrisk'])) {
-            $message .= html_writer::tag('p', get_string('purge:atrisk', $component, (int) $preview['atrisk']), [
+        $atrisk = (int) ($preview['atrisk'] ?? 0);
+        $kept = $preview['kept'] ?? [];
+        if ($atrisk > 0) {
+            $message .= html_writer::tag('p', get_string('purge:atrisk', $component, $atrisk), [
                 'data-region' => 'catquizlab-purge-atrisk',
             ]);
         }
-        if (!empty($preview['kept'])) {
+        if ($kept !== []) {
             $message .= html_writer::tag('p', get_string(
                 'purge:keptengine',
                 $component,
-                \local_catquizlab\local\purger::counts_line($preview['kept'])
+                \local_catquizlab\local\purger::counts_line($kept)
             ), ['data-region' => 'catquizlab-purge-kept']);
         }
         foreach (array_merge($preview['warnings'] ?? [], $preview['blockers']) as $blocker) {
@@ -155,7 +157,7 @@ if ($action === 'delete' && $id > 0) {
             'type' => 'submit', 'class' => 'btn btn-danger',
             'value' => get_string('purge:deleteexperiment', $component),
         ]);
-        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ml-2']);
+        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ms-2']);
         echo html_writer::end_tag('form');
         echo $OUTPUT->footer();
         exit;
@@ -171,6 +173,10 @@ if ($action === 'delete' && $id > 0) {
     // delete_user() and every question through question_delete_question(): minutes for a large experiment,
     // which the request did not survive. Nothing runs from the moment of the click.
     $stopped = \local_catquizlab\local\experiment_stop::stop($id);
+    if (!empty($stopped['busy'])) {
+        // Not stopped without the claim lock (#194), so not deleted either: said, asked for again.
+        redirect($manageurl, get_string('stop:busy', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     $accepted = \local_catquizlab\task\delete_experiment::queue($id, (bool) $deep);
     // A deletion of the other depth is already under way (#161, P08): not a second one beside it.
     if (!$accepted['ok']) {
@@ -178,13 +184,14 @@ if ($action === 'delete' && $id > 0) {
             : 'notfound'), $component), null, \core\output\notification::NOTIFY_ERROR);
     }
 
+    $kept = $preview['kept'] ?? [];
     redirect($manageurl, get_string('purge:queued', $component, (object) [
         'counts' => \local_catquizlab\local\purger::counts_line($preview['counts']) ?: '-',
         'runs' => $stopped['runs'],
-    ]) . (!empty($preview['kept']) ? ' ' . get_string(
+    ]) . ($kept !== [] ? ' ' . get_string(
         'purge:keptengine',
         $component,
-        \local_catquizlab\local\purger::counts_line($preview['kept'])
+        \local_catquizlab\local\purger::counts_line($kept)
     ) : ''));
 }
 
@@ -517,7 +524,7 @@ echo $OUTPUT->heading($id > 0
 $current = $id > 0
     ? (new experiment_definition($definition))->get_normalised()
     : experiment_definition::apply_defaults([]);
-if ($previewunsaved && !empty($validation['normalised'])) {
+if ($previewunsaved && $validation !== null && $validation['normalised'] !== []) {
     // The summaries follow what is in the form, as the preview does.
     $current = $validation['normalised'];
 }
@@ -557,7 +564,7 @@ if ($preview !== null && $preview['runs'] > 0) {
     $previewcontext = [
         'cells'        => $preview['cells'],
         'budgetrows'   => $preview['budgetrows'] ?? [],
-        'hasbudgetrows' => !empty($preview['budgetrows']),
+        'hasbudgetrows' => ($preview['budgetrows'] ?? []) !== [],
         'replications' => $preview['replications'],
         'runs'         => $preview['runs'],
         'attempts'     => $preview['attempts'],

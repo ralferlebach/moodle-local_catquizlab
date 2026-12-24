@@ -71,6 +71,8 @@ class reason_catalog {
     /**
      * The engine's own end codes, as it stores them in local_catquiz_attempts.status
      * (\local_catquiz\local\status::$mapping): language-independent, unlike its stop text.
+     *
+     * @var array<int, string>
      */
     public const ENGINE_STATUS = [
         -1 => 'statusundefined', 0 => 'statusok', 1 => 'noremainingquestions', 2 => 'testiteminrelatedscale',
@@ -125,7 +127,7 @@ class reason_catalog {
     public static function engine_code(string $stopreason, ?int $status = null, ?string $hostcode = null): ?string {
         // The engine's number first: it tells "before the minimum" apart, the host's code does not.
         // A status of 0 is the engine's "ok" — it says nothing about the end, the host's code may.
-        if ($status !== null && isset(self::ENGINE_STATUS[$status]) && $status > 0) {
+        if ($status !== null && $status > 0 && array_key_exists($status, self::ENGINE_STATUS)) {
             return self::ENGINE_STATUS[$status];
         }
         if ($hostcode !== null && isset(self::HOST_STOPCODES[$hostcode])) {
@@ -202,6 +204,13 @@ class reason_catalog {
         'unknown_failure',
     ];
 
+    /**
+     * @var string[] Holds of all execution by the global control (#194, #175): its own reasons, apart from an operator's
+     *     stop of one experiment, a lease, a navigation error or the breaker — never a failure, never counted by the
+     *     breaker, never a used try; a global resume releases no breaker hold and keeps backoff and jitter.
+     */
+    public const GLOBAL_HOLDS = [global_control::REASON, 'global_paused'];
+
     /** @var string[] The codes a worker may report itself (#175); the rest are the server's to decide. */
     public const WORKER_REASONS = ['budget_violation', 'no_progress', 'identity_mismatch', 'state_unavailable', 'lease_lost'];
 
@@ -268,7 +277,7 @@ class reason_catalog {
      * The code of a technical failure, from what was reported about it.
      *
      * @param string $message The reported failure.
-     * @param array $diagnosis The stored diagnosis (transport, browser events …).
+     * @param mixed[] $diagnosis The stored diagnosis (transport, browser events …).
      * @return string One of FAILURES.
      */
     public static function failure(string $message, array $diagnosis = []): string {
@@ -355,7 +364,7 @@ class reason_catalog {
      * code stands.
      *
      * @param string $code The code from the worker's tag.
-     * @param array $primary request_trace::primary(), or [].
+     * @param mixed[] $primary request_trace::primary(), or [].
      * @return string
      */
     public static function primary_cause(string $code, array $primary): string {
@@ -382,7 +391,7 @@ class reason_catalog {
      *
      * @param string $reason The code the worker sent, '' from workers before 0.7.84.
      * @param string $message The reported failure.
-     * @param array $diagnosis The worker's diagnosis.
+     * @param mixed[] $diagnosis The worker's diagnosis.
      * @return string One of FAILURES.
      */
     public static function reported(string $reason, string $message, array $diagnosis = []): string {
@@ -407,7 +416,7 @@ class reason_catalog {
      * record, so that end is not claimed.
      *
      * @param string $stopreason The engine's stop reason.
-     * @param array $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
+     * @param mixed[] $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
      * @return string One of OUTCOMES.
      */
     public static function outcome(string $stopreason, array $facts = []): string {
@@ -553,7 +562,7 @@ class reason_catalog {
         if (!$manager->string_exists($key, $component)) {
             return $reason;
         }
-        $detail = trim((string) (($m[2] ?? '') !== '' ? $m[2] : ($m[3] ?? '')));
+        $detail = trim((($m[2] ?? '') !== '' ? $m[2] : ($m[3] ?? '')));
 
         return get_string($key, $component, $detail);
     }

@@ -88,7 +88,7 @@ class aggregate_results extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         $data = $this->get_custom_data();

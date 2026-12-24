@@ -72,13 +72,15 @@ export const init = () => {
 
     document.addEventListener('keydown', (e) => {
         const marker = e.target.closest ? e.target.closest(POINT) : null;
-        if (!marker || !MOVES[e.key] || e.altKey || e.ctrlKey || e.metaKey) {
+        // An own move only: a key's name is never looked up on the object's prototype.
+        const move = Object.prototype.hasOwnProperty.call(MOVES, e.key) ? MOVES[e.key] : null;
+        if (!marker || !move || e.altKey || e.ctrlKey || e.metaKey) {
             return;
         }
         const svg = marker.ownerSVGElement || marker.closest('svg');
         const markers = Array.from(svg.querySelectorAll(POINT));
         const at = markers.indexOf(marker);
-        const to = markers[MOVES[e.key](at, markers.length)];
+        const to = markers[move(at, markers.length)];
         e.preventDefault();
         if (to && to !== marker) {
             focus(markers, to);

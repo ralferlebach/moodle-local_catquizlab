@@ -40,6 +40,9 @@ namespace local_catquizlab\local;
  * through exactly the same validation as a definition typed into the form.
  */
 class experiment_io {
+    /** @var array<string, \Closure> Test hooks: 'beforereplace' runs under the fences, before the replacement is written. */
+    public static array $faults = [];
+
     /** @var string Export variant: the definition as the author wrote it. */
     public const VARIANT_DECLARATIVE = 'declarative';
 
@@ -94,6 +97,7 @@ class experiment_io {
         return json_encode(
             $payload,
             JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION
+                | JSON_THROW_ON_ERROR
         );
     }
 
@@ -119,7 +123,7 @@ class experiment_io {
      *
      * @param string $json The raw uploaded JSON.
      * @return array{ok: bool, errors: string[], warnings: string[], migrations: string[],
-     *               definition: array, preview: array, conflict: array|null}
+     *               definition: array<mixed>, preview: array<mixed>, conflict: array<mixed>|null}
      */
     public static function inspect(string $json): array {
         $empty = [
@@ -196,7 +200,7 @@ class experiment_io {
      * preview and decide. An experiment that already has runs is never
      * overwritten, because its definition is the record of what those runs did.
      *
-     * @param array $definition The definition, already inspected.
+     * @param mixed[] $definition The definition, already inspected.
      * @param string $conflict One of the CONFLICT_* constants.
      * @param int|null $targetid The existing experiment when replacing.
      * @return array{id: int, created: bool}
@@ -224,11 +228,45 @@ class experiment_io {
             throw new \moodle_exception('import:unknownmode', 'local_catquizlab', '', $conflict);
         }
 
-        $existing = $DB->get_record('local_catquizlab_experiment', ['id' => $targetid], '*', MUST_EXIST);
-        if (experiment_service::run_count((int) $targetid) > 0) {
-            throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', $existing->name);
+        // The replacement under the fences a start and a sweep take (re-audit 11.12.2026, #195): the line's lock (an
+        // order cannot be accepted for it meanwhile) and the experiment's runs lock (no sweep expands it meanwhile),
+        // in this order as everywhere; checked again under them and written in one commit. A definition with runs, or
+        // one with an order in the line (waiting, being prepared, running), is not replaced behind anybody's back.
+        $queuelock = \core\lock\lock_config::get_lock_factory('local_catquizlab_queue')->get_lock('advance', 10);
+        if (!$queuelock) {
+            throw new \moodle_exception('experiment:runsbusy', 'local_catquizlab');
         }
-        $result = experiment_service::save($definition, (int) $targetid);
+        try {
+            $runslock = \core\lock\lock_config::get_lock_factory('local_catquizlab_runs')->get_lock('e' . $targetid, 10);
+            if (!$runslock) {
+                throw new \moodle_exception('experiment:runsbusy', 'local_catquizlab');
+            }
+            try {
+                $transaction = $DB->start_delegated_transaction();
+                try {
+                    $existing = $DB->get_record('local_catquizlab_experiment', ['id' => $targetid], '*', MUST_EXIST);
+                    if (experiment_service::run_count($targetid) > 0) {
+                        throw new \moodle_exception('experiment:hasruns', 'local_catquizlab', '', $existing->name);
+                    }
+                    if (execution_queue::in_line($targetid)) {
+                        throw new \moodle_exception('experiment:inline', 'local_catquizlab', '', $existing->name);
+                    }
+                    if (isset(self::$faults['beforereplace'])) {
+                        (self::$faults['beforereplace'])($targetid);
+                    }
+                    $result = experiment_service::save($definition, $targetid);
+                    $transaction->allow_commit();
+                } catch (\Throwable $e) {
+                    // Nothing written; rollback() rethrows, said here for the reader.
+                    $transaction->rollback($e);
+                    throw $e;
+                }
+            } finally {
+                $runslock->release();
+            }
+        } finally {
+            $queuelock->release();
+        }
 
         return ['id' => (int) $result['id'], 'created' => false];
     }
@@ -239,10 +277,10 @@ class experiment_io {
      * Migrations are deterministic and are reported to the author, so an import
      * never changes meaning behind their back.
      *
-     * @param array $definition The definition as written.
+     * @param mixed[] $definition The definition as written.
      * @param int $from The schema version it was written against.
      * @param string[] $migrations Accumulator for the applied migrations (by reference).
-     * @return array The migrated definition.
+     * @return array<mixed> The migrated definition.
      */
     protected static function migrate(array $definition, int $from, array &$migrations): array {
         if ($from < 2) {
@@ -271,8 +309,8 @@ class experiment_io {
     /**
      * Find an existing experiment with the same name.
      *
-     * @param array $definition The definition being imported.
-     * @return array|null ['id' => int, 'name' => string, 'runs' => int], or null when free.
+     * @param mixed[] $definition The definition being imported.
+     * @return array<mixed>|null ['id' => int, 'name' => string, 'runs' => int], or null when free.
      */
     protected static function find_conflict(array $definition): ?array {
         global $DB;
@@ -328,15 +366,17 @@ class experiment_io {
             'matchedon'  => $matchedon,
             'runs'       => $runs,
             // With runs present, replacing would rewrite history, so only the
-            // non-destructive modes remain open.
-            'canreplace' => $runs === 0,
+            // non-destructive modes remain open; with an order in the line, it would change what that order carries
+            // out (#195). The preview's answer; store() decides again under the fences.
+            'inline'     => execution_queue::in_line((int) $match->id),
+            'canreplace' => $runs === 0 && !execution_queue::in_line((int) $match->id),
         ];
     }
 
     /**
      * Derive a name for a new version of an experiment.
      *
-     * @param array $definition The definition being imported.
+     * @param mixed[] $definition The definition being imported.
      * @return string
      */
     protected static function next_version_name(array $definition): string {

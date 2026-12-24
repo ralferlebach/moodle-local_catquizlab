@@ -43,19 +43,13 @@ class system_health {
     /** @var string This stops experiments from running. */
     public const FAIL = 'fail';
 
-    /** @var int The Node major version the worker needs. */
-    /**
-     * The oldest Node the worker runs on: Puppeteer 24's own floor.
-     *
-     * It was 20, which refused the Node Ubuntu 24.04 ships (18.19) with a
-     * red cross and no way forward, although nothing in the worker needs more.
-     */
-    public const NODE_MAJOR = 18;
+    /** @var string The minimum Node version, semantic (#196): runtime_generation::NODE_MIN. */
+    public const NODE_MIN = runtime_generation::NODE_MIN;
 
     /**
      * The whole health picture.
      *
-     * @return array{status: string, checks: array[], blockers: int, warnings: int}
+     * @return array{status: string, ok: bool, checks: array<array<mixed>>, blockers: int, warnings: int}
      */
     public static function health(): array {
         $checks = array_merge(
@@ -87,7 +81,7 @@ class system_health {
     /**
      * Is the CAT engine present?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function engine_checks(): array {
         $component = 'local_catquizlab';
@@ -117,7 +111,7 @@ class system_health {
     /**
      * Is there a course to provision into?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function course_checks(): array {
         global $DB;
@@ -160,7 +154,7 @@ class system_health {
     /**
      * Can a worker be started, and will it be able to work?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function worker_checks(): array {
         $component = 'local_catquizlab';
@@ -190,14 +184,16 @@ class system_health {
         } else {
             // A worker that starts on Node 18 and dies on its first dependency
             // is worse than one that refuses to start: the queue looks served.
-            $oldenough = $node['major'] >= self::NODE_MAJOR;
+            // Semantic, not by major (#196): Puppeteer 26 loads as an ES module through require(), which Node has
+            // without a flag from 22.12.0 on; 22.11 has the same major and fails.
+            $oldenough = runtime_generation::node_ok($node['version']);
             $checks[] = self::check(
                 'node',
                 get_string('health:node', $component),
                 $oldenough ? self::OK : self::FAIL,
                 $oldenough ? $node['version'] : get_string('health:nodetooold', $component, (object) [
                     'found'    => $node['version'],
-                    'required' => self::NODE_MAJOR,
+                    'required' => runtime_generation::NODE_MIN,
                 ])
             );
         }
@@ -221,6 +217,19 @@ class system_health {
                 ? get_string('health:workerslive', $component, $fleet['live'])
                 : get_string('health:workersnone', $component)
         );
+        // Registrations of before 2026122100 without a pid (#184 DoD04): said while there are any.
+        if ($fleet['legacylost'] + $fleet['legacydraining'] > 0) {
+            $checks[] = self::check(
+                'workerlegacy',
+                get_string('health:workerlegacy', $component),
+                $fleet['legacylost'] > 0 ? self::WARN : self::OK,
+                get_string(
+                    'health:workerlegacydetail',
+                    $component,
+                    (object) ['lost' => $fleet['legacylost'], 'draining' => $fleet['legacydraining']]
+                )
+            );
+        }
 
         return $checks;
     }
@@ -228,7 +237,7 @@ class system_health {
     /**
      * Is work moving, or only waiting?
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function pipeline_checks(): array {
         global $DB;
@@ -285,16 +294,40 @@ class system_health {
         if ($path === '' || !is_executable($path)) {
             return null;
         }
-
-        $output = [];
-        $exit = 0;
-        @exec(escapeshellarg($path) . ' --version 2>/dev/null', $output, $exit);
-        $version = trim((string) ($output[0] ?? ''));
-        if ($exit !== 0 || $version === '') {
+        $version = self::answer_of($path, '--version');
+        if ($version === '') {
             return null;
         }
 
         return ['version' => $version, 'major' => (int) ltrim(explode('.', $version)[0], 'v')];
+    }
+
+    /**
+     * The first line a binary prints for some arguments, '' where it ends with an error or prints nothing. Asked once a day
+     * per file: a replaced binary has another time or size and is asked again.
+     *
+     * @param string $path The binary, checked by the caller to be there and executable.
+     * @param string $arguments Its arguments as a shell writes them: constants of the code, never input.
+     * @return string
+     */
+    public static function answer_of(string $path, string $arguments): string {
+        $file = @stat($path);
+        $state = $file ? $file['mtime'] . '|' . $file['size'] . '|' . $file['ino'] : '';
+        $key = hash('sha256', $path . '|' . $arguments . '|' . $state);
+        $cache = \cache::make('local_catquizlab', 'binaryversion');
+        $known = $cache->get($key);
+        if (is_string($known) && $known !== '') {
+            return $known;
+        }
+        $output = [];
+        $exit = 0;
+        @exec(escapeshellarg($path) . ' ' . $arguments . ' 2>/dev/null', $output, $exit);
+        $answer = $exit === 0 ? trim((string) ($output[0] ?? '')) : '';
+        if ($answer !== '') {
+            $cache->set($key, $answer);
+        }
+
+        return $answer;
     }
 
     /**
@@ -319,7 +352,7 @@ class system_health {
      * @param string $status One of OK, WARN, FAIL.
      * @param string $detail What was found.
      * @param string|null $actionurl Where to go to fix it.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check(
         string $id,

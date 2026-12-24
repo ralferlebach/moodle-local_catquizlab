@@ -68,9 +68,9 @@ max_required() {
 # ALiSe-v-1.2.0-legacy is the set that still supports Moodle 4.5: the v-3.0 line
 # raised mod_adaptivequiz to requires = 2025100600, which only Moodle 5.1 and up
 # meet, and Moodle then aborts the whole installation rather than skipping one
-# plugin. Moodle 5.0 is no longer in the CI matrix; were it run, the
-# requirement check below would skip the engine and test the plugin
-# stand-alone, which is what its runtime detection is for.
+# plugin. Moodle 5.0 is not in the CI matrix; were it run, the requirement
+# check below would leave the engine out, and Moodle would refuse this plugin
+# for its missing dependencies (version.php).
 #
 # Branch AND commit come from .github/engine-pins.env (re-audit 16.10.2026,
 # AK 5): every job tests the same, recorded state of the engine, and the
@@ -293,7 +293,8 @@ fi
 # on each other: installing some of them is not a smaller engine, it is a broken
 # one.
 BRANCH_VERSION=$(branch_version "${MOODLE_BRANCH}")
-REQUIRED=$(max_required $(find "${ENGINE_DIR}" -name version.php))
+mapfile -t VERSIONFILES < <(find "${ENGINE_DIR}" -name version.php)
+REQUIRED=$(max_required "${VERSIONFILES[@]}")
 
 if [ "${BRANCH_VERSION}" -gt 0 ] && [ "${REQUIRED}" -gt "${BRANCH_VERSION}" ]; then
     echo "== The engine requires Moodle ${REQUIRED}; ${MOODLE_BRANCH} is ${BRANCH_VERSION}."

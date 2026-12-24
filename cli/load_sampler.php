@@ -49,13 +49,13 @@ $interval = max(1, (int) $options['interval']);
  * The web server's processes: count, resident memory in sum and at most (MB).
  *
  * @param string[] $names Process names (the start of /proc/PID/comm).
- * @return array
+ * @return array<mixed>
  */
 function local_catquizlab_load_processes(array $names): array {
     $n = 0;
     $sum = 0;
     $max = 0;
-    foreach (glob('/proc/[0-9]*') ?: [] as $dir) {
+    foreach (\local_catquizlab\local\paths::glob('/proc/[0-9]*') as $dir) {
         $comm = @file_get_contents($dir . '/comm');
         if ($comm === false) {
             continue;
@@ -111,7 +111,7 @@ function local_catquizlab_load_cpu(): ?array {
     if ($stat === false || !preg_match('/^cpu\s+(.*)$/m', $stat, $m)) {
         return null;
     }
-    $v = array_map('intval', preg_split('/\s+/', trim($m[1])));
+    $v = array_map('intval', preg_split('/\s+/', trim($m[1])) ?: []);
     $idle = ($v[3] ?? 0) + ($v[4] ?? 0);
 
     return ['busy' => array_sum($v) - $idle, 'total' => array_sum($v), 'iowait' => $v[4] ?? 0];
@@ -130,11 +130,15 @@ function local_catquizlab_load_disk(): ?array {
     $read = 0;
     $written = 0;
     foreach ($lines as $line) {
-        $f = preg_split('/\s+/', trim($line));
+        $f = preg_split('/\s+/', trim($line)) ?: [];
         // Whole disks and partitions are both listed; loop and ram devices are not disks.
-        // Whole disks only: no loop, RAM or mapper devices, no partitions (a trailing digit, except nvme0n1).
+        // Whole disks only: no loop, RAM or mapper devices, no partitions (a trailing digit, except nvme0n1). A line
+        // too short to say is skipped before its name is read.
+        if (count($f) < 10) {
+            continue;
+        }
         $partition = preg_match('/\d$/', $f[2]) && !preg_match('/^nvme\d+n\d+$/', $f[2]);
-        if (count($f) < 10 || preg_match('/^(loop|ram|dm-)/', $f[2]) || $partition) {
+        if (preg_match('/^(loop|ram|dm-)/', $f[2]) || $partition) {
             continue;
         }
         $read += (int) $f[5];
@@ -148,7 +152,7 @@ function local_catquizlab_load_disk(): ?array {
  * Apache's scoreboard from mod_status (?auto): busy and idle workers.
  *
  * @param string $url The status URL, e.g. http://127.0.0.1/server-status?auto; '' for none.
- * @return array{apachebusy: int|null, apacheidle: int|null}
+ * @return array{apachebusy?: int|null, apacheidle?: int|null} Nothing without a URL: no columns for it.
  */
 function local_catquizlab_load_apache(string $url): array {
     if ($url === '') {
@@ -167,7 +171,7 @@ function local_catquizlab_load_apache(string $url): array {
 /**
  * Database sessions waiting, by wait event type (PostgreSQL), or threads running (MariaDB).
  *
- * @return array
+ * @return array<mixed>
  */
 function local_catquizlab_load_dbwaits(): array {
     global $DB;
@@ -202,7 +206,8 @@ function local_catquizlab_load_dbwaits(): array {
 
 $cpu = local_catquizlab_load_cpu();
 while (time() < $until) {
-    $load = sys_getloadavg() ?: [null];
+    $load = sys_getloadavg();
+    $load = $load === false ? [null] : $load;
     $meminfo = @file_get_contents('/proc/meminfo');
     $available = $meminfo !== false && preg_match('/^MemAvailable:\s+(\d+) kB/m', $meminfo, $m) ? round((int) $m[1] / 1024) : null;
     $now = local_catquizlab_load_cpu();

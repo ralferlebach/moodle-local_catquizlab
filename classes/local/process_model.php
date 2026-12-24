@@ -51,7 +51,7 @@ class process_model {
      *
      * @param string $currentstep One of the four process steps.
      * @param int $experimentid The experiment whose real position to mark, or 0.
-     * @return array{stages: array[], step: string, reached: string}
+     * @return array{stages: array<array<mixed>>, step: string, reached: string}
      */
     public static function chain(string $currentstep = '', int $experimentid = 0): array {
         $component = 'local_catquizlab';

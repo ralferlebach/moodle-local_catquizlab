@@ -109,7 +109,7 @@ final class subscale_evaluator_test extends \advanced_testcase {
                 'runid' => $run->id, 'personid' => $person->id,
                 'status' => attempt_scheduler::STATUS_COLLECTED,
                 'tracejson' => json_encode([
-                    'finaltheta' => 0.0, 'finalse' => 0.3, 'items' => ['q1'],
+                    'finaltheta' => 0.0, 'finalse' => 0.3, 'finalsesource' => 'engine-root', 'items' => ['q1'],
                     'scaleabilities' => [101 => -1.0, 102 => 0.5, 201 => 0.3, 202 => -0.8],
                 ]),
                 'timecreated' => $now, 'timemodified' => $now,

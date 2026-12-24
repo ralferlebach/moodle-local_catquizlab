@@ -38,7 +38,7 @@ namespace local_catquizlab\local;
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-class stream_summary {
+class stream_summary implements \JsonSerializable {
     /** @var string[] The fields whose distribution is reported. */
     public const FIELDS = ['nitems', 'se', 'error', 'runtimems'];
 
@@ -60,14 +60,14 @@ class stream_summary {
     /** @var int Sittings whose stopping rule was met. */
     protected int $stopped = 0;
 
-    /** @var array Running sums for ability recovery. */
+    /** @var array<mixed> Running sums for ability recovery. */
     protected array $sums = ['n' => 0, 't' => 0.0, 'e' => 0.0, 'tt' => 0.0, 'ee' => 0.0, 'te' => 0.0,
         'err' => 0.0, 'errsq' => 0.0, 'abserr' => 0.0];
 
     /**
      * Add one sitting.
      *
-     * @param array $row An observation, or any array with the same fields.
+     * @param mixed[] $row An observation, or any array with the same fields.
      * @return void
      */
     public function add(array $row): void {
@@ -137,12 +137,12 @@ class stream_summary {
      * The distribution of one field, as results_query::summarise() reports it.
      *
      * @param string $field One of FIELDS.
-     * @return array
+     * @return array<mixed>
      */
     public function describe(string $field): array {
         $packed = $this->values[$field] ?? '';
-        $values = $packed === '' ? [] : array_values(unpack('e*', $packed));
-        $units = ($this->units[$field] ?? '') === '' ? [] : array_values(unpack('V*', $this->units[$field]));
+        $values = $packed === '' ? [] : self::unpacked('e*', $packed);
+        $units = ($this->units[$field] ?? '') === '' ? [] : self::unpacked('V*', $this->units[$field]);
 
         return results_query::describe_values($values, $units);
     }
@@ -194,5 +194,46 @@ class stream_summary {
         }
 
         return round($cov / sqrt($vt * $ve), 6);
+    }
+
+    /**
+     * A packed string's values, in order; none where it cannot be unpacked.
+     *
+     * @param string $format The unpack() format.
+     * @param string $packed The packed string.
+     * @return array<mixed>
+     */
+    protected static function unpacked(string $format, string $packed): array {
+        $values = unpack($format, $packed);
+
+        return $values === false ? [] : array_values($values);
+    }
+
+    /**
+     * Its state as an entry of result_snapshots keeps it: the packed columns as text.
+     *
+     * @return mixed[]
+     */
+    public function jsonSerialize(): array {
+        return ['@aggregate' => 'stream_summary', 'state' => ['values' => array_map('base64_encode', $this->values),
+            'units' => array_map('base64_encode', $this->units), 'n' => $this->n, 'unitindex' => $this->unitindex,
+            'runs' => $this->runs, 'stopped' => $this->stopped, 'sums' => $this->sums]];
+    }
+
+    /**
+     * The summary of a stored state.
+     *
+     * @param mixed[] $state jsonSerialize()'s state, read again.
+     * @return self
+     */
+    public static function from_stored(array $state): self {
+        $summary = new self();
+        $summary->values = array_map(static fn(string $v): string => (string) base64_decode($v, true), $state['values']);
+        $summary->units = array_map(static fn(string $v): string => (string) base64_decode($v, true), $state['units']);
+        foreach (['n', 'unitindex', 'runs', 'stopped', 'sums'] as $field) {
+            $summary->$field = $state[$field];
+        }
+
+        return $summary;
     }
 }

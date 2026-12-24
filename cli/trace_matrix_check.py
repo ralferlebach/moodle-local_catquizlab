@@ -58,7 +58,7 @@ MAPS = ('kinds', 'spans', 'links', 'bysitting')
 
 
 def load_json(path):
-    with open(path) as f:
+    with open(path, encoding='utf-8') as f:
         return json.load(f)
 
 
@@ -97,7 +97,7 @@ def problems_of(out, name):
     # The machine samples: at least one.
     samples = 0
     try:
-        for line in open(f'{out}/{name}-samples.jsonl'):
+        for line in open(f'{out}/{name}-samples.jsonl', encoding='utf-8'):
             try:
                 json.loads(line)
                 samples += 1
@@ -122,7 +122,7 @@ def problems_of(out, name):
                 problems.append(f'{req.get(key)} {label}')
     rows = []
     try:
-        rows = list(csv.DictReader(open(f'{out}/{name}-requests.csv')))
+        rows = list(csv.DictReader(open(f'{out}/{name}-requests.csv', encoding='utf-8')))
     except OSError:
         problems.append('request rows missing')
     missing = {'page', 'method', 'attemptid', 'durationms'} - set(rows[0].keys() if rows else [])
@@ -263,8 +263,8 @@ def summary_line(facts, traces_path):
 
 def decomposition_table(out):
     """The parts of the request time of every cell, as Markdown (#164 AK02)."""
-    rows = ['| cell | trace INSERT ms p50/p95/p99 (n of traces) | server ms, every request, p50/p95/p99 | DB ms p50/p95/p99 | '
-            'lock wait ms p50/p95/p99 | lock held ms p50/p95 | rest ms p50/p95/p99 | client wait ms p50/p95/p99 '
+    rows = ['| cell | trace INSERT ms p50/p95/p99 (n of traces) | server ms, every request, p50/p95/p99 | DB ms p50/p95/p99 | ' +
+            'lock wait ms p50/p95/p99 | lock held ms p50/p95 | rest ms p50/p95/p99 | client wait ms p50/p95/p99 ' +
             '(sittings) | verdict |', '|' + '---|' * 9]
     q = lambda s: '/'.join('–' if not isinstance(s, dict) or s.get(k) is None else '%.1f' % s[k]
                            for k in ('p50', 'p95', 'p99'))
@@ -297,7 +297,7 @@ def decomposition_table(out):
 
 def check_cell(out, name):
     problems, facts = problems_of(out, name)
-    with open(f'{out}/{name}-check.txt', 'w') as f:
+    with open(f'{out}/{name}-check.txt', 'w', encoding='utf-8') as f:
         f.write(''.join(p + '\n' for p in problems) or 'clean\n')
     print(summary_line(facts, f'{out}/{name}-traces.json') + (f'  PROBLEMS {len(problems)}' if problems else ''))
     return 1 if problems else 0
@@ -323,7 +323,7 @@ def check_matrix(out, strategies, repeat, querylog=False):
         # The trace INSERT, measured in a cell of its own (#164 AK02).
         if querylog and seen.get((strategy, 1, 'querylog'), 0) < 1:
             problems.append(f'cell {strategy} tracing 1 with the query log (the trace INSERT): missing')
-    with open(f'{out}/matrix-check.txt', 'w') as f:
+    with open(f'{out}/matrix-check.txt', 'w', encoding='utf-8') as f:
         f.write(''.join(p + '\n' for p in problems) or 'clean\n')
     for p in problems:
         print('PROBLEM: ' + p)
@@ -364,12 +364,12 @@ def self_test():
         for key in ('cell', 'smoke', 'requests', 'traces'):
             if files[key] is None:
                 continue
-            with open(f'{out}/{name}-{key}.json', 'w') as f:
+            with open(f'{out}/{name}-{key}.json', 'w', encoding='utf-8') as f:
                 f.write(files[key] if isinstance(files[key], str) else json.dumps(files[key]))
         if change.get('nosamples') is None:
-            with open(f'{out}/{name}-samples.jsonl', 'w') as f:
+            with open(f'{out}/{name}-samples.jsonl', 'w', encoding='utf-8') as f:
                 f.write('{"cpupercent": 10}\n')
-        with open(f'{out}/{name}-requests.csv', 'w') as f:
+        with open(f'{out}/{name}-requests.csv', 'w', encoding='utf-8') as f:
             f.write('unixms,page,method,status,durationms,attemptid\n')
             f.write('1,/mod/adaptivequiz/attempt.php,GET,200,10,5\n')
             for i in range(posts):

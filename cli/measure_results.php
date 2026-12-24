@@ -58,7 +58,7 @@ if ($options['help']) {
 }
 
 global $DB, $PAGE;
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $PAGE->set_url('/local/catquizlab/results.php');
 $PAGE->set_context(context_system::instance());
 raise_memory_limit(MEMORY_EXTRA);
@@ -104,11 +104,11 @@ function local_catquizlab_measure_counter(string $class, string $name, ?int $set
 function local_catquizlab_measure_rss(): array {
     $status = @file_get_contents('/proc/self/status');
     $out = ['rss' => null, 'hwm' => null];
-    if ($status && preg_match('/^VmRSS:\s+(\d+) kB/m', $status, $m)) {
-        $out['rss'] = round($m[1] / 1024, 1);
+    if (is_string($status) && preg_match('/^VmRSS:\s+(\d+) kB/m', $status, $m)) {
+        $out['rss'] = round((int) $m[1] / 1024, 1);
     }
-    if ($status && preg_match('/^VmHWM:\s+(\d+) kB/m', $status, $m)) {
-        $out['hwm'] = round($m[1] / 1024, 1);
+    if (is_string($status) && preg_match('/^VmHWM:\s+(\d+) kB/m', $status, $m)) {
+        $out['hwm'] = round((int) $m[1] / 1024, 1);
     }
     return $out;
 }
@@ -116,11 +116,11 @@ function local_catquizlab_measure_rss(): array {
 /**
  * Run every step once and measure it.
  *
- * @param array $filter The filter, without validity.
- * @param array $options The options.
+ * @param mixed[] $filter The filter, without validity.
+ * @param mixed[] $options The options.
  * @param string[] $tabs The tabs.
  * @param string[] $exports The export levels.
- * @return array[] Step => figures and a fingerprint of what it produced.
+ * @return array<array<mixed>> Step => figures and a fingerprint of what it produced.
  */
 function local_catquizlab_measure_all(array $filter, array $options, array $tabs, array $exports): array {
     global $DB;
@@ -129,13 +129,15 @@ function local_catquizlab_measure_all(array $filter, array $options, array $tabs
     $validity = $options['validity'] !== '' ? $options['validity'] : null;
     $base = $filter + ['validityrule' => $options['validityrule']];
     $plan = [
-        'size check' => fn() => json_encode((new results_query($base + ['validity' => $validity ?? 'valid']))->size_check()),
-        'filter bar' => fn() => (new results_page(
+        'size check' => fn(): string => (string) json_encode(
+            (new results_query($base + ['validity' => $validity ?? 'valid']))->size_check()
+        ),
+        'filter bar' => fn(): string => (new results_page(
             new results_query($base + ['validity' => $validity ?? 'valid']),
             'overview',
             $base
         ))->render_filter_bar(),
-        'analysis basis' => fn() => (new results_page(
+        'analysis basis' => fn(): string => (new results_page(
             new results_query($base + ['validity' => $validity ?? 'valid']),
             'overview',
             $base
@@ -228,8 +230,8 @@ function local_catquizlab_measure_all(array $filter, array $options, array $tabs
  * One step in a child process with the same PHP settings; its figures, or how it died.
  *
  * @param string $label The step.
- * @param array $options The options.
- * @return array
+ * @param mixed[] $options The options.
+ * @return array<mixed>
  */
 function local_catquizlab_measure_child(string $label, array $options): array {
     global $argv;
@@ -240,7 +242,13 @@ function local_catquizlab_measure_child(string $label, array $options): array {
         . ' -d max_execution_time=' . (int) ini_get('max_execution_time') . ' ' . escapeshellarg(__FILE__) . ' '
         . implode(' ', array_map('escapeshellarg', $args)) . ' --json --step=' . escapeshellarg($label)
         . (class_exists(trace_digest::class) && trace_digest::$wholetraces ? ' --whole' : '');
+    $died = static fn(int $code, string $fatal): array => ['seconds' => null, 'queries' => null, 'passes' => null,
+        'onebyone' => null, 'readmb' => null, 'batches' => null, 'peakmb' => null, 'bytes' => null, 'fingerprint' => 'died',
+        'rss' => null, 'hwm' => null, 'died' => true, 'exit' => $code, 'fatal' => $fatal];
     $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($process)) {
+        return $died(-1, 'the child process could not be started');
+    }
     $out = (string) stream_get_contents($pipes[1]);
     $err = (string) stream_get_contents($pipes[2]);
     fclose($pipes[1]);
@@ -252,13 +260,11 @@ function local_catquizlab_measure_child(string $label, array $options): array {
     }
     $fatal = preg_match('/(Allowed memory size[^\n]*|Maximum execution time[^\n]*|Out of memory[^\n]*)/', $out . $err, $m)
         ? $m[1] : trim(substr($out . $err, -300));
-    return ['seconds' => null, 'queries' => null, 'passes' => null, 'onebyone' => null, 'readmb' => null,
-        'batches' => null, 'peakmb' => null, 'bytes' => null, 'fingerprint' => 'died', 'rss' => null, 'hwm' => null,
-        'died' => true, 'exit' => $code, 'fatal' => $fatal];
+    return $died($code, $fatal);
 }
 
 $report = [
-    'version' => (string) \core_plugin_manager::instance()->get_plugin_info('local_catquizlab')->release,
+    'version' => (string) (\core_plugin_manager::instance()->get_plugin_info('local_catquizlab')->release ?? ''),
     'php' => PHP_VERSION, 'sapi' => PHP_SAPI, 'db' => $DB->get_dbfamily() . ' ' . ($DB->get_server_info()['version'] ?? ''),
     'memorylimit' => ini_get('memory_limit'), 'filter' => $filter, 'validity' => $options['validity'],
     'sittings' => (new results_query($filter + ['validity' => 'all']))->size_check(),
@@ -322,7 +328,7 @@ foreach ($report['digest'] as $label => $f) {
         $f['rss'] ?? '-',
         $f['hwm'] ?? '-'
     );
-    if ($options['compare']) {
+    if ($options['compare'] && isset($report['whole'][$label], $report['same'][$label])) {
         $w = $report['whole'][$label];
         printf(" %8.2f %9.1f  %s", $w['seconds'], $w['readmb'] + 0, $report['same'][$label] ? 'yes' : 'NO');
     }

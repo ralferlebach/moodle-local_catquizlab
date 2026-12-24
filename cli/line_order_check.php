@@ -46,7 +46,9 @@ use local_catquizlab\local\worker_launcher;
 use local_catquizlab\local\worker_registry;
 
 [$options] = cli_get_params(['outside' => 0, 'holder' => 0, 'workers' => 4, 'minutes' => 15]);
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 
 $outsiderun = (int) $options['outside'];
 $holderrun = (int) $options['holder'];
@@ -104,9 +106,15 @@ $say('The run started outside waits with the reason "' . $adoptedreason . '".');
 // The installation, not the experiment, as the smoke test and the one-start check set it up: workers are only started
 // with a worker token, execution enabled, base URL, node and browser. Without them none starts ("not-configured") and
 // nothing is played (gate 0.7.65, legacy). Cron is not run here: the claims move the line, not a tick.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }

@@ -49,7 +49,7 @@ class research_package {
     /** @var string File name prefix of stored packages. */
     public const FILEPREFIX = 'catquizlab-research-';
 
-    /** @var string[] Columns of the tables the package composes itself. */
+    /** @var array<string, string[]> Columns of the tables the package composes itself, by table. */
     protected const OWN_COLUMNS = [
         'experiments' => ['experimentid', 'name', 'tier', 'designhash', 'definitionsha256', 'runs'],
         'runs' => ['runid', 'experimentid', 'replication', 'cellkey', 'tier', 'strategy', 'model', 'variant', 'strength',
@@ -66,9 +66,12 @@ class research_package {
             'designstopreached', 'stopreached', 'contractviolations', 'terminalreasoncode'],
         'analysis_population' => ['attemptid', 'runid', 'inpopulation', 'reason'],
         'scale_maps' => ['runid', 'catscaleid', 'parentcatscaleid', 'level', 'category', 'subscale', 'nodekey'],
+        'classic_reference' => ['assignmentid', 'targetexperimentid', 'sourceexperimentid', 'assignmentstatus',
+            'compathash', 'timecreated'],
+        'classic_reference_pairs' => classic_reference::PAIR_COLUMNS,
     ];
 
-    /** @var array<string, array> Open table streams while a package is written. */
+    /** @var array<string, array<mixed>> Open table streams while a package is written. */
     protected static array $open = [];
 
     /**
@@ -78,8 +81,10 @@ class research_package {
      */
     public static function columns(): array {
         $out = [];
-        foreach (array_keys(research_codebook::tables()) as $table) {
-            switch ($table) {
+        foreach (array_keys(research_codebook::all_tables()) as $table) {
+            $base = str_starts_with($table, 'reference_') && in_array(substr($table, 10), self::REFERENCE_TABLES, true)
+                ? substr($table, 10) : $table;
+            switch ($base) {
                 case 'items':
                     $out[$table] = export_dataset::ITEM_COLUMNS;
                     break;
@@ -96,18 +101,97 @@ class research_package {
                     $out[$table] = results_export::SUBSCALE_COLUMNS;
                     break;
                 default:
-                    $out[$table] = self::OWN_COLUMNS[$table];
+                    $out[$table] = self::OWN_COLUMNS[$base];
             }
         }
 
         return $out;
     }
 
+    /** @var string[] The tables a reference repeats for the source sittings it names (#198), in package order. */
+    public const REFERENCE_TABLES = ['runs', 'items', 'attempts', 'steps', 'truth_profiles', 'estimated_profiles',
+        'scale_maps'];
+
+    /**
+     * The tables of the CLASSIC reference (#198): its assignment, its pair list, and for the reference sittings the
+     * pair list names the same tables as for this experiment's own (reference_runs, …), restricted to those
+     * sittings and their runs — what an external re-analysis pairs from, with the same code as for the own sittings.
+     *
+     * @param int $experimentid The target experiment.
+     * @param string $rule The validity rule.
+     * @param \core_files\archive_writer $zip The archive.
+     * @param mixed[] $manifest The manifest.
+     * @param mixed[] $filter The package's selection: the pair list is of exactly it (re-audit 2026122200 AK05).
+     * @return void
+     */
+    protected static function reference_tables(
+        int $experimentid,
+        string $rule,
+        \core_files\archive_writer $zip,
+        array &$manifest,
+        array $filter = []
+    ): void {
+        global $DB;
+
+        $row = $experimentid > 0 ? classic_reference::active($experimentid) : null;
+        $pairs = $row === null ? [] : iterator_to_array(classic_reference::pair_rows(
+            $experimentid,
+            $rule,
+            local_analysis::DEFAULT_DEFICIT_THRESHOLD,
+            $filter
+        ), false);
+        self::table('classic_reference', $row === null ? [] : [['assignmentid' => (int) $row->id,
+            'targetexperimentid' => (int) $row->targetexperimentid, 'sourceexperimentid' => (int) $row->sourceexperimentid,
+            'assignmentstatus' => (int) $row->status === classic_reference::ACTIVE ? 'active' : 'revoked',
+            'compathash' => (string) $row->compathash, 'timecreated' => (int) $row->timecreated]], $zip, $manifest);
+        self::table('classic_reference_pairs', $pairs, $zip, $manifest);
+        $named = [];
+        foreach ($pairs as $pair) {
+            if ($pair['referenceattemptid'] !== null && $pair['pairstatus'] === 'paired') {
+                $named[(int) $pair['referencerunid']][(int) $pair['referenceattemptid']] = true;
+            }
+        }
+        ksort($named);
+        $runids = array_keys($named);
+        $only = static function (string $level) use ($named): \Generator {
+            foreach ($named as $runid => $ids) {
+                $query = new results_query(['runid' => $runid, 'validity' => result_validity::ALL]);
+                foreach (results_export::iterate($query, $level)['rows'] as $r) {
+                    if (isset($ids[(int) $r['attemptid']])) {
+                        yield $r;
+                    }
+                }
+            }
+        };
+        $runs = [];
+        $schemas = [];
+        foreach ($runids as $runid) {
+            $runs += (new results_query(['runid' => $runid]))->runs();
+            $manifestjson = (string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]);
+            $schemas[$runid] = seed_domains::rng_schema(json_decode($manifestjson, true) ?: []);
+        }
+        // The reference runs' manifest entries stay out of this experiment's manifest: these are not its runs.
+        $aside = ['runs' => []];
+        self::table('reference_runs', $runs === [] ? [] : self::runs($runs, $schemas, $aside), $zip, $manifest);
+        self::table('reference_items', self::per_run(
+            $runids,
+            static fn(int $id): array => export_dataset::items([$id])['rows']
+        ), $zip, $manifest);
+        self::table('reference_attempts', $only(results_export::LEVEL_ATTEMPT), $zip, $manifest);
+        self::table('reference_steps', $only(results_export::LEVEL_STEP), $zip, $manifest);
+        self::table('reference_truth_profiles', self::per_run(
+            $runids,
+            static fn(int $id): array => export_dataset::ground_truth([$id])['rows']
+        ), $zip, $manifest);
+        self::table('reference_estimated_profiles', $only(results_export::LEVEL_SUBSCALE), $zip, $manifest);
+        self::table('reference_scale_maps', self::scale_maps($runids), $zip, $manifest);
+    }
+
     /**
      * The scale maps of the runs, one row per engine scale.
      *
      * @param int[] $runids The runs.
-     * @return \Generator<array>
+     * @return \Generator<array<mixed>>
      */
     protected static function scale_maps(array $runids): \Generator {
         global $DB;
@@ -143,14 +227,15 @@ class research_package {
      * estimates by its sittings times its mapped subscales. Whether the package streams directly is decided on that
      * bound, so a package said to fit does fit.
      *
-     * @param array $filter The results filter.
+     * @param mixed[] $filter The results filter.
      * @return array{tables: array<string, int>, exact: array<string, bool>, rows: int, runs: int, direct: bool}
      */
     public static function forecast(array $filter): array {
         global $DB;
 
         $runs = (new results_query($filter))->runs();
-        $tables = array_fill_keys(array_keys(research_codebook::tables()), 0);
+        /** @var array<string, int> $tables */
+        $tables = array_fill_keys(array_keys(research_codebook::all_tables()), 0);
         $exact = array_fill_keys(array_keys($tables), true);
         $exact['steps'] = false;
         $exact['estimated_profiles'] = false;
@@ -175,6 +260,9 @@ class research_package {
             $tables['items'] = (int) array_sum($items);
             $tables['twins'] = (int) array_sum($persons);
             $manifests = $DB->get_records_select_menu('local_catquizlab_run', "id {$insql}", $params, '', 'id, manifestjson');
+            // Tables of the codebook, already counted from 0 above; named here for the sums below.
+            $tables += ['truth_profiles' => 0, 'twin_item_responses' => 0, 'steps' => 0, 'estimated_profiles' => 0,
+                'attempts' => 0];
             foreach ($runs as $runid => $run) {
                 $manifest = json_decode((string) ($manifests[$runid] ?? ''), true) ?: [];
                 $definition = (array) ($manifest['config']['definition'] ?? []);
@@ -216,7 +304,7 @@ class research_package {
     /**
      * Stream the package of a selection to the browser.
      *
-     * @param array $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @return void
      */
     public static function send(array $filter): void {
@@ -224,6 +312,9 @@ class research_package {
             self::filename((int) ($filter['experimentid'] ?? 0), time()),
             \core_files\archive_writer::ZIP_WRITER
         );
+        if (!$zip instanceof \core_files\archive_writer) {
+            throw new \coding_exception('The ZIP stream writer is no archive_writer.');
+        }
         self::build($filter, $zip);
         $zip->finish();
     }
@@ -231,13 +322,16 @@ class research_package {
     /**
      * Build the package into a file (tests, the background task).
      *
-     * @param array $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @param string $path Where the ZIP goes.
-     * @return array The manifest.
+     * @return array<mixed> The manifest.
      */
     public static function write_file(array $filter, string $path): array {
         // The writer makes the file in a request directory of its own, under the name it is given.
         $zip = \core_files\archive_writer::get_file_writer(basename($path), \core_files\archive_writer::ZIP_WRITER);
+        if (!$zip instanceof \core_files\archive_writer) {
+            throw new \coding_exception('The ZIP file writer is no archive_writer.');
+        }
         $manifest = self::build($filter, $zip);
         $zip->finish();
         rename($zip->get_path_to_zip(), $path);
@@ -248,9 +342,9 @@ class research_package {
     /**
      * Build the package into an archive.
      *
-     * @param array $filter The results filter; must name an experiment.
+     * @param mixed[] $filter The results filter; must name an experiment.
      * @param \core_files\archive_writer $zip Where the files go.
-     * @return array The manifest.
+     * @return array<mixed> The manifest.
      */
     public static function build(array $filter, \core_files\archive_writer $zip): array {
         global $CFG, $DB;
@@ -346,6 +440,15 @@ class research_package {
             // administered item (items.assignedcatscaleid) to its subscale, also where the engine gave that subscale no
             // estimate (#157).
             self::table('scale_maps', self::scale_maps($runids), $zip, $manifest);
+            // The CLASSIC reference of another campaign (#198 AK05): the assignment, the pair list, and the reference
+            // sittings it names — what an external re-analysis pairs from. Empty tables without an assignment.
+            self::reference_tables(
+                $experimentid,
+                (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM),
+                $zip,
+                $manifest,
+                $filter
+            );
             // The dashboard's figures, under the same engine information setting as the steps table (the flows).
             $reference = research_reference::figures($filter);
         } finally {
@@ -402,14 +505,15 @@ class research_package {
         $package = reproducibility::package_json($experimentid, $filter);
         $zip->add_file_from_string('reproducibility.json', $package);
         $manifest['files']['reproducibility.json'] = ['bytes' => strlen($package), 'sha256' => hash('sha256', $package)];
-        $codebook = json_encode(self::codebook(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $codebook = json_encode(self::codebook(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+            | JSON_THROW_ON_ERROR);
         $zip->add_file_from_string('codebook.json', $codebook);
         $manifest['files']['codebook.json'] = ['bytes' => strlen($codebook), 'sha256' => hash('sha256', $codebook)];
         $readme = self::readme();
         $zip->add_file_from_string('README.md', $readme);
         $manifest['files']['README.md'] = ['bytes' => strlen($readme), 'sha256' => hash('sha256', $readme)];
         $zip->add_file_from_string('manifest.json', json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
-            | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION));
+            | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
 
         return $manifest;
     }
@@ -420,8 +524,8 @@ class research_package {
      * @param \core_files\archive_writer $zip The archive.
      * @param string $name Its path in the archive.
      * @param string[] $columns Its columns.
-     * @param iterable $rows Its rows.
-     * @param array $manifest The manifest.
+     * @param iterable $rows Its rows. (Shape: iterable<mixed>.)
+     * @param mixed[] $manifest The manifest.
      * @return void
      */
     protected static function add_csv(
@@ -432,6 +536,9 @@ class research_package {
         array &$manifest
     ): void {
         $handle = fopen('php://temp/maxmemory:' . (8 * 1024 * 1024), 'w+b');
+        if ($handle === false) {
+            throw new \coding_exception('No temporary stream for a table of the package.');
+        }
         fputcsv($handle, $columns, ',', '"', '');
         $count = 0;
         foreach ($rows as $row) {
@@ -481,13 +588,13 @@ class research_package {
     /**
      * The codebook: tables with key, joins, columns, and every column's definition.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function codebook(): array {
         $columns = self::columns();
         $definitions = research_codebook::columns();
         $tables = [];
-        foreach (research_codebook::tables() as $table => $meta) {
+        foreach (research_codebook::all_tables() as $table => $meta) {
             $tables[$table] = $meta + ['file' => 'data/' . $table . '.csv', 'columns' => array_map(
                 static fn(string $column): array => ['name' => $column] + ($definitions[$column]
                     ?? ['type' => 'string', 'unit' => '', 'en' => '', 'de' => '']),
@@ -503,9 +610,9 @@ class research_package {
      * Write a whole table.
      *
      * @param string $table The table.
-     * @param iterable $rows Its rows.
+     * @param iterable $rows Its rows. (Shape: iterable<mixed>.)
      * @param \core_files\archive_writer $zip The archive.
-     * @param array $manifest The manifest, to which its entry is added.
+     * @param mixed[] $manifest The manifest, to which its entry is added.
      * @return void
      */
     protected static function table(string $table, iterable $rows, \core_files\archive_writer $zip, array &$manifest): void {
@@ -525,6 +632,9 @@ class research_package {
     protected static function open(string $table): void {
         $columns = self::columns()[$table];
         $handle = fopen('php://temp/maxmemory:' . (8 * 1024 * 1024), 'w+b');
+        if ($handle === false) {
+            throw new \coding_exception('No temporary stream for a table of the package.');
+        }
         fputcsv($handle, $columns, ',', '"', '');
         self::$open[$table] = ['handle' => $handle, 'columns' => $columns, 'rows' => 0];
     }
@@ -533,7 +643,7 @@ class research_package {
      * Add a row to an open table, in its columns' order.
      *
      * @param string $table The table.
-     * @param array $row The row, by column.
+     * @param mixed[] $row The row, by column.
      * @return void
      */
     protected static function add(string $table, array $row): void {
@@ -550,7 +660,7 @@ class research_package {
      *
      * @param string $table The table.
      * @param \core_files\archive_writer $zip The archive.
-     * @param array $manifest The manifest.
+     * @param mixed[] $manifest The manifest.
      * @return void
      */
     protected static function close(string $table, \core_files\archive_writer $zip, array &$manifest): void {
@@ -610,7 +720,7 @@ class research_package {
      *
      * @param int $experimentid The experiment.
      * @param int $runs Its runs in the package.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function experiments(int $experimentid, int $runs): array {
         global $DB;
@@ -635,10 +745,10 @@ class research_package {
     /**
      * The runs rows, from the runs, their pools and grouped counts of persons and sittings.
      *
-     * @param array $runs The selection's runs (results_query::runs()).
+     * @param mixed[] $runs The selection's runs (results_query::runs()).
      * @param int[] $schemas RNG schema by run.
-     * @param array $manifest The manifest, to which each run's summary is added.
-     * @return array[]
+     * @param mixed[] $manifest The manifest, to which each run's summary is added.
+     * @return array<array<mixed>>
      */
     protected static function runs(array $runs, array $schemas, array &$manifest): array {
         global $DB;
@@ -691,11 +801,11 @@ class research_package {
                 'poolitems' => $pool !== null ? (int) $pool->itemcount : null,
                 'manifestsha256' => hash('sha256', (string) ($records[$runid]->manifestjson ?? '')),
                 'persons' => (int) ($persons[$runid] ?? 0),
-                'sittings' => $count ? (int) $count->n : 0,
-                'sittingswithtrace' => $count ? (int) $count->traced : 0,
-                'sittingsfailed' => $count ? (int) $count->failed : 0,
+                'sittings' => $count !== null ? (int) $count->n : 0,
+                'sittingswithtrace' => $count !== null ? (int) $count->traced : 0,
+                'sittingsfailed' => $count !== null ? (int) $count->failed : 0,
                 // Closed by an operator (#166): apart from the failed ones.
-                'sittingscancelled' => $count ? (int) $count->cancelled : 0,
+                'sittingscancelled' => $count !== null ? (int) $count->cancelled : 0,
             ];
             // The run's precision target and test length budget, as the engine was given them (the test flow's
             // feasibility is judged against them).
@@ -739,7 +849,7 @@ class research_package {
      *
      * @param int[] $runids The runs.
      * @param callable $rows fn(int $runid): array[]
-     * @return \Generator<array>
+     * @return \Generator<array<mixed>>
      */
     protected static function per_run(array $runids, callable $rows): \Generator {
         foreach ($runids as $runid) {
@@ -752,8 +862,8 @@ class research_package {
     /**
      * Every twin of every run, with the deviance of its profile.
      *
-     * @param array $runs The selection's runs.
-     * @return \Generator<array>
+     * @param mixed[] $runs The selection's runs.
+     * @return \Generator<array<mixed>>
      */
     protected static function twins(array $runs): \Generator {
         global $DB;
@@ -788,9 +898,9 @@ class research_package {
      * The potential answer of every twin to every item of its run's pool (#156 AK3): under RNG schema 2 only, by the
      * function that answers in a sitting (twin_response::draw()).
      *
-     * @param array $runs The selection's runs.
+     * @param mixed[] $runs The selection's runs.
      * @param int[] $schemas RNG schema by run.
-     * @return \Generator<array>
+     * @return \Generator<array<mixed>>
      */
     protected static function potential(array $runs, array $schemas): \Generator {
         global $DB;
@@ -799,7 +909,12 @@ class research_package {
             if (($schemas[$runid] ?? 1) < 2) {
                 continue;
             }
-            $record = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, masterseed, replication, manifestjson');
+            $record = $DB->get_record(
+                'local_catquizlab_run',
+                ['id' => $runid],
+                'id, masterseed, replication, manifestjson',
+                MUST_EXIST
+            );
             $items = $DB->get_records('local_catquizlab_item', ['runid' => $runid], 'id', 'id, questionid, itemkey, model, '
                 . 'truedifficulty, discrimination, guessing, stepsjson, truecategory, truesubscale');
             $items = array_filter($items, static fn(\stdClass $i): bool => (string) $i->itemkey !== ''

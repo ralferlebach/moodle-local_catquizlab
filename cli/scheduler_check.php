@@ -73,13 +73,18 @@ if ($options['help']) {
     echo "php cli/scheduler_check.php [--workers=11] [--persons=8] [--backlog=1200] [--minutes=40] [--out=DIR]\n";
     exit(0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 $workers = max(1, (int) $options['workers']);
 $persons = max(1, (int) $options['persons']);
 $out = (string) $options['out'] !== '' ? rtrim((string) $options['out'], '/') : make_request_directory();
 check_dir_exists($out);
 $timeline = fopen($out . '/timeline.jsonl', 'w');
 $eventsfile = fopen($out . '/events.txt', 'w');
+if ($timeline === false || $eventsfile === false) {
+    cli_error('Cannot write to ' . $out);
+}
 $t0 = time();
 $say = static function (string $text) use ($t0, $eventsfile): void {
     $line = sprintf('%+6ds  %s', time() - $t0, $text);
@@ -121,15 +126,16 @@ function local_catquizlab_scheduler_prepare(string $name, int $persons, int $run
             $values[$m[1]] = $m[2];
         }
     }
-    if ($code !== 0 || empty($values['experimentid'])) {
+    if ($code !== 0 || (int) ($values['experimentid'] ?? 0) <= 0) {
         cli_error('e2e_prepare.php failed for ' . $name . ': ' . implode(' | ', array_slice($lines, -5)));
     }
 
     return ['experimentid' => (int) $values['experimentid'],
-        'runids' => array_map('intval', explode(',', (string) ($values['runids'] ?? $values['runid'])))];
+        'runids' => array_map('intval', explode(',', ($values['runids'] ?? $values['runid'])))];
 }
 
-// The experiments.
+// The experiments, by their letter.
+/** @var array<string, array{experimentid: int, runids: array<int>}> $x */
 $x = [];
 $plan = ['O' => [1, 1], 'A' => [$persons, 2], 'B' => [$persons, 2], 'S' => [$persons, 1], 'C' => [$persons, 1]];
 foreach ($plan as $key => [$n, $runs]) {
@@ -179,9 +185,15 @@ $order = array_map(
 $say('Line: ' . implode(' → ', $order) . '; holder ' . ($name[execution_queue::holder()] ?? '-'));
 
 // Workers: as the smoke test and the line check set them up.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -261,7 +273,7 @@ function local_catquizlab_scheduler_sittings(array $experimentids): array {
 }
 
 $ids = array_map(static fn(array $e): int => $e['experimentid'], $x);
-$played = array_values(array_map(static fn(string $k): int => $x[$k]['experimentid'], ['A', 'B', 'S', 'C']));
+$played = array_map(static fn(string $k): int => $x[$k]['experimentid'], ['A', 'B', 'S', 'C']);
 $maxlive = 0;
 $maxinplay = 0;
 $holders = [];
@@ -279,9 +291,9 @@ $read = static function (string $phase) use (
     $timeline,
     $t0,
     $orun,
-    $backlog
+    $backlog,
+    $DB
 ): array {
-    global $DB;
 
     $holder = execution_queue::holder();
     $running = $DB->count_records('local_catquizlab_execqueue', ['state' => execution_queue::RUNNING]);

@@ -42,7 +42,7 @@ class subscale_evaluator {
     /**
      * Flatten a person's profile into a subscale map plus the global ability.
      *
-     * @param array $profile The decoded profilejson.
+     * @param mixed[] $profile The decoded profilejson.
      * @return array{global: float, subscales: array<string, float>} keyed "category:subscale".
      */
     public static function profile_subscales(array $profile): array {
@@ -60,8 +60,8 @@ class subscale_evaluator {
     /**
      * Map engine ability estimates to profile subscale keys via the scale map.
      *
-     * @param array $scaleabilities Map of engine catscale id to estimated ability.
-     * @param array $scalemapindex Map of engine catscale id to "category:subscale".
+     * @param mixed[] $scaleabilities Map of engine catscale id to estimated ability.
+     * @param mixed[] $scalemapindex Map of engine catscale id to "category:subscale".
      * @return array<string, float> Estimated ability keyed "category:subscale".
      */
     public static function estimate_subscales(array $scaleabilities, array $scalemapindex): array {
@@ -78,11 +78,11 @@ class subscale_evaluator {
     /**
      * Evaluate one person's subscale recovery.
      *
-     * @param array $profile The person's decoded profile.
-     * @param array $scaleabilities The trace's per-scale ability estimates.
-     * @param array $scalemapindex The engine-scale to subscale-key map.
-     * @param array $options 'threshold' (deficit reference; defaults to global) and 'topk'.
-     * @return array|null The person's diagnostics, or null with fewer than two aligned subscales.
+     * @param mixed[] $profile The person's decoded profile.
+     * @param mixed[] $scaleabilities The trace's per-scale ability estimates.
+     * @param mixed[] $scalemapindex The engine-scale to subscale-key map.
+     * @param mixed[] $options 'threshold' (deficit reference; defaults to global) and 'topk'.
+     * @return array<mixed>|null The person's diagnostics, or null with fewer than two aligned subscales.
      */
     public static function evaluate_person(
         array $profile,
@@ -165,7 +165,7 @@ class subscale_evaluator {
      * The mean of the estimated subscale abilities is an estimate-only
      * reference — the point is that no ground-truth value enters here.
      *
-     * @param array $estimates The estimated subscale abilities.
+     * @param mixed[] $estimates The estimated subscale abilities.
      * @return float
      */
     protected static function estimated_global(array $estimates): float {
@@ -178,8 +178,8 @@ class subscale_evaluator {
      * Evaluate a run's subscale recovery and store dpf_* result rows.
      *
      * @param int $runid The run.
-     * @param array $options See evaluate_person.
-     * @return array The aggregated DPF summary.
+     * @param mixed[] $options See evaluate_person.
+     * @return array<mixed> The aggregated DPF summary.
      */
     public static function evaluate_run(int $runid, array $options = []): array {
         global $DB;
@@ -206,19 +206,31 @@ class subscale_evaluator {
         })();
 
         $people = [];
+        // Sittings whose global reference is not known (#197 AK03): no deviation, no person in the figures; and
+        // older traces without a final θ, measured against the mean of their subscale estimates, said apart.
+        $unknownreference = 0;
+        $meanreference = 0;
         foreach ($rows as $row) {
             // The digest is enough: the end estimates per scale (#147).
             $trace = trace_digest::decode($row);
             $profile = json_decode((string) $row->profilejson, true);
-            $scaleabilities = (is_array($trace) && isset($trace['scaleabilities'])) ? $trace['scaleabilities'] : [];
+            $scaleabilities = isset($trace['scaleabilities']) ? $trace['scaleabilities'] : [];
 
             // The engine's own global estimate is the right reference for the
             // estimated deviations. Falling back to the mean of the subscale
             // estimates keeps this working for traces that predate it, and
             // still uses no ground truth.
             $peroptions = $options;
-            if (is_array($trace) && isset($trace['finaltheta'])) {
-                $peroptions['estglobal'] = (float) $trace['finaltheta'];
+            // The final θ from the same decision as the results row (#197 AK03). One that contradicts the engine is
+            // not replaced by the mean of the subscale estimates: that fallback is for traces without a final θ.
+            $finaltheta = se_source::theta($trace);
+            if ($finaltheta !== null) {
+                $peroptions['estglobal'] = $finaltheta;
+            } else if (($trace['finalthetasource'] ?? '') === se_source::CONFLICT) {
+                $unknownreference++;
+                continue;
+            } else {
+                $meanreference++;
             }
 
             $result = self::evaluate_person((array) $profile, (array) $scaleabilities, $scalemapindex, $peroptions);
@@ -227,7 +239,7 @@ class subscale_evaluator {
             }
         }
 
-        $summary = self::aggregate($people);
+        $summary = self::aggregate($people) + ['unknownreference' => $unknownreference, 'meanreference' => $meanreference];
         self::persist($runid, $summary);
 
         return $summary;
@@ -261,8 +273,8 @@ class subscale_evaluator {
     /**
      * Aggregate per-person diagnostics into a run summary.
      *
-     * @param array $people The per-person diagnostics.
-     * @return array
+     * @param mixed[] $people The per-person diagnostics.
+     * @return array<mixed>
      */
     protected static function aggregate(array $people): array {
         $confusion = self::pool_confusion($people);
@@ -325,7 +337,7 @@ class subscale_evaluator {
     /**
      * Pool the per-person confusion counts.
      *
-     * @param array $people The per-person diagnostics.
+     * @param mixed[] $people The per-person diagnostics.
      * @return array{tp: int, fp: int, fn: int, tn: int}
      */
     protected static function pool_confusion(array $people): array {
@@ -368,7 +380,7 @@ class subscale_evaluator {
     /**
      * Mean of the non-null numeric values.
      *
-     * @param array $values The values.
+     * @param mixed[] $values The values.
      * @return float|null
      */
     protected static function mean(array $values): ?float {
@@ -383,7 +395,7 @@ class subscale_evaluator {
      * Persist the DPF summary as dpf_* result rows at run scope.
      *
      * @param int $runid The run.
-     * @param array $summary The aggregated summary.
+     * @param mixed[] $summary The aggregated summary.
      * @return void
      */
     protected static function persist(int $runid, array $summary): void {
@@ -403,6 +415,10 @@ class subscale_evaluator {
             'dpf_localn'    => $summary['localn'],
             'dpf_localbias' => $summary['localbias'],
             'dpf_localrmse' => $summary['localrmse'],
+            // The denominators beside the figures (#197 AK03): without a global reference, and with the mean of the
+            // subscale estimates as the reference of an older trace.
+            'dpf_unknownreference' => $summary['unknownreference'] ?? 0,
+            'dpf_meanreference' => $summary['meanreference'] ?? 0,
         ];
         foreach ($summary['multik'] as $k => $measures) {
             foreach ($measures as $name => $value) {

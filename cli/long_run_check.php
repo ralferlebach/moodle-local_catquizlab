@@ -61,7 +61,11 @@ $allowed = array_filter(array_map('trim', explode(',', (string) $options['allowe
 if ($options['allow-transient']) {
     $allowed = array_merge($allowed, \local_catquizlab\local\circuit_breaker::CAPACITY_CAUSES, ['login_failed']);
 }
-$report = ['runs' => [], 'sittings' => 0, 'problems' => [], 'retried' => 0, 'baselines' => [], 'allowedfailures' => []];
+$report = ['experimentid' => 0, 'runs' => [], 'sittings' => 0, 'attempts' => [], 'problems' => [], 'retried' => 0,
+    'baselines' => [], 'allowedfailures' => []];
+// The identities checked, so that a reader can hold this check to the sittings it is said to be of (D1, d1_compare.py).
+$report['experimentid'] = (int) $options['experimentid'] > 0 ? (int) $options['experimentid']
+    : (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => (int) $options['runid']]);
 $personparams = $DB->get_manager()->table_exists('local_catquiz_personparams');
 
 foreach ($runids as $runid) {
@@ -95,6 +99,9 @@ foreach ($runids as $runid) {
             $say("trace holds $answered answers, $want expected");
         }
         $engine = engine_identity::resolve((int) $s->id);
+        $report['attempts'][(int) $s->id] = ['runid' => (int) $runid, 'status' => (int) $s->status, 'tries' => (int) $s->tries,
+            'engineattemptid' => (int) ($engine['engineattemptid'] ?? 0), 'answered' => $answered,
+            'enginestate' => (string) ($engine['state'] ?? '')];
         if (!$engine['found'] || !$engine['bound']) {
             $say('engine attempt not bound or not found (' . $engine['reason'] . ')');
         } else if ($engine['state'] !== 'complete') {
@@ -144,6 +151,13 @@ foreach ($runids as $runid) {
             $report['retried']++;
             $endedat = [];
             $enginedat = [];
+            // The tries the operator's stop ended (their execution has a CANCELLED row).
+            $stoppedtries = [];
+            foreach ($history as $row) {
+                if (isset($stopped[(int) ($row['executionid'] ?? 0)])) {
+                    $stoppedtries[(int) $row['tryno']] = true;
+                }
+            }
             foreach ($history as $row) {
                 $progress = (array) ($row['diagnosis']['progress'] ?? []);
                 if ($progress !== [] && $row['outcome'] !== attempt_history::STARTED && isset($progress['answered'])) {
@@ -155,7 +169,7 @@ foreach ($runids as $runid) {
                     && $row['outcome'] !== attempt_history::STARTED
                 ) {
                     $enginedat[(int) $row['tryno']] = max(
-                        (int) ($enginedat[(int) $row['tryno']] ?? 0),
+                        ($enginedat[(int) $row['tryno']] ?? 0),
                         (int) $server['questionsattempted']
                     );
                 }
@@ -169,16 +183,21 @@ foreach ($runids as $runid) {
                 $before = $endedat[(int) $row['tryno'] - 1] ?? null;
                 $engineend = $enginedat[(int) $row['tryno'] - 1] ?? null;
                 $baseline = (int) ($progress['baseline'] ?? -1);
-                if (
-                    $before !== null && $engineend !== null && $engineend === $before + 1 && $baseline === $engineend
-                ) {
+                $verdict = \local_catquizlab\local\resume_baseline::verdict(
+                    $before,
+                    $engineend,
+                    $baseline,
+                    isset($stoppedtries[(int) $row['tryno'] - 1]),
+                    (int) ($progress['engineattemptid'] ?? 0) === (int) $engine['engineattemptid']
+                );
+                if ($verdict === 'inflightatend') {
                     $report['inflightatend'] = ($report['inflightatend'] ?? 0) + 1;
-                    $before = $engineend;
-                }
-                if ($before === null) {
+                } else if ($verdict === 'inflightatstop') {
+                    $report['inflightatstop'] = ($report['inflightatstop'] ?? 0) + 1;
+                } else if ($verdict === 'nocount') {
                     $say('execution ' . ((int) $row['tryno'] - 1) . ' reported no count to compare execution '
                         . $row['tryno'] . ' with');
-                } else if ($baseline !== $before) {
+                } else if ($verdict === 'mismatch') {
                     $say('execution ' . $row['tryno'] . ' started at ' . ($progress['baseline'] ?? '?') . ' answers, the one'
                         . ' before it ended at ' . $before);
                 }
@@ -218,6 +237,15 @@ if ($options['json']) {
         $report['retried'],
         $report['baselines'] === [] ? '-' : implode(',', $report['baselines'])
     ));
+    if (!empty($report['inflightatend']) || !empty($report['inflightatstop'])) {
+        cli_writeln(sprintf(
+            '%d resume(s) one answer above the count the execution before reported: the submission in flight at its end'
+            . ' (%d at an execution\'s end, by the server snapshot; %d at the operator\'s stop).',
+            ($report['inflightatend'] ?? 0) + ($report['inflightatstop'] ?? 0),
+            $report['inflightatend'] ?? 0,
+            $report['inflightatstop'] ?? 0
+        ));
+    }
     if (!empty($report['fencedafterstop'])) {
         cli_writeln($report['fencedafterstop'] . ' late report(s) of executions ended by the operator\'s stop, fenced as stale'
             . ' (expected at a segment boundary).');

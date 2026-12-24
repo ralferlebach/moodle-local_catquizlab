@@ -81,6 +81,9 @@ jobs:
   ui-e2e:
     name: "Interface end-to-end (${{ matrix.stack }}, release engine set)"
     runs-on: ubuntu-24.04
+    # Bounded (#188 AK04): the 0.7.98 CI logs show 29–53 minutes per stack; a hang ends at the step's limit below, with
+    # its dump, and the job's limit is the backstop.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +107,7 @@ jobs:
           --health-retries 5
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
 
@@ -114,11 +117,11 @@ jobs:
           PREFLIGHT_REPORT: ${{ github.workspace }}/preflight.json
         run: bash plugin/.github/scripts/preflight.sh --min-mem-mib 3072 --min-disk-mib 6144 --min-cpus 2 --db pgsql
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
           extensions: pgsql, gd, soap, intl, mbstring, curl, zip, bcmath
@@ -212,6 +215,28 @@ jobs:
               --adminpass="$CATLAB_ADMIN_PASSWORD" --adminemail=admin@example.com \
               --fullname="CATLab E2E" --shortname="CATLabE2E"
 
+      - name: German language pack for the German cases
+        # The specs that run the site in German (cell_budgets.spec.js "de, 375px", #191/#192) need the pack de:
+        # Moodle uses the plugin's lang/de only when it is installed, and ?lang=de falls back to English otherwise
+        # (CI run 134225051027: "0.4" where "0,4" was expected). Installed where Moodle looks by default, the site's
+        # dataroot/lang. No download: the step fails, said, instead of a German test that runs in English.
+        working-directory: ${{ matrix.coreroot }}
+        run: |
+          set -euo pipefail
+          case "${{ matrix.moodle }}" in
+            MOODLE_405_STABLE) ver=4.5 ;;
+            MOODLE_502_STABLE) ver=5.2 ;;
+            MOODLE_503_STABLE) ver=5.3 ;;
+          esac
+          dir="$HOME/moodledata/lang"
+          mkdir -p "$dir"
+          curl -fsSL --retry 4 -o /tmp/de.zip "https://download.moodle.org/download.php/direct/langpack/$ver/de.zip"
+          unzip -q -o /tmp/de.zip -d "$dir"
+          test -f "$dir/de/langconfig.php"
+          php -r 'define("CLI_SCRIPT", true); require "config.php"; get_string_manager()->reset_caches();
+            echo implode(",", array_keys(get_string_manager()->get_list_of_translations())), "\n";' | tee /tmp/langs.txt
+          grep -q 'de' /tmp/langs.txt
+
       - name: Run the installation's question-bank migration tasks
         working-directory: ${{ matrix.coreroot }}
         run: php admin/cli/adhoc_task.php --execute
@@ -251,6 +276,20 @@ jobs:
           cat /tmp/webserver.log >&2
           exit 1
 
+      # A stall is diagnosed where it happens (#188 AK04; restart_changed, 0.7.98 gate): a catquizlab CLI call running
+      # longer than 60 s, or the web server silent for 120 s while Playwright runs, is dumped once — processes, wait
+      # channels, sockets, the database's sessions and locks — to hang/. It stops nothing, ends by itself and is
+      # recorded as this job's own process, so that the owned cleanup at the end stops it and nothing else.
+      - name: Issue 188 — stall watch (evidence only)
+        env:
+          PGPASSWORD: moodle
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/hang" "$GITHUB_WORKSPACE/owned-pids"
+          nohup bash plugin/.github/scripts/hang-watch.sh --out "$GITHUB_WORKSPACE/hang/hang-watch.txt" \
+              --log /tmp/webserver.log --busy 'playwright test' --port 8000 --db pgsql --dbname moodle --dbuser postgres \
+              --max-seconds 10800 > /dev/null 2>&1 &
+          bash plugin/.github/scripts/own-process.sh "$GITHUB_WORKSPACE/owned-pids" "$!"
+
       - name: Install Playwright and its browser
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright
         run: |
@@ -259,7 +298,8 @@ jobs:
 
       - name: Install the worker's dependencies
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/worker
-        run: npm install --no-audit --no-fund
+        # Exactly the lockfile (#196): no install, no update, no newest-of-the-morning.
+        run: npm ci --no-audit --no-fund
 
       # The plugin starts its own workers, and the pipeline task is what makes
       # a queued experiment actually run. Without cron the interface would show
@@ -322,7 +362,18 @@ jobs:
           grep -E '^CONTINUE_EXPERIMENTID=' /tmp/seed186.txt >> "$GITHUB_ENV"
           echo "CONTINUE_WAIT_MINUTES=20" >> "$GITHUB_ENV"
 
+      # Issue 195 DoD03 (re-audit 2026121702: batch_select.spec.js was skipped on all three lines, BATCH_NAMES unset):
+      # two small planned experiments for the batch start in the library on a narrow screen — chosen, one taken back and
+      # chosen again, previewed and started with one confirmation. The spec stops them again when it is done.
+      - name: Issue 195 — two planned experiments for the batch start
+        working-directory: ${{ matrix.dirroot }}
+        run: |
+          set -o pipefail
+          php local/catquizlab/cli/seed_progress.php --state=batch | grep -E '^BATCH_(NAMES|IDS)=' >> "$GITHUB_ENV"
+          grep -q '^BATCH_NAMES=' "$GITHUB_ENV"
+
       - name: Play one experiment through the interface
+        timeout-minutes: 100
         working-directory: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright
         env:
           MOODLE_URL: http://127.0.0.1:8000
@@ -335,8 +386,9 @@ jobs:
       # below (#122 DoD 3): written by tests/playwright/screenreader_snapshot.spec.js.
       - name: Keep the results page for the screen readers
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: screenreader-snapshot-${{ matrix.stack }}
           path: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/artifacts/screenreader
           retention-days: 14
@@ -371,6 +423,17 @@ jobs:
           php local/catquizlab/cli/request_report.php --from="$(( $(date +%s) - 7200 ))" | tee /tmp/request-report.txt
           php local/catquizlab/cli/request_report.php --from="$(( $(date +%s) - 7200 ))" --json > /tmp/request-report.json || true
 
+      # Evidence before anything is cleaned up (#188 AK04): a failed, timed-out or cancelled step gets its process and
+      # lock dump now, while its processes still run; it goes into the evidence below with the preflight's history.
+      - name: Issue 188 — process and lock dump of a failed or hanging step
+        if: failure() || cancelled()
+        env:
+          PGPASSWORD: moodle
+        run: |
+          bash plugin/.github/scripts/hang-dump.sh --out "$GITHUB_WORKSPACE/hang/failure-dump.txt" \
+              --tag "job ${{ job.status }} before its evidence was packaged" --log /tmp/webserver.log --port 8000 \
+              --db pgsql --dbname moodle --dbuser postgres || true
+
       # Everything somebody would want to look at afterwards, in one file: the
       # video of the run, the trace, the screenshots, the HTML report, and the
       # logs from Moodle, the worker and cron. A passing run is packaged too —
@@ -386,6 +449,8 @@ jobs:
           cp /tmp/webserver.log evidence/webserver.log || true
           cp /tmp/cron.log evidence/cron.log || true
           cp engine-manifest.txt evidence/engine-manifest.txt || true
+          cp -r "$GITHUB_WORKSPACE/hang" evidence/hang 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE"/preflight.json "$GITHUB_WORKSPACE"/preflight-history.jsonl evidence/ 2>/dev/null || true
           cp /tmp/request-report.txt /tmp/request-report.json evidence/ 2>/dev/null || true
           echo "memory_limit=${PHP_MEMORY_LIMIT}" > evidence/php-settings.txt
           mkdir -p evidence/worker-logs
@@ -401,8 +466,9 @@ jobs:
 
       - name: Upload the results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-ui-e2e-${{ matrix.stack }}
           path: evidence
           retention-days: 14
@@ -418,12 +484,19 @@ jobs:
         run: |
           mkdir -p manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-ui-e2e-${{ matrix.stack }}.json"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-ui-e2e-${{ matrix.stack }}
           path: manifest
           retention-days: 90
+
+      # The job's own processes (the stall watch) stopped, nothing looked up by name, nothing else touched (#188 AK04);
+      # the evidence was uploaded above.
+      - name: Issue 188 — owned cleanup
+        if: always()
+        run: bash plugin/.github/scripts/owned-cleanup.sh "$GITHUB_WORKSPACE/owned-pids"
 
   # #122 DoD 3: the filter bar with real screen readers. NVDA runs only on
   # Windows and VoiceOver only on macOS, while Moodle runs here on Linux: every
@@ -451,14 +524,14 @@ jobs:
         working-directory: tests/screenreader
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: The results page the interface run kept (${{ matrix.stack }})
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: screenreader-snapshot-${{ matrix.stack }}
           path: tests/screenreader/snapshot
@@ -482,8 +555,9 @@ jobs:
 
       - name: Upload what the screen reader said
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-screenreader-nvda-${{ matrix.stack }}
           path: |
             tests/screenreader/artifacts
@@ -513,14 +587,14 @@ jobs:
         working-directory: tests/screenreader
     steps:
       - name: Check out the plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
 
       - name: The results pages the interface runs kept (all three stacks)
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: screenreader-snapshot-*
           path: tests/screenreader/snapshots
@@ -572,8 +646,9 @@ jobs:
 
       - name: Upload what the screen reader said (legacy)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-screenreader-voiceover-legacy
           path: tests/screenreader/out/legacy
           retention-days: 14
@@ -581,8 +656,9 @@ jobs:
 
       - name: Upload what the screen reader said (moodle5)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-screenreader-voiceover-moodle5
           path: tests/screenreader/out/moodle5
           retention-days: 14
@@ -590,8 +666,9 @@ jobs:
 
       - name: Upload what the screen reader said (moodle53)
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
+          overwrite: true
           name: catquizlab-screenreader-voiceover-moodle53
           path: tests/screenreader/out/moodle53
           retention-days: 14

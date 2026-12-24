@@ -53,7 +53,8 @@ final class end_levels_test extends \advanced_testcase {
             'runid' => $runid, 'personid' => $person->id,
             'status' => $collected ? attempt_scheduler::STATUS_COLLECTED : attempt_scheduler::STATUS_FAILED,
             'tries' => 2, 'timecreated' => time(), 'timemodified' => time(),
-            'tracejson' => $collected ? json_encode(['finaltheta' => 0.1, 'finalse' => 0.4, 'items' => [11, 12],
+            'tracejson' => $collected ? json_encode(['finaltheta' => 0.1, 'finalse' => 0.4,
+                'finalsesource' => 'engine-root', 'items' => [11, 12],
                 'responses' => [11 => 1.0, 12 => 0.0], 'nitems' => 2, 'stopreason' => 'se', 'scaleabilities' => []])
                 : null,
         ]);
@@ -186,7 +187,8 @@ final class end_levels_test extends \advanced_testcase {
         $id = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
             'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
-            'tracejson' => json_encode(['finaltheta' => 0.1, 'finalse' => 0.4, 'items' => [11, 12],
+            'tracejson' => json_encode(['finaltheta' => 0.1, 'finalse' => 0.4,
+                'finalsesource' => 'engine-root', 'items' => [11, 12],
                 'responses' => [11 => 1.0, 12 => 0.0], 'nitems' => 2, 'stopreason' => 'se', 'scaleabilities' => []]),
         ]);
         attempt_history::record($id, attempt_history::STARTED, ['tryno' => 1]);

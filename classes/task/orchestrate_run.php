@@ -56,8 +56,14 @@ class orchestrate_run extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
+        // The global control (#194): paused, stopped or resuming, this task begins nothing. It is parked once — a copy
+        // due far ahead, checked under the fence row in the same commit — and a resume brings it forward in its own
+        // commit (global_control::park()); no waiting cycle, no retry, nothing lost.
+        if (\local_catquizlab\local\global_control::park($this)) {
+            return;
+        }
 
         $data = $this->get_custom_data();
         $runid = (int) ($data->runid ?? 0);
@@ -87,9 +93,11 @@ class orchestrate_run extends \core\task\adhoc_task {
             // The engine could not answer, for now (#186 AK03): the setup is asked again later, a bounded number of
             // times (run_orchestrator::TRANSIENT_SETUP_RETRIES); the run stays scheduled and its pool is checked again,
             // not built again. Distinct custom data, so that this task's own row does not count as the copy.
-            self::queue($runid, $options, (int) $result['retry'], time() + (int) $result['retryin'], $generation);
-            mtrace("local_catquizlab: run {$runid} setup: transient engine answer, retry {$result['retry']} in "
-                . "{$result['retryin']} s.");
+            // A transient answer always carries both (run_orchestrator::setup_locked()).
+            $retry = (int) ($result['retry'] ?? 0);
+            $retryin = (int) ($result['retryin'] ?? 0);
+            self::queue($runid, $options, $retry, time() + $retryin, $generation);
+            mtrace("local_catquizlab: run {$runid} setup: transient engine answer, retry {$retry} in {$retryin} s.");
 
             return;
         }
@@ -113,7 +121,7 @@ class orchestrate_run extends \core\task\adhoc_task {
      * Queue a setup for a run.
      *
      * @param int $runid The run.
-     * @param array $options Setup options.
+     * @param mixed[] $options Setup options.
      * @param int $retry The transient retry this is, 0 for a first setup.
      * @param int $at When, 0 for now.
      * @param string $generation The run's setup generation (run_lifecycle::setup_generation()), P03.

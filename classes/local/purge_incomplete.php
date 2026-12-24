@@ -36,14 +36,14 @@ class purge_incomplete extends \moodle_exception {
     /** @var int The run. */
     public int $runid;
 
-    /** @var array From engine_footprint::check(): left, lost, ok. */
+    /** @var array<mixed> From engine_footprint::check(): left, lost, ok. */
     public array $check;
 
     /**
      * The failure, named.
      *
      * @param int $runid The run.
-     * @param array $check What was left and what was lost (engine_footprint::check()).
+     * @param mixed[] $check What was left and what was lost (engine_footprint::check()).
      * @param string $cause The error that stopped it, if one did.
      */
     public function __construct(int $runid, array $check, string $cause = '') {

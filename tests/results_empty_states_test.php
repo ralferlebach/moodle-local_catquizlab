@@ -79,7 +79,8 @@ final class results_empty_states_test extends \advanced_testcase {
                     'profilejson' => json_encode(['global' => $ability, 'categories' => []]),
                     'timecreated' => time(), 'timemodified' => time(),
                 ]);
-                $trace = ['finalse' => 0.3, 'items' => [101, 102, 103], 'nitems' => 3, 'stopreason' => 'standarderror',
+                $trace = ['finalse' => 0.3,
+                    'finalsesource' => 'engine-root', 'items' => [101, 102, 103], 'nitems' => 3, 'stopreason' => 'standarderror',
                     'responses' => [101 => 1.0, 102 => 0.0, 103 => 1.0]];
                 if ($valid) {
                     $trace['finaltheta'] = $ability;
@@ -153,6 +154,24 @@ final class results_empty_states_test extends \advanced_testcase {
     }
 
     /**
+     * A filter value no run has is named in the message as text, never as markup (#190 AK02, from the Psalm taint
+     * run): the page takes its filter as given; results.php cleans the factors to PARAM_ALPHANUMEXT, other callers
+     * need not.
+     *
+     * @return void
+     */
+    public function test_an_unmatched_filter_value_is_escaped(): void {
+        $value = '"><img src=x onerror=alert(1)> & co';
+        $page = $this->page(['strategy' => $value]);
+        $this->assertSame('nomatch', $page->empty_kind());
+        $basis = $page->render_provenance();
+
+        $this->assertStringContainsString('data-region="catquizlab-nomatch"', $basis);
+        $this->assertStringNotContainsString('<img', $basis);
+        $this->assertStringContainsString(s($value), $basis);
+    }
+
+    /**
      * A missing engine verdict is not an invalid result, and is said apart (AK 2).
      *
      * @return void
@@ -197,6 +216,9 @@ final class results_empty_states_test extends \advanced_testcase {
         $this->assertStringContainsString('data-region="catquizlab-coverage"', $basis);
         // Folded: population, funnel, stop rules, completeness, package.
         $details = substr($basis, strpos($basis, 'data-region="catquizlab-analysis-basis"'));
+        // The rest of it is asked for when it is opened (#199 AK03): the same content, by the section service.
+        $this->assertStringContainsString('data-section="resultsbasis"', $details);
+        $details .= $this->page()->render_basis($this->experimentid);
         foreach (['catquizlab-analysis-population', 'catquizlab-completeness', 'value="package"'] as $inside) {
             $this->assertStringContainsString($inside, $details);
         }

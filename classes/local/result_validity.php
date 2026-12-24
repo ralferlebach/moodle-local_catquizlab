@@ -59,7 +59,14 @@ class result_validity {
     public const UNKNOWN = 'unknown';
 
     /** @var string[] Reasons that say only that data is missing — under the uniform rule, unknown rather than invalid. */
-    public const DATA_MISSING = [engine_validity::NO_ENGINE_DATA, self::TRACE_INCOMPLETE, self::COMPLETION_UNKNOWN];
+    public const DATA_MISSING = [engine_validity::NO_ENGINE_DATA, self::TRACE_INCOMPLETE, self::COMPLETION_UNKNOWN,
+        engine_validity::SE_UNVERIFIED, engine_validity::ROOT_UNKNOWN, self::THETA_CONFLICT];
+
+    /**
+     * @var string The final θ of the sitting contradicts the engine's result row of its root (#197 AK03,
+     * finalthetasource engine-conflict): no estimate is used, and the sitting is not judged.
+     */
+    public const THETA_CONFLICT = 'theta_conflict';
 
     /** @var string The completion contract could not decide how the sitting ended: no regular result, not judged. */
     public const COMPLETION_UNKNOWN = 'completion_unknown';
@@ -112,14 +119,14 @@ class result_validity {
      * the default — and the engine's own, word for word. Which of them decides
      * is the caller's rule.
      *
-     * @param array $trace The sitting's trace.
-     * @param array $facts The run's design and the sitting's end: strategy, minitems, maxitems, semin,
+     * @param mixed[] $trace The sitting's trace.
+     * @param mixed[] $facts The run's design and the sitting's end: strategy, minitems, maxitems, semin,
      *      poolsize, played, finalse, dropped, enginestatus, hoststopcode, engineunknown (why the engine
      *      had nothing, as recorded).
-     * @param array|null $measure The engine's measures of the sitting (engine_validity::measure()).
-     * @param array $thresholds The engine's thresholds of the run's test (engine_validity::thresholds()).
+     * @param mixed[]|null $measure The engine's measures of the sitting (engine_validity::measure()).
+     * @param mixed[] $thresholds The engine's thresholds of the run's test (engine_validity::thresholds()).
      * @param string $rule engine_validity::RULE_UNIFORM or RULE_ENGINE.
-     * @return array valid, state (VALID, INVALID or UNKNOWN), engineunknownreason, reasoncode (the first
+     * @return array<mixed> valid, state (VALID, INVALID or UNKNOWN), engineunknownreason, reasoncode (the first
      *      reason), reasons, endcode, played_items, answered_items, required_min_items, trace_complete,
      *      engine_complete, technical_failure, strategy, uniformvalid, enginevalid, enginefinished,
      *      designstop, criterionstop.
@@ -165,14 +172,16 @@ class result_validity {
         // is a result; a technical, broken-off or undecided one is not, and an undecided one is not judged either.
         $completion = isset($trace['completion']) && is_array($trace['completion']) ? $trace['completion'] : null;
         if (completion_contract::regular($completion) === false) {
-            $reasons[] = match ((string) $completion['class']) {
+            $reasons[] = match ((string) ($completion['class'] ?? '')) {
                 completion_contract::TECHNICAL => self::COMPLETION_TECHNICAL,
                 completion_contract::INCOMPLETE => self::COMPLETION_INCOMPLETE,
                 default => self::COMPLETION_UNKNOWN,
             };
         }
 
-        if (!isset($trace['finaltheta']) || !is_numeric($trace['finaltheta'])) {
+        if (($trace['finalthetasource'] ?? '') === se_source::CONFLICT) {
+            $reasons[] = self::THETA_CONFLICT;
+        } else if (!isset($trace['finaltheta']) || !is_numeric($trace['finaltheta'])) {
             $reasons[] = self::NO_FINAL_THETA;
         }
         // What was administered, question by question: the local figures and
@@ -184,10 +193,12 @@ class result_validity {
         }
 
         // The engine's definitions, every rule for every strategy.
+        // The global SE from the sitting's one verified decision where the caller has it (#197 AK03).
         $statistical = engine_validity::judge_attempt(
             $measure,
             $thresholds,
-            is_numeric($finalse) ? (float) $finalse : null
+            is_numeric($finalse) ? (float) $finalse : null,
+            isset($facts['sesource']) && is_array($facts['sesource']) ? $facts['sesource'] : null
         );
         $reasons = array_values(array_unique(array_merge($reasons, $statistical)));
         $uniformvalid = $reasons === [];
@@ -227,7 +238,8 @@ class result_validity {
             'enginefinished' => $enginecomplete,
             // The statistical rules alone (#112): SE, answered items, response pattern — by the engine's
             // definitions, on an estimate that exists; apart from how the test ended.
-            'statisticalvalid' => $statistical === [] && !in_array(self::NO_FINAL_THETA, $reasons, true),
+            'statisticalvalid' => $statistical === []
+                && array_intersect([self::NO_FINAL_THETA, self::THETA_CONFLICT], $reasons) === [],
             'designstop' => $end['designstop'],
             'criterionstop' => $end['criterionstop'],
         ];
@@ -242,9 +254,9 @@ class result_validity {
      * what makes it a row at all; a mapping to one subscale of the design; and
      * the engine's definitions of a valid scale result.
      *
-     * @param array|null $measured The engine's measures of the scale: n, fraction, se.
+     * @param mixed[]|null $measured The engine's measures of the scale: n, fraction, se.
      * @param int|null $items Items administered on the scale; null where not known.
-     * @param array $thresholds The engine's thresholds of the run's test.
+     * @param mixed[] $thresholds The engine's thresholds of the run's test.
      * @param bool $ambiguous Whether more than one engine scale maps to this subscale.
      * @return string[] Reasons it is not valid; empty when it is.
      */

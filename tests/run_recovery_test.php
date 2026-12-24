@@ -135,7 +135,8 @@ final class run_recovery_test extends \advanced_testcase {
         $this->assertSame($logs, $DB->count_records('local_catquizlab_runlog', ['runid' => $runid]));
 
         // Every transition in the run's log, in order.
-        $events = $DB->get_fieldset_select('local_catquizlab_runlog', 'event', 'runid = ?', [$runid], 'id ASC');
+        // Sorted in SQL: get_fieldset_select() takes no sort (2026120900).
+        $events = $DB->get_fieldset_sql('SELECT event FROM {local_catquizlab_runlog} WHERE runid = ? ORDER BY id', [$runid]);
         $this->assertContains(run_log::RUN_AUTOPAUSED, $events);
         $this->assertContains(run_log::RUN_RESUMED, $events);
     }
@@ -171,6 +172,8 @@ final class run_recovery_test extends \advanced_testcase {
         $attemptid = (int) $DB->get_field('local_catquizlab_attempt', 'id', ['runid' => $runid]);
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid, 'tries' => 1, 'executionid' => 1,
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'w1', 'leaseexpires' => time() + 10]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
 
         $this->assertTrue(attempt_scheduler::renew_lease('w1', $attemptid, 1));
         $expires = (int) $DB->get_field('local_catquizlab_attempt', 'leaseexpires', ['id' => $attemptid]);
@@ -231,6 +234,8 @@ final class run_recovery_test extends \advanced_testcase {
         $attemptid = (int) $DB->get_field('local_catquizlab_attempt', 'id', ['runid' => $runid]);
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid, 'tries' => 1,
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'w1', 'leaseexpires' => time() - 5]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
 
         $this->assertSame(1, attempt_scheduler::reclaim_stale($runid, 600));
         $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(
@@ -258,6 +263,8 @@ final class run_recovery_test extends \advanced_testcase {
         // The second execution holds it now.
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid, 'tries' => 2, 'executionid' => 2,
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'w2', 'leaseexpires' => time() + 300]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w2');
 
         $reply = job_complete::execute($attemptid, 'failed', 1000, 0, '[submit:http_5xx] late', '', 'w1', '', 1);
         $this->assertFalse($reply['acknowledged']);

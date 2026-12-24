@@ -61,9 +61,24 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
         $run = $generator->create_run();
         $user = $this->getDataGenerator()->create_user();
         $course = $this->getDataGenerator()->create_course();
-        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id, 'module' => 1,
+        // A stand-in adaptive quiz the claim can bind to (#187): its course module and an instance row of that id.
+        $record = ['id' => 4712];
+        foreach ($DB->get_columns('adaptivequiz') as $name => $column) {
+            if ($name !== 'id' && $column->not_null && !$column->has_default) {
+                $record[$name] = in_array($column->meta_type, ['I', 'N', 'R'], true) ? 0 : '';
+            }
+        }
+        $record['course'] = $course->id;
+        if (!$DB->record_exists('adaptivequiz', ['id' => 4712])) {
+            $DB->import_record('adaptivequiz', (object) $record);
+        }
+        $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
+            'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']),
             'instance' => 4712, 'section' => 0, 'added' => time()]);
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $run->id]);
+        // The full binding (#187): its course and the instance recorded with the run.
+        $DB->set_field('local_catquizlab_run', 'courseid', (int) $course->id, ['id' => $run->id]);
+        $DB->set_field('local_catquizlab_run', 'testinstance', 4712, ['id' => $run->id]);
         // Its root scale's context, as a materialised run has it: the stand-in activity is no CAT test whose context
         // the population guard could read, and a context it cannot establish is held (#174 AK04).
         $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id, 'catscaleid' => 1,
@@ -319,7 +334,8 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
             '{}',
             'worker-new',
             '',
-            (int) $claim['executionid']
+            (int) $claim['executionid'],
+            \local_catquizlab\local\worker_registry::generation_of('worker-new')
         );
         $this->assertTrue($done['acknowledged']);
         $row = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);

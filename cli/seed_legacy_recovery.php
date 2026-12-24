@@ -43,6 +43,8 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../config.php');
 require_once($CFG->libdir . '/clilib.php');
 
+global $DB;
+
 [$options] = cli_get_params(['out' => '']);
 if ((string) $options['out'] === '') {
     cli_error('--out=FILE is required');
@@ -55,7 +57,7 @@ if ((string) $DB->get_field('course', 'shortname', ['id' => SITEID]) !== 'upgrad
  * Insert a row with the columns the table has (the older and the newer schemas differ).
  *
  * @param string $table The table.
- * @param array $row Column => value.
+ * @param mixed[] $row Column => value.
  * @return int The id.
  */
 function local_catquizlab_seed_insert(string $table, array $row): int {

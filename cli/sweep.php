@@ -97,7 +97,7 @@ if (!is_readable($options['spec'])) {
     cli_error('Cannot read spec file: ' . $options['spec']);
 }
 
-$spec = json_decode(file_get_contents($options['spec']), true);
+$spec = json_decode((string) file_get_contents($options['spec']), true);
 if (!is_array($spec)) {
     cli_error('Spec file is not valid JSON.');
 }

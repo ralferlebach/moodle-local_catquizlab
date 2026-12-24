@@ -179,8 +179,8 @@ final class experiment_stop_test extends \advanced_testcase {
         );
 
         $stopped = experiment_stop::stop($e);
-        $this->assertSame(['runs' => 4, 'queued' => 4, 'running' => 1, 'workers' => 1, 'tasks' => 1, 'queue' => 1,
-            'aggregating' => 1], $stopped);
+        $this->assertSame(['busy' => false, 'runs' => 4, 'queued' => 4, 'running' => 1, 'workers' => 1, 'tasks' => 1,
+            'queue' => 1, 'aggregating' => 1], $stopped);
 
         // Every run that could build or hand out work is cancelled; finished and aggregating ones are not.
         $status = fn(int $runid): int => (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
@@ -214,14 +214,30 @@ final class experiment_stop_test extends \advanced_testcase {
 
         // The worker that held a sitting is asked to exit, and its sitting's history says it was a stop.
         $this->assertTrue(worker_registry::stop_requested('w1'));
-        $history = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sitting]);
+        $history = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sitting], 'id ASC');
         $this->assertSame(attempt_history::CANCELLED, end($history)->outcome);
         $this->assertSame('w1', end($history)->workerid);
 
-        // Setup tasks gone, aggregation kept; out of the execution queue.
-        $tasks = $DB->get_fieldset_select('task_adhoc', 'classname', "component = 'local_catquizlab'");
-        $this->assertSame(['\local_catquizlab\task\aggregate_results'], array_values($tasks));
+        // No task row is deleted (#194): the setup task stays and finds its run cancelled; aggregation is kept. Out of
+        // the execution queue, and the stop's evidence — the runs it cancelled — kept in the experiment's order record.
+        $tasks = $DB->get_fieldset_select('task_adhoc', 'classname', "component = 'local_catquizlab'", [], 'classname');
+        sort($tasks);
+        $this->assertSame(
+            ['\local_catquizlab\task\aggregate_results', '\local_catquizlab\task\orchestrate_run'],
+            array_values($tasks)
+        );
         $this->assertNull(execution_queue::state_of($e));
+        $evidence = execution_queue::stopped_runs($e);
+        sort($evidence);
+        $expected = [$ready, $running, $scheduled, $draft];
+        sort($expected);
+        $this->assertSame($expected, $evidence);
+        // The orphaned setup task does nothing to the cancelled run.
+        $this->assertSame(
+            \local_catquizlab\local\run_orchestrator::REASON_STOPPED,
+            \local_catquizlab\local\run_orchestrator::setup($scheduled)['reason']
+        );
+        $this->assertSame(registry::STATUS_CANCELLED, $status($scheduled));
 
         // The other experiment is untouched.
         $this->assertSame(registry::STATUS_READY, $status($other));
@@ -587,8 +603,6 @@ final class experiment_stop_test extends \advanced_testcase {
      * A deletion accepted twice is one deletion; one of the other depth is refused while the first is queued, and two
      * deletion tasks of one experiment never run at once (#161, re-audit 05.12.2026 P08).
      *
-     * @covers \local_catquizlab\task\delete_experiment::queue
-     * @covers \local_catquizlab\task\delete_experiment::execute
      * @return void
      */
     public function test_one_deletion_at_a_time_and_of_one_depth(): void {

@@ -61,7 +61,7 @@ class run_lifecycle {
      * thing to keep in step.
      *
      * @param int $runid The run to start.
-     * @param array $options Passed through to the orchestrator.
+     * @param mixed[] $options Passed through to the orchestrator.
      * @param \context|null $context Context for the capability check.
      * @return array{started: bool, reason: string}
      */
@@ -92,6 +92,13 @@ class run_lifecycle {
         // status did not change. The status is set only while the run is still a draft (a stop or a second start in
         // between keeps what it set).
         $transaction = $DB->start_delegated_transaction();
+        // The admission of the run's setup (#194 AK05): bound to the fence row in this commit. Paused or stopped, the run
+        // stays a draft — its intent is the order in the line, carried out after a resume.
+        $hold = global_control::admit();
+        if ($hold !== '') {
+            $transaction->allow_commit();
+            return ['started' => false, 'reason' => $hold];
+        }
         $from = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         if ($from !== registry::STATUS_DRAFT) {
             $transaction->allow_commit();
@@ -119,7 +126,7 @@ class run_lifecycle {
      * Start every draft run of an experiment.
      *
      * @param int $experimentid The experiment.
-     * @param array $options Passed through to the orchestrator.
+     * @param mixed[] $options Passed through to the orchestrator.
      * @param \context|null $context Context for the capability check.
      * @return array{started: int, blocked: int, reason: string}
      */
@@ -225,7 +232,7 @@ class run_lifecycle {
      * @param int $runid The run.
      * @param bool $paused Whether it should be paused.
      * @param string $reason Why, when the pause is automatic.
-     * @param array $detail More for the log: cause, counts, who.
+     * @param mixed[] $detail More for the log: cause, counts, who.
      * @return bool Whether anything changed.
      */
     public static function set_paused(int $runid, bool $paused, string $reason = '', array $detail = []): bool {
@@ -258,6 +265,7 @@ class run_lifecycle {
             'manifestjson' => json_encode($manifest, JSON_UNESCAPED_SLASHES),
             'timemodified' => time(),
         ]);
+        run_revision::bump($runid);
         run_log::record(
             $runid,
             $paused ? run_log::RUN_AUTOPAUSED : run_log::RUN_RESUMED,
@@ -351,6 +359,7 @@ class run_lifecycle {
                 'now'    => time(),
             ]
         );
+        run_revision::bump($runid);
 
         // The run has work again, so it may not stay finished.
         self::reopen_for_work($runid);
@@ -453,6 +462,7 @@ class run_lifecycle {
                 'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
                 'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => $now,
             ]);
+            run_revision::bump($runid);
             $done[$status === attempt_scheduler::STATUS_RUNNING ? 'released' : 'requeued']++;
         }
 
@@ -597,6 +607,7 @@ class run_lifecycle {
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
         $manifest['lifecycle']['aggregationgeneration'] = $generation;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        run_revision::bump($runid);
         \local_catquizlab\task\aggregate_results::queue($runid, null, $generation);
         $transaction->allow_commit();
         self::refresh_experiment($runid);
@@ -631,6 +642,12 @@ class run_lifecycle {
         self::set_status($runid, registry::STATUS_FINISHED, 'aggregated');
         $DB->set_field('local_catquizlab_run', 'timemodified', time(), ['id' => $runid]);
         self::refresh_experiment($runid);
+        // Finished: its observations are made once, in the background (#199 AK04); queued once for the experiment.
+        \local_catquizlab\task\build_snapshots::queue((int) $DB->get_field(
+            'local_catquizlab_run',
+            'experimentid',
+            ['id' => $runid]
+        ));
         // The experiment's last run: its place in the line is closed and the next one begins at once, not at the next
         // scheduled tick (#151 AK12).
         if ($notify) {
@@ -731,6 +748,7 @@ class run_lifecycle {
                 'leaseexpires' => 0,
                 'timemodified' => time(),
             ]);
+            run_revision::bump_attempts((int) $attempt->id);
         }
 
         return count($queued);
@@ -749,14 +767,15 @@ class run_lifecycle {
      * would have run, and lets it reach whatever conclusion it reaches.
      *
      * @param int $runid The run to provision.
-     * @return array{ok: bool, reason: string}
+     * @return array{ok: bool, reason: string, stage: string} stage: where its setup failed ('' when it did not, or
+     *     failed before its stages).
      */
     public static function provision_now(int $runid): array {
         global $DB;
 
         $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         if ($status !== registry::STATUS_SCHEDULED) {
-            return ['ok' => false, 'reason' => 'run-not-scheduled'];
+            return ['ok' => false, 'reason' => 'run-not-scheduled', 'stage' => ''];
         }
 
         // The run's own generation (P03): the result is published under the setup lock, as by its task.
@@ -770,6 +789,7 @@ class run_lifecycle {
         return [
             'ok'     => !empty($result['ok']),
             'reason' => (string) ($result['reason'] ?? ''),
+            'stage'  => (string) ($result['failedstage'] ?? ''),
         ];
     }
 
@@ -777,7 +797,7 @@ class run_lifecycle {
      * What resetting this run would remove, before it removes it.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, counts: array, keeps: string[]}
+     * @return array{ok: bool, counts: array<mixed>, keeps: string[]}
      */
     public static function preview_reset(int $runid): array {
         global $DB;
@@ -874,7 +894,7 @@ class run_lifecycle {
      * run nobody had touched.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, removed: array, reason: string, restarted: bool}
+     * @return array{ok: bool, removed: array<mixed>, reason: string, restarted: bool, message?: string}
      */
     public static function reset_and_rerun(int $runid): array {
         $reset = self::reset($runid);
@@ -914,9 +934,13 @@ class run_lifecycle {
      * promise than this needs to make, and re-provisioning reuses them.
      *
      * @param int $runid The run to reset.
-     * @return array{ok: bool, removed: array, reason: string}
+     * @return array{ok: bool, removed: array<mixed>, reason: string, message?: string}
      */
     public static function reset(int $runid): array {
+        // Destructive, and the start of a new setup (#194): not while all execution is paused, stopped or resuming.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'removed' => [], 'reason' => global_control::hold_reason()];
+        }
         // A reset shares the setup lock (P03): a setup that is still building the run is not taken apart under it,
         // and a setup task that runs after the reset finds the run a draft without its generation and does nothing.
         // A lock not obtained is not taken as leave to go on.
@@ -935,7 +959,7 @@ class run_lifecycle {
      * Reset a run to a draft, under its setup lock.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, removed: array, reason: string}
+     * @return array{ok: bool, removed: array<mixed>, reason: string, message?: string}
      */
     protected static function reset_locked(int $runid): array {
         global $DB;
@@ -1023,6 +1047,7 @@ class run_lifecycle {
             'id'           => $runid,
             'status'       => registry::STATUS_DRAFT,
             'testcmid'     => 0,
+            'testinstance' => null,
             'sectionid'    => 0,
             'manifestjson' => json_encode($manifest, JSON_UNESCAPED_SLASHES),
             'timemodified' => time(),
@@ -1090,6 +1115,7 @@ class run_lifecycle {
                 'lasterror'    => null,
                 'timemodified' => time(),
             ]);
+            run_revision::bump_attempts((int) $attempt->id);
             $reopened++;
         }
 
@@ -1120,7 +1146,7 @@ class run_lifecycle {
      * actionable and "2 usable items against a minimum of 4" is.
      *
      * @param int $runid The run.
-     * @return array{reason: string, time: int, facts: array}
+     * @return array{reason: string, time: int, facts: array<mixed>}
      */
     public static function failure_details(int $runid): array {
         global $DB;
@@ -1343,20 +1369,21 @@ class run_lifecycle {
 
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], '*', MUST_EXIST);
         $now = time();
-        $copy = clone $run;
-        unset($copy->id);
-        $copy->status = registry::STATUS_DRAFT;
+        $copy = (array) $run;
+        unset($copy['id']);
+        $copy['status'] = registry::STATUS_DRAFT;
         // The new run says which run it came from, so a reproduction can be
         // told from an original without comparing seeds by hand.
         $manifest = json_decode((string) $run->manifestjson, true) ?: [];
         $manifest['config']['reproducedfrom'] = (int) $run->id;
-        $copy->manifestjson = json_encode($manifest, JSON_UNESCAPED_SLASHES);
-        $copy->courseid = null;
-        $copy->testcmid = null;
-        $copy->timecreated = $now;
-        $copy->timemodified = $now;
+        $copy['manifestjson'] = json_encode($manifest, JSON_UNESCAPED_SLASHES);
+        $copy['courseid'] = null;
+        $copy['testcmid'] = null;
+        $copy['testinstance'] = null;
+        $copy['timecreated'] = $now;
+        $copy['timemodified'] = $now;
 
-        return (int) $DB->insert_record('local_catquizlab_run', $copy);
+        return run_revision::start((int) $DB->insert_record('local_catquizlab_run', $copy));
     }
 
     /**
@@ -1433,7 +1460,7 @@ class run_lifecycle {
      * @param int $runid The run.
      * @param int $to The new status.
      * @param string $why Why, in a word or two.
-     * @param array $fields Other fields written with it.
+     * @param mixed[] $fields Other fields written with it.
      * @return void
      */
     public static function set_status(int $runid, int $to, string $why, array $fields = []): void {
@@ -1441,6 +1468,7 @@ class run_lifecycle {
 
         $from = $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         $DB->update_record('local_catquizlab_run', (object) (['id' => $runid, 'status' => $to] + $fields));
+        run_revision::bump($runid);
         self::record_status($runid, $from === false ? null : (int) $from, $to, $why);
     }
 
@@ -1453,7 +1481,7 @@ class run_lifecycle {
      * @param int $from The status it must have.
      * @param int $to The new status.
      * @param string $why Why, in a word or two.
-     * @param array $fields Other fields written with it (name => value).
+     * @param mixed[] $fields Other fields written with it (name => value).
      * @return bool Whether this call made the change.
      */
     public static function set_status_if(int $runid, int $from, int $to, string $why, array $fields = []): bool {
@@ -1479,6 +1507,7 @@ class run_lifecycle {
             $params['f_' . $name] = $value;
         }
         $DB->execute('UPDATE {local_catquizlab_run} SET ' . implode(', ', $sets) . ' WHERE id = :id', $params);
+        run_revision::bump($runid);
         self::record_status($runid, $from, $to, $why);
         $transaction->allow_commit();
 
@@ -1499,6 +1528,7 @@ class run_lifecycle {
             ? $DB->get_field('local_catquizlab_run', 'status', ['id' => $record->id])
             : false;
         $DB->update_record('local_catquizlab_run', $record);
+        run_revision::bump((int) $record->id);
         if (isset($record->status)) {
             self::record_status((int) $record->id, $from === false ? null : (int) $from, (int) $record->status, $why);
         }

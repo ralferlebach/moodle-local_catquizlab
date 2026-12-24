@@ -58,16 +58,18 @@ if ($options['help'] || $experimentid <= 0) {
     echo "One segment of a long run: --experimentid=E --minutes=N [--concurrency=N] [--resume] [--summary=FILE]\n";
     exit($experimentid <= 0 ? 2 : 0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $deadline = time() + max(1, (int) $options['minutes']) * MINSECS;
-$say = static fn(string $line) => cli_writeln(date('H:i:s') . ' ' . $line);
+$say = static function (string $line): void {
+    cli_writeln(date('H:i:s') . ' ' . $line);
+};
 $summary = ['experimentid' => $experimentid, 'resumed' => null, 'stopped' => null, 'done' => false, 'problems' => []];
 
 /**
  * The experiment's sittings with their engine attempts' counts.
  *
  * @param int $experimentid The experiment.
- * @return array id => {status, tries, engineattemptid, answered, hoststate}
+ * @return array<mixed> id => {status, tries, engineattemptid, answered, hoststate}
  */
 function long_run_segment_sittings(int $experimentid): array {
     global $DB;
@@ -166,30 +168,29 @@ if (!$summary['done'] && $summary['problems'] === []) {
 }
 
 $after = long_run_segment_sittings($experimentid);
+// The last sittings may end while the time runs out: then the segment ended the cell, whatever the last look said.
+if (!$summary['done'] && $summary['problems'] === [] && array_filter($after, $open) === []) {
+    $cancelled = array_filter($after, static fn(array $s): bool => $s['status'] === attempt_scheduler::STATUS_CANCELLED);
+    $summary['done'] = $cancelled === [];
+}
 $summary['after'] = $after;
 $summary['counts'] = array_count_values(array_map(static fn(array $s): int => $s['status'], $after));
 $failed = array_filter($after, static fn(array $s): bool => $s['status'] === attempt_scheduler::STATUS_FAILED);
 if ($failed !== []) {
     $summary['problems'][] = count($failed) . ' sitting(s) failed';
     // Why, in the log itself (CI 04.12.2026: "2 sitting(s) failed" and nothing more without the artefacts): each failed
-    // sitting's tries, answers and the last lines of its history.
+    // sitting's tries, answers, how each try ended and the last lines of its history (#172, re-audit 2026121703: the
+    // last four lines alone missed the end of the third try in M5 segment 2).
     foreach (array_keys($failed) as $sittingid) {
-        $lines = $DB->get_records(
-            'local_catquizlab_attemptlog',
-            ['attemptid' => $sittingid],
-            'id DESC',
-            'id, tryno, outcome, reasoncode, detail, timecreated',
-            0,
-            4
-        );
-        $why = array_map(static fn($l): string => sprintf(
+        $lines = \local_catquizlab\local\attempt_history::story_of_failure((int) $sittingid);
+        $why = array_map(static fn(\stdClass $l): string => sprintf(
             '%s try %d %s%s',
             userdate((int) $l->timecreated, '%H:%M:%S'),
             (int) $l->tryno,
             $l->outcome,
             ($l->reasoncode ? ' ' . $l->reasoncode : '') . ($l->detail ? ': '
-            . core_text::substr(preg_replace('/\s+/', ' ', (string) $l->detail), 0, 160) : '')
-        ), array_reverse($lines));
+            . core_text::substr((string) preg_replace('/\s+/', ' ', (string) $l->detail), 0, 160) : '')
+        ), $lines);
         $summary['failedwhy'][$sittingid] = $why;
         $say(sprintf(
             'failed sitting %d (%d tries, %s answered): %s',

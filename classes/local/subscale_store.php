@@ -36,7 +36,7 @@ namespace local_catquizlab\local;
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-final class subscale_store implements \Countable {
+final class subscale_store implements \Countable, \JsonSerializable {
     /** @var string The packing of one row. */
     protected const FORMAT = 'dtruedelta/destdelta/derror/dlocalse/lpersonid/litems/Cflags/nsubscale/ncategory/nkey/nitemclass';
 
@@ -61,7 +61,7 @@ final class subscale_store implements \Countable {
     /**
      * Keep a subscale result.
      *
-     * @param array $row A row of {@see results_query::each_subscale_observation()}.
+     * @param mixed[] $row A row of {@see results_query::each_subscale_observation()}.
      * @return void
      */
     public function add(array $row): void {
@@ -105,33 +105,86 @@ final class subscale_store implements \Countable {
      *
      * @param string|null $field Only the rows whose label field ...
      * @param string|null $value ... has this label.
-     * @return \Generator<array>
+     * @return \Generator<array<mixed>>
      */
     public function rows(?string $field = null, ?string $value = null): \Generator {
         $want = $field === null ? null : ($this->codes[$field][(string) $value] ?? -1);
         for ($i = 0; $i < $this->count; $i++) {
-            $r = unpack(self::FORMAT, $this->data, $i * self::SIZE);
-            if ($want !== null && $r[$field] !== $want) {
+            $r = $this->unpacked($i);
+            if ($want !== null && $field !== null && $r[$field] !== $want) {
                 continue;
             }
-            $row = [
-                'truedelta' => $r['truedelta'],
-                'estdelta' => $r['estdelta'],
-                'error' => $r['error'],
-                'localse' => $r['flags'] & 1 ? null : $r['localse'],
-                'within1se' => (bool) ($r['flags'] & 2),
-                'within2se' => (bool) ($r['flags'] & 4),
-                'personid' => $r['personid'],
-                'items' => $r['flags'] & 8 ? null : $r['items'],
-                'subscale' => $this->labels['subscale'][$r['subscale']],
-                'category' => $this->labels['category'][$r['category']],
-                'key' => $this->labels['key'][$r['key']],
-            ];
-            if ($r['flags'] & 16) {
-                $row['itemclass'] = $this->labels['itemclass'][$r['itemclass']];
-            }
-            yield $i => $row;
+            yield $i => $this->labelled($r);
         }
+    }
+
+    /**
+     * One row, its labels still numbers.
+     *
+     * @param int $i Which.
+     * @return mixed[]
+     */
+    protected function unpacked(int $i): array {
+        $r = unpack(self::FORMAT, $this->data, $i * self::SIZE);
+        if ($r === false) {
+            // Only a store cut short leaves a row that cannot be read: said, never skipped silently.
+            throw new \coding_exception('subscale_store: row ' . $i . ' of ' . $this->count . ' cannot be read');
+        }
+
+        return $r;
+    }
+
+    /**
+     * One row, as it was given.
+     *
+     * @param int $i Which.
+     * @return mixed[]
+     */
+    protected function row(int $i): array {
+        return $this->labelled($this->unpacked($i));
+    }
+
+    /**
+     * An unpacked row with its labels, as it was given.
+     *
+     * @param mixed[] $r unpacked().
+     * @return mixed[]
+     */
+    protected function labelled(array $r): array {
+        $row = [
+            'truedelta' => $r['truedelta'],
+            'estdelta' => $r['estdelta'],
+            'error' => $r['error'],
+            'localse' => $r['flags'] & 1 ? null : $r['localse'],
+            'within1se' => (bool) ($r['flags'] & 2),
+            'within2se' => (bool) ($r['flags'] & 4),
+            'personid' => $r['personid'],
+            'items' => $r['flags'] & 8 ? null : $r['items'],
+            'subscale' => $this->labels['subscale'][$r['subscale']],
+            'category' => $this->labels['category'][$r['category']],
+            'key' => $this->labels['key'][$r['key']],
+        ];
+        if ($r['flags'] & 16) {
+            $row['itemclass'] = $this->labels['itemclass'][$r['itemclass']];
+        }
+
+        return $row;
+    }
+
+    /**
+     * Some rows in a row, as rows() gives them.
+     *
+     * @param int $from The first.
+     * @param int $n How many.
+     * @return array<array<mixed>>
+     */
+    public function slice(int $from, int $n): array {
+        $out = [];
+        for ($i = $from; $i < min($this->count, $from + $n); $i++) {
+            $out[] = $this->row($i);
+        }
+
+        return $out;
     }
 
     /**
@@ -151,5 +204,31 @@ final class subscale_store implements \Countable {
      */
     public function count(): int {
         return $this->count;
+    }
+
+    /**
+     * Its state as an entry of result_snapshots keeps it: the packed rows as text.
+     *
+     * @return mixed[]
+     */
+    public function jsonSerialize(): array {
+        return ['@aggregate' => 'subscale_store', 'state' => ['data' => base64_encode($this->data), 'count' => $this->count,
+            'labels' => $this->labels]];
+    }
+
+    /**
+     * The store of a stored state.
+     *
+     * @param mixed[] $state jsonSerialize()'s state, read again.
+     * @return self
+     */
+    public static function from_stored(array $state): self {
+        $store = new self();
+        $store->data = (string) base64_decode((string) $state['data'], true);
+        $store->count = (int) $state['count'];
+        $store->labels = $state['labels'];
+        $store->codes = array_map('array_flip', $state['labels']);
+
+        return $store;
     }
 }

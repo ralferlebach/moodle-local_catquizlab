@@ -1,0 +1,355 @@
+<?php
+// Return types of Moodle core APIs that their docblocks state too widely, for PHPStan (phpstan.neon: stubFiles) and
+// Psalm (psalm.xml: stubs) alike (#190 AK01). Only what the code of Moodle 4.5 and 5.x guarantees: with MUST_EXIST
+// (2) these functions throw instead of returning false, and a context's instance() defaults to MUST_EXIST; the DML
+// writes take any object (every driver casts it to an array first), which Psalm needs for an (object) [...] cast, a
+// shaped object it does not take for stdClass; the get_records*() family returns records, each a stdClass, keyed by
+// their first field (its docblocks say "array"). Each signature is the one of Moodle 4.5; a class here lists only the
+// methods it corrects.
+
+namespace {
+    /**
+     * @param string $modulename
+     * @param int $cmid
+     * @param int $courseid
+     * @param bool|int $sectionnum
+     * @param int $strictness
+     * @return ($strictness is 2 ? \stdClass : \stdClass|false)
+     */
+    function get_coursemodule_from_id($modulename, $cmid, $courseid = 0, $sectionnum = false, $strictness = IGNORE_MISSING) {}
+
+    /**
+     * @param string $modulename
+     * @param int $instance
+     * @param int $courseid
+     * @param bool|int $sectionnum
+     * @param int $strictness
+     * @return ($strictness is 2 ? \stdClass : \stdClass|false)
+     */
+    function get_coursemodule_from_instance($modulename, $instance, $courseid = 0, $sectionnum = false,
+            $strictness = IGNORE_MISSING) {}
+
+    // XMLDB: the index type is the boolean XMLDB_INDEX_UNIQUE / XMLDB_INDEX_NOTUNIQUE and the key type the integer
+    // XMLDB_KEY_* constant; the docblocks say int and string. add_field()'s docblock names "xmlddb_field".
+    class xmldb_table extends xmldb_object {
+        /**
+         * @param string $name
+         * @param int $type
+         * @param int|string|null $precision
+         * @param bool|null $unsigned
+         * @param bool|null $notnull
+         * @param bool|null $sequence
+         * @param mixed $default
+         * @param string|null $previous
+         * @return xmldb_field
+         */
+        public function add_field($name, $type, $precision = null, $unsigned = null, $notnull = null, $sequence = null,
+                $default = null, $previous = null) {}
+
+        /**
+         * @param string $name
+         * @param bool $type
+         * @param array<mixed> $fields
+         * @param array<mixed> $hints
+         * @return void
+         */
+        public function add_index($name, $type, $fields, $hints = array()) {}
+
+        /**
+         * @param string $name
+         * @param int $type
+         * @param array<mixed> $fields
+         * @param string|null $reftable
+         * @param array<mixed>|null $reffields
+         * @return void
+         */
+        public function add_key($name, $type, $fields, $reftable = null, $reffields = null) {}
+    }
+
+    class xmldb_index extends xmldb_object {
+        /**
+         * @param string $name
+         * @param bool|null $type
+         * @param array<mixed> $fields
+         * @param array<mixed> $hints
+         */
+        public function __construct($name, $type = null, $fields = array(), $hints = array()) {}
+    }
+
+    class xmldb_key extends xmldb_object {
+        /**
+         * @param string $name
+         * @param int|null $type
+         * @param array<mixed> $fields
+         * @param string|null $reftable
+         * @param array<mixed>|null $reffields
+         */
+        public function __construct($name, $type = null, $fields = array(), $reftable = null, $reffields = null) {}
+    }
+
+    // The admin tree takes a moodle_url wherever its docblocks say string (core itself passes one throughout).
+    class admin_externalpage implements part_of_admin_tree, \core_admin\local\settings\linkable_settings_page {
+        /**
+         * @param string $name
+         * @param string $visiblename
+         * @param string|\core\url $url
+         * @param string|array<string> $req_capability
+         * @param bool $hidden
+         * @param \core\context|null $context
+         */
+        public function __construct($name, $visiblename, $url, $req_capability = 'moodle/site:config', $hidden = false,
+                $context = null) {}
+    }
+
+    /**
+     * Writes the error and exits the script.
+     *
+     * @param string $text
+     * @param int $errorcode
+     * @return never
+     */
+    function cli_error($text, $errorcode = 1) {}
+
+    /**
+     * The file storage; null only when asked to reset it.
+     *
+     * @param bool $reset
+     * @return ($reset is true ? null : \file_storage)
+     */
+    function get_file_storage($reset = false) {}
+
+    abstract class moodle_database {
+        /**
+         * @param string $table
+         * @param array<mixed> $conditions
+         * @param string $fields
+         * @param int $strictness
+         * @return ($strictness is 2 ? \stdClass : \stdClass|false)
+         */
+        public function get_record($table, array $conditions, $fields = '*', $strictness = IGNORE_MISSING) {}
+
+        /**
+         * @param string $table
+         * @param string $select
+         * @param array<mixed>|null $params
+         * @param string $fields
+         * @param int $strictness
+         * @return ($strictness is 2 ? \stdClass : \stdClass|false)
+         */
+        public function get_record_select($table, $select, ?array $params = null, $fields = '*', $strictness = IGNORE_MISSING) {}
+
+        /**
+         * @param string $sql
+         * @param array<mixed>|null $params
+         * @param int $strictness
+         * @return ($strictness is 2 ? \stdClass : \stdClass|false)
+         */
+        public function get_record_sql($sql, ?array $params = null, $strictness = IGNORE_MISSING) {}
+
+        /**
+         * @param string $table
+         * @param array<mixed>|object $dataobject
+         * @param bool $returnid
+         * @param bool $bulk
+         * @return ($returnid is false ? true : int)
+         */
+        public function insert_record($table, $dataobject, $returnid = true, $bulk = false) {}
+
+        /**
+         * @param string $table
+         * @param array<mixed>|object $dataobject
+         * @param bool $bulk
+         * @return true
+         */
+        public function update_record($table, $dataobject, $bulk = false) {}
+
+        /**
+         * @param string $table
+         * @param array<mixed>|object $params
+         * @param bool $returnid
+         * @param bool $bulk
+         * @param bool $customsequence
+         * @return ($returnid is false ? true : int)
+         */
+        public function insert_record_raw($table, $params, $returnid = true, $bulk = false, $customsequence = false) {}
+
+        /**
+         * @param string $table
+         * @param array<mixed>|object $params
+         * @param bool $bulk
+         * @return true
+         */
+        public function update_record_raw($table, $params, $bulk = false) {}
+
+        /**
+         * @param string $table
+         * @param array<mixed>|null $conditions
+         * @param string $sort
+         * @param string $fields
+         * @param int $limitfrom
+         * @param int $limitnum
+         * @return array<\stdClass>
+         */
+        public function get_records($table, ?array $conditions = null, $sort = '', $fields = '*', $limitfrom = 0,
+                $limitnum = 0) {}
+
+        /**
+         * @param string $table
+         * @param string $field
+         * @param array<mixed> $values
+         * @param string $sort
+         * @param string $fields
+         * @param int $limitfrom
+         * @param int $limitnum
+         * @return array<\stdClass>
+         */
+        public function get_records_list($table, $field, array $values, $sort = '', $fields = '*', $limitfrom = 0,
+                $limitnum = 0) {}
+
+        /**
+         * @param string $table
+         * @param string $select
+         * @param array<mixed>|null $params
+         * @param string $sort
+         * @param string $fields
+         * @param int $limitfrom
+         * @param int $limitnum
+         * @return array<\stdClass>
+         */
+        public function get_records_select($table, $select, ?array $params = null, $sort = '', $fields = '*',
+                $limitfrom = 0, $limitnum = 0) {}
+
+        /**
+         * @param string $sql
+         * @param array<mixed>|null $params
+         * @param int $limitfrom
+         * @param int $limitnum
+         * @return array<\stdClass>
+         */
+        abstract public function get_records_sql($sql, ?array $params = null, $limitfrom = 0, $limitnum = 0);
+
+        /**
+         * @param string $table
+         * @param array<mixed> $conditions
+         * @return bool
+         */
+        public function record_exists($table, array $conditions) {}
+
+        /**
+         * @param string $table
+         * @param string $select
+         * @param array<mixed>|null $params
+         * @return bool
+         */
+        public function record_exists_select($table, $select, ?array $params = null) {}
+
+        /**
+         * @param string $sql
+         * @param array<mixed>|null $params
+         * @return bool
+         */
+        public function record_exists_sql($sql, ?array $params = null) {}
+    }
+}
+
+namespace {
+    class core_component {
+        /**
+         * The directory of a component, or null when there is none ("NULL if not found" in its docblock).
+         *
+         * @param string $component
+         * @return string|null
+         */
+        public static function get_component_directory($component) {}
+
+        /**
+         * A component's classes in a namespace (a stubbed class replaces the core class in Psalm, so every method the
+         * plugin calls is declared here, with core's types).
+         *
+         * @param string|null $component
+         * @param string $namespace
+         * @return array<string, string> Class name => file.
+         */
+        public static function get_component_classes_in_namespace($component = null, $namespace = '') {}
+    }
+}
+
+namespace core_cache {
+    class cache implements loader_interface {
+        /**
+         * Every loader the factory makes is a cache (application, session or request); its methods are the API, the
+         * subclasses themselves are internal.
+         *
+         * @param string $component
+         * @param string $area
+         * @param array<mixed> $identifiers
+         * @param mixed $unused
+         * @return \core_cache\cache
+         */
+        public static function make($component, $area, array $identifiers = [], $unused = null) {}
+    }
+}
+
+namespace core\task {
+    class manager {
+        /**
+         * The task, or false when there is none of the class ("or false" in its docblock, which Psalm does not read).
+         *
+         * @param string $classname
+         * @return \core\task\scheduled_task|false
+         */
+        public static function get_scheduled_task($classname) {}
+    }
+}
+
+namespace core\lock {
+    interface lock_factory {
+        /**
+         * Every factory returns the lock or false; "boolean" in the docblock only means false.
+         *
+         * @param string $resource
+         * @param int $timeout
+         * @param int $maxlifetime
+         * @return \core\lock\lock|false
+         */
+        public function get_lock($resource, $timeout, $maxlifetime = 86400);
+    }
+}
+
+namespace core\context {
+    class module extends \core\context {
+        /**
+         * @param int $cmid
+         * @param int $strictness
+         * @return ($strictness is 2 ? \core\context\module : \core\context\module|false)
+         */
+        public static function instance($cmid, $strictness = MUST_EXIST) {}
+    }
+
+    class course extends \core\context {
+        /**
+         * @param int $courseid
+         * @param int $strictness
+         * @return ($strictness is 2 ? \core\context\course : \core\context\course|false)
+         */
+        public static function instance($courseid, $strictness = MUST_EXIST) {}
+    }
+
+    class user extends \core\context {
+        /**
+         * @param int $userid
+         * @param int $strictness
+         * @return ($strictness is 2 ? \core\context\user : \core\context\user|false)
+         */
+        public static function instance($userid, $strictness = MUST_EXIST) {}
+    }
+
+    class coursecat extends \core\context {
+        /**
+         * @param int $categoryid
+         * @param int $strictness
+         * @return ($strictness is 2 ? \core\context\coursecat : \core\context\coursecat|false)
+         */
+        public static function instance($categoryid, $strictness = MUST_EXIST) {}
+    }
+}

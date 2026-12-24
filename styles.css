@@ -35,6 +35,24 @@
     text-decoration: underline;
 }
 
+/* A folded section's summary is a target (WCAG 2.5.8, Target Size Minimum): at least 24 px high, so that two summaries
+   one above the other (capacity, load guard) each keep their own 24 px (axe "target-size", Behat 16.12.2026, #189). */
+.path-local-catquizlab #region-main details > summary,
+.path-admin-local-catquizlab #region-main details > summary {
+    min-height: 24px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
+/* Links in table cells, often two one above the other (the run and its experiment in the run list), keep 24 px each
+   (WCAG 2.5.8; axe "target-size" on the progress page, Behat 16.12.2026). */
+.path-local-catquizlab #region-main td a:not(.btn, .dropdown-item),
+.path-admin-local-catquizlab #region-main td a:not(.btn, .dropdown-item) {
+    display: inline-block;
+    min-height: 24px;
+    line-height: 24px;
+}
+
 /* A plot fits into the window below Moodle's fixed navigation bar (#146). Drawn at the full width of the page, a
    plot of 640 by 380 grew to 1800 by 1070 pixels on a wide screen: taller than the window, so part of it always lay
    under the navigation bar however it was scrolled. Its height is now bounded by the window; the drawing keeps its
@@ -51,4 +69,34 @@
     stroke-width: 3px;
     outline: 2px solid #d35400;
     outline-offset: 2px;
+}
+
+/* Bootstrap 5 names the plugin writes on both Moodle lines (Moodle 5 marks the Bootstrap 4 names as deprecated and
+   paints them on test sites). Moodle 4.5 bridges ms-/me-, text-start/end and float-start/end itself; these few it
+   lacks are given here, the same as Bootstrap 5 defines them. */
+.path-local-catquizlab .visually-hidden,
+.path-admin-local-catquizlab .visually-hidden {
+    /* stylelint-disable declaration-no-important */
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+    /* stylelint-enable declaration-no-important */
+}
+
+.path-local-catquizlab .fw-bold,
+.path-admin-local-catquizlab .fw-bold {
+    /* stylelint-disable-next-line declaration-no-important */
+    font-weight: 700 !important;
+}
+
+.path-local-catquizlab .fw-normal,
+.path-admin-local-catquizlab .fw-normal {
+    /* stylelint-disable-next-line declaration-no-important */
+    font-weight: 400 !important;
 }

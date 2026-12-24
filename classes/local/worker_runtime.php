@@ -66,7 +66,7 @@ class worker_runtime {
     /**
      * Look at the runtime without touching it.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
         global $CFG;
@@ -79,10 +79,29 @@ class worker_runtime {
         $steps[] = self::step(
             'node',
             get_string('health:node', $component),
-            $version !== null && $version['major'] >= system_health::NODE_MAJOR,
+            $version !== null && runtime_generation::node_ok($version['version']),
             $version !== null
                 ? $version['version'] . ' (' . $node . ')'
                 : get_string('health:nodemissing', $component)
+        );
+
+        // The runtime this release requires, prepared and released (#196): otherwise no worker is started.
+        // Released and intact on disk (re-audit 16.12.2026, #196 AK02): a damaged one is revoked here and shown pending.
+        // Not by a page view (#199 AK06): it hashes the whole runtime, an eighth of a second twice at every poll, and what it
+        // revokes is a write. The minute's tick asks here too, and every start by itself; a view shows what they found.
+        if (!request_mode::read_only()) {
+            runtime_installer::verify_released('check');
+        }
+        $generation = runtime_installer::status();
+        $steps[] = self::step(
+            'generation',
+            get_string('runtime:generation', $component),
+            !$generation['pending'],
+            !$generation['pending']
+                ? get_string('runtime:generationreleased', $component, substr($generation['released'], 0, 12))
+                : get_string('runtime:state_' . ($generation['state'] !== '' ? $generation['state'] : 'pending'), $component)
+                    . ($generation['reason'] !== '' ? ' (' . $generation['reason']
+                        . ($generation['reason'] === 'defect' ? ': ' . s($generation['detail']) : '') . ')' : '')
         );
 
         $steps[] = self::step(
@@ -150,7 +169,7 @@ class worker_runtime {
      * What the server must allow before anything can be installed.
      *
      * @param bool $network Whether to check the two download hosts as well.
-     * @return array[] Steps, in the same shape as verify()'s.
+     * @return array<array<mixed>> Steps, in the same shape as verify()'s.
      */
     public static function preflight(bool $network = true): array {
         $component = 'local_catquizlab';
@@ -255,9 +274,40 @@ class worker_runtime {
         $ok = $errno === 0 && $status > 0;
         $error = $ok ? '' : ($curl->error !== '' ? $curl->error : 'HTTP ' . $status);
 
-        set_config($key, json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]), 'local_catquizlab');
+        if (!request_mode::read_only()) {
+            // Kept for its TTL by a request that may write; a view asks again next time (#199: a GET stores nothing).
+            self::remember($key, (string) json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]));
+        }
 
         return ['ok' => $ok, 'error' => $error];
+    }
+
+    /**
+     * Keep a preflight answer for its TTL, also when another process writes the same key in the same moment.
+     *
+     * set_config() reads whether the row exists and then inserts it. Two starts at once on a site where the key does not
+     * exist yet (a fresh site, or the first preflight of a release) both read "missing" and both insert: the second
+     * insert hits the unique key and its start failed with a database error (MariaDB, concurrent_setup_test). The value
+     * is only a cache of a reachability answer, so the loser writes again — the row exists now, so it is an update.
+     * Inside a caller's transaction it is written as before: a failed statement there would abort that transaction on
+     * PostgreSQL, so it cannot be retried in it.
+     *
+     * @param string $key The config key.
+     * @param string $value The value.
+     * @return void
+     */
+    protected static function remember(string $key, string $value): void {
+        global $DB;
+
+        if ($DB->is_transaction_started()) {
+            set_config($key, $value, 'local_catquizlab');
+            return;
+        }
+        try {
+            set_config($key, $value, 'local_catquizlab');
+        } catch (\dml_write_exception $e) {
+            set_config($key, $value, 'local_catquizlab');
+        }
     }
 
     /**
@@ -327,12 +377,12 @@ class worker_runtime {
     public static function process_user(): string {
         if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
             $info = @posix_getpwuid(posix_geteuid());
-            if (is_array($info) && !empty($info['name'])) {
-                return (string) $info['name'];
+            if (is_array($info) && $info['name'] !== '') {
+                return $info['name'];
             }
         }
 
-        $name = (string) @get_current_user();
+        $name = @get_current_user();
 
         return $name !== '' ? $name : 'www-data';
     }
@@ -376,7 +426,7 @@ class worker_runtime {
     /**
      * Put the runtime in place as far as the plugin can.
      *
-     * @return array{ok: bool, changed: string[], log: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], log: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $CFG;
@@ -430,15 +480,19 @@ class worker_runtime {
             }
         }
 
-        if (!system_health::worker_modules_installed() && system_health::node_version() !== null) {
-            $result = self::install_dependencies();
-            $log[] = $result['output'];
-            if ($result['exitcode'] === 0) {
+        runtime_installer::verify_released('setup');
+        if (runtime_generation::switch_pending() && system_health::node_version() !== null) {
+            // The same preparation the upgrade's task makes (#196): beside the old runtime, checked, then released.
+            $result = runtime_installer::prepare(runtime_generation::required());
+            if ($result['state'] === runtime_installer::RELEASED) {
                 $changed[] = 'modules';
+                $changed[] = 'browser';
+            } else {
+                $log[] = get_string('runtime:state_' . ($result['state'] === 'busy' ? 'busy' : $result['state']), $component)
+                    . ($result['reason'] !== '' ? ' (' . $result['reason'] . ')' : '')
+                    . ($result['detail'] !== '' ? ': ' . self::tail($result['detail']) : '');
             }
-        }
-
-        if (!self::browser_present() && system_health::worker_modules_installed()) {
+        } else if (!self::browser_present() && system_health::worker_modules_installed()) {
             $result = worker_launcher::install_browser(worker_launcher::config_from_settings());
             $log[] = self::tail($result['output']);
             if ($result['exitcode'] === 0) {
@@ -488,7 +542,7 @@ class worker_runtime {
             $version = trim((string) ($output[0] ?? ''));
             if (
                 $exit === 0 && $version !== ''
-                && (int) ltrim(explode('.', $version)[0], 'v') >= system_health::NODE_MAJOR
+                && runtime_generation::node_ok($version)
             ) {
                 return $candidate;
             }
@@ -533,10 +587,12 @@ class worker_runtime {
             }
         }
 
-        // The `npm ci` form where a lockfile exists: it installs exactly what was
-        // tested, which is the difference between a reproducible worker and one
-        // that picked up whatever was newest that morning.
-        $subcommand = is_readable($dir . '/package-lock.json') ? 'ci' : 'install';
+        // Only `npm ci` (#196): exactly what was tested. Without a lockfile there is nothing to install exactly, and
+        // `npm install` would pick up whatever was newest that morning — refused, not fallen back to.
+        if (!is_readable($dir . '/package-lock.json')) {
+            return ['exitcode' => 1, 'output' => get_string('runtime:nolockfile', 'local_catquizlab')];
+        }
+        $subcommand = 'ci';
 
         $command = 'cd ' . escapeshellarg($dir) . ' && ' . worker_launcher::environment_prefix()
             . ' ' . escapeshellarg($npm) . ' ' . $subcommand . ' --no-audit --no-fund';
@@ -545,7 +601,7 @@ class worker_runtime {
         $exitcode = 0;
         @exec($command . ' 2>&1', $output, $exitcode);
 
-        return ['exitcode' => (int) $exitcode, 'output' => self::tail(implode("\n", $output))];
+        return ['exitcode' => $exitcode, 'output' => self::tail(implode("\n", $output))];
     }
 
     /**
@@ -629,9 +685,12 @@ class worker_runtime {
     public static function browser_present(): bool {
         $cache = null;
         foreach (worker_launcher::runtime_environment([]) as $pair) {
-            [$name, $value] = explode('=', $pair, 2);
-            if ($name === 'PUPPETEER_CACHE_DIR') {
-                $cache = $value;
+            $at = strpos($pair, '=');
+            if ($at === false) {
+                continue;
+            }
+            if (substr($pair, 0, $at) === 'PUPPETEER_CACHE_DIR') {
+                $cache = substr($pair, $at + 1);
             }
         }
 
@@ -641,7 +700,7 @@ class worker_runtime {
 
         // A directory is not a browser: an interrupted download leaves one
         // behind, and the worker then fails as if nothing were installed.
-        foreach (glob($cache . '/chrome/*/chrome-linux*/chrome') ?: [] as $binary) {
+        foreach (paths::glob($cache . '/chrome/*/chrome-linux*/chrome') as $binary) {
             if (is_executable($binary)) {
                 return true;
             }
@@ -670,7 +729,7 @@ class worker_runtime {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail What was found.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok, string $detail): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok, 'detail' => $detail];

@@ -1,6 +1,6 @@
 # Release-Gate: was vor einem Release grün sein muss
 
-Stand: 0.7.98 (2026120502). Das Gate sind **drei** Workflows, grün auf demselben Commit: Release-CI, Worker-CI und
+Stand: 0.7.99 (Release-Bericht fail closed nach #188 AK05; vorher 0.7.98). Das Gate sind **drei** Workflows, grün auf demselben Commit: Release-CI, Worker-CI und
 Interface-E2E; der Release-Bericht (`acceptance.yml`, Kampagne `release-report`, von Hand) bewertet ihre Pflichtzellen
 (#188, `ci-inventar.md`). Die Abnahmemessungen (#110/#136/#137/#149/#163/#164/#172–#176/#184/#186) laufen seit 0.7.98
 nur noch auf ausdrücklichen Auftrag. Dazu je
@@ -11,7 +11,7 @@ SQL-Inventur (Abschnitt 7). Welche Abnahme welches Issue belegt: `abnahme-messun
 
 | Workflow | Jobs | Push/PR auf `main` | Push auf andere Zweige | von Hand |
 |---|---|---|---|---|
-| Moodle Plugin Release CI (`moodle-release.yml`) | Lint/PHPDoc/Struktur (PHP 8.2, 8.3); PHPUnit in 10 Zellen (4.5 mit PHP 8.2/8.3, 5.2 mit 8.3, 5.3 mit 8.3/8.4, je PostgreSQL und MariaDB); Behat (4.5, 5.2, 5.3); Upgrade 0.7.60 → dieser Commit in 6 Zellen (4.5/5.2/5.3 × PostgreSQL/MariaDB); alles **mit der gepinnten Engine** und mit R | ja | – | – |
+| Moodle Plugin Release CI (`moodle-release.yml`) | **Statische Analyse** (#190, vor PHPUnit/Behat/Upgrade; Moodle 4.5/PHP 8.2 und 5.3/PHP 8.3): Fixtures, PHPStan 8, Psalm 2, Psalm-Taint, Semgrep, fail closed (Abschnitt 8); Lint/PHPDoc/Struktur (PHP 8.2, 8.3); PHPUnit in 10 Zellen (4.5 mit PHP 8.2/8.3, 5.2 mit 8.3, 5.3 mit 8.3/8.4, je PostgreSQL und MariaDB); Behat (4.5, 5.2, 5.3); Upgrade 0.7.60 → dieser Commit in 6 Zellen (4.5/5.2/5.3 × PostgreSQL/MariaDB); alles **mit der gepinnten Engine** und mit R | ja | – | – |
 | Moodle Plugin CI (`moodle-ci.yml`) | dasselbe plus informative Linter | – | ja | – |
 | Interface end-to-end (`ui-e2e.yml`) | je Stack (4.5, 5.2, 5.3) ein Experiment über die Oberfläche, **alle** Playwright-Specs, danach das tiefe Löschen (#161); Webserver mit `memory_limit=512M` | ja | – | ja |
 | Interface end-to-end (`ui-e2e.yml`), Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` | NVDA (Windows) und VoiceOver (macOS), siehe `screenreader-ci.md` | – (seit 0.7.98, #188) | – | nur mit `screenreader` = nvda/voiceover/both |
@@ -19,11 +19,24 @@ SQL-Inventur (Abschnitt 7). Welche Abnahme welches Issue belegt: `abnahme-messun
 | Worker CI (`worker-e2e.yml`) | Werkzeugkette und Node-Tests | ja | ja | ja |
 | Worker CI (`worker-e2e.yml`) | End-to-end je Stack (4.5 Legacy, 5.2, 5.3): Reihenfolge der Ausführungsreihe (#163), Sittings je Strategie, Trace unter Gleichzeitigkeit (#138), Löschen (#161), Ein-Klick-Start (#151), Stopp/Fortsetzen (#165/#166), langer CLASSIC- und ALLSUBS-Lauf, Log-Redaktion (#149); 300 Sittings Last (#100) und der Rückstau 20×2000 (#163) nur von Hand (`historical`); Candidate-Beine nur bei abweichenden Heads; danach **keine** 5xx und **kein** PHP-Fatal | ja | – | ja |
 
-Für den Branch-Schutz von `main` gehören als Pflicht-Checks dazu:
-„CI complete (release)“, „Interface end-to-end (legacy, release engine set)“ (bis 0.7.72: „… pinned CatQuiz #146“;
-ebenso moodle5 und moodle53), „Worker end-to-end (legacy, release engine set)“ und
-„Worker end-to-end (moodle5, release engine set)“ (bis 0.7.68: „… needs the CAT engine“; nach dem Push umbenennen).
-Diese Einstellung liegt im Repository auf GitHub, nicht im Code.
+Außerhalb des Gates, aber im regulären Releaseprozess (#190): **OpenSSF Scorecard** (`scorecard.yml`) läuft bei jedem
+Push auf `main`, wöchentlich und bei Änderungen an Branch-Schutzregeln; **Coverage-Veröffentlichung** (`coverage-publish.yml`)
+lädt nach jeder grünen Release-CI eines Pushs auf `main` die PHP-Coverage zu Coveralls. Beide entscheiden nicht über die
+Freigabe; ihr Ausfall ist in ihrem eigenen Workflow rot sichtbar (Abschnitt 8).
+
+Pflicht-Checks des Rulesets für `main` (Ruleset 29006012, vom Betreiber aktiviert am 08.12.2026: kein direkter Push,
+kein Force-Push, kein Löschen, Änderungen nur per Pull Request, „Require status checks to pass“). Die einzutragenden
+Namen stehen in `.github/required-checks.json`, jeweils mit Quelle „GitHub Actions“:
+„CI complete (release)“, „Static analysis (MOODLE_405_STABLE / PHP 8.2)“, „Static analysis (MOODLE_503_STABLE / PHP 8.3)“,
+„Worker toolchain and unit tests“, „Worker end-to-end (legacy, release engine set)“, „Worker end-to-end (moodle5, release
+engine set)“, „Worker end-to-end (moodle53, release engine set)“, „Interface end-to-end (legacy, release engine set)“,
+„Interface end-to-end (moodle5, release engine set)“ und „Interface end-to-end (moodle53, release engine set)“.
+Jeder Name ist eine Pflichtzelle von `release-policy.json`, und sein Workflow läuft bei jedem Pull Request nach `main`
+ohne Pfadfilter (`test_release_policy.py`, `test_the_required_checks_of_main_run_on_every_pull_request`). Candidate-Beine,
+Screen Reader, Scorecard, Coveralls und die Acceptance-Kampagnen sind bewusst keine Pflicht-Checks: sie entstehen nicht
+bei jedem Pull Request. `moodle-ci.yml` läuft auf Pull Requests nach `main` nicht (`branches-ignore: [main]`); denselben
+Umfang prüft dort `moodle-release.yml`. Über die Freigabe eines Releases entscheidet weiterhin der Release-Bericht
+(Abschnitt 6).
 
 ## 2. Engine-Set: Zweig und Commit
 
@@ -46,8 +59,9 @@ Ein Submodul, dessen eingetragener Commit auf seinem Remote fehlt (local_catquiz
 wird ausgelassen — Warnung im Log, Zeile im Manifest.
 
 Jeder Job mit Engine schreibt „engine set …“ mit den drei Commits und `engine_set release|candidate|previous|heads`
-ins Manifest; der Job „Release manifest“ der Abnahme prüft jeden Job des Satzes `release` gegen die Pins seiner Linie
-und scheitert bei einer Abweichung.
+ins Manifest. Der Release-Bericht der Abnahme prüft jede Release-Zelle gegen die Pins ihrer Linie, auch
+local_wunderbyte_table. Er scheitert bei einer Abweichung, bei einem fehlenden local_catquiz und bei einem anderen
+Satz als `release`.
 
 `.github/engine-pins.env` legt für beide Linien Zweig **und** Commit fest:
 local_catquiz, mod_adaptivequiz und adaptivequizcatmodel_catquiz, dazu
@@ -167,7 +181,17 @@ zwei Sekunden ab (`php-rss.csv` in den Evidenzen).
 
 ## 5. Lokal
 
-`make check` führt die statischen Prüfungen und PHPUnit aus. Ohne
+Vor jeder Code-Lieferung läuft die lokale Pflicht-QS `tools/qs.sh` (`make qs`): eine feste Liste der Prüfungen der
+CI — PHP-Syntax 8.2/8.3/8.4, PHPCS, PHPDoc, validate, Savepoints, XMLDB, Mustache, Grunt (YUI nur mit `yui/`),
+Node-Syntax einschließlich `amd/src`, Worker-Unit-Tests, actionlint/shellcheck, die Selbsttests unter `.github/scripts`,
+die statische Analyse in beiden API-Kontexten (4.5 und 5.3), die ganze PHPUnit-Suite je konfigurierter Datenbank und die
+PHP-Coverage mit `coverage_check.py`. Gesamt-PASS nur, wenn jede erwartete Prüfung PASS oder begründet N/A ist; eine
+Teilprüfung (`--only`) ist PARTIAL, nie PASS. Ein früheres Ergebnis wird mit `--reuse` nur übernommen, wenn der
+Scope-Hash seiner Dateien und die Werkzeug-/Engine-Umgebung gleich sind. Jede Zeile nennt Werkzeug und Version, bei
+PHPUnit den Datenbankserver der Verbindung; dazu Freeze vorher/nachher und der Abgleich mit dem Checkout. Alle Pfade
+kommen aus der Umgebung (Kopf von `tools/qs.sh`).
+
+`make check` führt die statischen Prüfungen und PHPUnit aus (schnelle Alltagsschleife, kein Liefernachweis). Ohne
 moodle-plugin-ci prüft `make phpdoc` die Regel, an der die Release-CI am
 16.10. scheiterte: Parameterliste im Docblock gleich der Signatur
 (`tools/phpdoc_params.php`). Die vollständige PHPDoc-Prüfung läuft in der CI.
@@ -181,10 +205,22 @@ Webserver, Datenbank mit Version, Node, npm, die Browser (Chromium, Chrome-Headl
 Speicher. Fehlende Teile stehen als `null` darin, nicht weggelassen. Artefakte `manifest-<job>`: Release-CI (PHPUnit,
 Behat), Worker-CI (sechs E2E-Jobs), Interface-E2E (drei Stacks), Abnahmemessungen (alle Jobs).
 
-Der Job „Release manifest“ von `acceptance.yml` fasst sie zu **einer** Datei zusammen (`release-manifest.json`):
-die eigenen und — sobald deren Läufe auf demselben Commit fertig sind, bis zu 90 Minuten gewartet — die der drei
-anderen Workflows; was fehlt, steht unter `missing`. Er scheitert, wenn ein Job einen anderen Plugin-Commit getestet
-hat. Die geprüften Skips der PHPUnit-Jobs stehen unter `skips`.
+Seit 0.7.99 trägt jedes Manifest auch `runattempt` und `workflowref`: den Versuch des Jobs und die Workflow-Datei.
+
+Der Release-Bericht von `acceptance.yml` (Job „Release report …“, Kampagne `release-report`, seit 0.7.98) ersetzt die
+frühere Sammeldatei. Er wartet nicht auf Läufe und bewertet die letzten abgeschlossenen Läufe der drei Gate-Workflows
+auf dem Commit oder die in `release_runs` genannten. Bewertet wird jede **erwartete** Matrixzelle. Eine Zelle besteht
+nur, wenn alle folgenden Bedingungen erfüllt sind:
+
+- genau eine grüne Instanz;
+- genau ein Manifest derselben Zelle, desselben Laufs und desselben Versuchs, mit Commit, Moodle-Zweig und
+  Engine-Satz;
+- bei Release-Beinen die Pins aller vier Komponenten;
+- ein Lauf, dessen Identität passt: Workflow, Commit, Versuch und Conclusion.
+
+Alles andere, auch ein Bericht, der nicht erstellt werden kann, lässt den Job scheitern. Der Exitstatus geht dabei
+nicht durch `tee` verloren. Regeln und Tests: `ci-inventar.md` §3. Ergebnis als Artefakt `release-manifest`:
+`release-report.json`, `release-report.txt`, `runs.json`, `manifests.json`.
 
 ## 7. Die eine SQL-Inventur (seit 0.7.71)
 
@@ -197,3 +233,99 @@ Task-Status und letzte Dispatch-Diagnose. Ausgabe als Text oder `--json`; am End
 während der Inventur (muss 0 sein). In der CI läuft sie nach jedem Scheduler-Job (Artefakt `inventory.json`); auf
 CLARA führt sie der Betrieb einmal aus und legt das JSON zum Release.
 
+## 8. Statische Analyse, Coverage und Scorecard (seit 0.7.99, #190)
+
+**Statische Analyse** (Job `static-analysis` in `moodle-release.yml` und `moodle-ci.yml`, Checkname „Static analysis
+(Moodle / PHP)“, zwei Zellen: `MOODLE_405_STABLE` / PHP 8.2 und `MOODLE_503_STABLE` / PHP 8.3). Ablauf:
+
+1. Moodle, die gepinnte Engine und das Plugin werden mit moodle-plugin-ci ohne Test-Init installiert. Sie sind die
+   Typreferenz und werden nicht als Plugin analysiert.
+2. `.github/scripts/static-analysis-tools.sh` holt die Werkzeuge aus `.github/static-analysis-pins.env` und prüft sie.
+   Ein abweichender Digest oder Commit bricht ab. Ins Artefakt schreibt es `static-analysis-pins.json`.
+3. `.github/static-analysis/run.sh all` führt aus: Fixtures (unsichere Varianten müssen gefunden werden, sichere sauber
+   bleiben), PHPStan Level 8, Psalm Error-Level 2, Psalm `--taint-analysis` mit dem Moodle-Taint-Modell und Semgrep.
+
+Jeder Fund im Plugin und jeder Werkzeugfehler macht den Job rot, ebenso ein fehlender Report und ein abweichendes
+Fixture-Ergebnis. Es gibt keine Baseline und kein `continue-on-error`. PHPUnit, Behat und beide Upgrade-Jobs der
+Release-CI warten auf diesen Job.
+
+Konfiguration und Grenzen: `.github/static-analysis/README.md`. Werkzeuge, Zeiten und Kompatibilität:
+`static-analysis-inventar.md`. Selbsttest gegen Schein-PASS: `.github/scripts/test_static_analysis_gate.sh` im Job
+„Issue 170 — benchmark gate …“ (gate-selftest).
+
+**PHP-Coverage** misst eine PHPUnit-Zelle der Release-CI mit pcov: Moodle 5.3 / PHP 8.3 / PostgreSQL. Es ist derselbe
+Testlauf, kein zweiter. Danach prüft `.github/scripts/coverage_check.py report`, unabhängig von jedem externen Dienst:
+
+- Der Bericht stammt von dem Code dieses Commits.
+- Jede produktive PHP-Datei steht im Nenner, auch eine ungetestete: `*.php` auf oberster Ebene, `classes/`, `cli/` und
+  `db/`.
+- Sonst steht nichts im Nenner: kein Core, keine Tests, Generatoren, Fixtures, `lang/`, `tools/` oder `worker/`.
+- Die Summe wird über Statements gebildet, nicht als Mittel von Prozentwerten.
+
+Eine Mindestquote gibt es nicht; den Vorschlag dafür enthält `static-analysis-inventar.md`. Das Artefakt
+`coverage-php` enthält `clover.xml` mit Repository-Pfaden und die Zusammenfassung.
+
+**Coveralls**: `coverage-publish.yml` startet nach einer grünen Release-CI eines Pushs auf `main` (`workflow_run`).
+Veröffentlicht wird nur, wenn jeder erwartete Bericht vorliegt und zum Commit passt (`publish-ready`). Danach folgt
+der Upload als paralleler Build mit Abschluss, ohne Carry-forward und ohne Secret (GITHUB_TOKEN). Coveralls ist
+also kein Teil der Gate-Entscheidung.
+
+**Worker-JavaScript-Coverage**: Der Unit-Test-Lauf des Jobs „Worker toolchain and unit tests“ misst sie gleich mit
+(Node-Testrunner, LCOV). Sie erscheint getrennt in der Job-Zusammenfassung und im Artefakt `coverage-js-worker`. Sie
+ist nicht Teil der PHP-Zahl und geht nicht an Coveralls. Für die AMD-Module unter `amd/src` gibt es keine
+JS-Coverage; das ist offen dokumentiert.
+
+**OpenSSF Scorecard**: `scorecard.yml` ist die offizielle Action, gepinnt auf ihren Commit, mit minimalen Rechten.
+`publish_results` ist an und `fail_on_publish_error` auch. Die Ergebnisse gehen als SARIF an Code Scanning und als
+Artefakt. Der Job „Scorecard publication“ ist rot, wenn nicht veröffentlicht wurde. Der Score entscheidet nie über
+das Gate.
+
+## Vor einem Mess-Dispatch (#188, seit 0.8.0 / 2026121500)
+
+Jeder manuelle Lauf von `acceptance.yml` beginnt mit dem Job „Pre-dispatch check“ (`precheck`); `select` und damit jede
+Messung und der Release-Report laufen nur, wenn er `dispatch=true` meldet. Er liest einmal (begrenzt, ohne Polling) die
+Läufe der drei Gate-Workflows (`moodle-release.yml`, `worker-e2e.yml`, `ui-e2e.yml`) dieses Commits und die
+`acceptance.yml`-Läufe desselben Commits (Kampagne und Linie aus dem Laufnamen, bei grünen Läufen deren
+`release-report.json` aus dem Artefakt `release-manifest`) und entscheidet mit
+`release_policy.py --dispatch-check` (`dispatch_check()`):
+
+- **blockiert** (Job rot, nichts läuft): ein Gate-Workflow fehlt (keine Teilmenge), ist von anderem Commit oder
+  Workflow-Pfad, ohne Run-Attempt oder ohne gelesene Jobs, läuft noch oder ist nicht grün; die Release-Pins fehlen, sind
+  unvollständig oder keine Commits; ein grüner Lauf derselben Messung hat keinen verifizierbaren Report (kein Report,
+  anderer Commit, andere Kampagne/Parameter, andere oder fehlende Pins, nicht PASS);
+- **Duplikat** (grün, nichts läuft): dieselbe Messung wartet oder läuft;
+- **Evidenz vorhanden** (grün, nichts läuft): dieselbe Messung ist grün mit verifiziertem PASS-Report derselben Pins —
+  sie wird referenziert, nicht wiederholt.
+
+**Seit 2026121600 (Re-Audit 16.12.2026, #188 AK02/DoD02):**
+
+- **Gate-Art** (Eingabe `gate`): `release` (Standard) beurteilt die drei Gate-Workflows mit der Release-Policy selbst —
+  `evaluate()` Zelle für Zelle: jede Pflichtzelle vorhanden und grün, ihr Manifest dieses Laufs und Attempts, die
+  Release-Pins, die Laufidentität. Ein insgesamt grüner Lauf mit fehlender Zelle, fehlendem oder falschem Manifest
+  blockiert; ohne gelesene Policy, Workflow-Dateien oder Manifeste blockiert er ebenfalls (fail closed). `development`
+  wird seit 2026121700 (Re-Audit rev2) **genauso** beurteilt — ein grüner Abschluss allein genügt nicht: Worker-E2E endet
+  bei einem Push grün mit übersprungenen E2E-Jobs; eine übersprungene oder fehlende Pflichtzelle, ein fehlendes oder
+  fremdes Manifest blockiert, optionale Zellen (Kandidaten-Legs, nicht angeforderte Screenreader) werden genannt, nicht
+  verlangt. Der einzige Unterschied: die Messung ist ausdrücklich **keine Release-Evidenz**.
+- **Dieselbe Messung** bestimmen alle Eingaben: `campaign`, `line`, `gate`, `load_workers`, `release_runs`,
+  `screenreader`, `reader_stack`. Alle stehen im Laufnamen (`run-name`, Werte mit Leerzeichen in Anführungszeichen)
+  und werden mit `run_name_inputs()` zurückgelesen; ein Lauf mit anderen Worker-Stufen ist eine andere Messung. Der
+  Release-Report hält alle Eingaben fest, damit seine Evidenz später verifizierbar ist.
+- **Kein Schein-Nachweis:** der Check schreibt `decision=dispatch|duplicate|evidence|blocked` in sein Artefakt
+  `pre-dispatch-check`. Ein grüner Lauf, dessen eigener Check `duplicate` oder `evidence` ergab, hat nichts gemessen: er
+  zählt weder als Evidenz noch als Blocker („measured nothing“).
+- **Gleichzeitige Starts** derselben Kampagne serialisiert die Concurrency-Gruppe `acceptance-<campaign>-<ref>` (nie
+  abgebrochen): der zweite Lauf prüft erst nach dem Ende des ersten und findet dessen Evidenz oder Duplikat. Sehen sich
+  zwei Prüfungen dennoch gegenseitig als aktiv (Re-Audit rev2), misst der Lauf mit der kleineren Lauf-ID, der spätere ist
+  sein Duplikat — nie beide No-op.
+- Tests: `DispatchInputsAndGates` (Release-Gate grün nach Policy; grüner Lauf ohne Zelle/Manifest/Pins blockiert;
+  ohne Policy fail closed; Entwicklungs-Gate wie Release-Gate; jede Eingabe unterscheidet; No-op weder Evidenz noch
+  Blocker; Laufname mit allen Eingaben; Serialisierung), `DispatchCheck` (übersprungene Pflichtjobs, fehlender Job,
+  Manifest eines anderen Commits; zwei gleichzeitige Dispatches: genau einer misst).
+
+Der Release-Report entsteht damit nur nach vollständig grünem Pflichtgate des konkreten Release-SHA (Lauf
+131618611503 vom 11.12. war vor Ende der Gate-Läufe beauftragt und fiel zu Recht fail-closed). Der Check beauftragt
+und pollt nichts; Auto-Dispatch gibt es nicht. Tests: `.github/scripts/test_release_policy.py` (`DispatchCheck`,
+einschließlich Teilgate, fehlender/partieller Pins, nicht verifizierter Artefakte, Exit-Codes der Kommandozeile und
+der Einbindung in `acceptance.yml`). Ein PR-Lauf prüft den Merge-Ref, nicht den Kopf von `development`: verbindlich
+ist der SHA, auf dem das Gate grün war.

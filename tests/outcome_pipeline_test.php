@@ -107,7 +107,7 @@ final class outcome_pipeline_test extends \advanced_testcase {
                 'status'       => 30,
                 'tracejson'    => json_encode([
                     'finaltheta' => $attempt['est'],
-                    'finalse'    => 0.3,
+                    'finalse'    => 0.3, 'finalsesource' => 'engine-root',
                     'items'      => [101, 102, 103 + $index],
                     'responses'  => [101 => 1.0, 102 => 0.0, 103 + $index => 1.0],
                     'nitems'     => 3,

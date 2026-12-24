@@ -15,9 +15,10 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
   PHPUnit vollständig abgedeckt und läuft ohne Engine.
 - **Engine-berührender Code** (Materialisierung, Test anlegen/binden, Kontext-/
   Skalen-Inserts, Trace-Collect, Teardown) ist über `\local_catquizlab\local\environment`
-  gekapselt: ohne Engine liefert er `null`/`[]`/„skipped", statt zu scheitern. So
-  installiert das Plugin stand-alone und die CI bleibt grün; die Tiefe dieser
-  Pfade wird in der Zielinstanz verifiziert.
+  gekapselt: Fehlt eine Funktion der Engine, liefert er `null`/`[]`/„skipped", statt
+  zu scheitern. Installieren lässt sich das Plugin nur mit der Engine (harte
+  Abhängigkeiten in `version.php`); die CI installiert sie deshalb in jedem Job, der
+  Moodle aufsetzt, und spielt in der Worker-Pipeline echte Bearbeitungen.
 - Der **Worker** (Node/Puppeteer) hat reine Hilfsfunktionen, die per Node-Test
   ohne Browser laufen; die DOM-Interaktion selbst wird in der Instanz erprobt.
 
@@ -27,7 +28,7 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
 - Moodle Coding Standard (moodle-cs) über Composer:
   `export PATH=$PATH:~/.config/composer/vendor/bin`.
 - `phpmd` (informativ, siehe unten).
-- Node 20+ für die Worker-Tests.
+- Node 22.12.0 oder neuer für die Worker-Tests (Puppeteer 26.1.0, exakt gepinnt).
 - Für PHPUnit/Behat: eine vollständige Moodle-Installation (im reinen
   Container nicht vorhanden — diese laufen in der CI bzw. der Instanz).
 

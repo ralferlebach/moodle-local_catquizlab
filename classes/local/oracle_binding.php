@@ -169,7 +169,7 @@ class oracle_binding {
      * Refused, and why.
      *
      * @param string $reason The reason.
-     * @return array
+     * @return array{ok: false, reason: string, questionid: int, run: null, person: null}
      */
     protected static function refused(string $reason): array {
         return ['ok' => false, 'reason' => $reason, 'questionid' => 0, 'run' => null, 'person' => null];

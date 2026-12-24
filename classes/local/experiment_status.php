@@ -47,7 +47,7 @@ class experiment_status {
     public const PHASES = ['planned', 'created', 'preparing', 'ready', 'queued', 'starting', 'collecting', 'waiting', 'paused',
         'blocked', 'stopped', 'aggregating', 'incomplete', 'complete', 'completefailures'];
 
-    /** @var array<int, array> This request's snapshots. */
+    /** @var array<int, array<mixed>> This request's snapshots. */
     protected static array $memo = [];
 
     /**
@@ -55,7 +55,7 @@ class experiment_status {
      *
      * @param int $experimentid The experiment.
      * @param bool $fresh Take it again (a poll is a new request anyway).
-     * @return array|null Null for no experiment.
+     * @return array<mixed>|null Null for no experiment.
      */
     public static function snapshot(int $experimentid, bool $fresh = false): ?array {
         global $DB;
@@ -96,6 +96,7 @@ class experiment_status {
         $phase = self::phase($progress, $runner, $queued, $held);
 
         $component = 'local_catquizlab';
+        $runstotal = (int) ($runner['runs']['total'] ?? 0) + (int) ($progress['plannedruns'] ?? 0);
         $snapshot = [
             'experimentid' => $experimentid,
             'name'         => format_string($experiment->name),
@@ -109,11 +110,12 @@ class experiment_status {
             'sittings'     => get_string('status:sittings', $component, (object) [
                 'done' => $progress['done'], 'total' => $progress['total'], 'percent' => $progress['percent'],
             ]),
-            // Runs and sittings apart (#186 AK05): 1 of 6 runs finished beside 1000 of 6000 sittings.
+            // Runs and sittings apart (#186 AK05): 1 of 6 runs finished beside 1000 of 6000 sittings — and 0 of 6 before
+            // the first row (re-audit 08.12.2026), the planned runs the line has not created yet.
             'runsdone'     => (int) ($runner['runs']['finished'] ?? 0),
-            'runstotal'    => (int) ($runner['runs']['total'] ?? 0),
+            'runstotal'    => $runstotal,
             'runstext'     => get_string('status:runs', $component, (object) [
-                'done' => (int) ($runner['runs']['finished'] ?? 0), 'total' => (int) ($runner['runs']['total'] ?? 0),
+                'done' => (int) ($runner['runs']['finished'] ?? 0), 'total' => $runstotal,
             ]),
             'problems'     => $failed + $held + $onhold + $setup,
             'hasproblems'  => $failed + $held + $onhold + $setup > 0,
@@ -141,7 +143,7 @@ class experiment_status {
     /**
      * Why an experiment waits in the execution line, in words (#163).
      *
-     * @param array $turn execution_queue::turn().
+     * @param mixed[] $turn execution_queue::turn().
      * @return string
      */
     public static function turn_reason(array $turn): string {
@@ -166,7 +168,8 @@ class experiment_status {
      * The phase uses the same names and labels as the snapshot.
      *
      * @param int[] $experimentids The experiments.
-     * @return array<int, array{phase: string, label: string, done: int, total: int, failed: int, percent: int, tone: string}>
+     * @return array<int, array{phase: string, label: string, runsdone: int, runstotal: int, done: int, total: int,
+     *     failed: int, cancelled: int, percent: int, tone: string}>
      */
     public static function library(array $experimentids): array {
         global $DB;
@@ -249,12 +252,20 @@ class experiment_status {
             }
         }
 
+        // The planned cells without a row (#186 AK05, re-audit 08.12.2026): before the first row of an experiment, its
+        // whole plan is planned and not created yet — the denominator is the plan, not 0/0.
+        $absent = experiment_service::absent($experimentids);
+
         foreach ($experimentids as $id) {
             $run = $runs[$id] ?? null;
             $count = $sittings[$id] ?? ['total' => 0, 'done' => 0, 'failed' => 0, 'cancelled' => 0, 'inflight' => 0,
                 'restartable' => 0, 'nonregular' => 0];
             $u = $unbuilt[$id] ?? ['pending' => 0, 'failed' => 0, 'missing' => 0, 'cancelled' => 0];
             $count['total'] += $u['pending'] + $u['failed'] + $u['missing'] + $u['cancelled'];
+            $a = $absent[$id] ?? ['sittings' => 0, 'runs' => 0, 'rows' => false];
+            if (!$a['rows']) {
+                $count['total'] += $a['sittings'];
+            }
             $count['cancelled'] += $u['cancelled'];
             $line = $inline[$id] ?? null;
             if ($run === null || (int) $run->n === 0) {
@@ -291,7 +302,7 @@ class experiment_status {
                 'label' => get_string('status:phase' . $phase, 'local_catquizlab'),
                 // Runs apart from sittings (#186 AK05).
                 'runsdone' => $run === null ? 0 : (int) $run->finished,
-                'runstotal' => $run === null ? 0 : (int) $run->n,
+                'runstotal' => ($run === null ? 0 : (int) $run->n) + $a['runs'],
                 'done' => $count['done'],
                 'total' => $count['total'],
                 'failed' => $count['failed'],
@@ -330,7 +341,11 @@ class experiment_status {
             }
             $e = (int) $row->experimentid;
             $out[$e] = $out[$e] ?? ['pending' => 0, 'failed' => 0, 'missing' => 0, 'cancelled' => 0];
-            $out[$e][setup_evidence::classify((int) $row->status, ['sittings'])] += $missing;
+            // Something missing is never "complete".
+            $why = setup_evidence::classify((int) $row->status, ['sittings']);
+            if ($why !== setup_evidence::COMPLETE) {
+                $out[$e][$why] += $missing;
+            }
         }
         $rows->close();
 
@@ -350,8 +365,8 @@ class experiment_status {
     /**
      * The phase, from the sittings and the runs.
      *
-     * @param array $progress live_progress::snapshot().
-     * @param array $runner experiment_runner::state().
+     * @param mixed[] $progress live_progress::snapshot().
+     * @param mixed[] $runner experiment_runner::state().
      * @param string|null $queued The execution queue state, or null.
      * @param int $held Runs held.
      * @return string One of PHASES.
@@ -421,9 +436,10 @@ class experiment_status {
      *
      * @param string $phase The phase.
      * @param int $experimentid The experiment.
-     * @param array $runner experiment_runner::state().
+     * @param mixed[] $runner experiment_runner::state().
      * @param string|null $queued The execution queue state, or null when it is not in the line.
-     * @return array{kind: string, label: string, url: string, post: bool, action: string, step: string}
+     * @return array{kind: string, label: string, url: string, post: bool, action: string, step: string,
+     *     experimentid: int, sesskey: string}
      */
     public static function next(string $phase, int $experimentid, array $runner, ?string $queued = null): array {
         $component = 'local_catquizlab';

@@ -53,7 +53,8 @@ if ($options['help'] || (int) $options['attemptid'] <= 0) {
 }
 $attemptid = (int) $options['attemptid'];
 $decision = (string) $options['decision'];
-$state = sitting_recovery::inspect($attemptid);
+$known = sitting_recovery::state($attemptid);
+$state = $known ?? ['found' => false];
 $out = ['inspect' => $state];
 if ($decision !== '' && $options['execute']) {
     $out['decision'] = sitting_recovery::decide(
@@ -61,30 +62,32 @@ if ($decision !== '' && $options['execute']) {
         $decision,
         (string) $options['note'],
         (int) $options['engineattemptid'],
-        (int) get_admin()->id
+        (int) \local_catquizlab\local\cli_admin::user()->id
     );
 } else if ($decision !== '') {
     $out['decision'] = ['dryrun' => true, 'decision' => $decision, 'engineattemptid' => (int) $options['engineattemptid'],
         'wouldretire' => $decision === sitting_recovery::NEW_GENERATION
-            ? array_values(array_map(static fn($c) => $c['engineattemptid'], array_filter(
-                (array) ($state['candidates'] ?? []),
-                static fn($c) => !$c['retired']
+            ? array_values(array_map(static fn(array $c): int => $c['engineattemptid'], array_filter(
+                $known === null ? [] : $known['candidates'],
+                static fn(array $c): bool => !$c['retired']
             ))) : []];
 }
 if ($options['json']) {
     echo json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
-    exit(empty($out['decision']) || !empty($out['decision']['ok']) || !empty($out['decision']['dryrun']) ? 0 : 1);
+    $decided = $out['decision'] ?? null;
+    exit($decided === null || !empty($decided['ok']) || !empty($decided['dryrun']) ? 0 : 1);
 }
-if (empty($state['found'])) {
+if ($known === null) {
     cli_error("Sitting {$attemptid} not found.");
 }
-$s = $state['sitting'];
+$s = $known['sitting'];
 echo "Sitting {$s['id']} (run {$s['runid']}), status {$s['status']}, tries {$s['tries']}, execution #{$s['executionid']}, "
-    . 'bound engine attempt ' . ($s['engineattemptid'] ?: '-') . "\n";
-echo 'Resolved: ' . ($state['resolved']['found'] ? 'engine attempt ' . $state['resolved']['engineattemptid']
-    : $state['resolved']['reason']) . "\n";
+    . 'bound engine attempt ' . ($s['engineattemptid'] > 0 ? $s['engineattemptid'] : '-') . "\n";
+$resolved = $known['resolved'];
+echo 'Resolved: ' . (!empty($resolved['found']) ? 'engine attempt ' . $resolved['engineattemptid']
+    : $resolved['reason']) . "\n";
 echo "Engine attempts of the person on the activity:\n";
-foreach ($state['candidates'] as $c) {
+foreach ($known['candidates'] as $c) {
     echo sprintf(
         "  %d  usage %d  %-10s  %5d answered  created %s%s%s\n",
         $c['engineattemptid'],
@@ -96,9 +99,10 @@ foreach ($state['candidates'] as $c) {
         $c['retired'] ? '  retired' : ''
     );
 }
-if (!empty($state['completion'])) {
-    echo 'Completion: ' . $state['completion']['class'] . ' (' . $state['completion']['why'] . '), recovery '
-        . $state['completion']['recovery'] . "\n";
+$completion = $known['completion'];
+if (is_array($completion) && $completion !== []) {
+    echo 'Completion: ' . $completion['class'] . ' (' . $completion['why'] . '), recovery '
+        . $completion['recovery'] . "\n";
 }
 if (isset($out['decision'])) {
     echo 'Decision: ' . json_encode($out['decision'], JSON_UNESCAPED_SLASHES) . "\n";

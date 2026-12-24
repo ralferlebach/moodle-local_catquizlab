@@ -140,7 +140,8 @@ final class artefact_store_test extends \advanced_testcase {
             '',
             'worker-z',
             '',
-            (int) $claim['executionid']
+            (int) $claim['executionid'],
+            \local_catquizlab\local\worker_registry::generation_of('worker-z')
         );
 
         return [(int) $run->id, $attemptid, $dir];

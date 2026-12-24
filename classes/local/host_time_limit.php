@@ -58,7 +58,7 @@ class host_time_limit {
     public const SOURCE_UNKNOWN = 'unknown';
 
     /** @var string The engine's own policy of an activity's attempts (local_catquiz #178, since 2026112703/04). */
-    public const ENGINE_POLICY = '\local_catquiz\local\attempt\expiry_policy';
+    public const ENGINE_POLICY = \local_catquiz\local\attempt\expiry_policy::class;
 
     /**
      * The test of a run is kept open by the engine's clean-up task (local_catquiz #178): the engine's per-test policy
@@ -84,7 +84,7 @@ class host_time_limit {
         }
         $class = self::ENGINE_POLICY;
         try {
-            return ['supported' => true, 'rows' => (int) $class::set_for_activity($instance, $class::NONE)];
+            return ['supported' => true, 'rows' => $class::set_for_activity($instance, $class::NONE)];
         } catch (\coding_exception $e) {
             // Since local_catquiz 2026112802 the engine refuses an activity without test settings instead of writing
             // nothing (#178 upstream): there is no test whose attempts it could close, so nothing to keep open. Said,
@@ -111,7 +111,7 @@ class host_time_limit {
      * The policy for a run's attempts, as the engine's task applies it now.
      *
      * @param int $runid The run.
-     * @return array source, seconds (null: none or unknown), counted, task, schedule, sitehours, testseconds, readat.
+     * @return array<mixed> source, seconds (null: none or unknown), counted, task, schedule, sitehours, testseconds, readat.
      */
     public static function policy(int $runid): array {
         global $DB;
@@ -143,7 +143,7 @@ class host_time_limit {
             return ['source' => $source, 'seconds' => (int) $said['seconds']] + $out;
         }
         // As the task of older pins reads it: an unset setting is 0 there (intval(false ?? 24)), which means no limit.
-        $hours = (int) intval(get_config('local_catquiz', 'maximum_attempt_duration_hours') ?? 24);
+        $hours = intval(get_config('local_catquiz', 'maximum_attempt_duration_hours') ?? 24);
         $out['sitehours'] = $hours;
         $testlimit = null;
         if ($instance > 0 && $DB->get_manager()->table_exists('local_catquiz_tests')) {
@@ -176,9 +176,9 @@ class host_time_limit {
      * When the host will close an open engine attempt, and how long is left.
      *
      * @param int $engineattemptid The adaptivequiz_attempt.
-     * @param array $policy policy().
+     * @param mixed[] $policy policy().
      * @param int|null $now The clock.
-     * @return array deadline (null: none or unknown), remaining (seconds, may be negative), known (bool), state.
+     * @return array<mixed> deadline (null: none or unknown), remaining (seconds, may be negative), known (bool), state.
      */
     public static function deadline(int $engineattemptid, array $policy, ?int $now = null): array {
         global $DB;
@@ -209,7 +209,7 @@ class host_time_limit {
      * at most once an hour per run (pipeline tick). Changes nothing; the decision what to do is a person's.
      *
      * @param int|null $now The clock.
-     * @return array<int, array> Run id => what was said: near, past (how many), earliest (seconds left), sittings.
+     * @return array<int, array<mixed>> Run id => what was said: near, past (how many), earliest (seconds left), sittings.
      */
     public static function warn_near(?int $now = null): array {
         global $DB;
@@ -268,7 +268,7 @@ class host_time_limit {
      *
      * @param int $runid The run.
      * @param string $when provisioned or resumed.
-     * @return array The policy kept.
+     * @return array<mixed> The policy kept.
      */
     public static function record(int $runid, string $when): array {
         global $DB;
@@ -279,6 +279,7 @@ class host_time_limit {
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
         $manifest['hosttimelimit'] = $policy;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
+        run_revision::bump($runid);
 
         return $policy;
     }

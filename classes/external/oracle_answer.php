@@ -99,7 +99,7 @@ class oracle_answer extends external_api {
      * @param int $slot Slot within that usage.
      * @param string $workerid The calling worker.
      * @param int $execution The calling execution (described as executionid).
-     * @return array The oracle response.
+     * @return array<mixed> The oracle response.
      */
     public static function execute(
         int $runid,
@@ -145,11 +145,17 @@ class oracle_answer extends external_api {
                 if (!$presented['ok']) {
                     return self::refused($presented['reason']);
                 }
-                $resolved = self::resolve($presented['run'], $presented['person'], $presented['questionid']);
+                // A binding that holds carries its run and person (oracle_binding::presented()).
+                $run = $presented['run'];
+                $person = $presented['person'];
+                if ($run === null || $person === null) {
+                    return self::refused(oracle_binding::NO_PERSON);
+                }
+                $resolved = self::resolve($run, $person, $presented['questionid']);
                 if ($resolved === null) {
                     return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
                 }
-                $correct = self::compute($presented['run'], $presented['questionid'], $resolved);
+                $correct = self::compute($run, $presented['questionid'], $resolved);
 
                 return [
                     'ready'    => true,
@@ -167,7 +173,7 @@ class oracle_answer extends external_api {
      * A refusal with its reason and kind (order of 01.12.2026 §2.3): structured, not a text the worker has to parse.
      *
      * @param string $reason The reason (oracle_binding).
-     * @return array
+     * @return array<mixed>
      */
     protected static function refused(string $reason): array {
         $kind = oracle_binding::kind($reason);
@@ -182,7 +188,7 @@ class oracle_answer extends external_api {
      * @param \stdClass $run The run (id, testcmid, masterseed, replication, manifestjson).
      * @param \stdClass $person The sitting's person.
      * @param int $questionid The question version played in the slot.
-     * @return array|null ['item' => ..., 'person' => ...], or null when not answerable.
+     * @return array<mixed>|null ['item' => ..., 'person' => ...], or null when not answerable.
      */
     protected static function resolve(\stdClass $run, \stdClass $person, int $questionid): ?array {
         if (empty($run->testcmid)) {
@@ -205,7 +211,7 @@ class oracle_answer extends external_api {
      *
      * @param \stdClass $run The run (id, masterseed, replication, manifestjson), read once per call (#183).
      * @param int $questionid The question id.
-     * @param array $resolved The resolved item and person.
+     * @param mixed[] $resolved The resolved item and person.
      * @return array{fraction: float, choice: int} The score fraction and chosen category.
      */
     protected static function compute(\stdClass $run, int $questionid, array $resolved): array {
@@ -225,7 +231,7 @@ class oracle_answer extends external_api {
      * Build a well-formed "not ready" response.
      *
      * @param string $message The status message.
-     * @return array The response.
+     * @return array<mixed> The response.
      */
     protected static function not_ready(string $message): array {
         return [

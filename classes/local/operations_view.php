@@ -32,7 +32,7 @@ class operations_view {
     /**
      * The experiment course, as preparation needs to see it.
      *
-     * @return array
+     * @return array<mixed>
      */
     protected static function container_context(): array {
         $course = experiment_container::course();
@@ -52,7 +52,7 @@ class operations_view {
     /**
      * The template context for the preparation view.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function context(): array {
         global $DB, $SESSION;

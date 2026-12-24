@@ -40,6 +40,8 @@ const {needs} = require('./support/needs');
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
 const WHICH = (process.env.CATQUIZLAB_DEEP_DELETE || '').trim();
+const REGULAR = (process.env.CATQUIZLAB_REGULAR_DELETE || '').trim();
+const MOODLE_CLI = path.resolve(__dirname, '../../../../admin/cli');
 const OUT = process.env.CATQUIZLAB_DEEP_DELETE_OUT || path.resolve(__dirname, 'artifacts-deep-delete');
 const CLI = path.resolve(__dirname, '../../cli');
 
@@ -103,6 +105,77 @@ test('the played experiment, deleted deeply through the interface: nothing of it
         const check = php('deep_delete_check.php', ['--experimentid=' + experimentid, '--phase=after', '--before=' + before]);
         const report = php('deletion_report.php', ['--experimentid=' + experimentid, '--expect-deleted']);
         fs.writeFileSync(path.join(OUT, 'deep-delete-ui-check.txt'), check.stdout + check.stderr + '\n'
+            + report.stdout + report.stderr);
+        expect(check.status, check.stdout + check.stderr).toBe(0);
+        expect(check.stdout).toContain('PASS: deleted completely, nothing of others touched');
+        expect(report.status, report.stdout + report.stderr).toBe(0);
+    });
+
+/**
+ * #161 DoD2: an activity of a played experiment deleted the way a teacher deletes it — through the course, by Moodle's
+ * own asynchronous module deletion (course_delete_module() in its task) — and the experiment's deep deletion after that,
+ * on the activity that is already gone (the recovery path of the purger). Before and after: the engine's footprint of
+ * every run, the rows of others, the ownerless rows (cli/deep_delete_check.php).
+ *
+ *     CATQUIZLAB_REGULAR_DELETE=<experiment id> npx playwright test
+ */
+test('an activity deleted through the course, then the experiment: nothing of it left, nothing of others touched',
+    async({page}) => {
+        needs(!/^\d+$/.test(REGULAR), 'CATQUIZLAB_REGULAR_DELETE=<id of an experiment that was played>');
+        const experimentid = parseInt(REGULAR, 10);
+        await page.goto('/login/index.php', {waitUntil: 'networkidle'});
+        await page.fill('#username', ADMIN);
+        await page.fill('#password', PASSWORD);
+        await page.click('#loginbtn');
+        await page.waitForLoadState('networkidle');
+
+        fs.mkdirSync(OUT, {recursive: true});
+        const before = path.join(OUT, 'regular-delete-before.json');
+        fs.writeFileSync(before, execFileSync('php', [path.join(CLI, 'deep_delete_check.php'),
+            '--experimentid=' + experimentid, '--phase=before'], {encoding: 'utf8'}));
+        const footprint = JSON.parse(fs.readFileSync(before, 'utf8'));
+        const cmids = [].concat(...Object.values(footprint.runs).map((run) => run.owned.course_modules || []));
+        expect(cmids.length, 'a played experiment has its activity').toBeGreaterThan(0);
+
+        // As a teacher deletes it: the activity's delete action on the course, Moodle's confirmation, then its task.
+        const cmid = cmids[0];
+        await page.goto('/course/mod.php?delete=' + cmid + '&sesskey=' + await page.evaluate(() => M.cfg.sesskey),
+            {waitUntil: 'networkidle'});
+        await Promise.all([
+            page.waitForLoadState('networkidle'),
+            page.getByRole('button', {name: /^(Yes|Delete)$/}).click(),
+        ]);
+        const cron = spawnSync('php', [path.join(MOODLE_CLI, 'adhoc_task.php'), '--execute'], {encoding: 'utf8'});
+        fs.writeFileSync(path.join(OUT, 'regular-delete-cron.txt'), cron.stdout + cron.stderr);
+        expect(cron.status, cron.stdout + cron.stderr).toBe(0);
+        const gone = php('deep_delete_check.php', ['--experimentid=' + experimentid, '--phase=before']);
+        const now = JSON.parse(gone.stdout);
+        const left = [].concat(...Object.values(now.runs).map((run) => run.owned.course_modules || []));
+        expect(left, 'Moodle deleted the activity').not.toContain(cmid);
+
+        // Then the experiment, deeply, through the interface: the activity it finds already gone.
+        await page.goto('/local/catquizlab/experiment.php?id=' + experimentid + '&action=delete', {waitUntil: 'networkidle'});
+        const warning = page.locator('.alert-warning').filter({has: page.locator('strong')}).first();
+        const name = (await warning.locator('strong').first().textContent()).trim();
+        await page.fill('#catquizlab-confirmname', name);
+        await Promise.all([
+            page.waitForURL(/\/local\/catquizlab\/index\.php/),
+            page.locator('input[type="submit"].btn-danger').click(),
+        ]);
+        await expect.poll(() => {
+            spawnSync('php', [path.join(MOODLE_CLI, 'adhoc_task.php'), '--execute'], {encoding: 'utf8'});
+            const result = php('deletion_report.php', ['--experimentid=' + experimentid, '--json']);
+            try {
+                return JSON.parse(result.stdout).state;
+            } catch (e) {
+                return 'unreadable: ' + result.stdout + result.stderr;
+            }
+        }, {message: 'the background task deletes the experiment', timeout: 10 * 60 * 1000,
+            intervals: [2000, 5000]}).toBe('deleted');
+
+        const check = php('deep_delete_check.php', ['--experimentid=' + experimentid, '--phase=after', '--before=' + before]);
+        const report = php('deletion_report.php', ['--experimentid=' + experimentid, '--expect-deleted']);
+        fs.writeFileSync(path.join(OUT, 'regular-delete-check.txt'), check.stdout + check.stderr + '\n'
             + report.stdout + report.stderr);
         expect(check.status, check.stdout + check.stderr).toBe(0);
         expect(check.stdout).toContain('PASS: deleted completely, nothing of others touched');

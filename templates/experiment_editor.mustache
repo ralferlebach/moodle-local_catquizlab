@@ -63,11 +63,11 @@
                     {{#sections}}
                         <li class="list-group-item px-2 py-2">
                             <a href="#{{anchor}}" class="d-block text-decoration-none">
-                                <span class="badge badge-secondary mr-2">{{number}}</span>
+                                <span class="badge bg-secondary text-dark me-2">{{number}}</span>
                                 <strong>{{title}}</strong>
                             </a>
                             {{#summary}}
-                                <div class="small text-muted ml-4 pl-2">{{summary}}</div>
+                                <div class="small text-muted ms-4 ps-2">{{summary}}</div>
                             {{/summary}}
                         </li>
                     {{/sections}}
@@ -189,7 +189,7 @@
                                 <input type="hidden" name="sesskey" value="{{sesskey}}">
                                 <input type="hidden" name="action" value="createsweep">
                                 <input type="hidden" name="id" value="{{experimentid}}">
-                                <button type="submit" class="btn btn-primary btn-block">
+                                <button type="submit" class="btn btn-primary d-block w-100">
                                     {{#str}}action:createsweep, local_catquizlab{{/str}}
                                 </button>
                             </form>
@@ -202,7 +202,7 @@
                                 <input type="hidden" name="sesskey" value="{{sesskey}}">
                                 <input type="hidden" name="action" value="createsweepandstart">
                                 <input type="hidden" name="id" value="{{experimentid}}">
-                                <button type="submit" class="btn btn-outline-secondary btn-block">
+                                <button type="submit" class="btn btn-outline-secondary d-block w-100">
                                     {{#str}}action:createsweepandstart, local_catquizlab{{/str}}
                                 </button>
                             </form>
@@ -237,8 +237,8 @@
                 <tbody>
                     {{#budgetrows}}
                         <tr>
-                            <td class="small">{{factors}}{{#cellbudget}} <span class="badge badge-warning" data-region="catquizlab-cellbudget">{{#str}}preview:cellbudget, local_catquizlab{{/str}}</span>{{/cellbudget}}</td>
-                            <td>{{strategy}}{{#overridden}} <span class="badge badge-info">{{#str}}preview:ownbudget, local_catquizlab{{/str}}</span>{{/overridden}}</td>
+                            <td class="small">{{factors}}{{#cellbudget}} <span class="badge bg-warning text-dark" data-region="catquizlab-cellbudget">{{#str}}preview:cellbudget, local_catquizlab{{/str}}</span>{{/cellbudget}}</td>
+                            <td>{{strategy}}{{#overridden}} <span class="badge bg-info text-white">{{#str}}preview:ownbudget, local_catquizlab{{/str}}</span>{{/overridden}}</td>
                             <td>{{model}}</td>
                             <td>{{globalmin}}</td>
                             <td>{{globalmax}}</td>
@@ -259,10 +259,10 @@
                         <h2 class="h5 card-title">
                             {{#str}}heading:exchange, local_catquizlab{{/str}}
                         </h2>
-                        <a href="{{declarativeurl}}" class="btn btn-outline-secondary btn-block btn-sm">
+                        <a href="{{declarativeurl}}" class="btn btn-outline-secondary d-block w-100 btn-sm">
                             {{#str}}action:exportdeclarative, local_catquizlab{{/str}}
                         </a>
-                        <a href="{{normalisedurl}}" class="btn btn-outline-secondary btn-block btn-sm">
+                        <a href="{{normalisedurl}}" class="btn btn-outline-secondary d-block w-100 btn-sm">
                             {{#str}}action:exportnormalised, local_catquizlab{{/str}}
                         </a>
                         <p class="small text-muted mt-2 mb-0">

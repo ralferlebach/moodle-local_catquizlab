@@ -50,7 +50,7 @@ require_once($CFG->libdir . '/clilib.php');
     'retries' => 100,
 ]);
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 if (!empty($options['child'])) {
     // A claimer: wait for the common start, claim, print what was handed out.
@@ -145,7 +145,8 @@ $handedout = [];
 $unserved = [];
 $errors = [];
 foreach ($children as [$handle, $pipes]) {
-    foreach (preg_split('/\R/', (string) stream_get_contents($pipes[1]), -1, PREG_SPLIT_NO_EMPTY) as $line) {
+    $lines = preg_split('/\R/', (string) stream_get_contents($pipes[1]), -1, PREG_SPLIT_NO_EMPTY);
+    foreach ($lines === false ? [] : $lines as $line) {
         if (str_starts_with($line, 'none:')) {
             $reason = substr($line, 5);
             $unserved[$reason] = ($unserved[$reason] ?? 0) + 1;
@@ -219,7 +220,7 @@ if ($handedout === []) {
     cli_writeln('FAIL: nothing was handed out, so nothing was tested.');
     exit(1);
 }
-$busy = (int) ($unserved['busy'] ?? 0);
+$busy = ($unserved['busy'] ?? 0);
 $pass = $twice === [] && $errors === [] && $busy === 0 && $fromrun >= $expected
     && count($handedout) + array_sum($unserved) === $processes * $claims
     // Claims refused beyond the headroom only while the guard holds the run: never a sitting lost to the race.

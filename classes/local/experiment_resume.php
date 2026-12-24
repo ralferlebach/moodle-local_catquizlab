@@ -51,7 +51,11 @@ class experiment_resume {
     /** @var string Why in the run's log and the sittings' history. */
     public const REASON = 'resumed_by_operator';
 
-    /** @var array The counts of a Resume that did nothing. */
+    /** @var array<mixed> The counts of a Resume that did nothing. */
+    /**
+     * @var array{runs: int, prepared: int, requeued: int, collecting: int, blocked: int, held: int,
+     *     ambiguous: int, queue: array<mixed>} Nothing done yet.
+     */
     protected const NONE = ['runs' => 0, 'prepared' => 0, 'requeued' => 0, 'collecting' => 0, 'blocked' => 0, 'held' => 0,
         'ambiguous' => 0, 'queue' => []];
 
@@ -61,7 +65,7 @@ class experiment_resume {
      * @param int $experimentid The experiment.
      * @param int $onlyrunid One cancelled run of it, or 0 for every run the stop cancelled (AK1: a run cancelled on its
      *      own goes on on its own).
-     * @return array{resumable: bool, reason: string, runs: array[], totals: array}
+     * @return array{resumable: bool, reason: string, runs: array<array<mixed>>, totals: array<mixed>}
      *      runs: runid, cellkey, status, action (resume, prepare, blocked), blocker (string key or ''), planned,
      *      collected, validated, failed (technical, kept), cancelled (closed by an operator), requeue (to be played),
      *      finishedafter (finished in the engine after the stop: collected, not played again), inprogress (an engine
@@ -85,6 +89,13 @@ class experiment_resume {
 
             return $out;
         }
+        // Stopped, resuming or blocked by the global control (#194 AK05): refused. A pause accepts it as an order in
+        // the line (resume()), carried out after the global resume.
+        if (\local_catquizlab\local\global_control::refuses_requests()) {
+            $out['reason'] = \local_catquizlab\local\global_control::hold_reason();
+
+            return $out;
+        }
         $runs = $DB->get_records(
             'local_catquizlab_run',
             ['experimentid' => $experimentid, 'status' => registry::STATUS_CANCELLED]
@@ -92,6 +103,13 @@ class experiment_resume {
             'id ASC',
             'id, cellkey, status, testcmid'
         );
+        // Only what the stop cancelled (#194): the runs its order record keeps. A run cancelled on its own, before or
+        // after, goes on only when it is named ($onlyrunid). An experiment stopped before 0.8.0 has no such record: its
+        // cancelled runs go on as before.
+        $evidence = execution_queue::stopped_runs($experimentid);
+        if ($onlyrunid <= 0 && $evidence !== null) {
+            $runs = array_intersect_key($runs, array_flip($evidence));
+        }
         if ($runs === []) {
             $out['reason'] = 'nothing';
 
@@ -127,12 +145,12 @@ class experiment_resume {
             $params + ['ready' => run_log::PROVISIONING_READY, 'changed' => run_log::STATUS_CHANGED,
                 'toready' => '%"to":"ready"%', 'torunning' => '%"to":"running"%']
         );
-        $engine = self::engine_attempts(array_keys($runs));
+        $engine = self::engine_attempts(array_map('intval', array_keys($runs)));
 
         foreach ($runs as $runid => $run) {
             $runid = (int) $runid;
             $s = $bystatus[$runid] ?? [];
-            $n = static fn(int $status): int => (int) ($s[$status][0] ?? 0);
+            $n = static fn(int $status): int => ($s[$status][0] ?? 0);
             $cancelled = $n(attempt_scheduler::STATUS_CANCELLED);
             $finishedafter = count(array_filter($engine[$runid] ?? [], static fn(array $e): bool => $e['complete']));
             $inprogress = count(array_filter($engine[$runid] ?? [], static fn(array $e): bool => !$e['complete']));
@@ -201,10 +219,13 @@ class experiment_resume {
      * @param int $onlyrunid One cancelled run of it, or 0 for every run the stop cancelled.
      * @param bool $intent Whether this call writes its own durable intent; false when called by a Continue, whose
      *     intent covers it.
-     * @return array{ok: bool, reason: string, runs: int, prepared: int, requeued: int, collecting: int, blocked: int,
-     *      held: int, queue: array} held: runs that went on but stay paused, as before the stop.
+     * @return array{ok: bool, reason: string, runs: int, prepared: int, requeued: int, collecting: int,
+     *     blocked: int, held: int, ambiguous: int, queue: array<mixed>} held: runs that went on but stay paused, as
+     *     before the stop.
      */
     public static function resume(int $experimentid, int $onlyrunid = 0, bool $intent = true): array {
+        global $USER;
+
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_resume')->get_lock('e' . $experimentid, 10);
         if (!$lock) {
             return ['ok' => false, 'reason' => 'busy'] + self::NONE;
@@ -225,32 +246,41 @@ class experiment_resume {
 
                 return ['ok' => true, 'reason' => ''] + $done;
             }
-            // The intent first (re-audit 05.12.2026 P06): the experiment's place in the line and the task that carries
-            // out this Resume, in one commit under the line's lock. Then the runs, in their own transaction; a process
-            // dying before that commit leaves the task, and Moodle does the same Resume (resume_work()).
-            $taskid = 0;
-            $queue = execution_queue::enqueue($experimentid, true, static function (int $entryid) use (
+            // The intent first (re-audit 05.12.2026 P06, #186): the experiment's order in the line with its intent and
+            // the task that carries it out, in one commit under the line's lock. Then the runs, in their own transaction;
+            // a process dying before that commit leaves the task, and Moodle does the same Resume (resume_work()). Done
+            // here, the order's intent is marked done: the task finds nothing pending and ends (no task row deleted).
+            $userid = (int) ($USER->id ?? 0);
+            $entryid = 0;
+            $queue = execution_queue::enqueue($experimentid, true, static function (int $id) use (
                 $experimentid,
                 $onlyrunid,
-                &$taskid
+                $userid,
+                &$entryid
             ): void {
-                global $USER;
-                $taskid = \local_catquizlab\task\prepare_experiment::queue(
+                $entryid = $id;
+                \local_catquizlab\task\prepare_experiment::queue(
                     $experimentid,
-                    (int) ($USER->id ?? 0),
-                    $entryid,
+                    $userid,
+                    $id,
                     \local_catquizlab\task\prepare_experiment::MODE_RESUME,
                     $onlyrunid
                 );
-            });
+            }, execution_queue::INTENT_RESUME, $onlyrunid);
             if (empty($queue['ok'])) {
                 // Not taken by the line, nothing changed: no run would be played.
                 return ['ok' => false, 'reason' => (string) ($queue['reason'] ?? 'busy'), 'queue' => $queue] + self::NONE;
             }
+            $heldby = $queue['held'] ?? '';
+            if ($heldby !== '') {
+                // Paused (#194): the order is taken, nothing of it is carried out — no run changed, no sitting queued —
+                // until the global resume; then its task does it.
+                return ['ok' => true, 'reason' => $heldby, 'queue' => $queue] + self::NONE;
+            }
             $done = self::resume_runs($experimentid, $preview);
             $done['queue'] = $queue;
-            if ($taskid > 0) {
-                \local_catquizlab\task\prepare_experiment::retire($taskid);
+            if ($entryid > 0) {
+                execution_queue::intent_done($entryid);
             }
             \local_catquizlab\task\kick_pipeline::queue_workers('experiment-resumed');
 
@@ -265,7 +295,8 @@ class experiment_resume {
      *
      * @param int $experimentid The experiment.
      * @param int $onlyrunid One cancelled run of it, or 0 for every run the stop cancelled.
-     * @return array{ok: bool, reason: string} And the counts of resume().
+     * @return array{ok: bool, reason: string, runs: int, prepared: int, requeued: int, collecting: int,
+     *     blocked: int, held: int, ambiguous: int, queue: array<mixed>} As resume().
      */
     public static function resume_work(int $experimentid, int $onlyrunid = 0): array {
         $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_resume')->get_lock('e' . $experimentid, 0);
@@ -291,8 +322,9 @@ class experiment_resume {
      * The runs of a Resume, as its preview says, in one transaction; under the Resume lock.
      *
      * @param int $experimentid The experiment.
-     * @param array $preview Its preview.
-     * @return array The counts.
+     * @param mixed[] $preview Its preview.
+     * @return array{runs: int, prepared: int, requeued: int, collecting: int, blocked: int, held: int,
+     *     ambiguous: int, queue: array<mixed>} The counts.
      */
     protected static function resume_runs(int $experimentid, array $preview): array {
         global $DB;
@@ -331,6 +363,7 @@ class experiment_resume {
                     'status' => attempt_scheduler::STATUS_TRACEPENDING, 'engineattemptid' => $attempt['id'],
                     'nextruntime' => time(), 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
                     'timemodified' => time()]);
+                run_revision::bump_attempts((int) $sittingid);
                 attempt_history::record($sittingid, attempt_history::RESUMED, [
                     'detail' => get_string('history:resumedcollect', 'local_catquizlab'),
                     'engineattemptid' => $attempt['id'], 'reasoncode' => self::REASON]);
@@ -353,6 +386,7 @@ class experiment_resume {
                     $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => time(),
                         'cancelled' => attempt_scheduler::STATUS_CANCELLED]
                 );
+                run_revision::bump($runid);
                 attempt_history::record_many(
                     $chunk,
                     attempt_history::RESUMED,
@@ -368,6 +402,24 @@ class experiment_resume {
             run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => count($ids), 'why' => self::REASON]);
             $done['runs']++;
         }
+        // The stop's evidence is spent with the runs it named (#194): a run cancelled on its own later is not resumed
+        // by a resume of the experiment because an earlier stop had named it.
+        $resumed = array_map('intval', array_column(array_filter(
+            $preview['runs'],
+            static fn(array $r): bool => $r['action'] !== self::BLOCKED
+        ), 'runid'));
+        foreach (
+            $DB->get_records_select(
+                'local_catquizlab_execqueue',
+                'experimentid = :e AND stopped IS NOT NULL',
+                ['e' => $experimentid],
+                '',
+                'id, stopped'
+            ) as $entry
+        ) {
+            $left = array_values(array_diff(array_map('intval', json_decode((string) $entry->stopped, true) ?: []), $resumed));
+            $DB->set_field('local_catquizlab_execqueue', 'stopped', json_encode($left), ['id' => $entry->id]);
+        }
         $transaction->allow_commit();
         run_lifecycle::refresh_experiment_by_id($experimentid);
         debug_trace::record(debug_trace::LIFECYCLE, 'experiment_resumed', ['experimentid' => $experimentid] + $done);
@@ -379,7 +431,8 @@ class experiment_resume {
      * What resetting the stopped runs and running them again would delete, run by run (#165 AK6).
      *
      * @param int $experimentid The experiment.
-     * @return array{runs: array[], totals: array} runs: runid, cellkey, sittings, collected, persons, items, results.
+     * @return array{runs: array<array<mixed>>, totals: array<mixed>} runs: runid, cellkey, sittings, collected, persons, items,
+     *     results.
      */
     public static function restart_inventory(int $experimentid): array {
         global $DB;

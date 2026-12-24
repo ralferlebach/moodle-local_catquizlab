@@ -105,13 +105,13 @@ class completion_contract {
     /**
      * The verdict on a sitting's end.
      *
-     * @param array $host The host's attempt: state, stopcode, enginestatus, stopreason, answered, slots, engineattemptid,
+     * @param mixed[] $host The host's attempt: state, stopcode, enginestatus, stopreason, answered, slots, engineattemptid,
      *     qubaid, timecreated, timefinished (what is known; missing keys are unknown, never 0).
-     * @param array|null $trace The trace as built (null when there is none).
+     * @param mixed[]|null $trace The trace as built (null when there is none).
      * @param string[] $defects The trace's defects (attempt_collector::defects()), when it was checked.
-     * @param array $design strategy, minitems, form (question ids of the run's pool, for a fixed form), maxitems.
+     * @param mixed[] $design strategy, minitems, form (question ids of the run's pool, for a fixed form), maxitems.
      * @param string $source The path that asks (collector, trace-pending, resume, …).
-     * @return array The verdict, as stored in completionjson.
+     * @return array<mixed> The verdict, as stored in completionjson.
      */
     public static function judge(array $host, ?array $trace, array $defects, array $design, string $source): array {
         $state = (string) ($host['state'] ?? '');
@@ -166,7 +166,7 @@ class completion_contract {
             'hoststopcode' => $stopcode,
             'minitems' => (int) ($design['minitems'] ?? 0),
             'maxitems' => (int) ($design['maxitems'] ?? 0),
-            'finalse' => $trace['finalse'] ?? null,
+            'finalse' => se_source::global($trace)['se'],
             'semin' => $design['semin'] ?? null,
             'dropped' => count((array) ($trace['progress']['droppedscales'] ?? [])),
         ];
@@ -230,8 +230,8 @@ class completion_contract {
      *
      * @param int[] $form The question ids of the planned form.
      * @param int[]|null $played The items played, in order (null: not known).
-     * @param array $responses The responses by question id.
-     * @return array|null
+     * @param mixed[] $responses The responses by question id.
+     * @return array<mixed>|null
      */
     public static function form(array $form, ?array $played, array $responses): ?array {
         if ($played === null) {
@@ -258,7 +258,7 @@ class completion_contract {
      * Whether a stored verdict makes a sitting a regular result; a sitting without one (collected before 0.7.85) is
      * judged by the validity rules alone, as before.
      *
-     * @param array|null $verdict The verdict (completionjson, or the trace's 'completion').
+     * @param mixed[]|null $verdict The verdict (completionjson, or the trace's 'completion').
      * @return bool|null True or false, null without a verdict.
      */
     public static function regular(?array $verdict): ?bool {

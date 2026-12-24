@@ -59,7 +59,7 @@ class delete_experiment extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         $data = $this->get_custom_data();
@@ -198,7 +198,7 @@ class delete_experiment extends \core\task\adhoc_task {
             'correlationid' => \local_catquizlab\local\debug_trace::correlation_id(),
         ]);
         // Run as whoever asked for it, so the log names them.
-        if (!empty($USER->id)) {
+        if ((int) ($USER->id ?? 0) > 0) {
             $task->set_userid((int) $USER->id);
         }
         \core\task\manager::queue_adhoc_task($task, true);

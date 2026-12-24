@@ -47,7 +47,7 @@ use local_catquizlab\local\scale_provisioner;
 
 global $DB;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 [$options] = cli_get_params(['single' => false]);
 
 // The true local deviation of the four subscales, and what each strategy plays and estimates of them.
@@ -114,7 +114,7 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
         $ses = [];
         $allcorrect = $strategy === 'allsubs' && $twin === 6;
         foreach ($plays[$strategy] as $subscale => $estimate) {
-            $played = $strategy === 'classic' ? $questions[$subscale] : array_slice($questions[$subscale], 0, 2);
+            $played = $strategy === 'classic' ? ($questions[$subscale] ?? []) : array_slice($questions[$subscale] ?? [], 0, 2);
             foreach ($played as $index => $questionid) {
                 $items[] = $questionid;
                 $responses[$questionid] = $allcorrect || $index % 2 === 0 ? 1.0 : 0.0;
@@ -125,9 +125,11 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
         $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => $personid, 'status' => attempt_scheduler::STATUS_COLLECTED,
             'tries' => 1, 'runtimems' => 2000, 'timecreated' => time(), 'timemodified' => time(),
-            'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3, 'items' => $items,
+            'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3,
+                'finalsesource' => 'engine-root', 'items' => $items,
                 'responses' => $responses, 'nitems' => count($items), 'stopreason' => 'se',
-                'scaleabilities' => $abilities, 'scalestandarderrors' => $ses]),
+                'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
+                    'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale')]),
         ]);
         attempt_history::record($attemptid, attempt_history::COLLECTED, ['tryno' => 1]);
     }

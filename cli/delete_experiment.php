@@ -38,7 +38,7 @@ if (!empty($options['help']) || (int) $options['id'] <= 0) {
     cli_writeln('php cli/delete_experiment.php --id=N');
     exit((int) $options['id'] > 0 ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $id = (int) $options['id'];
 if (!$DB->record_exists('local_catquizlab_experiment', ['id' => $id])) {
     cli_error('No experiment ' . $id . '.');

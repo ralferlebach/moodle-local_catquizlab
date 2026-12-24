@@ -89,10 +89,23 @@ const read = () => {
     });
     try {
         const page = await browser.newPage();
-        await page.goto(base + '/login/index.php', {waitUntil: 'networkidle2'});
-        await page.type('#username', user);
-        await page.type('#password', password);
-        await Promise.all([page.waitForNavigation({waitUntil: 'networkidle2'}), page.click('#loginbtn')]);
+        // A sign-in that leaves the reader on the login page is tried again, then an error: a reader that is not signed
+        // in reads nothing for the whole run (load comparison of 23.12.2026: 89 readings of the login page).
+        for (let tries = 1; ; tries++) {
+            await page.goto(base + '/login/index.php', {waitUntil: 'networkidle2'});
+            if (!page.url().includes('/login/')) {
+                break;
+            }
+            await page.type('#username', user);
+            await page.type('#password', password);
+            await Promise.all([page.waitForNavigation({waitUntil: 'networkidle2'}), page.click('#loginbtn')]);
+            if (!page.url().includes('/login/')) {
+                break;
+            }
+            if (tries >= 3) {
+                throw new Error('not signed in after 3 tries: still at ' + new URL(page.url()).pathname);
+            }
+        }
         const url = base + '/local/catquizlab/runs.php?experimentid=' + encodeURIComponent(experiment);
         await page.goto(url, {waitUntil: 'networkidle2'});
         for (let n = 1; !stop; n++) {

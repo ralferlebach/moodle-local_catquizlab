@@ -50,9 +50,9 @@ class scale_provisioner {
     /**
      * Plan the scale tree from a blueprint shape.
      *
-     * @param array $blueprint Shape with 'categories' and 'subcategories' counts,
+     * @param mixed[] $blueprint Shape with 'categories' and 'subcategories' counts,
      *                         and optional 'name' for the root.
-     * @return array[] Flat node plan; each node has level, categoryindex, subscaleindex, name.
+     * @return array<array<mixed>> Flat node plan; each node has level, categoryindex, subscaleindex, name.
      */
     public static function plan_scales(array $blueprint): array {
         $categories = max(0, (int) ($blueprint['categories'] ?? 0));
@@ -97,8 +97,8 @@ class scale_provisioner {
      * Create the engine context and scale tree for a run, recording the mapping.
      *
      * @param int $runid The run to materialise scales for.
-     * @param array $blueprint The blueprint shape (see plan_scales).
-     * @return array|null contextid, rootscaleid and the created scale count, or null without the engine.
+     * @param mixed[] $blueprint The blueprint shape (see plan_scales).
+     * @return array<mixed>|null contextid, rootscaleid and the created scale count, or null without the engine.
      */
     public static function provision(int $runid, array $blueprint): ?array {
         global $DB, $USER;
@@ -169,7 +169,7 @@ class scale_provisioner {
      *
      * @param int $runid The run.
      * @param int $catscaleid The engine catscale id.
-     * @return array|null The mapping row (level, categoryindex, subscaleindex), or null.
+     * @return array<mixed>|null The mapping row (level, categoryindex, subscaleindex), or null.
      */
     public static function mapping_for(int $runid, int $catscaleid): ?array {
         global $DB;
@@ -224,7 +224,7 @@ class scale_provisioner {
      * @param int $parentid The parent catscale id (0 for root).
      * @param int $contextid The engine context id.
      * @param int $now Timestamp.
-     * @param array $range The ability range, min and max.
+     * @param mixed[] $range The ability range, min and max.
      * @return int The new catscale id.
      */
     protected static function create_scale(string $name, int $parentid, int $contextid, int $now, array $range): int {
@@ -248,8 +248,8 @@ class scale_provisioner {
     /**
      * Resolve the engine parent scale id of a planned node.
      *
-     * @param array $node The plan node.
-     * @param array $catscaleids Map of node key to created catscale id.
+     * @param mixed[] $node The plan node.
+     * @param mixed[] $catscaleids Map of node key to created catscale id.
      * @return int
      */
     protected static function resolve_parent(array $node, array $catscaleids): int {
@@ -265,7 +265,7 @@ class scale_provisioner {
     /**
      * Stable key for a plan node, used to link children to parents.
      *
-     * @param array $node The plan node.
+     * @param mixed[] $node The plan node.
      * @return string
      */
     public static function node_key(array $node): string {
@@ -288,7 +288,7 @@ class scale_provisioner {
      * select from.
      *
      * @param int $runid The run.
-     * @return array|null contextid, rootscaleid and count, or null when there is no usable tree.
+     * @return array<mixed>|null contextid, rootscaleid and count, or null when there is no usable tree.
      */
     protected static function existing_scales(int $runid): ?array {
         global $DB;
@@ -319,6 +319,7 @@ class scale_provisioner {
             // actually use, rather than adding a second one beside a broken
             // first.
             $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
+            run_revision::bump($runid);
 
             return null;
         }
@@ -339,6 +340,7 @@ class scale_provisioner {
 
         if ($broken !== []) {
             $DB->delete_records('local_catquizlab_scalemap', ['runid' => $runid]);
+            run_revision::bump($runid);
 
             run_log::record($runid, run_log::STAGE_FAILED, [
                 'reason' => 'stale-scale-tree-rebuilt',

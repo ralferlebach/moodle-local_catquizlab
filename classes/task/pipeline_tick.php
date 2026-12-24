@@ -69,6 +69,9 @@ class pipeline_tick extends \core\task\scheduled_task {
             return;
         }
 
+        // The released runtime still intact on disk (#196 AK02): asked here every minute, no longer by every page view.
+        \local_catquizlab\local\runtime_installer::verify_released('tick');
+
         // Execution artefacts past their retention (#107).
         \local_catquizlab\local\artefact_store::cleanup();
         // The worker requests' lines, kept as long as the artefacts (#110).
@@ -106,8 +109,8 @@ class pipeline_tick extends \core\task\scheduled_task {
                 'local_catquizlab',
                 (object) [
                     'experimentid' => (int) ($advanced['holder'] ?? 0),
-                    'since' => !empty($advanced['since'])
-                        ? userdate((int) $advanced['since'], get_string('strftimedatetimeshort')) : '–',
+                    'since' => ($advanced['since'] ?? 0) !== 0
+                        ? userdate($advanced['since'] ?? 0, get_string('strftimedatetimeshort')) : '–',
                 ]
             ) . '.');
         }
@@ -146,22 +149,10 @@ class pipeline_tick extends \core\task\scheduled_task {
         }
 
         // Engine attempts without a question usage: counted, never deleted (#178). Until 0.7.84 this deleted every one
-        // of them — also a start in progress, between the host's attempt and its question usage (CLARA run 120).
-        $empty = \local_catquizlab\local\engine_hygiene::inventory(200);
-        if ($empty['count'] > 0) {
-            mtrace("local_catquizlab: {$empty['count']} engine attempt(s) without a question usage, kept "
-                . "({$empty['initialising']} of a sitting being played, {$empty['notplayed']} of none).");
-            \local_catquizlab\local\debug_trace::record('task', 'engine_attempts_without_usage', $empty);
-            \local_catquizlab\local\engine_hygiene::record_decisions($empty);
-            // A failed start, judged by the host's own lifecycle API (mod_adaptivequiz #27): removed only there.
-            $aborted = \local_catquizlab\local\engine_hygiene::abort_failed_starts($empty);
-            if ($aborted['verdicts']) {
-                $handed = count(array_filter($aborted['decisions'], static fn(array $d): bool => $d['handedover']));
-                mtrace("local_catquizlab: {$handed} failed start(s) of the lab's own idle sittings handed to the host, "
-                    . "which removed {$aborted['aborted']}; " . (count($aborted['verdicts']) - $handed)
-                    . ' not handed over (foreign, ambiguous, active or changed).');
-                \local_catquizlab\local\debug_trace::record('task', 'engine_failed_starts', $aborted);
-            }
+        // of them — also a start in progress, between the host's attempt and its question usage (CLARA run 120). One
+        // entry point for the scheduled tick, the ad-hoc one (kick_pipeline) and the race test (cli/identity_race.php).
+        foreach (\local_catquizlab\local\engine_hygiene::tick()['said'] as $line) {
+            mtrace('local_catquizlab: ' . $line);
         }
 
         $reclaimed = attempt_scheduler::reclaim_stale(null, self::STALE_SECONDS);
@@ -188,14 +179,23 @@ class pipeline_tick extends \core\task\scheduled_task {
      * #186/#184, re-audit 05.12.2026 P04): starting workers does not wait for, nor go through, the tick's retention,
      * hygiene and reconciliation sweeps.
      *
-     * @param array $advanced What the line did (execution_queue::advance()).
+     * @param mixed[] $advanced What the line did (execution_queue::advance()).
      * @return void
      */
     public static function dispatch_workers(array $advanced): void {
-        $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        try {
+            $result = worker_launcher::launch_pool(worker_launcher::config_from_settings());
+        } catch (\Throwable $e) {
+            // What was decided is kept where the interface reads it in a failure too (#196/#184 incident 09.12.2026): the
+            // page does not go on showing the dispatch before. Moodle's own task failure follows (native retry).
+            set_config('lastdispatch', json_encode(['time' => time(), 'launched' => 0,
+                'reason' => 'failed: ' . \core_text::substr($e->getMessage(), 0, 300), 'claimable' => 0, 'why' => [],
+                'queue' => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
+            ]), 'local_catquizlab');
+            throw $e;
+        }
         $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown();
-        $why = ($result !== null && (int) ($result['launched'] ?? 0) === 0)
-            ? worker_launcher::idle_reasons($breakdown, $advanced) : [];
+        $why = $result['launched'] === 0 ? worker_launcher::idle_reasons($breakdown, $advanced) : [];
 
         // Kept where the interface can read it. The tick's output goes to
         // cron's own log, which the person looking at a page that says nothing
@@ -203,17 +203,15 @@ class pipeline_tick extends \core\task\scheduled_task {
         // they need to know what the tick decided and why.
         set_config('lastdispatch', json_encode([
             'time'     => time(),
-            'launched' => (int) ($result['launched'] ?? 0),
-            'reason'   => (string) ($result['reason'] ?? ''),
+            'launched' => $result['launched'],
+            'reason'   => $result['reason'],
             'claimable' => (int) $breakdown['claimable'],
             // Why nothing was started, as codes and counts (incident 2026-11-09).
             'why'      => $why,
             'queue'    => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
         ]), 'local_catquizlab');
 
-        if ($result === null) {
-            mtrace('local_catquizlab: worker pool not dispatched.');
-        } else if ((int) $result['launched'] > 0) {
+        if ($result['launched'] > 0) {
             mtrace("local_catquizlab: dispatched worker pool ({$result['launched']}).");
         } else if ((string) $result['reason'] !== '') {
             $text = worker_launcher::idle_text($why);

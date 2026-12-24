@@ -43,6 +43,13 @@
 ##############################################################################
 
 name: Acceptance measurements
+# Every input in the run's name (#188, re-audit 16.12.2026): the pre-dispatch check of a later dispatch reads them from
+# it (release_policy.run_name_inputs()) to find the same measurement queued, running or done — a dispatch with other
+# worker steps, gate runs or screen readers is another measurement.
+run-name: >-
+  Acceptance — campaign=${{ inputs.campaign }} line=${{ inputs.line }} gate=${{ inputs.gate }}
+  load_workers="${{ inputs.load_workers }}" release_runs="${{ inputs.release_runs }}"
+  screenreader=${{ inputs.screenreader }} reader_stack=${{ inputs.reader_stack }}
 
 # By hand only (#188, operator decision 05.12.2026): no push, no pull request, no schedule, and nothing else starts it.
 # One campaign per dispatch, chosen from the list — no "all"; the default is the release report alone, which measures
@@ -82,6 +89,14 @@ on:
           - both
           - legacy
           - moodle53
+      gate:
+        description: 'Gate before measuring (#188): release — the gate workflows judged cell by cell by the release policy (manifests, pins); development — judged the same way (cell by cell, skipped mandatory jobs block), no release evidence'
+        type: choice
+        required: true
+        default: release
+        options:
+          - release
+          - development
       load_workers:
         description: 'Worker steps of the load matrix (#110)'
         required: false
@@ -90,6 +105,28 @@ on:
         description: 'Release report: the run ids of the gate workflows (moodle-release.yml=ID worker-e2e.yml=ID ui-e2e.yml=ID); empty: the latest finished run of each on this commit, of any event'
         required: false
         default: ''
+      # What the ui-e2e run judged by the report was asked for (#188 AK05): a screen reader requested there is a
+      # mandatory cell here — absent or red, the report fails; not requested, it is NOT_REQUESTED, never PASS.
+      screenreader:
+        description: 'Release report: the screen readers the ui-e2e run was dispatched with (none, nvda, voiceover, both)'
+        type: choice
+        required: false
+        default: none
+        options:
+          - none
+          - nvda
+          - voiceover
+          - both
+      reader_stack:
+        description: 'Release report: the reader_stack the ui-e2e run was dispatched with'
+        type: choice
+        required: false
+        default: legacy
+        options:
+          - legacy
+          - moodle5
+          - moodle53
+          - all
 
 # A manual campaign is not cancelled by a push or by another campaign (the twenty segments of 0.7.96 were): one group
 # per campaign and ref, never cancelled in progress.
@@ -101,10 +138,149 @@ env:
   PHP_MEMORY_LIMIT: 512M
 
 jobs:
+  # The pre-dispatch contract (#188 AK02/DoD02), before anything is measured or reported: every gate workflow of this
+  # commit (Release CI, Worker CI, Interface end-to-end — not a subset) finished green, with its identity read; the
+  # release pins complete; no run of the same measurement queued or running; and no green one with a verified PASS
+  # report of these pins already (then it is referenced, not measured again). Judged by release_policy.py
+  # --dispatch-check. Blocked: this job fails and nothing else runs; a duplicate or existing evidence: nothing else runs
+  # and the run says why. It dispatches and polls nothing: every call is bounded and read once.
+  precheck:
+    name: "Pre-dispatch check"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dispatch: ${{ steps.check.outputs.dispatch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: plugin
+      - name: The gate runs and the acceptance runs of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
+        run: |
+          set -uo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo, sha = os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA']
+          named = dict(item.split('=', 1) for item in os.environ.get('RELEASE_RUNS', '').split() if '=' in item)
+
+          def api(path, jq):
+              out = subprocess.run(['timeout', '120', 'gh', 'api', path, '--jq', jq], capture_output=True, text=True)
+              if out.returncode != 0:
+                  raise RuntimeError(f'gh api {path}: exit {out.returncode} {out.stderr.strip()[:200]}')
+              return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+
+          gate = {}
+          for wf in ('moodle-release.yml', 'worker-e2e.yml', 'ui-e2e.yml'):
+              # The run named for the report, or the latest run of the workflow on this commit, whatever its state:
+              # a running one is premature, not absent.
+              rid = named.get(wf) or next(iter(api(f'repos/{repo}/actions/workflows/{wf}/runs?head_sha={sha}&per_page=1',
+                                                   '.workflow_runs[] | .id')), None)
+              if rid is None:
+                  gate[wf] = None
+                  continue
+              run = api(f'repos/{repo}/actions/runs/{rid}',
+                        '{id, name, path, head_sha, run_attempt, status, conclusion, event}')[0]
+              jobs = api(f'repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100',
+                         '.jobs[] | {name, status, conclusion, run_attempt}')
+              gate[wf] = dict(run, run=rid, jobs=jobs)
+          json.dump(gate, open('gate-runs.json', 'w'), indent=2)
+
+          # The gate runs' manifests, for the release gate's cell-by-cell judgement (as the release report reads them).
+          os.makedirs('gate-manifests', exist_ok=True)
+          for wf, run in gate.items():
+              if run:
+                  subprocess.run(['timeout', '300', 'gh', 'run', 'download', str(run['run']), '-R', repo, '--pattern',
+                                  'manifest-*', '-D', f'gate-manifests/{wf}'], capture_output=True, text=True)
+          manifests = []
+          import glob
+          for path in sorted(glob.glob('gate-manifests/**/manifest-*.json', recursive=True)):
+              try:
+                  manifests.append(json.load(open(path)))
+              except ValueError as error:
+                  manifests.append({'job': path, 'githubjob': None, 'runid': None, 'unreadable': str(error)})
+          json.dump(manifests, open('gate-manifests.json', 'w'), indent=2)
+
+          import sys
+          sys.path.insert(0, 'plugin/.github/scripts')
+          from release_policy import run_name_inputs
+          runs = []
+          for run in api(f'repos/{repo}/actions/workflows/acceptance.yml/runs?head_sha={sha}&per_page=50',
+                         '.workflow_runs[] | {id, status, conclusion, head_sha, display_title}'):
+              given = run_name_inputs(run.get('display_title') or '')
+              title = 'campaign' in given
+              entry = {'run': run['id'], 'head_sha': run['head_sha'], 'status': run['status'],
+                       'conclusion': run['conclusion'], 'inputs': given}
+              if run['status'] == 'completed' and run['conclusion'] == 'success' and title:
+                  # What its own pre-dispatch check decided (a duplicate or existing evidence measured nothing).
+                  target = f"decision/{run['id']}"
+                  got = subprocess.run(['timeout', '120', 'gh', 'run', 'download', str(run['id']), '-R', repo,
+                                        '-n', 'pre-dispatch-check', '-D', target], capture_output=True, text=True)
+                  said = os.path.join(target, 'precheck.txt')
+                  if got.returncode == 0 and os.path.exists(said):
+                      found = re.search(r'^decision=(\w+)$', open(said).read(), re.M)
+                      if found:
+                          entry['decision'] = found.group(1)
+                  # Its evidence, as it left it: the release report of that run (none read: not verified).
+                  target = f"evidence/{run['id']}"
+                  got = subprocess.run(['timeout', '120', 'gh', 'run', 'download', str(run['id']), '-R', repo,
+                                        '-n', 'release-manifest', '-D', target], capture_output=True, text=True)
+                  path = os.path.join(target, 'release-report.json')
+                  if got.returncode == 0 and os.path.exists(path):
+                      try:
+                          entry['report'] = json.load(open(path))
+                      except ValueError:
+                          pass
+              runs.append(entry)
+          json.dump(runs, open('acceptance-runs.json', 'w'), indent=2)
+          PY
+      - name: Dispatch or not, said
+        id: check
+        shell: bash
+        env:
+          CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+          GATE: ${{ inputs.gate }}
+          LOAD_WORKERS: ${{ inputs.load_workers }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
+          SCREENREADER: ${{ inputs.screenreader }}
+          READER_STACK: ${{ inputs.reader_stack }}
+        run: |
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || timeout 300 python3 -m pip install --quiet --user --break-system-packages pyyaml
+          # Every input decides what "the same measurement" is (#188); the release gate by the release policy itself.
+          python3 plugin/.github/scripts/release_policy.py --dispatch-check gate-runs.json acceptance-runs.json \
+              "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" "$GITHUB_RUN_ID" \
+              --policy=plugin/.github/release-policy.json --workflows=plugin/.github/workflows \
+              --manifests=gate-manifests.json "line=$LINE" "gate=$GATE" "load_workers=$LOAD_WORKERS" \
+              "release_runs=$RELEASE_RUNS" "screenreader=$SCREENREADER" "reader_stack=$READER_STACK" | tee precheck.txt
+          status=("${PIPESTATUS[@]}")
+          grep -q '^dispatch=true$' precheck.txt && echo "dispatch=true" >> "$GITHUB_OUTPUT" \
+              || echo "dispatch=false" >> "$GITHUB_OUTPUT"
+          { echo '### Pre-dispatch check'; echo '```'; cat precheck.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: pre-dispatch-check
+          path: |
+            gate-runs.json
+            gate-manifests.json
+            acceptance-runs.json
+            precheck.txt
+          retention-days: 90
+
   # The selection, checked (#188): a known campaign and line, said in the summary; the engine lines the campaigns that
-  # run on both lines are run on.
+  # run on both lines are run on. Only after the pre-dispatch check said dispatch.
   select:
     name: "Selection"
+    needs: [precheck]
+    if: ${{ needs.precheck.outputs.dispatch == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       lines: ${{ steps.lines.outputs.lines }}
@@ -159,12 +335,12 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd="mariadb-admin ping --silent" --health-interval=10s --health-retries=10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, ${{ matrix.db }}, Apache + PHP-FPM
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: '${{ matrix.db }}', WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -236,15 +412,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-scheduler-${{ matrix.db }}-${{ matrix.workers }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-scheduler.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-scheduler-${{ matrix.db }}-${{ matrix.workers }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-scheduler-${{ matrix.db }}-${{ matrix.workers }}
           path: manifest
           retention-days: 30
@@ -275,12 +453,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -345,15 +523,17 @@ jobs:
           cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
           tail -c 2000000 /tmp/apache-access.log > evidence/apache-access-tail.log 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-load-${{ matrix.mode }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-load-${{ matrix.mode }}
           path: manifest
           retention-days: 30
@@ -377,12 +557,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -413,15 +593,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-2500-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-2500-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-2500-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -432,13 +614,13 @@ jobs:
   # #172 DoD02 (R2-P0-3): twenty classical sittings of 2502 items at once — the whole 2500-item test, as on CLARA — on both
   # engine lines. They take a runner's four cores longer than the 360 minutes a GitHub job may have (0.7.92: twenty of
   # 1101 took 181 minutes, the engine's time per answer growing with the answers given), so they are played in up to
-  # three segments, each a job: played until the segment's time is up, then stopped as "Stop experiment" stops it; the
+  # four segments, each a job: played until the segment's time is up, then stopped as "Stop experiment" stops it; the
   # site's database and data directory go to the next segment, which restores them and resumes as "Resume experiment"
   # does — every sitting continues its own engine attempt from the engine's count (cli/long_run_segment.php). The same
   # twenty sittings, in parallel, to their 2502nd answer: nothing substituted, every stop and resume in the run's log.
   # The segment in which the last sitting ends checks the run (cli/long_run_check.php) and keeps its lifecycle.
   long-run-twenty-1:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 1 of 4 (${{ matrix.line }})"
     needs: [select]
     if: ${{ inputs.campaign == 'long-run-twenty' }}
     runs-on: ubuntu-24.04
@@ -454,20 +636,17 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Anything left to play
         id: todo
         run: |
           mkdir -p state evidence/long
-          if [ -f state/done ]; then echo "todo=false" >> "$GITHUB_OUTPUT"; echo "Finished in an earlier segment."; \
-            cp state/done evidence/long/finished-earlier.txt; else echo "todo=true" >> "$GITHUB_OUTPUT"; fi
-          if [ "${{ github.job }}" != long-run-twenty-1 ] && [ ! -f state/done ] && [ ! -f state/experimentid ]; then
-            echo "::error::The segment before left no state for ${{ matrix.line }}: nothing to resume."; exit 1; fi
+          echo "todo=true" >> "$GITHUB_OUTPUT"
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         if: steps.todo.outputs.todo == 'true'
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
@@ -486,7 +665,6 @@ jobs:
           php local/catquizlab/cli/smoke.php --strategy=classic --persons=20 --concurrency=20 --pool=2500 \
             --minanswers=2502 --prepare-only --keep --summary="$out/twenty-prepared.json" | tee "$out/twenty-prepared.txt"
           e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' "$out/twenty-prepared.json")
-          echo "$e" > "$GITHUB_WORKSPACE/state/experimentid"
           resume=""
           php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=290 --concurrency=20 ${resume:+"$resume"} \
             --summary="$out/segment-1.json" | tee "$out/segment-1.txt"
@@ -506,7 +684,8 @@ jobs:
             | tee "$out/twenty-check.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
           php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
-          echo "finished in segment 1 (${{ matrix.line }})" > "$GITHUB_WORKSPACE/state/done"
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 1 --line "${{ matrix.line }}" --summary "$out/segment-1.json"
       # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
       - name: The site for segment 2
         if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
@@ -520,21 +699,19 @@ jobs:
           sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
             --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
           sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 1 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-1.json
           ls -la state
-      - uses: actions/upload-artifact@v6
-        if: always() && steps.todo.outputs.todo == 'true'
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success()
         with:
+          overwrite: true
           name: long-run-twenty-state-${{ matrix.line }}-1
           path: state
-          retention-days: 7
-      - name: Finished earlier, said for the next segment
-        if: steps.todo.outputs.todo == 'false'
-        run: ls state
-      - uses: actions/upload-artifact@v6
-        if: steps.todo.outputs.todo == 'false'
-        with:
-          name: long-run-twenty-state-${{ matrix.line }}-1
-          path: state/done
+          if-no-files-found: error
           retention-days: 7
       - name: Release manifest of this job
         if: always()
@@ -545,21 +722,23 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-1-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-twenty-1-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-twenty-1-${{ matrix.line }}
           path: manifest
           retention-days: 30
 
   long-run-twenty-2:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 2 of 4 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
     needs: [select, long-run-twenty-1]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
@@ -576,25 +755,29 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
-      - uses: actions/download-artifact@v7
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
           name: long-run-twenty-state-${{ matrix.line }}-1
           path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 1 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
       - name: Anything left to play
         id: todo
         run: |
+          set -euo pipefail
           mkdir -p state evidence/long
-          if [ -f state/done ]; then echo "todo=false" >> "$GITHUB_OUTPUT"; echo "Finished in an earlier segment."; \
-            cp state/done evidence/long/finished-earlier.txt; else echo "todo=true" >> "$GITHUB_OUTPUT"; fi
-          if [ "${{ github.job }}" != long-run-twenty-1 ] && [ ! -f state/done ] && [ ! -f state/experimentid ]; then
-            echo "::error::The segment before left no state for ${{ matrix.line }}: nothing to resume."; exit 1; fi
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 2 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         if: steps.todo.outputs.todo == 'true'
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
@@ -621,7 +804,8 @@ jobs:
           sudo service php8.3-fpm start
           sudo service apache2 start
           (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
-          cat state/experimentid
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
       - name: Play segment 2
         id: play
         if: steps.todo.outputs.todo == 'true'
@@ -633,7 +817,7 @@ jobs:
           stopworkers
           out="$GITHUB_WORKSPACE/evidence/long"
           mkdir -p "$out"
-          e=$(cat "$GITHUB_WORKSPACE/state/experimentid")
+          e="${{ steps.todo.outputs.experiment }}"
           resume="--resume"
           php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
             --summary="$out/segment-2.json" | tee "$out/segment-2.txt"
@@ -653,7 +837,8 @@ jobs:
             | tee "$out/twenty-check.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
           php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
-          echo "finished in segment 2 (${{ matrix.line }})" > "$GITHUB_WORKSPACE/state/done"
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 2 --line "${{ matrix.line }}" --summary "$out/segment-2.json"
       # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
       - name: The site for segment 3
         if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
@@ -667,21 +852,19 @@ jobs:
           sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
             --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
           sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 2 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-2.json
           ls -la state
-      - uses: actions/upload-artifact@v6
-        if: always() && steps.todo.outputs.todo == 'true'
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success()
         with:
+          overwrite: true
           name: long-run-twenty-state-${{ matrix.line }}-2
           path: state
-          retention-days: 7
-      - name: Finished earlier, said for the next segment
-        if: steps.todo.outputs.todo == 'false'
-        run: ls state
-      - uses: actions/upload-artifact@v6
-        if: steps.todo.outputs.todo == 'false'
-        with:
-          name: long-run-twenty-state-${{ matrix.line }}-2
-          path: state/done
+          if-no-files-found: error
           retention-days: 7
       - name: Release manifest of this job
         if: always()
@@ -692,21 +875,23 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-2-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-twenty-2-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-twenty-2-${{ matrix.line }}
           path: manifest
           retention-days: 30
 
   long-run-twenty-3:
-    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 3 (${{ matrix.line }})"
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 3 of 4 (${{ matrix.line }})"
     runs-on: ubuntu-24.04
     needs: [select, long-run-twenty-2]
     # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
@@ -723,25 +908,29 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
-      - uses: actions/download-artifact@v7
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         continue-on-error: true
         with:
           name: long-run-twenty-state-${{ matrix.line }}-2
           path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 2 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
       - name: Anything left to play
         id: todo
         run: |
+          set -euo pipefail
           mkdir -p state evidence/long
-          if [ -f state/done ]; then echo "todo=false" >> "$GITHUB_OUTPUT"; echo "Finished in an earlier segment."; \
-            cp state/done evidence/long/finished-earlier.txt; else echo "todo=true" >> "$GITHUB_OUTPUT"; fi
-          if [ "${{ github.job }}" != long-run-twenty-1 ] && [ ! -f state/done ] && [ ! -f state/experimentid ]; then
-            echo "::error::The segment before left no state for ${{ matrix.line }}: nothing to resume."; exit 1; fi
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 3 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         if: steps.todo.outputs.todo == 'true'
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
@@ -768,7 +957,8 @@ jobs:
           sudo service php8.3-fpm start
           sudo service apache2 start
           (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
-          cat state/experimentid
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
       - name: Play segment 3
         id: play
         if: steps.todo.outputs.todo == 'true'
@@ -780,7 +970,7 @@ jobs:
           stopworkers
           out="$GITHUB_WORKSPACE/evidence/long"
           mkdir -p "$out"
-          e=$(cat "$GITHUB_WORKSPACE/state/experimentid")
+          e="${{ steps.todo.outputs.experiment }}"
           resume="--resume"
           php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
             --summary="$out/segment-3.json" | tee "$out/segment-3.txt"
@@ -800,12 +990,35 @@ jobs:
             | tee "$out/twenty-check.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
           php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
-          echo "finished in segment 3 (${{ matrix.line }})" > "$GITHUB_WORKSPACE/state/done"
-      - name: Finished within three segments
-        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done != 'true'
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 3 --line "${{ matrix.line }}" --summary "$out/segment-3.json"
+      # Not finished: the site for the next segment (the experiment is stopped, its workers gone).
+      - name: The site for segment 4
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'false'
         run: |
-          echo "::error::The twenty sittings did not reach their end in three segments."
-          exit 1
+          set -euo pipefail
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          # To this job's own file, through stdout (CI 04.12.2026, segment 2: the restore had copied the dump in as
+          # root, and pg_dump as postgres could not write over it — "Permission denied", the state of segment 2 lost).
+          docker exec "$cid" pg_dump -U postgres -Fc moodle > state/moodle.dump
+          test -s state/moodle.dump
+          sudo tar -czf state/moodledata.tgz -C "$HOME/moodledata" --exclude=./cache --exclude=./localcache \
+            --exclude=./sessions --exclude=./temp --exclude=./lock --exclude=./trashdir .
+          sudo chown "$(id -u)" state/moodledata.tgz
+          python3 plugin/.github/scripts/long_run_checkpoint.py write --state state --segment 3 --line "${{ matrix.line }}" \
+            --summary evidence/long/segment-3.json
+          ls -la state
+      # The state for the next segment only when this one ended green (#172): a checkpoint (not finished) or done.json
+      # (finished, check passed), or the verified done.json of an earlier segment carried on. A red segment uploads
+      # nothing, and the next one ends red for want of a checkpoint instead of playing an older state again.
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success()
+        with:
+          overwrite: true
+          name: long-run-twenty-state-${{ matrix.line }}-3
+          path: state
+          if-no-files-found: error
+          retention-days: 7
       - name: Release manifest of this job
         if: always()
         env:
@@ -815,16 +1028,149 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-3-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-twenty-3-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-twenty-3-${{ matrix.line }}
+          path: manifest
+          retention-days: 30
+
+  long-run-twenty-4:
+    name: "Issue 172 — twenty classical sittings of 2502 items at once, segment 4 of 4 (${{ matrix.line }})"
+    runs-on: ubuntu-24.04
+    needs: [select, long-run-twenty-3]
+    # Each line on its own: a segment of one line that failed leaves no state, which this segment then says.
+    if: ${{ !cancelled() && inputs.campaign == 'long-run-twenty' && needs.long-run-twenty-3.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.lines) }}
+    timeout-minutes: 358
+    services:
+      postgres:
+        image: ${{ matrix.pg }}
+        env: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: moodle, POSTGRES_DB: moodle }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: plugin
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '^22.12.0'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        continue-on-error: true
+        with:
+          name: long-run-twenty-state-${{ matrix.line }}-3
+          path: state
+      # What the segment before left, verified before anything is restored (#172): its checkpoint of this commit, this
+      # workflow run and this line, written by segment 3 after it ended green, with intact files and progress
+      # made — or its done.json. Anything else (no state: the segment before was red; another segment's or another
+      # run's state) ends this segment red: a red segment hands nothing on.
+      - name: Anything left to play
+        id: todo
+        run: |
+          set -euo pipefail
+          mkdir -p state evidence/long
+          python3 plugin/.github/scripts/long_run_checkpoint.py verify --state state --segment 4 \
+            --line "${{ matrix.line }}" | tee -a "$GITHUB_OUTPUT"
+          if [ -f state/done.json ]; then cp state/done.json evidence/long/finished-earlier.json; fi
+      - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
+        if: steps.todo.outputs.todo == 'true'
+        env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
+        run: bash plugin/.github/scripts/acceptance-setup.sh
+      # The site as the segment before left it: its database (pg_restore in the service container, whose client
+      # matches the server) and its data directory; the code and the engine are the same commits (this checkout,
+      # the release pins), set up above.
+      - name: The site of the segment before
+        if: steps.todo.outputs.todo == 'true'
+        run: |
+          set -euo pipefail
+          sudo service apache2 stop || true
+          sudo service php8.3-fpm stop || true
+          cid=$(docker ps -q --filter "ancestor=${{ matrix.pg }}" | head -n 1)
+          docker cp state/moodle.dump "$cid:/tmp/moodle.dump"
+          docker exec "$cid" pg_restore -U postgres -d moodle --clean --if-exists --no-owner /tmp/moodle.dump
+          # A restore carries no planner statistics (PostgreSQL up to 17): gathered once, as after any restore, before the
+          # segment plays on tables of tens of thousands of answers (CI 04.12.2026: segments 2 and 3 far slower).
+          docker exec "$cid" vacuumdb -U postgres --analyze-only -d moodle
+          sudo find "$HOME/moodledata" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          sudo tar -xzf state/moodledata.tgz -C "$HOME/moodledata"
+          sudo chown -R "$(stat -c %U "$HOME/moodledata")" "$HOME/moodledata" || true
+          sudo chmod -R a+rwX "$HOME/moodledata"
+          sudo service php8.3-fpm start
+          sudo service apache2 start
+          (cd "$CORE_ROOT" && php admin/cli/purge_caches.php)
+          # Restored: the inputs leave state/, so that this segment can upload nothing but its own checkpoint.
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" consume --state state
+      - name: Play segment 4
+        id: play
+        if: steps.todo.outputs.todo == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          stopworkers() { for p in $(pgrep -f 'worker/run_attempt.js' || true); do kill "$p" || true; done; sleep 5; }
+          stopworkers
+          out="$GITHUB_WORKSPACE/evidence/long"
+          mkdir -p "$out"
+          e="${{ steps.todo.outputs.experiment }}"
+          resume="--resume"
+          php local/catquizlab/cli/long_run_segment.php --experimentid="$e" --minutes=300 --concurrency=20 ${resume:+"$resume"} \
+            --summary="$out/segment-4.json" | tee "$out/segment-4.txt"
+          stopworkers
+          done=$(python3 -c 'import json,sys; print("true" if json.load(open(sys.argv[1]))["done"] else "false")' \
+            "$out/segment-4.json")
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+          echo "experiment=$e" >> "$GITHUB_OUTPUT"
+      - name: The run checked (the segment in which the last sitting ended)
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done == 'true'
+        working-directory: ${{ env.MOODLE_ROOT }}
+        run: |
+          set -o pipefail
+          out="$GITHUB_WORKSPACE/evidence/long"
+          e="${{ steps.play.outputs.experiment }}"
+          php local/catquizlab/cli/long_run_check.php --experimentid="$e" --answers=2502 --allow-transient \
+            | tee "$out/twenty-check.txt"
+          php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$out/twenty-lifecycle.ndjson"
+          php local/catquizlab/cli/request_report.php --from=$(( $(date +%s) - 21600 )) --json > "$out/requests.json" || true
+          python3 "$GITHUB_WORKSPACE/plugin/.github/scripts/long_run_checkpoint.py" finish --state "$GITHUB_WORKSPACE/state" \
+            --segment 4 --line "${{ matrix.line }}" --summary "$out/segment-4.json"
+      - name: Finished within four segments
+        if: steps.todo.outputs.todo == 'true' && steps.play.outputs.done != 'true'
+        run: |
+          echo "::error::The twenty sittings did not reach their end in four segments."
+          exit 1
+      - name: Release manifest of this job
+        if: always()
+        env:
+          JOB_NAME: "long-run-twenty-4 ${{ matrix.line }}"
+        run: |
+          mkdir -p evidence manifest
+          bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-twenty-4-${{ matrix.line }}.json"
+          cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
+          cp /tmp/apache-error.log evidence/ 2>/dev/null || true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: catquizlab-acceptance-long-run-twenty-4-${{ matrix.line }}
+          path: evidence
+          retention-days: 30
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          overwrite: true
+          name: manifest-long-run-twenty-4-${{ matrix.line }}
           path: manifest
           retention-days: 30
 
@@ -847,12 +1193,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -946,15 +1292,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-retry-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-retry-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-retry-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -976,12 +1324,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1023,15 +1371,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-worker-admission-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-worker-admission-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-worker-admission-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -1055,12 +1405,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1110,15 +1460,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-paired-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-paired-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-paired-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -1142,12 +1494,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1196,15 +1548,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-long-run-failure-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-long-run-failure-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-long-run-failure-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -1247,7 +1601,7 @@ jobs:
         ports: ['3308:3306']
         options: --health-cmd "mysqladmin ping -h 127.0.0.1 -proot" --health-interval 10s --health-retries 10
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
       - name: Moodle 4.5, the release engine set, PostgreSQL, PHP's built-in server
@@ -1298,15 +1652,17 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-readiness-adapters.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-readiness-adapters
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-readiness-adapters
           path: manifest
           retention-days: 30
@@ -1330,12 +1686,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle ${{ matrix.moodle }}, the release engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: release, DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1423,15 +1779,17 @@ jobs:
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-setup-recovery-${{ matrix.line }}.json"
           cp engine-manifest.txt installed-versions.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-setup-recovery-${{ matrix.line }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-setup-recovery-${{ matrix.line }}
           path: manifest
           retention-days: 30
@@ -1453,12 +1811,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the release engine set, PostgreSQL, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: release, DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1507,15 +1865,17 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-trace-${{ matrix.cache }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-trace.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-trace-${{ matrix.cache }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-trace-${{ matrix.cache }}
           path: manifest
           retention-days: 30
@@ -1542,12 +1902,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1590,15 +1950,17 @@ jobs:
           # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
           # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
           cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-engine-session-${{ matrix.stack }}-${{ matrix.pins }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-engine-session-${{ matrix.stack }}-${{ matrix.pins }}
           path: manifest
           retention-days: 30
@@ -1623,12 +1985,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}) with the PREVIOUS engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: previous, DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1692,15 +2054,17 @@ jobs:
           # Playwright writes screenshots, the trace and the error context of a failed test under artifacts/
           # (playwright.config.js outputDir), not test-results/: until 0.7.76 none of it reached the artefact.
           cp -r "$MOODLE_ROOT/local/catquizlab/tests/playwright/artifacts" evidence/playwright 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-engine-migration-${{ matrix.stack }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-engine-migration-${{ matrix.stack }}
           path: manifest
           retention-days: 30
@@ -1727,12 +2091,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle (${{ matrix.moodle }}), the ${{ matrix.pins }} engine set, Apache + PHP-FPM 512M
         env: { MOODLE_BRANCH: '${{ matrix.moodle }}', PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1756,15 +2120,17 @@ jobs:
           mkdir -p evidence manifest
           bash plugin/.github/scripts/release-manifest.sh > "manifest/manifest-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}.json"
           cp engine-manifest.txt installed-versions.txt evidence-bench.txt evidence/ 2>/dev/null || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-engine-bench-${{ matrix.stack }}-${{ matrix.pins }}
           path: manifest
           retention-days: 30
@@ -1796,12 +2162,12 @@ jobs:
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22'
+          node-version: '^22.12.0'
       - name: Moodle 4.5, the ${{ matrix.pins }} engine set, PostgreSQL, Apache + PHP-FPM (64 processes, 512M)
         env: { MOODLE_BRANCH: MOODLE_405_STABLE, PINS: '${{ matrix.pins }}', DB: pgsql, WEB: apache, FPM_CHILDREN: '64' }
         run: bash plugin/.github/scripts/acceptance-setup.sh
@@ -1869,15 +2235,17 @@ jobs:
           cp engine-manifest.txt installed-versions.txt evidence-load.txt evidence/ 2>/dev/null || true
           cp /tmp/apache-error.log evidence/ 2>/dev/null || true
           rm -f evidence/load/*-requests.csv
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-clara-bench-${{ matrix.leg }}
           path: evidence
           retention-days: 30
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: manifest-clara-bench-${{ matrix.leg }}
           path: manifest
           retention-days: 30
@@ -1888,10 +2256,10 @@ jobs:
     needs: [select, clara-bench]
     if: ${{ !cancelled() && inputs.campaign == 'clara-bench' && needs.clara-bench.result != 'skipped' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: catquizlab-acceptance-clara-bench-*
           path: legs
@@ -1912,9 +2280,10 @@ jobs:
         run: |
           cat report/clara-bench.md >> "$GITHUB_STEP_SUMMARY" || echo "no clara-bench.md" >> "$GITHUB_STEP_SUMMARY"
           python3 plugin/cli/clara_bench.py --verify-report report
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: catquizlab-acceptance-clara-report
           path: report
           retention-days: 90
@@ -1929,20 +2298,22 @@ jobs:
   manifest:
     name: "Release report (every mandatory cell of this commit, one file)"
     runs-on: ubuntu-24.04
-    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
+    needs: [select, scheduler, load, long-run-2500, long-run-twenty-1, long-run-twenty-2, long-run-twenty-3, long-run-twenty-4, readiness-adapters, setup-recovery, long-run-retry, worker-admission, long-run-paired, long-run-failure, trace, engine-session, engine-migration, engine-bench, clara-bench, clara-report]
     if: ${{ !cancelled() && needs.select.result == 'success' }}
+    # Nothing here waits for a run (#188 AK05): every call is bounded, and the job as a whole as well.
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: plugin
-      - uses: actions/download-artifact@v7
+      # One directory per artifact (no merge): two manifests of one cell stay two files and are judged as a duplicate.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: manifest-*
-          path: manifests
-          merge-multiple: true
+          path: manifests/acceptance.yml
       - name: The runs of the gate workflows on this commit, and their manifests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1954,49 +2325,88 @@ jobs:
             id=$(tr ' ' '\n' <<<"$RELEASE_RUNS" | sed -n "s/^${wf}=//p" | head -1)
             if [ -z "$id" ]; then
               # The latest finished run on the commit, of whatever event: push, pull request or dispatch.
-              id=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" --status completed \
-                  --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+              id=$(timeout 120 gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" --commit "$GITHUB_SHA" \
+                  --status completed --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
             fi
-            echo "$wf ${id:-none}" | tee -a runs.txt
-            if [ -n "$id" ]; then
-              gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "other-$wf" || true
-              find "other-$wf" -name '*.json' -exec cp {} manifests/ \; 2>/dev/null || true
+            case "$id" in ''|*[!0-9]*) [ -n "$id" ] && echo "not a run id: $wf=$id"; id=none ;; esac
+            echo "$wf $id" | tee -a runs.txt
+            if [ "$id" != none ]; then
+              # Every manifest artifact of the run, each in its own directory; a failed download leaves the cells
+              # without a manifest, and those fail.
+              timeout 300 gh run download "$id" -R "$GITHUB_REPOSITORY" --pattern 'manifest-*' -D "manifests/$wf" \
+                  || echo "manifests of $wf run $id: download failed"
             fi
           done
-          echo "acceptance.yml $GITHUB_RUN_ID" >> runs.txt
+          echo "acceptance.yml $GITHUB_RUN_ID self" >> runs.txt
           python3 - <<'PY'
-          import json, os, subprocess
+          import glob, json, os, subprocess
+          repo = os.environ['GITHUB_REPOSITORY']
+
+          def api(path, jq):
+              out = subprocess.run(['timeout', '120', 'gh', 'api', '--paginate', path, '--jq', jq],
+                                   capture_output=True, text=True)
+              if out.returncode != 0:
+                  raise RuntimeError(f'gh api {path}: exit {out.returncode} {out.stderr.strip()[:200]}')
+              return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+
           runs = {}
           for line in open('runs.txt'):
-              wf, rid = line.split()
+              wf, rid, *flag = line.split()
               if rid == 'none':
                   runs[wf] = None
                   continue
-              out = subprocess.run(['gh', 'api', '--paginate',
-                                    f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{rid}/jobs?per_page=100",
-                                    '--jq', '.jobs[] | {name, status, conclusion}'],
-                                   capture_output=True, text=True)
-              jobs = [json.loads(l) for l in out.stdout.splitlines() if l.strip()]
-              if out.returncode != 0 or not jobs:
-                  runs[wf] = None if out.returncode != 0 else {'run': rid, 'jobs': []}
-                  continue
-              runs[wf] = {'run': rid, 'jobs': jobs}
+              # The run's identity (#188 AK05): the workflow file, the commit, the attempt and the conclusion are
+              # checked by the report, not assumed from the id that was passed or found.
+              try:
+                  run = api(f'repos/{repo}/actions/runs/{rid}',
+                            '{id, name, path, head_sha, run_attempt, status, conclusion, event}')[0]
+                  jobs = api(f'repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100',
+                             '.jobs[] | {name, status, conclusion, run_attempt}')
+                  runs[wf] = dict(run, run=rid, self=bool(flag), jobs=jobs)
+              except (RuntimeError, IndexError, ValueError) as error:
+                  runs[wf] = {'run': rid, 'error': str(error), 'jobs': []}
+          if runs.get('acceptance.yml') and not runs['acceptance.yml'].get('error'):
+              # This run's own attempt is the one running now.
+              if str(runs['acceptance.yml'].get('run_attempt')) != os.environ.get('GITHUB_RUN_ATTEMPT'):
+                  runs['acceptance.yml']['error'] = (f"attempt {runs['acceptance.yml'].get('run_attempt')} read, "
+                                                     f"{os.environ.get('GITHUB_RUN_ATTEMPT')} running")
           json.dump(runs, open('runs.json', 'w'), indent=2)
-          import glob
-          json.dump([json.load(open(p)) for p in sorted(glob.glob('manifests/manifest-*.json'))],
-                    open('manifests.json', 'w'), indent=2)
+          manifests = []
+          for path in sorted(glob.glob('manifests/**/manifest-*.json', recursive=True)):
+              try:
+                  manifests.append(json.load(open(path)))
+              except ValueError as error:
+                  manifests.append({'job': path, 'githubjob': None, 'runid': None, 'unreadable': str(error)})
+          json.dump(manifests, open('manifests.json', 'w'), indent=2)
+          print(f'{len(manifests)} manifest file(s)')
           PY
+      # Fail closed (#188 AK05): the report's exit status is the step's, through the pipe to tee (pipefail and
+      # PIPESTATUS), and a report that could not be made (exit 2) fails as well.
       - name: The release report, judged cell by cell
+        shell: bash
         env:
           CAMPAIGN: ${{ inputs.campaign }}
+          LINE: ${{ inputs.line }}
+          SCREENREADER: ${{ inputs.screenreader }}
+          READER_STACK: ${{ inputs.reader_stack }}
+          GATE: ${{ inputs.gate }}
+          LOAD_WORKERS: ${{ inputs.load_workers }}
+          RELEASE_RUNS: ${{ inputs.release_runs }}
         run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
+          set -o pipefail
+          python3 -c 'import yaml' 2>/dev/null || timeout 300 python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 plugin/.github/scripts/release_policy.py plugin/.github/release-policy.json plugin/.github/workflows \
               runs.json manifests.json "$GITHUB_SHA" plugin/.github/engine-pins.env "$CAMPAIGN" release-report.json \
+              "line=$LINE" "screenreader=${SCREENREADER:-none}" "reader_stack=${READER_STACK:-legacy}" \
+              "gate=$GATE" "load_workers=$LOAD_WORKERS" "release_runs=$RELEASE_RUNS" \
               | tee release-report.txt
-      - uses: actions/upload-artifact@v6
+          status=("${PIPESTATUS[@]}")
+          echo "release report exit ${status[0]}, tee ${status[1]}"
+          [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ]
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
+          overwrite: true
           name: release-manifest
           path: |
             release-report.json

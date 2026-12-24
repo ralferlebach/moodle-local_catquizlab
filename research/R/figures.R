@@ -121,6 +121,8 @@ subscale_rows <- function(p, a) {
     s <- s[0, , drop = FALSE]
     attr(s, "unsupported") <- mode
   }
+  # No global reference, no deviation (#197 AK03): in no figure, as on the dashboard (counted in coverage_figures).
+  if ("estdelta" %in% names(s)) s <- s[!is.na(s$estdelta), , drop = FALSE]
   s$key <- paste(int_text(s$category), int_text(s$subscale), sep = ":")
   s
 }
@@ -182,9 +184,11 @@ coverage_figures <- function(p) {
   e <- e[e$attemptid %in% a$attemptid, , drop = FALSE]
   sittingvalid <- !is.na(a$valid[match(e$attemptid, a$attemptid)]) & a$valid[match(e$attemptid, a$attemptid)] == 1
   strategy <- a$strategy[match(e$attemptid, a$attemptid)]
-  unknown <- is.na(e$items)
-  zero <- !unknown & e$items <= 0
-  measured <- !unknown & e$items > 0
+  # Without the sitting's global reference (#197 AK03): no deviation; counted apart, in nothing else (as the dashboard).
+  noref <- is.na(e$estdelta)
+  unknown <- !noref & is.na(e$items)
+  zero <- !noref & !unknown & e$items <= 0
+  measured <- !noref & !unknown & e$items > 0
   scalevalid <- !is.na(e$scalevalid) & e$scalevalid == 1
   valid <- measured & sittingvalid & scalevalid
   # With an item but no estimate: design subscales given an item, without a row here.
@@ -208,6 +212,7 @@ coverage_figures <- function(p) {
               figure_rows("subscales", "coverage", "", "", "frominvalid", list(count = sum(measured & !sittingvalid))),
               figure_rows("subscales", "coverage", "", "", "unestimated", list(count = unestimated)),
               figure_rows("subscales", "coverage", "", "", "unknownitems", list(count = sum(unknown))),
+              figure_rows("subscales", "coverage", "", "", "unknownreference", list(count = sum(noref))),
               figure_rows("subscales", "coverage", "", "", "withoutitems", list(count = sum(zero))))
   chain <- list(fromvalid = sum(measured & sittingvalid) + unestimatedvalid, paired = sum(measured & sittingvalid),
                 valid = sum(valid), withse = sum(valid & !is.na(e$localse)))
@@ -216,12 +221,13 @@ coverage_figures <- function(p) {
   }
   left <- measured & sittingvalid & !scalevalid
   reasons <- unlist(lapply(txt(e$scalereasons[left]), function(r) if (r == "") "engine" else strsplit(r, ",")[[1]]))
+  reasons <- c(reasons, txt(e$referencereason[noref]))
   for (reason in sort(unique(reasons))) {
     out[[length(out) + 1]] <- figure_rows("subscales", "coverage", "reason", reason, "reasons",
                                           list(count = sum(reasons == reason)))
   }
   for (st in sort(unique(strategy))) {
-    mine <- strategy == st
+    mine <- strategy == st & !noref
     out[[length(out) + 1]] <- figure_rows("subscales", "spread", "strategy", st, "spreadall",
                                           spread_of(e$truedelta[mine], e$estdelta[mine]))
     out[[length(out) + 1]] <- figure_rows("subscales", "spread", "strategy", st, "spreadvalid",

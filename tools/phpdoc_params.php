@@ -47,7 +47,7 @@ foreach ($files as $file) {
     if (substr($path, -4) !== '.php' || preg_match('#/(node_modules|vendor|tests/playwright)/#', $path)) {
         continue;
     }
-    $tokens = token_get_all(file_get_contents($path));
+    $tokens = token_get_all((string) file_get_contents($path));
     $count = count($tokens);
     $doc = null;
     for ($i = 0; $i < $count; $i++) {

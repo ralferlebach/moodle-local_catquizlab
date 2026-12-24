@@ -63,7 +63,9 @@ if ($options['help']) {
     exit(0);
 }
 global $DB;
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 $t0 = time();
 $say = static function (string $what) use ($t0): void {
     cli_writeln(sprintf('%+5ds  %s', time() - $t0, $what));
@@ -83,9 +85,15 @@ $cron = static function () use ($cronphp, $cronlog): void {
 };
 
 // The installation, as the smoke test and the one-start check set it up.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -178,7 +186,7 @@ if ($closed === []) {
 if ($failedatstop > 0) {
     $problems[] = "{$failedatstop} sitting(s) failed at the stop (#166: a stop cancels)";
 }
-if (experiment_status::snapshot($experimentid, true)['phase'] !== 'stopped') {
+if ((experiment_status::snapshot($experimentid, true)['phase'] ?? '') !== 'stopped') {
     $problems[] = 'not "stopped" after the stop';
 }
 
@@ -211,6 +219,9 @@ if (!empty($again['ok']) || $again['reason'] !== 'nothing') {
 $phase = '';
 while (time() < $deadline) {
     $status = experiment_status::snapshot($experimentid, true);
+    if ($status === null) {
+        cli_error('Experiment ' . $experimentid . ' is gone.');
+    }
     if ($status['phase'] !== $phase) {
         $phase = $status['phase'];
         $say("phase {$phase} — {$status['sittings']}");

@@ -85,7 +85,7 @@ function local_catquizlab_volume_size(): ?float {
  * One hour of traces read as trace_report.php reads it.
  *
  * @param int $from Start.
- * @return array{rows: int, ms: float, peakmb: float}
+ * @return array{rows: int, bytes: int, ms: float, peakmb: float}
  */
 function local_catquizlab_volume_window(int $from): array {
     global $DB;
@@ -178,7 +178,7 @@ try {
     if ($DB->get_dbfamily() === 'postgres') {
         $plan = $DB->get_fieldset_sql('EXPLAIN ' . $sql, [$hour, $hour + HOURSECS]);
     } else {
-        $plan = array_map(static fn($r): string => json_encode($r), array_values($DB->get_records_sql(
+        $plan = array_map(static fn($r): string => json_encode($r, JSON_THROW_ON_ERROR), array_values($DB->get_records_sql(
             'EXPLAIN ' . $sql,
             [$hour, $hour + HOURSECS]
         )));

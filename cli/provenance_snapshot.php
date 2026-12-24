@@ -56,7 +56,7 @@ if ($options['help'] || (int) $options['experimentid'] < 1) {
     exit($options['help'] ? 0 : 2);
 }
 global $DB;
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 $experimentid = (int) $options['experimentid'];
 $levels = array_values(array_filter(array_map('trim', explode(',', (string) $options['levels']))));
@@ -101,7 +101,7 @@ $sizecheck = (int) (new results_query($filter + ['validity' => 'all']))->size_ch
  * @param string $level The level.
  * @param string $format csv or json.
  * @param int $jsonlimit Bytes beyond which a JSON download is not decoded whole.
- * @return array rows (null where not parsed), bytes.
+ * @return array<mixed> rows (null where not parsed), bytes.
  */
 function provenance_download_rows(results_query $query, string $level, string $format, int $jsonlimit): array {
     $file = tmpfile();
@@ -146,6 +146,7 @@ function provenance_count_json_rows($file): ?int {
     $key = '';
     $lastkey = '';
     $inrows = false;
+    $seenrows = false;
     $rows = 0;
     while (!feof($file)) {
         $chunk = (string) fread($file, 1048576);
@@ -172,6 +173,7 @@ function provenance_count_json_rows($file): ?int {
                 $depth++;
                 if ($c === '[' && $depth === 2 && $lastkey === 'rows') {
                     $inrows = true;
+                    $seenrows = true;
                 } else if ($c === '{' && $inrows && $depth === 3) {
                     $rows++;
                 }
@@ -184,14 +186,15 @@ function provenance_count_json_rows($file): ?int {
         }
     }
 
-    return $rows;
+    // As the decoded path says it: null where there is no "rows" array (it said 0 before 0.7.99).
+    return $seenrows ? $rows : null;
 }
 
 $snapshot = ['experimentid' => $experimentid, 'validityrule' => $filter['validityrule'], 'queue' => $queue,
     'sizecheck' => $sizecheck, 'validity' => []];
 $problems = [];
 foreach (['valid', 'invalid', 'unknown', 'all'] as $validity) {
-    $query = static fn() => new results_query($filter + ['validity' => $validity]);
+    $query = static fn(): results_query => new results_query($filter + ['validity' => $validity]);
     $observations = 0;
     foreach ($query()->each_observation() as $unused) {
         $observations++;
@@ -224,8 +227,8 @@ if ($sizecheck !== $snapshot['validity']['all']['observations']) {
 }
 $snapshot['problems'] = $problems;
 $plugininfo = core_plugin_manager::instance()->get_plugin_info('local_catquizlab');
-$snapshot['release'] = (string) $plugininfo->release;
-$snapshot['version'] = (string) $plugininfo->versiondb;
+$snapshot['release'] = (string) ($plugininfo->release ?? '');
+$snapshot['version'] = (string) ($plugininfo->versiondb ?? '');
 $snapshot['db'] = $DB->get_dbfamily() . ' ' . ($DB->get_server_info()['version'] ?? '');
 
 if ($options['json']) {

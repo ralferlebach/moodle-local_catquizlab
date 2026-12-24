@@ -94,8 +94,9 @@ final class release_version_test extends \advanced_testcase {
     }
 
     /**
-     * The numbers are what the project counts with: a date and a counter (YYYYMMDDNN), a release 0.7.x; and an installed
-     * site is never ahead of the code it runs (the test site is installed from this code).
+     * The numbers are what the project counts with: a date and a counter (YYYYMMDDNN), a release 0.7.x or, from 0.8.0
+     * on, 0.8.x (Ralf, 08.12.2026: 0.8.0, then counting on); and an installed site is never ahead of the code it runs (the
+     * test site is installed from this code).
      *
      * @return void
      */
@@ -104,7 +105,7 @@ final class release_version_test extends \advanced_testcase {
         $plugin = new \stdClass();
         require($CFG->dirroot . '/local/catquizlab/version.php');
         $this->assertMatchesRegularExpression('/^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{2}$/', (string) $plugin->version);
-        $this->assertMatchesRegularExpression('/^0\.7\.\d{1,2}$/', $plugin->release);
+        $this->assertMatchesRegularExpression('/^0\.[78]\.\d{1,2}$/', $plugin->release);
         $this->assertSame('local_catquizlab', $plugin->component);
         $this->assertEquals($plugin->version, get_config('local_catquizlab', 'version'));
     }

@@ -81,8 +81,8 @@ class question_progress {
      * One statement for all runs, so that all buckets are of the same moment (one snapshot of the database), plus the
      * runs' limits (preload): a fixed number of queries whatever the number of runs, sittings or questions.
      *
-     * @param array $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
-     * @return array<int, array> Run id => answered (collected), inflight (running), done, persitting, kind (EXACT,
+     * @param mixed[] $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
+     * @return array<int, array<mixed>> Run id => answered (collected), inflight (running), done, persitting, kind (EXACT,
      *      ESTIMATE, BOUND, UNKNOWN), expected (null where UNKNOWN), remaining (null where UNKNOWN), notahead (null
      *      where not a fixed form), secondsperquestion, percent, discarded (retired by a decision), buckets (bucket =>
      *      [sittings or attempts, answers]), sittings (state => count), unbound (open sittings without a binding),
@@ -135,7 +135,7 @@ class question_progress {
         $regular = $verdict(completion_contract::REGULAR);
         // Held by the persisted disposition (0.7.90, #180 AK03): until 0.7.89 any failed or cancelled sitting whose engine
         // attempt was still open; now what the history says, as the sittings table and the queue say it.
-        $held = attempt_scheduler::held_sql('a');
+        $held = attempt_scheduler::held_of_sql('a', $runids);
         [$in1, $p1] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qa');
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');
@@ -216,8 +216,8 @@ class question_progress {
      * One run's projection from its buckets.
      *
      * @param int $runid The run.
-     * @param array $b Its buckets.
-     * @return array As for_runs().
+     * @param mixed[] $b Its buckets.
+     * @return array<mixed> As for_runs().
      */
     protected static function project(int $runid, array $b): array {
         $limits = self::limits($runid);
@@ -321,7 +321,7 @@ class question_progress {
             'secondsperquestion' => ($collected['answers'] > 0 && $collected['runtimems'] > 0)
                 ? round(($collected['runtimems'] / 1000) / $collected['answers'], 3) : null,
             // No percentage of an upper bound (#180 AK05): it is no total the sittings move towards.
-            'percent' => $expected && $kind !== self::BOUND ? self::percent($done, $expected) : null,
+            'percent' => (int) $expected !== 0 && $kind !== self::BOUND ? self::percent($done, (int) $expected) : null,
             'discarded' => $b['discarded']['answers'],
             'held' => $b['held']['answers'],
             'unknown' => $b['unknown']['answers'],
@@ -339,8 +339,8 @@ class question_progress {
     /**
      * Sum per-run figures to an experiment's: the kind is the least certain of its runs.
      *
-     * @param array $perrun From for_runs().
-     * @return array done, expected (null where any run is UNKNOWN), remaining, notahead (null unless every run is a
+     * @param mixed[] $perrun From for_runs().
+     * @return array<mixed> done, expected (null where any run is UNKNOWN), remaining, notahead (null unless every run is a
      *      fixed form), kind, percent, discarded, held, unknown, queuedanswered, unbound, ambiguous, diagnostics.
      */
     public static function total(array $perrun): array {
@@ -448,7 +448,7 @@ class question_progress {
             } catch (\Throwable $e) {
                 $definition = [];
             }
-            if ($definition !== [] && isset($definition['strategy'])) {
+            if (is_array($definition) && isset($definition['strategy'])) {
                 $strategy = (string) $definition['strategy'];
                 $out['fixedform'] = strategy_catalog::has($strategy) && strategy_catalog::fixed_form($strategy);
                 $options = test_provisioner::options_from_definition($definition);
@@ -488,7 +488,7 @@ class question_progress {
     /**
      * The most questions a sitting can have: the global maximum, the pool where that is smaller or unlimited.
      *
-     * @param array $limits From limits().
+     * @param mixed[] $limits From limits().
      * @return int 0 where neither is known.
      */
     public static function bound(array $limits): int {
@@ -501,7 +501,7 @@ class question_progress {
         return $pool > 0 ? min($max, $pool) : $max;
     }
 
-    /** @var array<int, array> Per run, its limits, for this request. */
+    /** @var array<int, array{fixedform: bool, poolsize: int, maxquestions: int, planned: int}> Per run, its limits. */
     protected static array $limits = [];
 
     /**

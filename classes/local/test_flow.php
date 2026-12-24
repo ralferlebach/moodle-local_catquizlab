@@ -88,8 +88,9 @@ class test_flow {
     /**
      * The step series of one attempt.
      *
-     * @param array $observation One row from {@see results_query::observations()}.
-     * @return array{source: string, steps: array[], scales: array}
+     * @param mixed[] $observation One row from {@see results_query::observations()}.
+     * @return array{source: string, steps: array<array<mixed>>, scales: array<mixed>, final: array<mixed>,
+     *     scalestates: array<array<mixed>>|null}
      */
     public static function steps(array $observation): array {
         $trace = (array) ($observation['trace'] ?? []);
@@ -102,7 +103,7 @@ class test_flow {
         $items = array_values((array) ($trace['items'] ?? []));
 
         if ($played === [] && $items === []) {
-            return ['source' => self::SOURCE_NONE, 'steps' => [], 'scales' => []];
+            return ['source' => self::SOURCE_NONE, 'steps' => [], 'scales' => [], 'final' => [], 'scalestates' => null];
         }
 
         $count = $played !== [] ? count($played) : count($items);
@@ -203,11 +204,11 @@ class test_flow {
      * test-information filter computes it. Both null where the engine or the
      * pool is not there.
      *
-     * @param array $flow What steps() returned.
-     * @param array $trace The collected trace.
+     * @param mixed[] $flow What steps() returned.
+     * @param mixed[] $trace The collected trace.
      * @param int $runid The run.
      * @param int $maxitems The run's maximum number of questions, -1 for none.
-     * @return array The flow, its steps with tiatn and tiremaining.
+     * @return array<mixed> The flow, its steps with tiatn and tiremaining.
      */
     public static function with_engine_information(array $flow, array $trace, int $runid, int $maxitems = -1): array {
         global $DB;
@@ -268,14 +269,15 @@ class test_flow {
      * step the engine does not record: that metric has no per-step values for
      * a scale.
      *
-     * @param array $flow What steps() returned.
-     * @param array $trace The collected trace.
+     * @param mixed[] $flow What steps() returned.
+     * @param mixed[] $trace The collected trace.
      * @param string $metric One of METRICS.
      * @param int $scaleid 0 for the global ability, else a catscale id.
      * @param int[] $subtree The scale and every scale below it.
      * @param int $runid The run, for the engine's item pool (TI@n of a scale).
      * @param int $subscalemax The run's questions per subscale, -1 for no limit.
-     * @return array{points: array[], consistent: bool, status: string}
+     * @return array{points: array<array<mixed>>, consistent: bool, status: string, course: array<mixed>|null}
+     *     course: the scale's state step by step (null for the global ability, or where the engine recorded none).
      */
     public static function series(
         array $flow,
@@ -294,7 +296,8 @@ class test_flow {
             foreach ($flow['steps'] as $step) {
                 $points[] = ['x' => $step['step'], 'y' => $step[$field] ?? null];
             }
-            return ['points' => $points, 'consistent' => (bool) ($flow['final']['consistent'] ?? false), 'status' => ''];
+            return ['points' => $points, 'consistent' => (bool) ($flow['final']['consistent'] ?? false), 'status' => '',
+                'course' => null];
         }
 
         $path = array_values((array) ($trace['abilitypath'] ?? []));
@@ -323,7 +326,8 @@ class test_flow {
                 'se' => ($ti !== null && $ti > 0) ? 1.0 / sqrt($ti) : null];
         }
 
-        $engine = $trace['scalestandarderrors'][$scaleid] ?? null;
+        // The engine's own error of this scale, of the same attempt (#197 AK02); a missing one is no comparison.
+        $engine = se_source::scale_map($trace)[$scaleid] ?? null;
         $last = $values === [] ? null : $values[count($values) - 1];
         $consistent = is_numeric($engine) && $last !== null && $last['se'] !== null
             && abs($last['se'] - (float) $engine) / max((float) $engine, 1e-9) < 0.01;
@@ -345,7 +349,7 @@ class test_flow {
             }
             $metrics = ($scalepool !== null && $value['theta'] !== null && $inscale > 0)
                 ? engine_information::step(
-                    (float) $value['theta'],
+                    $value['theta'],
                     $scalepool,
                     $inscale,
                     $scaleplayed,
@@ -360,7 +364,7 @@ class test_flow {
         foreach ($values as $value) {
             $y = null;
             if (in_array($metric, ['tiatn', 'tiremaining', 'tiremainingmin'], true)) {
-                $y = $value[$metric];
+                $y = $value[$metric] ?? null;
             } else if ($metric === 'ability') {
                 $y = $value['theta'];
             } else if ($metric === 'se' && $consistent) {
@@ -395,7 +399,7 @@ class test_flow {
      * The engine's responses by question id, the first one found for each — as {@see score_of()} finds them by
      * searching: by the response's key, or by its questionid.
      *
-     * @param array $responses The engine's responses.
+     * @param mixed[] $responses The engine's responses.
      * @return array<string, mixed>
      */
     protected static function response_index(array $responses): array {
@@ -415,9 +419,9 @@ class test_flow {
     /**
      * The score of a played question, from wherever the engine kept it.
      *
-     * @param array|null $question The played question.
-     * @param array $progress The progress snapshot.
-     * @param array|null $responseindex Its responses by question id, from {@see response_index()}.
+     * @param mixed[]|null $question The played question.
+     * @param mixed[] $progress The progress snapshot.
+     * @param mixed[]|null $responseindex Its responses by question id, from {@see response_index()}.
      * @return float|null
      */
     protected static function score_of(?array $question, array $progress, ?array $responseindex = null): ?float {
@@ -454,14 +458,14 @@ class test_flow {
      * estimate — every computed value is withheld (null, shown as N/A) rather
      * than shown unconfirmed.
      *
-     * @param array[] $steps The steps built so far.
-     * @param array[] $played The played questions, in order, with their parameters.
-     * @param array $trace The collected trace.
-     * @return array{steps: array[], final: array}
+     * @param mixed[][] $steps The steps built so far.
+     * @param mixed[][] $played The played questions, in order, with their parameters.
+     * @param mixed[] $trace The collected trace (its global standard error: se_source, the sitting's own root, #197).
+     * @return array{steps: array<array<mixed>>, final: array<mixed>}
      */
     public static function information_path(array $steps, array $played, array $trace): array {
         $enginetime = isset($trace['information']) && is_numeric($trace['information']) ? (float) $trace['information'] : null;
-        $enginese = isset($trace['finalse']) && is_numeric($trace['finalse']) ? (float) $trace['finalse'] : null;
+        $enginese = se_source::global($trace)['se'];
 
         // Each item's parameters read once (#147): the sum below is over every item played so far at every step's
         // ability, six hundred times six hundred for a long sitting, and reading them each time was most of a step
@@ -521,7 +525,7 @@ class test_flow {
      * and their three-parameter form: I = a² · ((P − c)² / (1 − c)²) · (1 − P) / P.
      * Anything else returns null and is not guessed at.
      *
-     * @param array $question A played question with model, discrimination, difficulty, guessing.
+     * @param mixed[] $question A played question with model, discrimination, difficulty, guessing.
      * @param float $theta The ability.
      * @return float|null
      */
@@ -535,7 +539,7 @@ class test_flow {
      * An item's discrimination, difficulty and guessing, as {@see item_information()} reads them; null for a model it
      * does not compute. Read once per item where the information is computed at many abilities (#147).
      *
-     * @param array $question A played question from the engine's progress.
+     * @param mixed[] $question A played question from the engine's progress.
      * @return float[]|null [a, b, c].
      */
     public static function item_parameters(array $question): ?array {
@@ -578,8 +582,8 @@ class test_flow {
      * a guess: declaring a target infeasible on no evidence would excuse a
      * strategy that simply chose badly.
      *
-     * @param array $observation One row from {@see results_query::observations()}.
-     * @param array $cat The run's effective CAT parameters from its manifest.
+     * @param mixed[] $observation One row from {@see results_query::observations()}.
+     * @param mixed[] $cat The run's effective CAT parameters from its manifest.
      * @return array{verdict: string, required: float|null, achieved: float|null,
      *               setarget: float|null, seachieved: float|null, maxitems: int|null}
      */
@@ -626,7 +630,7 @@ class test_flow {
     /**
      * Summarise the feasibility verdicts across a set of attempts.
      *
-     * @param array $verdicts Results of {@see self::feasibility()}.
+     * @param mixed[] $verdicts Results of {@see self::feasibility()}.
      * @return array<string, int> Verdict => count, plus 'n'.
      */
     public static function summarise_feasibility(array $verdicts): array {
@@ -671,7 +675,7 @@ class test_flow {
      * The figure shown is the one for the broadest scale in that snapshot,
      * which is the global estimate the engine was working with at the time.
      *
-     * @param array $path The ability path from debug_info.
+     * @param mixed[] $path The ability path from debug_info.
      * @param int $index The zero-based step index.
      * @return float|null Null when that step recorded nothing.
      */

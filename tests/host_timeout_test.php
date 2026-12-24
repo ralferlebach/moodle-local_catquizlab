@@ -116,6 +116,8 @@ final class host_timeout_test extends \advanced_testcase {
         $sitting = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid,
             'personid' => $personid, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
             'leaseowner' => 'w1', 'leaseexpires' => time() + 600, 'timecreated' => time(), 'timemodified' => time()]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
 
         // The first question shown, two answered: an attempt in progress, played as its participant.
         $this->setUser($this->scenario->userid);

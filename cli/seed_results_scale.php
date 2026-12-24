@@ -51,7 +51,7 @@ if ($options['help']) {
     echo "Seed a large experiment of long sittings (#147). --sittings --questions --scales --runs --nodigest --delete=ID\n";
     exit(0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 global $DB;
 
 if ((int) $options['delete'] > 0) {
@@ -143,17 +143,19 @@ foreach ($runs as $runindex => $run) {
             $abilities[$scaleid] = round($global + ($draw() - 0.5) * 2 / sqrt($k + 1), 5);
             $path[] = ['step' => $k + 1, 'abilities' => array_map(static fn($v) => round($v, 5), $abilities)];
         }
-        $ses = array_map(static fn(): float => round(0.25 + 0.2 * mt_rand() / mt_getrandmax(), 4), $abilities);
-        $trace = ['finalse' => 0.3, 'information' => 11.1, 'items' => array_column($items, 0), 'nitems' => $questions,
+        $ses = array_map(static fn(float $ability): float => round(0.25 + 0.2 * mt_rand() / mt_getrandmax(), 4), $abilities);
+        $trace = ['finalse' => 0.3,
+            'finalsesource' => 'engine-root', 'information' => 11.1, 'items' => array_column($items, 0), 'nitems' => $questions,
             'stopreason' => 'Reached maximum number of questions', 'hoststopcode' => 'maximumquestions',
-            'scaleabilities' => $abilities, 'scalestandarderrors' => $ses, 'abilitypath' => $path,
+            'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
+                'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale'), 'abilitypath' => $path,
             'responses' => $responses,
             'progress' => ['playedquestions' => $played, 'responses' => [], 'activescales' => array_keys($abilities),
                 'droppedscales' => [], 'lockedscales' => []]];
         if ($kind !== 'nofinal') {
             $trace['finaltheta'] = round($global + ($draw() - 0.5) * 0.4, 4);
         }
-        $json = json_encode($trace);
+        $json = json_encode($trace, JSON_THROW_ON_ERROR);
         $digest = $options['nodigest'] ? ['digestjson' => null, 'digestbytes' => null] : trace_digest::fields($json);
         $tracebytes += strlen($json);
         $digestbytes += (int) (trace_digest::fields($json)['digestbytes']);
@@ -171,8 +173,8 @@ foreach ($runs as $runindex => $run) {
 /**
  * Write the people and their sittings held so far.
  *
- * @param array $people The people, emptied.
- * @param array $attempts Their sittings, in the same order, emptied.
+ * @param mixed[] $people The people, emptied.
+ * @param mixed[] $attempts Their sittings, in the same order, emptied.
  * @return void
  */
 function local_catquizlab_seed_scale_flush(array &$people, array &$attempts): void {
@@ -186,7 +188,8 @@ function local_catquizlab_seed_scale_flush(array &$people, array &$attempts): vo
 }
 
 cli_writeln('SCALE_EXPERIMENTID=' . $experimentid);
-cli_writeln('SCALE_RUNID=' . (int) $runs[0]->id);
+$firstrun = reset($runs);
+cli_writeln('SCALE_RUNID=' . ($firstrun === false ? 0 : (int) $firstrun->id));
 cli_writeln(sprintf(
     'SCALE_SITTINGS=%d SCALE_TRACE_MB=%.0f SCALE_DIGEST_MB=%.0f',
     $written,

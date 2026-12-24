@@ -24,6 +24,7 @@
  * Options: --state=running|calculating|blocked|finished|empty|parallel. Prints
  * PROGRESS_<STATE>_EXPERIMENTID=<id>. --state=overview seeds three experiments for "All experiments" (#158),
  * --state=library 55 planned ones for the A–Z order (#153); they print OVERVIEW_* and LIBRARY_* lines.
+ * --state=batch: two small planned experiments for the batch start (#195), BATCH_NAMES and BATCH_IDS.
  * --state=stopped: the CLARA case, six runs of 1000 stopped with 1018 collected (#141, #158, #166).
  * --state=technical: finished, but nine sittings of the first run collected as technical ends — the CLARA run 128 case
  * after its reconciliation (order of 01.12.2026 §4.1): "Finished, incomplete", results counted apart.
@@ -48,7 +49,8 @@ use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+global $DB;
 
 // A collected sitting carries the completion contract's verdict, as every sitting the collector has taken in since
 // 0.7.85. Since 0.7.90 only a sitting judged regular is a duration sample (#181 AK01); one without a verdict is counted
@@ -59,10 +61,38 @@ $regular = json_encode(['class' => completion_contract::REGULAR, 'source' => 'se
 $state = (string) $options['state'];
 if (
     !in_array($state, ['running', 'calculating', 'blocked', 'finished', 'technical', 'empty', 'parallel', 'overview', 'library',
-        'stopped', 'rows'], true)
+        'stopped', 'rows', 'batch'], true)
 ) {
-    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library, stopped'
-        . ' or rows');
+    cli_error('--state must be running, calculating, blocked, finished, technical, empty, parallel, overview, library, stopped,'
+        . ' rows or batch');
+}
+
+// Issue #195 DoD03 (re-audit 2026121702: batch_select.spec.js was skipped on all three lines for want of them): two
+// small planned experiments, startable together from the library — one strategy, two persons each, so that starting
+// them puts little into the line; the spec stops them again when it is done. Prints BATCH_NAMES=<a>,<b> and
+// BATCH_IDS=<id>,<id>.
+if ($state === 'batch') {
+    $stamp = date('Ymd-His');
+    $names = [];
+    $ids = [];
+    foreach (['A', 'B'] as $letter) {
+        $definition = experiment_definition::example_baseline();
+        $definition['name'] = 'Batch ' . $stamp . ' ' . $letter;
+        $definition['persons']['count'] = 2;
+        $definition['replications'] = 1;
+        $definition['strategy'] = 'fastest';
+        unset($definition['sweep']);
+        $saved = experiment_service::save($definition);
+        $id = (int) ($saved['id'] ?? 0);
+        if ($id <= 0) {
+            cli_error('Not defined: ' . json_encode($saved));
+        }
+        $names[] = $definition['name'];
+        $ids[] = $id;
+    }
+    cli_writeln('BATCH_NAMES=' . implode(',', $names));
+    cli_writeln('BATCH_IDS=' . implode(',', $ids));
+    exit(0);
 }
 
 // The run rows 120–125 of CLARA (R2, #181 DoD03): one experiment, six runs of 50 sittings in the states those rows had —
@@ -90,7 +120,10 @@ if ($state === 'rows') {
             // A 2500-item form, an activity to count the engine's answers in (the host attempts below).
             $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => SITEID, 'module' => $module,
                 'instance' => $instance, 'section' => 0, 'added' => $now]);
+            // The full binding the claim checks (#187): course module, its course and the instance recorded with the run.
             $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+            $DB->set_field('local_catquizlab_run', 'courseid', SITEID, ['id' => $runid]);
+            $DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
             $items = [];
             for ($q = 1; $q <= 2500; $q++) {
                 $items[] = (object) ['runid' => $runid, 'itemkey' => 'i' . $q, 'questionid' => 800000 + $q,
@@ -320,6 +353,10 @@ $now = time();
 // Run 1 takes 120 s in two slots, run 2's eight take 180 s: the last ones end just now.
 $start = $now - ($state === 'calculating' ? 30 : (in_array($state, ['finished', 'technical'], true) ? 1200 : 305));
 $runs = array_values($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC'));
+if (count($runs) !== 2) {
+    cli_error('The seed plans two runs; the experiment has ' . count($runs) . '.');
+}
+[$firstrun, $secondrun] = $runs;
 foreach ($runs as $index => $run) {
     [$collected, $inflight] = $plan[$index];
     $seconds = $durations[$index];
@@ -377,13 +414,13 @@ foreach ($runs as $index => $run) {
 }
 if ($state === 'technical') {
     // Nine of the first run's sittings ended by the host's time limit: collected as diagnoses, not results.
-    $ids = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $runs[0]->id], 'id ASC', 'id', 1, 9));
+    $ids = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $firstrun->id], 'id ASC', 'id', 1, 9));
     [$insql, $params] = $DB->get_in_or_equal($ids);
     $DB->set_field_select('local_catquizlab_attempt', 'completionjson', json_encode(['class' => 'technical',
         'technical' => 'host_timeout']), "id {$insql}", $params);
 }
 if ($state === 'blocked') {
-    run_lifecycle::set_paused((int) $runs[1]->id, true, 'circuit_breaker:submit_http_5xx', ['seeded' => true]);
+    run_lifecycle::set_paused((int) $secondrun->id, true, 'circuit_breaker:submit_http_5xx', ['seeded' => true]);
 }
 
 // The worker playing it (#181 AK07, 0.7.98): the capacity is the workers admitted now, not the leases — a lease nobody
@@ -405,13 +442,15 @@ if (in_array($state, ['running', 'parallel'], true)) {
         'generation' => random_string(32), 'timecreated' => $start, 'timemodified' => $now]);
 }
 
-if ($state === 'parallel') {
-    // A forecast is what this state is seeded for, and a forecast plays the execution line through: a running
+if (in_array($state, ['running', 'parallel'], true)) {
+    // A forecast is what these states are seeded for, and a forecast plays the execution line through: a running
     // experiment is the one holding it. Seeded runs are started outside the line, so they only got a place at its end,
     // behind whatever an earlier spec left holding it — then "no reliable estimate" is the right answer, and the
     // check of the estimate failed (CI 0.7.94 and locally 03.12.2026 on Moodle 5.3, held by an experiment an earlier
     // spec had started). The seed takes the front for two minutes, as the smoke and load tools do, openly and limited;
-    // then the experiment it displaced holds the line again.
+    // then the experiment it displaced holds the line again. Until build 2026121703 only the parallel state did: the
+    // running state failed the same way (#181, interface CI on Moodle 5.3, 17.12.2026: "unreliable", eta:whyguard,
+    // behind an experiment the population guard holds).
     $front = \local_catquizlab\local\execution_queue::take_front($experimentid, 'cli/seed_progress.php', 2 * MINSECS);
     if (empty($front['ok'])) {
         cli_error('The execution line could not be taken for the seeded experiment: ' . $front['reason']);

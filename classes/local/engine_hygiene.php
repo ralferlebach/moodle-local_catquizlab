@@ -75,7 +75,7 @@ class engine_hygiene {
      *
      * @param int $limit How many to list (the counts are of all).
      * @param int|null $now The clock.
-     * @return array{count: int, initialising: int, notplayed: int, rows: array[], decision: string}
+     * @return array{count: int, initialising: int, notplayed: int, rows: array<array<mixed>>, decision: string}
      */
     public static function inventory(int $limit = 50, ?int $now = null): array {
         global $DB;
@@ -154,7 +154,7 @@ class engine_hygiene {
      * Two ticks at once (the scheduled and an ad hoc one, R2-P0-2 T4) record each decision once: the check and the write
      * happen under one lock; a tick that cannot have it within a few seconds leaves the recording to the one that has.
      *
-     * @param array $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @return int History rows written.
      */
     public static function record_decisions(array $inventory): int {
@@ -177,7 +177,7 @@ class engine_hygiene {
     /**
      * record_decisions() with its lock held.
      *
-     * @param array $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @return int History rows written.
      */
     protected static function record_decisions_locked(array $inventory): int {
@@ -237,7 +237,7 @@ class engine_hygiene {
      *
      * @param int $userid The attempt's account.
      * @param int $instance The attempt's adaptivequiz instance.
-     * @return array{verdict: string, runid: int, personid: int, sittings: array<int, array>}
+     * @return array{verdict: string, runid: int, personid: int, sittings: array<int, array<mixed>>}
      */
     public static function owner(int $userid, int $instance): array {
         global $DB;
@@ -276,7 +276,7 @@ class engine_hygiene {
      *
      * @param int $personid The person.
      * @param int $runid Its run.
-     * @return array<int, array> Sitting id => status, tries, executionid, leaseowner, leaseexpires, engineattemptid.
+     * @return array<int, array<mixed>> Sitting id => status, tries, executionid, leaseowner, leaseexpires, engineattemptid.
      */
     protected static function sittings_state(int $personid, int $runid): array {
         global $DB;
@@ -303,7 +303,7 @@ class engine_hygiene {
      * Whether a sitting may be doing something with the engine attempt now: played, claimed, still leased, or bound to
      * this very attempt and not finished.
      *
-     * @param array $sitting From sittings_state().
+     * @param mixed[] $sitting From sittings_state().
      * @param int $engineattemptid The attempt.
      * @param int $now The clock.
      * @return bool
@@ -331,16 +331,17 @@ class engine_hygiene {
      * Every decision is kept (AK06): for an owned attempt in the history of each of the owner's sittings, once per
      * attempt, verdict and generation; for any other in the task's debug trace. The returned rows say the same.
      *
-     * @param array $inventory From inventory().
+     * @param mixed[] $inventory From inventory().
      * @param int|null $now The clock.
-     * @return array{aborted: int, verdicts: array<int, string>, decisions: array[]} Attempt id => verdict; the decisions.
+     * @return array{aborted: int, verdicts: array<int, string>, decisions: array<array<mixed>>} Attempt id
+     *     => verdict; the decisions.
      */
     public static function abort_failed_starts(array $inventory, ?int $now = null): array {
         global $DB;
 
         $now = $now ?? time();
         $out = ['aborted' => 0, 'verdicts' => [], 'decisions' => []];
-        $lifecycle = '\\mod_adaptivequiz\\local\\attempt\\lifecycle';
+        $lifecycle = \mod_adaptivequiz\local\attempt\lifecycle::class;
         $available = class_exists($lifecycle) && method_exists($lifecycle, 'abort_initialization')
             && (new \ReflectionMethod($lifecycle, 'abort_initialization'))->getNumberOfParameters() >= 4;
         foreach ($inventory['rows'] as $row) {
@@ -371,18 +372,21 @@ class engine_hygiene {
     /**
      * The hand-over of one owned attempt, under the owner's sitting locks and the claim lock.
      *
-     * @param string $lifecycle The host's lifecycle class.
-     * @param array $row The inventory's row.
-     * @param array $owner Its owner, as the inventory saw it.
+     * @param string $lifecycle The host's lifecycle class (a class name).
+     * @param mixed[] $row The inventory's row.
+     * @param mixed[] $owner Its owner, as the inventory saw it.
      * @param int $now The clock.
      * @return string The host's verdict, or why the lab did not hand it over.
      */
     protected static function hand_over(string $lifecycle, array $row, array $owner, int $now): string {
         global $DB;
 
+        if (!class_exists($lifecycle)) {
+            return self::SKIP_NO_CONTRACT;
+        }
         $locks = [];
         try {
-            foreach (array_keys($owner['sittings']) as $sittingid) {
+            foreach (array_map('intval', array_keys((array) $owner['sittings'])) as $sittingid) {
                 $lock = sitting_lock::acquire($sittingid, 0);
                 if (!$lock) {
                     return self::SKIP_BUSY;
@@ -425,12 +429,12 @@ class engine_hygiene {
     /**
      * One hand-over decision (#178 AK06): ids, generation expected and observed, verdict. No token, no answer.
      *
-     * @param array $row The inventory's row.
-     * @param array $owner Its owner.
+     * @param mixed[] $row The inventory's row.
+     * @param mixed[] $owner Its owner.
      * @param string $verdict What happened.
      * @param \stdClass|null $observed The host's row right before the decision.
      * @param int $now The clock.
-     * @return array The decision.
+     * @return array<mixed> The decision.
      */
     protected static function decision(
         array $row,
@@ -460,7 +464,7 @@ class engine_hygiene {
      * engine attempt and verdict; one without an owner in the debug trace. All of a tick's under one hold of the lock
      * record_decisions() uses, so that ticks at once write each decision once and do not wait on each other per row.
      *
-     * @param array $decisions From decision().
+     * @param mixed[] $decisions From decision().
      * @return void
      */
     protected static function record_handovers(array $decisions): void {
@@ -491,7 +495,7 @@ class engine_hygiene {
     /**
      * One decision, with the lock of record_handovers() held.
      *
-     * @param array $decision The decision.
+     * @param mixed[] $decision The decision.
      * @return void
      */
     protected static function record_handover_locked(array $decision): void {
@@ -521,7 +525,7 @@ class engine_hygiene {
      * The attempts as the operations page lists them.
      *
      * @param int $limit How many to return.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function list_empty_attempts(int $limit = 20): array {
         return array_map(static fn(array $row): array => [
@@ -542,5 +546,41 @@ class engine_hygiene {
 
         return $DB->get_manager()->table_exists('adaptivequiz_attempt')
             && $DB->get_manager()->table_exists('local_catquizlab_person');
+    }
+
+    /**
+     * The pipeline tick's hygiene (#178 DoD02, re-audit 08.12.2026): the one entry point of the scheduled tick, the ad-hoc
+     * one and the race test. Engine attempts without a question usage are counted and kept; each sitting's decision is
+     * recorded; a failed start of the lab's own idle sitting is handed to the host's own lifecycle API (mod_adaptivequiz
+     * #27), which alone removes it.
+     *
+     * @param int $limit Most attempts looked at.
+     * @return array{count: int, initialising: int, written: int, verdicts: array<mixed>, aborted: int, handed: int,
+     *     said: string[]}
+     */
+    public static function tick(int $limit = 200): array {
+        $empty = self::inventory($limit);
+        $out = ['count' => (int) $empty['count'], 'initialising' => (int) $empty['initialising'], 'written' => 0,
+            'verdicts' => [], 'aborted' => 0, 'handed' => 0, 'said' => []];
+        if ($empty['count'] <= 0) {
+            return $out;
+        }
+        $out['said'][] = "{$empty['count']} engine attempt(s) without a question usage, kept "
+            . "({$empty['initialising']} of a sitting being played, {$empty['notplayed']} of none).";
+        debug_trace::record('task', 'engine_attempts_without_usage', $empty);
+        $out['written'] = self::record_decisions($empty);
+        // A failed start, judged by the host's own lifecycle API (mod_adaptivequiz #27): removed only there.
+        $aborted = self::abort_failed_starts($empty);
+        $out['verdicts'] = $aborted['verdicts'];
+        $out['aborted'] = (int) $aborted['aborted'];
+        if ($aborted['verdicts']) {
+            $out['handed'] = count(array_filter($aborted['decisions'], static fn(array $d): bool => $d['handedover']));
+            $out['said'][] = "{$out['handed']} failed start(s) of the lab's own idle sittings handed to the host, "
+                . "which removed {$aborted['aborted']}; " . (count($aborted['verdicts']) - $out['handed'])
+                . ' not handed over (foreign, ambiguous, active or changed).';
+            debug_trace::record('task', 'engine_failed_starts', $aborted);
+        }
+
+        return $out;
     }
 }

@@ -42,7 +42,7 @@ use local_catquizlab\local\question_progress;
 use local_catquizlab\local\registry;
 
 [$options] = cli_get_params(['sizes' => '1,10,100,1000', 'perexperiment' => 10, 'sittings' => 5, 'keep' => false]);
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 $sizes = array_map('intval', explode(',', (string) $options['sizes']));
 $perexperiment = max(1, (int) $options['perexperiment']);
