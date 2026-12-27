@@ -124,7 +124,7 @@ class prepare_results extends external_api {
             return ['ready' => false, 'direct' => false];
         }
         $there = static function () use ($tab, $selection, $experimentid): bool {
-            result_snapshots::forget_states();
+            result_snapshots::afresh();
             results_page::view($tab, $selection, $experimentid);
 
             return !results_page::$pending;
@@ -136,6 +136,7 @@ class prepare_results extends external_api {
                 // Computed while this one waited.
                 return ['ready' => true, 'direct' => false];
             }
+            result_snapshots::afresh();
             result_snapshots::building(static fn(): string => results_page::view($tab, $selection, $experimentid));
             $ready = $there();
 

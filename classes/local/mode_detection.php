@@ -173,6 +173,18 @@ class mode_detection {
     }
 
     /**
+     * The key of the same twin under the same conditions in another experiment: a reference's, as its target names it.
+     *
+     * @param string $pairkey A key of pair_key().
+     * @param int $experimentid The other experiment.
+     * @return string
+     */
+    public static function key_in(string $pairkey, int $experimentid): string {
+        // The experiment comes first in PAIR_ON.
+        return $experimentid . substr($pairkey, (int) strpos($pairkey, '|'));
+    }
+
+    /**
      * What one sitting contributes: compact, because fifty thousand of them are held at once.
      *
      * @param mixed[] $observation An observation of every validity, with its detail (profile, trace).
@@ -610,21 +622,14 @@ class mode_detection {
     ): \Generator {
         $filter = $query->get_filter();
         $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
-        $all = new results_query(['validity' => result_validity::ALL] + $filter);
-        $maps = $all->scale_maps();
         $reference = self::reference_of($filter, $rule, $threshold);
         $wanted = [];
-        foreach ($all->each_observation() as $observation) {
-            $map = $maps[$observation['runid']] ?? [];
-            if ($map === [] || self::role((string) $observation['strategy']) === null) {
-                continue;
-            }
-            $sitting = self::sitting($observation + results_query::detail($observation), $map, $rule, $threshold);
-            if ($sitting !== null && $reference !== null && in_array($sitting['role'], self::TARGETS, true)) {
+        foreach (self::own_sittings($query, $rule, $threshold, $reference !== null) as $sitting) {
+            if ($reference !== null && in_array($sitting['role'], self::TARGETS, true)) {
                 $wanted[(string) $sitting['pairkey']] = true;
                 // The pair with the reference holds only for a twin compatible in this run, whose answers are keyed
                 // once and whose common items carry the reference's scores (#198; the pair list's own rule).
-                $problem = classic_reference::pair_problem($reference, $sitting, $observation);
+                $problem = classic_reference::pair_problem($reference, $sitting);
                 if ($problem !== null) {
                     $sitting['noclassic'] = $problem;
                 }
@@ -640,6 +645,45 @@ class mode_detection {
                 yield $sitting;
             }
         }
+    }
+
+    /**
+     * The sittings of the selection's own runs: of a run that has ended as they were kept, of the others read now (#199
+     * AK04: until 24.12.2026 one run still playing had every sitting of the experiment read again by every view).
+     *
+     * @param results_query $query The selection.
+     * @param string $rule The validity rule.
+     * @param float $threshold The threshold in logits.
+     * @param bool $checked Whether each targeted sitting is checked for a pair with a reference ("own").
+     * @return \Generator<array<mixed>>
+     */
+    protected static function own_sittings(results_query $query, string $rule, float $threshold, bool $checked): \Generator {
+        $all = new results_query(['validity' => result_validity::ALL, 'validityrule' => $rule] + $query->get_filter());
+        // A strategy without a role has no sitting here: its runs are not read.
+        $experiments = array_map(static fn(array $run): int => (int) $run['experimentid'], array_filter(
+            $all->runs(),
+            static fn(array $run): bool => self::role((string) $run['strategy']) !== null
+        ));
+        foreach (array_chunk($experiments, pair_facts::RUNS, true) as $chunk) {
+            foreach (pair_facts::mode_sittings($all, $chunk, $checked ? 'target' : '', $rule, $threshold) as $run) {
+                yield from $run['sittings'];
+            }
+        }
+    }
+
+    /**
+     * Keep what the comparison takes from each run that has ended, while others of the experiment still play (a build).
+     *
+     * @param results_query $query The selection.
+     * @return int How many sittings it has.
+     */
+    public static function keep(results_query $query): int {
+        $n = 0;
+        foreach (self::sittings($query) as $sitting) {
+            $n += $sitting === null ? 0 : 1;
+        }
+
+        return $n;
     }
 
     /**
@@ -729,6 +773,11 @@ class mode_detection {
                 }
             }
             $reference = classic_reference::sittings((int) ($filter['experimentid'] ?? 0), $rule, $threshold);
+            // What keeps a sitting out of a pair on its own account, as the pair list and the dashboard say it.
+            $own = [];
+            foreach ($reference['current'] ? self::own_sittings($query, $rule, $threshold, true) : [] as $sitting) {
+                $own[(int) $sitting['attemptid']] = $sitting['own'];
+            }
             foreach ($reference['current'] ? $reference['sittings'] : [] as $key => $sitting) {
                 $add(
                     self::CLASSIC,
@@ -753,9 +802,10 @@ class mode_detection {
                 $classicreason = '';
                 if (in_array($role, self::TARGETS, true)) {
                     $sitting = ['role' => $role, 'pairkey' => $pairkey, 'runid' => $observation['runid'],
-                        'twinid' => $observation['twinid'], 'valid' => $observation['valid']];
-                    $sitting['noclassic'] = $reference['current']
-                        ? classic_reference::pair_problem($reference, $sitting, $observation) : null;
+                        'twinid' => $observation['twinid'], 'valid' => $observation['valid'],
+                        'own' => $own[(int) $observation['attemptid']] ?? null];
+                    $sitting['noclassic'] = $reference['current'] ? classic_reference::pair_problem($reference, $sitting)
+                        : null;
                     [$classicstatus, $classicreason] = classic_reference::decide($reference, $sitting, $tally);
                     if ($classicstatus === classic_reference::EXCLUDED) {
                         $classic = null;

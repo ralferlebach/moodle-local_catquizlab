@@ -690,27 +690,98 @@ class results_export {
         global $DB;
 
         if (!isset(self::$pairing[$runid])) {
-            $run = $DB->get_record('local_catquizlab_run', ['id' => $runid], 'id, masterseed, replication, manifestjson');
-            $schema = $run ? seed_domains::rng_schema(json_decode((string) $run->manifestjson, true) ?: []) : 1;
-            $truth = [];
-            if ($schema >= 2) {
-                $rows = $DB->get_recordset('local_catquizlab_item', ['runid' => $runid], '', 'id, questionid, itemkey, '
-                    . 'model, truedifficulty, discrimination, guessing, stepsjson, truecategory, truesubscale');
+            $chunk = self::pairing_group($runid);
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $runs = $DB->get_records_select(
+                'local_catquizlab_run',
+                "id $insql",
+                $params,
+                '',
+                'id, masterseed, replication, manifestjson'
+            );
+            $schemas = [];
+            foreach ($chunk as $id) {
+                $schemas[$id] = isset($runs[$id])
+                    ? seed_domains::rng_schema(json_decode((string) $runs[$id]->manifestjson, true) ?: []) : 1;
+            }
+            $truth = array_fill_keys($chunk, []);
+            $drawn = array_keys(array_filter($schemas, static fn(int $schema): bool => $schema >= 2));
+            if ($drawn !== []) {
+                [$insql, $params] = $DB->get_in_or_equal($drawn, SQL_PARAMS_NAMED, 'run');
+                $rows = $DB->get_recordset_select('local_catquizlab_item', "runid $insql", $params, '', 'id, runid, questionid, '
+                    . 'itemkey, model, truedifficulty, discrimination, guessing, stepsjson, truecategory, truesubscale');
                 foreach ($rows as $row) {
-                    $truth[(int) $row->questionid] = $row;
+                    $of = (int) $row->runid;
+                    unset($row->runid);
+                    $truth[$of][(int) $row->questionid] = $row;
                 }
                 $rows->close();
             }
-            self::$pairing = [$runid => [
-                'replication' => $run ? (int) $run->replication : 0,
-                'rngschema' => $schema,
-                'items' => item_identity::for_runs([$runid])[$runid] ?? [],
-                'run' => $run ?: null,
-                'truth' => $truth,
-            ]];
+            $items = item_identity::for_runs($chunk);
+            self::$pairing = [];
+            foreach ($chunk as $id) {
+                self::$pairing[$id] = [
+                    'replication' => isset($runs[$id]) ? (int) $runs[$id]->replication : 0,
+                    'rngschema' => $schemas[$id],
+                    'items' => $items[$id] ?? [],
+                    'run' => $runs[$id] ?? null,
+                    'truth' => $truth[$id],
+                ];
+            }
         }
 
         return self::$pairing[$runid];
+    }
+
+    /** @var int Items of several runs held together by run_pairing(). */
+    protected const PAIRED_ITEMS = 10000;
+
+    /** @var array<int, int> The runs whose pairing will be asked for, in that order => their items. */
+    protected static array $pairingahead = [];
+
+    /**
+     * Name the runs run_pairing() will be asked for next: it reads them several at once then (#199 AK02).
+     *
+     * @param int[] $runids The runs, in the order they come.
+     * @return void
+     */
+    public static function pairings_ahead(array $runids): void {
+        global $DB;
+
+        self::$pairingahead = array_fill_keys($runids, 0);
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $counts = $DB->get_records_sql_menu(
+                "SELECT runid, COUNT(1) AS n FROM {local_catquizlab_item} WHERE runid {$insql} GROUP BY runid",
+                $params
+            );
+            foreach ($counts as $runid => $n) {
+                self::$pairingahead[(int) $runid] = (int) $n;
+            }
+        }
+    }
+
+    /**
+     * A run and those named after it, as many as may be held together.
+     *
+     * @param int $runid The run in hand.
+     * @return int[]
+     */
+    protected static function pairing_group(int $runid): array {
+        $out = [$runid];
+        $at = array_search($runid, array_keys(self::$pairingahead), true);
+        if ($at !== false) {
+            $items = self::$pairingahead[$runid];
+            foreach (array_slice(self::$pairingahead, (int) $at + 1, null, true) as $next => $n) {
+                $items += $n;
+                if ($items > self::PAIRED_ITEMS) {
+                    break;
+                }
+                $out[] = (int) $next;
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -1194,8 +1265,7 @@ class results_export {
             if ($e->errorcode !== 'snapshot:changed') {
                 throw $e;
             }
-            result_snapshots::forget_states();
-            classic_reference::reset_caches();
+            result_snapshots::afresh();
             self::stream(new results_query($filter), $level, $format, $file);
         }
 

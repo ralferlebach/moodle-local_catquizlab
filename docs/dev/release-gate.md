@@ -254,7 +254,9 @@ Konfiguration und Grenzen: `.github/static-analysis/README.md`. Werkzeuge, Zeite
 „Issue 170 — benchmark gate …“ (gate-selftest).
 
 **PHP-Coverage** misst eine PHPUnit-Zelle der Release-CI mit pcov: Moodle 5.3 / PHP 8.3 / PostgreSQL. Es ist derselbe
-Testlauf, kein zweiter. Danach prüft `.github/scripts/coverage_check.py report`, unabhängig von jedem externen Dienst:
+Testlauf, kein zweiter. Ab Moodle 5.0 (PHPUnit 11) läuft PHPUnit mit `phpunit-11.xml`: Diese Fassung liest den Messumfang nur
+aus `<source>`, nicht mehr aus `<coverage>`. Moodle 4.5 (PHPUnit 9) nutzt `phpunit.xml`; `tests/coverage_scope_test.php` hält beide
+gleich. Danach prüft `.github/scripts/coverage_check.py report`, unabhängig von jedem externen Dienst:
 
 - Der Bericht stammt von dem Code dieses Commits.
 - Jede produktive PHP-Datei steht im Nenner, auch eine ungetestete: `*.php` auf oberster Ebene, `classes/`, `cli/` und

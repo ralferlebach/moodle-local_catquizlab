@@ -355,8 +355,7 @@ class research_package {
         }
         \core_php_time_limit::raise(0);
         raise_memory_limit(MEMORY_HUGE);
-        results_query::reset_caches();
-        results_export::reset_caches();
+        result_snapshots::afresh();
 
         $population = new results_query($filter);
         $runs = $population->runs();

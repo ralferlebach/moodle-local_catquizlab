@@ -306,7 +306,7 @@ final class progress_overview_test extends \advanced_testcase {
      * @return void
      */
     public function test_ended_experiments_come_from_their_snapshots(): void {
-        global $DB;
+        global $DB, $USER;
 
         $this->worker();
         $ended = [];
@@ -321,8 +321,10 @@ final class progress_overview_test extends \advanced_testcase {
         $DB->execute('UPDATE {local_catquizlab_attempt} SET timemodified = timemodified - 7200');
         $playing = $this->experiment('Playing', 2, registry::STATUS_RUNNING, [attempt_scheduler::STATUS_QUEUED => 2,
             attempt_scheduler::STATUS_COLLECTED => 1]);
-        $now = time();
-        $build = static function (int $page = 0, int $perpage = 50) use ($now): array {
+        // The page is read minutes after the snapshots are stored, whatever the clock does while this runs: until 24.12.2026
+        // a stored card said "as of" the minute it was stored in, and this failed whenever that minute ended meanwhile.
+        $now = time() + 180;
+        $build = static function (int $page = 0, int $perpage = 50) use (&$now): array {
             question_progress::reset_caches();
             \local_catquizlab\local\result_snapshots::reset();
             $build = progress_overview::build($page, $perpage, $now);
@@ -341,6 +343,25 @@ final class progress_overview_test extends \advanced_testcase {
         $this->assertEquals($cold, $build());
         // Of each its figures for the totals and its card.
         $this->assertSame(8, \local_catquizlab\local\result_snapshots::$figures['hit']);
+        // Another reader, in another time zone, a day later: the times of this request in this reader's zone, as computed.
+        $USER->timezone = 'Asia/Kolkata';
+        $now += DAYSECS;
+        $warm = $build();
+        $this->assertStringContainsString('Asia/Kolkata', $warm['experiments'][0]['time']['text']['finish']);
+        $this->assertStringContainsString('Asia/Kolkata', $warm['experiments'][0]['runs'][0]['time']['finish']);
+        $kept = $DB->get_records('local_catquizlab_snapshot');
+        $DB->delete_records('local_catquizlab_snapshot');
+        $this->assertEquals($build(), $warm);
+        foreach ($kept as $row) {
+            $DB->insert_record('local_catquizlab_snapshot', $row);
+        }
+        $USER->timezone = '99';
+        $now -= DAYSECS;
+        // The experiment's own page says the same as its card, from the store as from the sittings.
+        $own = progress_overview::stored((int) $ended[0]['id'], $ended[0]['runs'], $now);
+        $card = array_column($cold['experiments'], null, 'experimentid')[$ended[0]['id']];
+        $this->assertSame($card['time']['text'], $own['time']['text']);
+        $this->assertSame($card['runs'], $own['runs']);
         // A page of two: the same totals and time, and no card opened but its own (#199 AK02).
         foreach ([0 => 2, 1 => 2, 2 => 0] as $page => $cards) {
             $part = $build($page, 2);
@@ -404,12 +425,14 @@ final class progress_overview_test extends \advanced_testcase {
         \local_catquizlab\external\live_status::execute(0, 0);
         question_progress::reset_caches();
         \local_catquizlab\local\result_snapshots::reset();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         progress_overview::build(0, 50);
         $small = $DB->perf_get_reads() - $before;
         // The whole poll of "All experiments" too: it asked twice per run for the queue before (#160 AK12).
         question_progress::reset_caches();
         \local_catquizlab\local\result_snapshots::reset();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\external\live_status::execute(0, 0);
         $smallpoll = $DB->perf_get_reads() - $before;
@@ -420,6 +443,7 @@ final class progress_overview_test extends \advanced_testcase {
         }
         question_progress::reset_caches();
         \local_catquizlab\local\result_snapshots::reset();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         progress_overview::build(0, 50);
         $large = $DB->perf_get_reads() - $before;
@@ -427,6 +451,7 @@ final class progress_overview_test extends \advanced_testcase {
         $this->assertSame($small, $large, '10 or 110 runs, 5 or 10 experiments: the same queries');
         question_progress::reset_caches();
         \local_catquizlab\local\result_snapshots::reset();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\external\live_status::execute(0, 0);
         $this->assertSame($smallpoll, $DB->perf_get_reads() - $before, 'the poll: the same queries');
@@ -441,6 +466,7 @@ final class progress_overview_test extends \advanced_testcase {
         $counted = [];
         foreach ([$two['id'], $twenty['id']] as $id) {
             question_progress::reset_caches();
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
             $before = $DB->perf_get_reads();
             \local_catquizlab\external\live_status::execute($id, 0);
             $counted[] = $DB->perf_get_reads() - $before;

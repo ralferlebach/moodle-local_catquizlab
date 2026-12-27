@@ -457,8 +457,7 @@ class results_page {
                         ['data-region' => 'catquizlab-changed', 'role' => 'alert']
                     );
                 }
-                $snapshots::forget_states();
-                \local_catquizlab\local\classic_reference::reset_caches();
+                $snapshots::afresh();
             }
         }
     }
@@ -3665,24 +3664,21 @@ class results_page {
         $component = 'local_catquizlab';
         $filter = $this->query->get_filter();
         $targetid = (int) ($filter['experimentid'] ?? 0);
-        if ($targetid <= 0 || \local_catquizlab\local\classic_reference::active($targetid) === null) {
-            return '';
-        }
-        $reference = \local_catquizlab\local\classic_reference::sittings(
+        $reference = \local_catquizlab\local\classic_reference::status(
             $targetid,
             (string) ($filter['validityrule'] ?? \local_catquizlab\local\engine_validity::RULE_UNIFORM)
         );
-        $row = $reference['assignment'];
-        if ($row === null) {
+        if ($reference === null) {
             return '';
         }
+        $row = $reference['assignment'];
         $source = (int) $row->sourceexperimentid;
         $a = (object) ['source' => format_string((string) $DB->get_field(
             'local_catquizlab_experiment',
             'name',
             ['id' => $source]
         )) . ' (#' . $source . ')', 'time' => userdate((int) $row->timecreated),
-            'sittings' => count($reference['sittings']), 'excluded' => count($reference['excluded'])];
+            'sittings' => $reference['sittings'], 'excluded' => $reference['excluded']];
         $link = \html_writer::link(
             new \moodle_url('/local/catquizlab/classicref.php', ['experimentid' => $targetid]),
             get_string('classicref:manage', $component)

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PHPUnit 10 and later (Moodle 5.0 on): the same tests and the same coverage as phpunit.xml, which PHPUnit 9 (Moodle 4.5)
+     needs. PHPUnit 10 took the attributes for converting errors away and reads what is covered from "source"; each version
+     refuses the other's section, so there are two files. coverage_scope_test holds them to the same lists. -->
+<phpunit
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:noNamespaceSchemaLocation="../../lib/phpunit/phpunit.xsd"
+    bootstrap="../../lib/phpunit/bootstrap.php"
+    processIsolation="false"
+    backupGlobals="false"
+    cacheResult="false"
+    stopOnError="false"
+    stopOnFailure="false"
+    stopOnIncomplete="false"
+    stopOnSkipped="false"
+    beStrictAboutTestsThatDoNotTestAnything="false"
+    beStrictAboutOutputDuringTests="true"
+    >
+
+  <php>
+    <!--<const name="PHPUNIT_LONGTEST" value="1"/> uncomment to execute also slow or otherwise expensive tests-->
+    <const name="PHPUNIT_SEQUENCE_START" value="112000"/>
+
+    <!--Following constants instruct tests to fetch external test files from alternative location
+        or skip tests if empty, clone https://github.com/moodlehq/moodle-exttests to local web server-->
+    <!--<const name="TEST_EXTERNAL_FILES_HTTP_URL" value="http://download.moodle.org/unittest"/>
+        uncomment and alter to fetch external test files from alternative location-->
+    <!--<const name="TEST_EXTERNAL_FILES_HTTPS_URL" value="https://download.moodle.org/unittest"/>
+        uncomment and alter to fetch external test files from alternative location-->
+  </php>
+
+  <testsuites>
+    <testsuite name="local_catquizlab_testsuite">
+      <directory suffix="_test.php">tests</directory>
+      <exclude>tests/classes</exclude>
+      <exclude>tests/fixtures</exclude>
+    </testsuite>
+  </testsuites>
+
+  <source>
+    <include>
+      <directory suffix=".php">classes</directory>
+      <directory suffix=".php">tests/generator</directory>
+      <directory suffix=".php">cli</directory>
+      <directory suffix=".php">db</directory>
+      <file>externallib.php</file>
+      <file>lib.php</file>
+      <file>locallib.php</file>
+      <file>renderer.php</file>
+      <file>rsslib.php</file>
+      <file>batch.php</file>
+      <file>classicref.php</file>
+      <file>compare.php</file>
+      <file>enginediagnosis.php</file>
+      <file>experiment.php</file>
+      <file>import.php</file>
+      <file>index.php</file>
+      <file>logs.php</file>
+      <file>operations.php</file>
+      <file>plotpdf.php</file>
+      <file>presets.php</file>
+      <file>report.php</file>
+      <file>results.php</file>
+      <file>runs.php</file>
+      <file>settings.php</file>
+      <file>tasks.php</file>
+      <file>version.php</file>
+    </include>
+    <exclude>
+      <directory suffix=".php">tests/generator</directory>
+    </exclude>
+  </source>
+
+</phpunit>

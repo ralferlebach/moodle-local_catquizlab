@@ -421,6 +421,9 @@ class results_query {
     /** @var array<int, ?int> The engine's status number by engine attempt, for the batch being read. */
     protected array $enginestatus = [];
 
+    /** @var array<int, ?string> Engine attempts of the batch without a row of the engine, each with why once it was asked for. */
+    protected array $withoutengine = [];
+
     /** @var array<int, array<mixed>> What each run's design says about its end: min, max, SE target, strategy, pool. */
     protected array $runfacts = [];
 
@@ -448,9 +451,18 @@ class results_query {
 
         $id = (int) $attempt->id;
         if (!array_key_exists($id, $this->enginemeasures)) {
-            $measure = engine_validity::measure((int) ($attempt->engineattemptid ?? 0));
-            if ($measure === null) {
-                $this->engineunknown[$id] = engine_validity::unmeasured_reason((int) ($attempt->engineattemptid ?? 0));
+            $engineid = (int) ($attempt->engineattemptid ?? 0);
+            if (array_key_exists($engineid, $this->withoutengine)) {
+                if ($this->withoutengine[$engineid] === null) {
+                    $this->withoutengine = engine_validity::reasons_without_cat_attempt(array_keys($this->withoutengine));
+                }
+                $measure = null;
+                $this->engineunknown[$id] = (string) $this->withoutengine[$engineid];
+            } else {
+                $measure = engine_validity::measure($engineid);
+                if ($measure === null) {
+                    $this->engineunknown[$id] = engine_validity::unmeasured_reason($engineid);
+                }
             }
             if ($measure !== null && !request_mode::read_only()) {
                 // Kept in the trace and its digest alike — by a request that may write (the export task, a CLI, the
@@ -817,6 +829,7 @@ class results_query {
                 // The engine's own end code of every sitting in the batch (#118):
                 // a number, whatever language the stop text was written in.
                 $this->enginestatus = [];
+                $this->withoutengine = [];
                 $engineids = array_filter(array_map(static fn($a): int => (int) ($a->engineattemptid ?? 0), $batch));
                 if ($engineids !== [] && $DB->get_manager()->table_exists('local_catquiz_attempts')) {
                     [$inengine, $engineparams] = $DB->get_in_or_equal(array_values($engineids), SQL_PARAMS_NAMED, 'eng');
@@ -830,6 +843,8 @@ class results_query {
                     foreach ($statuses as $engineattemptid => $status) {
                         $this->enginestatus[(int) $engineattemptid] = $status === null ? null : (int) $status;
                     }
+                    // Those the engine no longer has are not asked for sitting by sitting (#199 AK02): read when one is needed.
+                    $this->withoutengine = array_fill_keys(array_diff($engineids, array_keys($this->enginestatus)), null);
                 }
                 $this->endhistory = [];
                 if ($batch !== [] && $DB->get_manager()->table_exists('local_catquizlab_attemptlog')) {
@@ -939,13 +954,13 @@ class results_query {
      */
     protected function stored_rows(array $stored, array $group, array $runs): \Generator {
         $mode = (string) ($this->filter['validity'] ?? result_validity::VALID);
-        $last = [];
-        foreach ($this->whole_blocks($stored, $group, $last) as $runid => $block) {
+        $window = [];
+        foreach ($this->batched_blocks($stored, $group) as $runid => $block) {
             $run = $runs[$runid];
-            $last[$runid] = (int) end($block)['attemptid'];
-            self::$batchpeople = array_values(array_unique(array_map(static fn(array $r): int => (int) $r['personid'], $block)));
-            self::$batchprofiles = null;
-            self::$batchattempts = array_map(static fn(array $r): int => (int) $r['attemptid'], $block);
+            if (!in_array($runid, $window, true)) {
+                $window = array_slice($group, (int) array_search($runid, $group, true), self::AHEAD);
+                engine_validity::ahead($window);
+            }
             foreach ($block as $row) {
                 engine_validity::remember((int) $row['attemptid'], $row['_measure']);
                 $counted = $row['_counted'];
@@ -959,6 +974,42 @@ class results_query {
                     yield $row;
                 }
             }
+        }
+    }
+
+    /**
+     * The stored blocks, with their sittings and people named for detail() a block's worth at a time: runs of a few sittings
+     * share the queries a run of many needs for a block of its own (#199 AK02).
+     *
+     * @param mixed[][] $stored result_snapshots::stored().
+     * @param int[] $group The runs wanted, in the order wanted.
+     * @return \Generator<int, array<array<mixed>>>
+     */
+    protected function batched_blocks(array $stored, array $group): \Generator {
+        $held = [];
+        $rows = 0;
+        $last = [];
+        $give = static function (array $held): \Generator {
+            $all = array_merge(...array_column($held, 1));
+            self::$batchpeople = array_values(array_unique(array_map(static fn(array $r): int => (int) $r['personid'], $all)));
+            self::$batchprofiles = null;
+            self::$batchattempts = array_map(static fn(array $r): int => (int) $r['attemptid'], $all);
+            foreach ($held as [$runid, $block]) {
+                yield $runid => $block;
+            }
+        };
+        foreach ($this->whole_blocks($stored, $group, $last) as $runid => $block) {
+            // Said at once: what is computed in place of a damaged block goes on from here.
+            $last[$runid] = (int) end($block)['attemptid'];
+            if ($held !== [] && $rows + count($block) > (result_snapshots::$block ?? result_snapshots::BLOCK)) {
+                yield from $give($held);
+                [$held, $rows] = [[], 0];
+            }
+            $held[] = [$runid, $block];
+            $rows += count($block);
+        }
+        if ($held !== []) {
+            yield from $give($held);
         }
     }
 
@@ -1287,6 +1338,18 @@ class results_query {
      */
     public function whole_traces(bool $whole = true): self {
         $this->wholetraces = $whole;
+
+        return $this;
+    }
+
+    /**
+     * Hold the passes of this query to some of its runs.
+     *
+     * @param int[] $runids The runs.
+     * @return self
+     */
+    public function only_runs(array $runids): self {
+        $this->onlyruns = $runids;
 
         return $this;
     }

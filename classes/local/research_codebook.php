@@ -175,6 +175,16 @@ class research_codebook {
                 . 'no-collected-sitting, cell: …); empty for a pair.', 'Warum es kein Paar gibt (ein Code: '
                 . 'no-reference-for-twin, target-invalid, twin-profile-differs, score-differs-from-oracle:ITEM, '
                 . 'common-item-score-differs:ITEM, no-collected-sitting, cell: …); leer bei einem Paar.'),
+            'targetengine' => $c('string', 'The engine the target run was played under: the versions of local_catquiz, '
+                . 'mod_adaptivequiz and adaptivequizcatmodel_catquiz and the git commit; - for an engine installed without git, '
+                . '? for what is not proven', 'Die Engine, unter der der Ziellauf gespielt wurde: Versionen von local_catquiz, '
+                . 'mod_adaptivequiz und adaptivequizcatmodel_catquiz und der Git-Commit; - bei Installation ohne Git, ? für '
+                . 'nicht Belegtes'),
+            'targetengineproof' => $c('string', 'What proves it: history (recorded by every execution), upgrade-log (Moodle\'s '
+                . 'upgrade log over the time played), or both', 'Was es belegt: history (von jeder Ausführung aufgezeichnet), '
+                . 'upgrade-log (Moodles Upgrade-Protokoll über die Spielzeit) oder beides'),
+            'referenceengine' => $c('string', 'The same of the reference run', 'Dasselbe für den Referenzlauf'),
+            'referenceengineproof' => $c('string', 'What proves it', 'Was es belegt'),
             'targetexperimentid' => $c('integer', 'The experiment compared with the reference.', 'Das Experiment, das '
                 . 'mit der Referenz verglichen wird.'),
             'sourceexperimentid' => $c('integer', 'The experiment whose CLASSIC sittings are the reference.', 'Das '

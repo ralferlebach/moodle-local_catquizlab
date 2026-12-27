@@ -140,9 +140,7 @@ class progress_overview {
                 $figures[$id] = $stored[$id];
                 if (isset($whole[$id])) {
                     // The site's workers and capacity are of now, not of the experiment that ended.
-                    $snapshots[$id] = $whole[$id];
-                    $snapshots[$id]['time']['capacity'] = $forecast['capacity'] ?? null;
-                    $snapshots[$id]['time']['computed'] = $now;
+                    $snapshots[$id] = self::said_at($whole[$id], $now, $forecast['capacity'] ?? null);
                 }
                 continue;
             }
@@ -200,9 +198,22 @@ class progress_overview {
             return null;
         }
         $snapshot['now'] = live_progress::workers_now(worker_registry::summary()) + $snapshot['now'];
-        $snapshot['time']['computed'] = $now;
 
-        return $snapshot;
+        return self::said_at($snapshot, $now);
+    }
+
+    /**
+     * A stored snapshot as this request says it: its record unchanged, every time as text formed now.
+     *
+     * @param mixed[] $snapshot The stored snapshot.
+     * @param int $now The clock of this request.
+     * @param mixed[]|null $capacity The site's capacity now, where the caller has it.
+     * @return array<mixed>
+     */
+    protected static function said_at(array $snapshot, int $now, ?array $capacity = null): array {
+        $snapshot['time'] = eta::said_at($snapshot['time'], $now, $capacity);
+
+        return live_progress::with_run_times($snapshot);
     }
 
     /**

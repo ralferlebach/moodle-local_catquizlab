@@ -1231,6 +1231,25 @@ class eta {
     }
 
     /**
+     * The times of an experiment that has ended, stored earlier, as they are said now (#199 AK04, CI run 51655034880).
+     *
+     * What was recorded stays: when it began, when it ended, how long it took. When the page is read, and every time as
+     * text — in the reader's time zone — is of this request: a stored text said "as of" the minute it was stored in, in
+     * the time zone of whoever stored it.
+     *
+     * @param mixed[] $time The stored times (estimate()).
+     * @param int $now The clock of this request.
+     * @param mixed[]|null $capacity The site's capacity now; null leaves the stored one.
+     * @return array<string, mixed>
+     */
+    public static function said_at(array $time, int $now, ?array $capacity = null): array {
+        $time['computed'] = $now;
+        $time['capacity'] = $capacity ?? $time['capacity'];
+
+        return self::labelled($time);
+    }
+
+    /**
      * What a finished run has left: nothing — and, where sittings failed for good, that they have no result (#181 AK06).
      *
      * @param int $missing Sittings failed for good.

@@ -18,27 +18,33 @@
  * What one answer costs, by phase, as a sitting's history grows (#183 AK04): short CLASSIC sittings of different lengths
  * played by real workers (smoke.php --keep), read afterwards.
  *
- * Two sources, never mixed:
+ * Three sources, never mixed:
  *
  * - replayed: the lab's and the host's own steps of an answer on the sitting's real question usage, each in a transaction
- *   that is rolled back — the oracle whole (its web service function, lease and lock included) and by part (binding,
- *   config/person/item, computing), the usage loaded, a question rendered, one answered and the usage saved. Wall time,
- *   database time, queries, the PHP peak above the start, and — counted apart from the timed samples — the rows the
- *   database read from its tables, the rows it returned and the tables it read from end to end.
- * - the oracle's REST call as a request, in three steps that contain each other: refused for want of a token (the web
- *   server, PHP and Moodle's setup), refused at the function's first check (and the token, its user and rights, the
- *   service), answered (and the oracle). What each step adds is the cost of its part; the last is the whole call.
+ *   that is rolled back. The oracle whole (its web service function, lease and lock included), and its parts (binding,
+ *   config/person/item, computing) one after another in the same sample, so that they add up to what that sample took; the
+ *   usage loaded, a question rendered, one answered and the usage saved. Wall time, database time, queries, the PHP peak
+ *   above the start.
+ * - the oracle's REST call, timed inside the request by a web server of this script's own (cli/phase_request.php): Moodle's
+ *   setup, the token and its user, the function and the rights, the oracle, the answer. Parts of one request: they add up
+ *   to it, and none is the difference of two requests or of two medians.
  * - traced: the engine's own spans of the sitting's requests as they were (local_catquiz attempttrace on while played):
  *   selection, estimation, progress, feedback; the first and the last requests of the sitting apart.
  *
- * For every phase the growth from the shortest history to the longest. The oracle's phases must not grow with it: exit 1
- * where their queries or the rows read do, or their median time more than doubles (and by more than 5 ms). The host's own
- * steps (a usage is loaded and saved whole by Moodle core) are reported, not judged.
+ * Rows are counted apart from the timed samples (phase_rows): fetched — an index led to them —, scanned — met while a table
+ * was read from end to end — and returned to PHP. In the database's own plan; where that reads a table from end to end, with
+ * the table's rows and pages, and once more led by the indexes: the counter-check beside it, not in its place.
  *
- *     php cli/phase_profile.php --experimentids=E1,E2,… [--repeat=15] [--json=FILE]
+ * Judged are the oracle's phases (phase_rows::judge()), and their median time, which must not more than double (and by more
+ * than 5 ms) from the shortest history to the longest. The host's own steps (a usage is loaded and saved whole by Moodle core)
+ * are reported. One of them is the negative control: loading the history must be found to grow, or this script would find
+ * nothing. Exit 0: bounded, everything measured, the control found. Exit 1: something grows, a figure is missing — nothing
+ * that is not measured is a pass —, or the control was not found.
  *
- * What a phase writes is rolled back. For the answered REST call, another process, the sitting is put in play and back as
- * it was. For a test site with nothing else running: the rows of a REST call are counted by the server's statistics.
+ *     php cli/phase_profile.php --experimentids=E1,E2,… [--repeat=15] [--port=8099] [--json=FILE]
+ *
+ * What a phase writes is rolled back. For the REST call, another process, the sitting is put in play and back as it was. For a
+ * test site with nothing else running. PostgreSQL needs pg_stat_statements for the rows returned.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -57,9 +63,10 @@ use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\oracle_binding;
 use local_catquizlab\local\phase_rows;
 
-[$options] = cli_get_params(['help' => false, 'experimentids' => '', 'repeat' => 15, 'json' => ''], ['h' => 'help']);
+[$options] = cli_get_params(['help' => false, 'experimentids' => '', 'repeat' => 15, 'port' => 8099,
+    'json' => ''], ['h' => 'help']);
 if ($options['help'] || $options['experimentids'] === '') {
-    echo "php cli/phase_profile.php --experimentids=E1,E2,… [--repeat=15] [--json=FILE] (see the file header)\n";
+    echo "php cli/phase_profile.php --experimentids=E1,E2,… [--repeat=15] [--port=8099] [--json=FILE] (see the file header)\n";
     exit($options['help'] ? 0 : 2);
 }
 \local_catquizlab\local\cli_admin::login();
@@ -70,42 +77,72 @@ $quantile = static function (array $values, float $q): float {
     sort($values);
     return (float) $values[(int) max(0, ceil($q * count($values)) - 1)];
 };
-$measure = static function (callable $phase, ?callable $before = null) use ($DB, $repeat, $quantile): array {
-    $samples = ['wall' => [], 'db' => [], 'reads' => [], 'writes' => [], 'peak' => []];
-    for ($i = 0; $i <= $repeat; $i++) {
-        $transaction = $DB->start_delegated_transaction();
-        $given = $before !== null ? $before() : null;
+// One sample of steps that follow one another, each given what the one before returned: what each took, in one transaction.
+$sample = static function (array $steps, ?callable $before) use ($DB): array {
+    $transaction = $DB->start_delegated_transaction();
+    $given = $before !== null ? $before() : null;
+    $out = [];
+    foreach ($steps as $name => $step) {
         gc_collect_cycles();
         // From PHP 8.2 on; before it the peak is the request's so far, and the figure an upper bound.
         if (function_exists('memory_reset_peak_usage')) {
             memory_reset_peak_usage();
         }
         $at = [memory_get_usage(), $DB->perf_get_reads(), $DB->perf_get_writes(), $DB->perf_get_queries_time(), hrtime(true)];
-        $phase($given);
+        $given = $step($given);
         $wall = (hrtime(true) - $at[4]) / 1e6;
-        $now = [memory_get_peak_usage(), $DB->perf_get_reads(), $DB->perf_get_writes(), $DB->perf_get_queries_time()];
-        try {
-            $transaction->rollback(new \moodle_exception('error'));
-        } catch (\moodle_exception $e) {
-            unset($e);
-        }
-        if ($i === 0) {
-            // The first fills PHP's and Moodle's static caches: not a sample.
-            continue;
-        }
-        $samples['wall'][] = $wall;
-        $samples['db'][] = 1000 * ($now[3] - $at[3]);
-        $samples['reads'][] = $now[1] - $at[1];
-        $samples['writes'][] = $now[2] - $at[2];
-        $samples['peak'][] = ($now[0] - $at[0]) / 1048576;
+        $out[$name] = ['wall' => $wall, 'db' => 1000 * ($DB->perf_get_queries_time() - $at[3]),
+            'reads' => $DB->perf_get_reads() - $at[1], 'writes' => $DB->perf_get_writes() - $at[2],
+            'peak' => (memory_get_peak_usage() - $at[0]) / 1048576];
     }
-    return ['p50ms' => round($quantile($samples['wall'], 0.5), 3), 'p95ms' => round($quantile($samples['wall'], 0.95), 3),
-        'dbms' => round($quantile($samples['db'], 0.5), 3), 'reads' => $quantile($samples['reads'], 0.5),
-        'writes' => $quantile($samples['writes'], 0.5), 'peakmib' => round($quantile($samples['peak'], 1.0), 2), 'n' => $repeat];
+    try {
+        $transaction->rollback(new \moodle_exception('error'));
+    } catch (\moodle_exception $e) {
+        unset($e);
+    }
+    return $out;
 };
-
-$profile = static fn(callable $phase, ?callable $before = null): array => $measure($phase, $before)
-    + phase_rows::of($phase, $before);
+$summary = static fn(array $of): array => ['p50ms' => round($quantile(array_column($of, 'wall'), 0.5), 3),
+    'p95ms' => round($quantile(array_column($of, 'wall'), 0.95), 3), 'dbms' => round($quantile(array_column($of, 'db'), 0.5), 3),
+    'reads' => $quantile(array_column($of, 'reads'), 0.5), 'writes' => $quantile(array_column($of, 'writes'), 0.5),
+    'peakmib' => round($quantile(array_column($of, 'peak'), 1.0), 2), 'n' => count($of)];
+$rows = static function (callable $step, ?callable $before): array {
+    $of = phase_rows::of($step, $before);
+    // The plan of the database's own choice read a table from end to end: the same step by index, beside it.
+    return $of + ($of['scans'] === [] ? [] : ['byindex' => phase_rows::of($step, $before, true)]);
+};
+$profile = static function (array $steps, ?callable $before = null) use ($sample, $summary, $rows, $quantile, $repeat): array {
+    $samples = [];
+    for ($i = 0; $i <= $repeat; $i++) {
+        $one = $sample($steps, $before);
+        // The first fills PHP's and Moodle's static caches: not a sample.
+        foreach ($i === 0 ? [] : $one as $name => $figures) {
+            $samples[$name][] = $figures;
+        }
+    }
+    $out = [];
+    $done = [];
+    foreach ($steps as $name => $step) {
+        $given = static function () use ($before, $done): mixed {
+            $value = $before !== null ? $before() : null;
+            foreach ($done as $earlier) {
+                $value = $earlier($value);
+            }
+            return $value;
+        };
+        $out[$name] = $summary($samples[$name]) + $rows($step, $before === null && $done === [] ? null : $given);
+        $done[] = $step;
+    }
+    // Of each sample its own sum, and of these the median: not a sum of medians.
+    $sums = [];
+    foreach ($samples as $of) {
+        foreach ($of as $n => $figures) {
+            $sums[$n] = ($sums[$n] ?? 0.0) + $figures['wall'];
+        }
+    }
+    $together = ['p50ms' => round($quantile($sums, 0.5), 3), 'p95ms' => round($quantile($sums, 0.95), 3), 'n' => count($sums)];
+    return [$out, $together];
+};
 
 $experimentids = array_map('intval', explode(',', (string) $options['experimentids']));
 [$insql, $params] = $DB->get_in_or_equal($experimentids, SQL_PARAMS_NAMED, 'e');
@@ -125,18 +162,49 @@ if (count($bylength) < 2) {
 }
 
 $token = (string) get_config('local_catquizlab', 'worker_token');
-$base = rtrim((string) (get_config('local_catquizlab', 'worker_base_url') ?: $CFG->wwwroot), '/');
-// The oracle's web service as a request; its answer must have this key, with this value where one is given.
-$rest = static function (array $args, string $key, mixed $value = null) use ($base): bool {
+// This script's own web server: Moodle's REST server, each part of a request timed inside it (cli/phase_request.php).
+$port = (int) $options['port'];
+$log = make_request_directory() . '/phase.log';
+$host = (string) preg_replace('~^https?://([^/]+).*$~', '$1', (string) $CFG->wwwroot);
+$server = proc_open(
+    [PHP_BINARY, '-d', 'opcache.enable=1', '-d', 'opcache.enable_cli=1', '-S', '127.0.0.1:' . $port, '-t', $CFG->dirroot,
+        __DIR__ . '/phase_request.php'],
+    [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']],
+    $pipes,
+    $CFG->dirroot,
+    ['CATQUIZLAB_PHASE_LOG' => $log] + getenv()
+);
+if ($server === false) {
+    cli_error('No web server of its own could be started.');
+}
+\core_shutdown_manager::register_function(static function () use ($server): void {
+    proc_terminate($server);
+    proc_close($server);
+});
+for ($i = 0; $i < 100 && !($open = @fsockopen('127.0.0.1', $port)); $i++) {
+    usleep(50000);
+}
+if (empty($open) || !proc_get_status($server)['running']) {
+    cli_error("No web server of its own on port {$port}: another one there? (--port)");
+}
+fclose($open);
+// One call of the oracle's web service, which must answer: what it took here, and its parts as the request timed them.
+$rest = static function (array $args) use ($port, $host, $log, $token): array {
+    file_put_contents($log, '');
     $curl = new \curl(['ignoresecurity' => true]);
-    $answer = json_decode((string) $curl->post($base . '/webservice/rest/server.php', $args + ['moodlewsrestformat' => 'json',
-        'wsfunction' => 'local_catquizlab_oracle_answer', 'runid' => 1, 'questionid' => 0, 'attemptid' => 0, 'qubaid' => 0,
-        'slot' => 0, 'workerid' => 'phase-profile', 'executionid' => 1]), true);
-    if (!is_array($answer) || !array_key_exists($key, $answer) || ($value !== null && $answer[$key] !== $value)) {
-        unset($args['wstoken']);
-        cli_error('The REST call was not answered as expected: ' . json_encode([$args, $answer]));
+    $curl->setHeader('Host: ' . $host);
+    $post = $args + ['wstoken' => $token, 'moodlewsrestformat' => 'json', 'wsfunction' => 'local_catquizlab_oracle_answer',
+        'questionid' => 0, 'workerid' => 'phase-profile'];
+    $from = hrtime(true);
+    $answer = json_decode((string) $curl->post("http://127.0.0.1:{$port}/webservice/rest/server.php", $post), true);
+    $whole = (hrtime(true) - $from) / 1e6;
+    $parts = json_decode((string) @file_get_contents($log), true);
+    if (!is_array($answer) || ($answer['ready'] ?? null) !== true || !is_array($parts)) {
+        cli_error('The REST call was not answered as expected: ' . json_encode([$answer, $parts]));
     }
-    return true;
+    // What is left of the caller's time is the way there and back and the web server's own: the request lies within it.
+    $parts['way and web server'] = ['ms' => $whole - array_sum(array_column($parts, 'ms')), 'queries' => 0];
+    return ['whole' => $whole, 'parts' => $parts];
 };
 $method = static function (string $name): \ReflectionMethod {
     $method = new \ReflectionMethod(oracle_answer::class, $name);
@@ -144,10 +212,10 @@ $method = static function (string $name): \ReflectionMethod {
     return $method;
 };
 
-$out = ['site' => ['db' => $DB->get_dbfamily(), 'moodle' => $CFG->release, 'php' => PHP_VERSION,
-    'local_catquizlab' => get_config('local_catquizlab', 'version'), 'local_catquiz' => get_config('local_catquiz', 'version'),
-    'mod_adaptivequiz' => get_config('mod_adaptivequiz', 'version')], 'repeat' => $repeat, 'histories' => []];
-$rests = [];
+$out = ['site' => ['db' => $DB->get_dbfamily(), 'dbversion' => $DB->get_server_info()['version'] ?? '', 'moodle' => $CFG->release,
+    'php' => PHP_VERSION, 'local_catquizlab' => get_config('local_catquizlab', 'version'),
+    'local_catquiz' => get_config('local_catquiz', 'version'), 'mod_adaptivequiz' => get_config('mod_adaptivequiz', 'version')],
+    'repeat' => $repeat, 'histories' => []];
 foreach ($bylength as $answers => $sitting) {
     $qubaid = (int) $sitting->qubaid;
     $slot = (int) $DB->get_field('question_attempts', 'MAX(slot)', ['questionusageid' => $qubaid]);
@@ -158,46 +226,32 @@ foreach ($bylength as $answers => $sitting) {
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'phase-profile', 'leaseexpires' => time() + 600]);
     };
     $executionid = (int) $DB->get_field('local_catquizlab_attempt', 'executionid', ['id' => $sitting->id]);
-    $presented = static fn(): array => oracle_binding::presented(
-        (int) $sitting->runid,
-        (int) $sitting->id,
-        $qubaid,
-        $slot,
-        0,
-        'phase-profile',
-        $executionid
-    );
-    $phases = [];
-    $phases['oracle: whole function'] = $profile(static function () use ($sitting, $qubaid, $slot, $executionid): void {
+    [$phases] = $profile(['oracle: whole function' => static function () use ($sitting, $qubaid, $slot, $executionid): void {
         $sittingid = (int) $sitting->id;
         $answer = oracle_answer::execute((int) $sitting->runid, 0, $sittingid, $qubaid, $slot, 'phase-profile', $executionid);
         if (empty($answer['ready'])) {
             cli_error('The oracle did not answer: ' . json_encode($answer));
         }
-    }, $inplay);
-    $phases['oracle: binding and lookup'] = $profile($presented, $inplay);
-    $phases['oracle: config, person, item'] = $profile(
-        static fn(array $p): mixed => $method('resolve')->invoke(null, $p['run'], $p['person'], $p['questionid']),
-        static function () use ($inplay, $presented): array {
-            $inplay();
-            return $presented();
-        }
-    );
-    $phases['oracle: computing'] = $profile(
-        static fn(array $p): mixed => $method('compute')->invoke(null, $p[0]['run'], $p[0]['questionid'], $p[1]),
-        static function () use ($inplay, $presented, $method): array {
-            $inplay();
-            $p = $presented();
-            return [$p, $method('resolve')->invoke(null, $p['run'], $p['person'], $p['questionid'])];
-        }
-    );
+    }], $inplay);
+    [$parts, $sum] = $profile([
+        'oracle: binding and lookup' => static fn(): array => oracle_binding::presented(
+            (int) $sitting->runid,
+            (int) $sitting->id,
+            $qubaid,
+            $slot,
+            0,
+            'phase-profile',
+            $executionid
+        ),
+        'oracle: config, person, item' => static fn(array $p): array => [$p,
+            $method('resolve')->invoke(null, $p['run'], $p['person'], $p['questionid'])],
+        'oracle: computing' => static fn(array $p): mixed =>
+            $method('compute')->invoke(null, $p[0]['run'], $p[0]['questionid'], $p[1]),
+    ], $inplay);
+    $phases += $parts;
+
+    $calls = [];
     if ($token !== '') {
-        $none = static fn(): bool => $rest([], 'errorcode');
-        $refused = static fn(): bool => $rest(['wstoken' => $token], 'ready', false);
-        $played = static fn(): bool => $rest(['wstoken' => $token, 'runid' => (int) $sitting->runid,
-            'attemptid' => (int) $sitting->id, 'qubaid' => $qubaid, 'slot' => $slot, 'executionid' => $executionid], 'ready', true);
-        $phases['REST: no token'] = $measure($none) + phase_rows::of_request($none);
-        $phases['REST: token, refused'] = $measure($refused) + phase_rows::of_request($refused);
         // Another process sees only what is committed: the sitting in play, and back as it was whatever happens.
         $was = [
             'adaptivequiz_attempt' => $DB->get_record(
@@ -221,42 +275,47 @@ foreach ($bylength as $answers => $sitting) {
         };
         \core_shutdown_manager::register_function($back);
         $inplay();
-        $phases['REST: answered, the whole call'] = $measure($played) + phase_rows::of_request($played);
-        $setup = $phases['REST: no token']['p50ms'];
-        $auth = $phases['REST: token, refused']['p50ms'];
-        $whole = $phases['REST: answered, the whole call']['p50ms'];
-        $rests[$answers] = ['setupms' => $setup, 'authms' => round($auth - $setup, 3), 'oraclems' => round($whole - $auth, 3),
-            'wholems' => $whole];
+        $args = ['runid' => (int) $sitting->runid, 'attemptid' => (int) $sitting->id, 'qubaid' => $qubaid, 'slot' => $slot,
+            'executionid' => $executionid];
+        for ($i = 0; $i <= $repeat; $i++) {
+            $call = $rest($args);
+            // The first fills the server's code cache: not a sample.
+            if ($i > 0) {
+                $calls[] = $call;
+            }
+        }
         $back();
     }
+
     $load = static fn(): \question_usage_by_activity => \question_engine::load_questions_usage_by_activity($qubaid);
-    $phases['host: usage loaded'] = $profile($load);
-    $phases['host: one question rendered'] = $profile(static function (\question_usage_by_activity $quba) use ($slot): void {
+    $phases += $profile(['host: usage loaded' => $load])[0];
+    $phases += $profile(['host: one question rendered' => static function (\question_usage_by_activity $quba) use ($slot): void {
         $display = new \question_display_options();
         $display->context = $quba->get_owning_context();
         $quba->render_question($slot, $display);
-    }, $load);
-    $answered = static function (\question_usage_by_activity $quba) use ($slot): void {
+    }], $load)[0];
+    $phases += $profile(['host: next question, answered, saved' => static function (\question_usage_by_activity $quba) use (
+        $slot
+    ): void {
         $question = $quba->get_question($slot);
         $next = $quba->add_question($question);
         $quba->start_question($next);
         $quba->process_action($next, (array) $quba->get_correct_response($next));
         $quba->finish_question($next);
         \question_engine::save_questions_usage_by_activity($quba);
-    };
-    $phases['host: next question, answered, saved'] = $profile($answered, $load);
+    }], $load)[0];
 
     // The engine's requests of this very sitting, as they were: the first ten that chose a next question, the last ten.
     $traced = [];
     $spans = [];
     if (\local_catquizlab\local\engine_perf::available()) {
-        $rows = array_values($DB->get_records(
+        $lines = array_values($DB->get_records(
             'local_catquiz_trace',
             ['adaptiveattemptid' => $sitting->engineattemptid],
             'id',
             'id, kind, requestms, dbqueries, spans'
         ));
-        foreach (['first' => array_slice($rows, 1, 10), 'last' => array_slice($rows, -11, 10)] as $part => $some) {
+        foreach (['first' => array_slice($lines, 1, 10), 'last' => array_slice($lines, -11, 10)] as $part => $some) {
             foreach ($some as $row) {
                 $row = (object) $row;
                 $traced['request'][$part]['ms'][] = (float) $row->requestms;
@@ -269,117 +328,171 @@ foreach ($bylength as $answers => $sitting) {
                 }
             }
         }
-        foreach ($traced as $name => $parts) {
-            foreach ($parts as $part => $values) {
+        foreach ($traced as $name => $of) {
+            foreach ($of as $part => $values) {
                 $spans[$name][$part] = ['n' => count($values['ms']), 'p50ms' => round($quantile($values['ms'], 0.5), 2),
                     'p95ms' => round($quantile($values['ms'], 0.95), 2), 'queries' => $quantile($values['queries'], 0.5)];
             }
         }
     }
     $out['histories'][$answers] = ['sitting' => (int) $sitting->id, 'answers' => $answers, 'slots' => $slot, 'phases' => $phases,
-        'traced' => $spans];
+        'parts' => $sum, 'rest' => $calls, 'traced' => $spans];
 }
 
 $lengths = array_keys($out['histories']);
 $short = $out['histories'][$lengths[0]];
 $long = $out['histories'][end($lengths)];
-$grown = [];
-echo 'Replayed, by answers in the history (' . $repeat . " samples each, rolled back)\n";
-printf(
-    "%-38s %-7s %9s %9s %9s %7s %7s %9s %10s %10s\n",
-    'phase',
-    'answers',
-    'p50 ms',
-    'p95 ms',
-    'db ms',
-    'reads',
-    'writes',
-    'peak MiB',
-    'rows read',
-    'returned'
-);
-foreach ($short['phases'] as $name => $a) {
-    $b = $a;
-    foreach ($out['histories'] as $answers => $history) {
-        $b = $history['phases'][$name] ?? $b;
-        $p = $b;
+$figure = static fn(mixed $n): string => $n === null ? 'missing' : (string) $n;
+$said = static fn(array $of): string => $of === [] ? '-' : implode(', ', array_map(
+    static fn(string $table, int $n): string => $table . ' ' . $n,
+    array_map('strval', array_keys($of)),
+    $of
+));
+echo "{$out['site']['db']} {$out['site']['dbversion']}, Moodle {$out['site']['moodle']}, PHP {$out['site']['php']}\n\n";
+echo 'Replayed, by answers in the history (' . $repeat . " samples each, rolled back). Rows: fetched by index, scanned while a\n"
+    . "whole table was read, returned to PHP\n";
+$line = "%-38s %-7s %8s %8s %8s %7s %6s %8s %8s %8s %8s\n";
+printf($line, 'phase', 'answers', 'p50 ms', 'p95 ms', 'db ms', 'queries', 'writes', 'peak MiB', 'fetched', 'scanned', 'returned');
+$verdicts = [];
+$history = ['question_attempts', 'question_attempt_steps', 'question_attempt_step_data', 'local_catquizlab_attemptlog',
+    'local_catquiz_trace'];
+foreach (array_keys($short['phases']) as $name) {
+    $of = [];
+    foreach ($out['histories'] as $answers => $at) {
+        $p = $of[$answers] = $at['phases'][$name];
         printf(
-            "%-38s %-7d %9.2f %9.2f %9.2f %7s %7d %9.2f %10s %10s\n",
+            $line,
             $name,
             $answers,
-            $p['p50ms'],
-            $p['p95ms'],
-            $p['dbms'],
-            $p['queries'] ?? $p['reads'],
+            sprintf('%.2f', $p['p50ms']),
+            sprintf('%.2f', $p['p95ms']),
+            sprintf('%.2f', $p['dbms']),
+            $p['reads'],
             $p['writes'],
-            $p['peakmib'],
-            $p['rowsread'] ?? '-',
-            $p['rowsreturned'] ?? '-'
+            sprintf('%.2f', $p['peakmib']),
+            array_sum($p['fetched']),
+            array_sum($p['scanned']),
+            $figure($p['returned'])
         );
     }
-    $out['growth'][$name] = ['msperanswer' => round(($b['p50ms'] - $a['p50ms']) / max(1, $long['answers'] - $short['answers']), 5),
-        'readsperanswer' => round(($b['reads'] - $a['reads']) / max(1, $long['answers'] - $short['answers']), 5),
-        'rowsperanswer' => $a['rowsread'] === null || $b['rowsread'] === null ? null
-            : round(($b['rowsread'] - $a['rowsread']) / max(1, $long['answers'] - $short['answers']), 5)];
+    $verdict = phase_rows::judge($of, $history);
+    [$a, $b] = [$of[$lengths[0]]['p50ms'], end($of)['p50ms']];
+    if ($b > 2 * $a && $b > $a + 5) {
+        $verdict['grows'][] = "time: {$a} ms at {$lengths[0]} answers, {$b} at " . end($lengths);
+    }
+    $verdicts[$name] = $verdict;
+}
+foreach ($out['histories'] as $answers => $at) {
     printf(
-        "%-38s growth: %+.4f ms, %+.4f queries and %s rows read per answer of history\n",
-        '',
-        $out['growth'][$name]['msperanswer'],
-        $out['growth'][$name]['readsperanswer'],
-        $out['growth'][$name]['rowsperanswer'] === null ? '-' : sprintf('%+.4f', $out['growth'][$name]['rowsperanswer'])
+        "The oracle's three parts of one sample together, %d answers: %.2f ms p50, %.2f ms p95\n",
+        $answers,
+        $at['parts']['p50ms'],
+        $at['parts']['p95ms']
     );
-    if (str_starts_with($name, 'oracle')) {
-        if ($b['reads'] > $a['reads']) {
-            $grown[] = "{$name}: {$a['reads']} → {$b['reads']} reads";
-        }
-        if ($b['rowsread'] > $a['rowsread']) {
-            $grown[] = "{$name}: {$a['rowsread']} → {$b['rowsread']} rows read";
-        }
-        if ($b['p50ms'] > 2 * $a['p50ms'] && $b['p50ms'] > $a['p50ms'] + 5) {
-            $grown[] = "{$name}: {$a['p50ms']} → {$b['p50ms']} ms";
-        }
-    }
 }
-echo "\nRows read in the sitting of {$long['answers']} answers, by table; tables read from end to end (a planner does that of its"
-    . " own accord\nwith a table of a few pages, whatever index there is: see the rows)\n";
+
+echo "\nRows in the sitting of {$long['answers']} answers, by table\n";
 foreach ($long['phases'] as $name => $p) {
-    if ($p['tables'] !== [] || $p['scans'] !== []) {
-        $said = static fn(array $of): string => implode(', ', array_map(
-            static fn(string $table, int $n): string => $table . ' ' . $n,
-            array_map('strval', array_keys($of)),
-            $of
-        ));
-        printf("%-38s %s%s\n", $name, $said($p['tables']), $p['scans'] === [] ? '' : ' | whole table: ' . $said($p['scans']));
+    echo "{$name}\n  fetched by index: {$said($p['fetched'])}\n";
+    foreach ($p['scans'] as $table => $n) {
+        $size = $p['sizes'][$table] ?? null;
+        echo "  read from end to end: {$table}, {$n} time(s), {$p['scanned'][$table]} rows met; "
+            . ($size === null ? "size missing\n" : "the table has {$size['rows']} rows on {$size['pages']} page(s)\n");
+    }
+    if (isset($p['byindex'])) {
+        echo "  counter-check, led by the indexes: fetched {$said($p['byindex']['fetched'])}; read from end to end "
+            . $said($p['byindex']['scans']) . "\n";
     }
 }
-if ($rests !== []) {
-    echo "\nThe oracle's REST call, broken down (medians; each step less the one it contains)\n";
-    printf("%-8s %14s %18s %14s %14s\n", 'answers', 'server, setup', 'token, user, rights', 'the oracle', 'whole call');
-    foreach ($rests as $answers => $r) {
-        printf("%-8d %14.2f %18.2f %14.2f %14.2f\n", $answers, $r['setupms'], $r['authms'], $r['oraclems'], $r['wholems']);
+
+$grown = [];
+$missing = [];
+$out['rest'] = [];
+if ($token === '') {
+    $missing[] = 'the REST call: no worker token is set';
+} else {
+    echo "\nThe oracle's REST call, timed inside the request (medians and p95 of {$repeat} requests; the parts of a request add up"
+        . " to it)\n";
+    printf("%-22s", 'part');
+    foreach ($lengths as $answers) {
+        printf(' %10s %8s %8s', $answers . ' p50 ms', 'p95 ms', 'queries');
     }
+    echo "\n";
+    foreach (array_merge(array_keys($long['rest'][0]['parts']), ['whole call']) as $part) {
+        printf('%-22s', $part);
+        $queries = [];
+        foreach ($out['histories'] as $answers => $at) {
+            $ms = $part === 'whole call' ? array_column($at['rest'], 'whole')
+                : array_map(static fn(array $c): float => $c['parts'][$part]['ms'], $at['rest']);
+            $sent = array_map(static fn(array $c): int => $part === 'whole call'
+                ? (int) array_sum(array_column($c['parts'], 'queries')) : (int) $c['parts'][$part]['queries'], $at['rest']);
+            if ($quantile($ms, 0.0) < 0) {
+                $missing[] = "the REST call's part \"{$part}\" at {$answers} answers: a negative time is no measurement";
+            }
+            $out['rest'][$answers][$part] = ['p50ms' => round($quantile($ms, 0.5), 3), 'p95ms' => round($quantile($ms, 0.95), 3),
+                'queries' => $quantile($sent, 0.5), 'n' => count($ms)];
+            $queries[$answers] = $out['rest'][$answers][$part]['queries'];
+            printf(
+                ' %10.2f %8.2f %8d',
+                $out['rest'][$answers][$part]['p50ms'],
+                $out['rest'][$answers][$part]['p95ms'],
+                $queries[$answers]
+            );
+        }
+        echo "\n";
+        if ($part === 'the oracle' && $quantile($queries, 1.0) > $queries[$lengths[0]]) {
+            $grown[] = 'the oracle in its request: queries ' . json_encode($queries);
+        }
+    }
+    foreach ($out['histories'] as &$at) {
+        unset($at['rest']);
+    }
+    unset($at);
 }
+
 echo "\nTraced: the engine's spans in the sitting of {$long['answers']} answers, its first ten and last ten requests\n";
-printf("%-38s %9s %9s %9s %9s %8s %8s\n", 'span', 'first p50', 'p95', 'last p50', 'p95', 'queries', 'queries');
+$line = "%-38s %9s %9s %9s %9s %8s %8s\n";
+printf($line, 'span', 'first p50', 'p95', 'last p50', 'p95', 'queries', 'queries');
 uasort($long['traced'], static fn(array $x, array $y): int => ($y['last']['p50ms'] ?? 0) <=> ($x['last']['p50ms'] ?? 0));
 foreach ($long['traced'] as $name => $p) {
+    $ms = static fn(string $part, string $what): string => isset($p[$part]) ? sprintf('%.1f', $p[$part][$what]) : '-';
     printf(
-        "%-38s %9.1f %9.1f %9.1f %9.1f %8d %8d\n",
+        $line,
         $name,
-        $p['first']['p50ms'] ?? 0,
-        $p['first']['p95ms'] ?? 0,
-        $p['last']['p50ms'] ?? 0,
-        $p['last']['p95ms'] ?? 0,
-        $p['first']['queries'] ?? 0,
-        $p['last']['queries'] ?? 0
+        $ms('first', 'p50ms'),
+        $ms('first', 'p95ms'),
+        $ms('last', 'p50ms'),
+        $ms('last', 'p95ms'),
+        $p['first']['queries'] ?? '-',
+        $p['last']['queries'] ?? '-'
     );
 }
-if ($options['json'] !== '') {
-    $out += ['rest' => $rests, 'grown' => $grown];
-    file_put_contents((string) $options['json'], json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n");
+
+echo "\nJudged\n";
+foreach ($verdicts as $name => $verdict) {
+    if (str_starts_with($name, 'oracle')) {
+        foreach ($verdict['grows'] as $what) {
+            $grown[] = "{$name}: {$what}";
+        }
+        foreach ($verdict['missing'] as $what) {
+            $missing[] = "{$name}: {$what}";
+        }
+        echo $verdict['small'] === [] ? '' : "{$name}: read whole because small: " . implode('; ', $verdict['small']) . "\n";
+    }
 }
+$control = $verdicts['host: usage loaded']['grows'];
+echo 'Negative control, the usage loaded (its history is what it reads): ' . ($control === [] ? 'NOT FOUND TO GROW'
+    : 'found to grow: ' . implode('; ', $control)) . "\n";
 foreach ($grown as $what) {
     echo "GROWS WITH THE HISTORY: {$what}\n";
 }
-echo $grown === [] ? "PASS: no phase of the oracle grows with the history.\n" : "FAIL\n";
-exit($grown === [] ? 0 : 1);
+foreach ($missing as $what) {
+    echo "NOT MEASURED: {$what}\n";
+}
+$passed = $grown === [] && $missing === [] && $control !== [];
+if ($options['json'] !== '') {
+    $out += ['verdicts' => $verdicts, 'grown' => $grown, 'missing' => $missing, 'control' => $control, 'passed' => $passed];
+    file_put_contents((string) $options['json'], json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE) . "\n");
+}
+echo $passed ? "PASS: no phase of the oracle grows with the history.\n" : "FAIL\n";
+exit($passed ? 0 : 1);

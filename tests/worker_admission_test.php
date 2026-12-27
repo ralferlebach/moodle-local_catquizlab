@@ -299,6 +299,7 @@ final class worker_admission_test extends \advanced_testcase {
         $this->assertStringNotContainsString('none in the last 24 hours', $text, 'the claim just handed out');
 
         \local_catquizlab\local\live_progress::reset_caches();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\local\live_progress::admission_text(worker_registry::summary());
         $three = $DB->perf_get_reads() - $before;
@@ -306,6 +307,7 @@ final class worker_admission_test extends \advanced_testcase {
             $this->worker('w-' . $i, $i, time() + 20 * $i);
         }
         \local_catquizlab\local\live_progress::reset_caches();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\local\live_progress::admission_text(worker_registry::summary());
         $this->assertSame($three, $DB->perf_get_reads() - $before, 'no query per worker');

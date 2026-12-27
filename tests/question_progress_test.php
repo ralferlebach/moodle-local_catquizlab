@@ -830,6 +830,7 @@ final class question_progress_test extends \advanced_testcase {
             $projection = $DB->perf_get_queries() - $before;
             // Warmed once: the first call reads what is cached for the request after it, whatever the sittings.
             attempt_scheduler::queue_breakdown($this->experimentid);
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
             $before = $DB->perf_get_queries();
             attempt_scheduler::queue_breakdown($this->experimentid);
             $this->assertSame($n, $q['buckets']['held'][0]);
@@ -901,6 +902,7 @@ final class question_progress_test extends \advanced_testcase {
                 $DB->insert_records('local_catquizlab_attempt', $rows);
             }
             $this->snapshot(600);
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
             $before = $DB->perf_get_queries();
             $snapshot = $this->snapshot(600);
             $this->assertSame(6 * $per, $snapshot['total']);
@@ -1063,5 +1065,47 @@ final class question_progress_test extends \advanced_testcase {
         global $DB;
 
         return (int) $DB->get_field('adaptivequiz_attempt', 'uniqueid', ['id' => $engine]);
+    }
+
+    /**
+     * What a probe read while a page said 100 % of the questions.
+     *
+     * @return array<string, array{0: mixed[], 1: mixed[], 2: string|null}> The run, read again later, the contradiction.
+     */
+    public static function readings_at_all_questions(): array {
+        // As read on 24.12.2026 (Moodle 5.3): 360 of 360 questions, the third sitting being handed in.
+        $run = ['runid' => 429, 'done' => 2, 'total' => 3, 'failed' => 0, 'held' => 0, 'inflight' => 1, 'tracepending' => 0,
+            'questions' => 360, 'expected' => 360, 'ownsittings' => 1];
+
+        return [
+            'answered, being handed in' => [$run, [], null],
+            'answered, its trace on the way' => [['inflight' => 0, 'tracepending' => 1] + $run, [], null],
+            'answered between the two readings' => [['questions' => 341] + $run, ['done' => 2, 'questions' => 360], null],
+            'ended between the two readings' => [['questions' => 341] + $run, ['done' => 3, 'questions' => 360], null],
+            'nothing open' => [['done' => 3, 'inflight' => 0, 'ownsittings' => 0] + $run, [], null],
+            'one question open' => [['questions' => 359] + $run, ['done' => 2, 'questions' => 359], '359 of 360 questions'],
+            'a sitting waits' => [['inflight' => 0] + $run, [], '1 sitting(s) wait'],
+            'one handed in, another waits' => [['done' => 1, 'ownsittings' => 2] + $run, [], '1 sitting(s) wait'],
+            'how many there are is not known' => [['expected' => null] + $run, [], 'not known'],
+        ];
+    }
+
+    /**
+     * #181, #199 (re-audit 2026122400): 100 % of the questions stands while the last sitting is handed in, and is a
+     * contradiction while a question is unanswered or a sitting waits.
+     *
+     * @dataProvider readings_at_all_questions
+     * @param mixed[] $run The run as read.
+     * @param mixed[] $later The same a moment later.
+     * @param string|null $why The contradiction; null: none.
+     * @return void
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('readings_at_all_questions')]
+    public function test_all_questions_answered_is_not_all_sittings_ended(array $run, array $later, ?string $why): void {
+        $said = question_progress::not_complete([$run], $later === [] ? [] : [429 => $later]);
+        $this->assertCount($why === null ? 0 : 1, $said);
+        if ($why !== null) {
+            $this->assertStringContainsString($why, $said[0]);
+        }
     }
 }

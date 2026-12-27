@@ -501,6 +501,40 @@ class question_progress {
         return $pool > 0 ? min($max, $pool) : $max;
     }
 
+    /**
+     * Why "100 % of the questions" cannot be right while sittings are open — for the probes that watch a run (#141, #181).
+     *
+     * Questions answered are not sittings ended: when the last answer is stored, its sitting is still to be handed in and
+     * collected. So 100 % with a sitting open stands only where every question is really answered and none waits: each open
+     * run's number of questions is known and reached, and each of its open sittings is in flight or has its trace on the way.
+     *
+     * @param mixed[][] $runs Runs as a probe read them: runid, questions, expected (null: not known), ownsittings (left),
+     *     inflight, tracepending.
+     * @param mixed[][] $later Run => done and questions, where they were read again a moment later.
+     * @return string[] One sentence for each run that contradicts it.
+     */
+    public static function not_complete(array $runs, array $later = []): array {
+        $out = [];
+        foreach ($runs as $run) {
+            $id = (int) $run['runid'];
+            $since = max(0, (int) ($later[$id]['done'] ?? 0) - (int) $run['done']);
+            $waiting = (int) $run['ownsittings'] - (int) $run['inflight'] - (int) $run['tracepending'];
+            $answered = max((int) $run['questions'], (int) ($later[$id]['questions'] ?? 0));
+            if ((int) $run['ownsittings'] - $since <= 0) {
+                continue;
+            }
+            if ($waiting > 0) {
+                $out[] = "run {$id}: {$waiting} sitting(s) wait to be played";
+            } else if ($run['expected'] === null) {
+                $out[] = "run {$id}: how many questions there are is not known";
+            } else if ($answered < (int) $run['expected']) {
+                $out[] = "run {$id}: {$answered} of {$run['expected']} questions answered";
+            }
+        }
+
+        return $out;
+    }
+
     /** @var array<int, array{fixedform: bool, poolsize: int, maxquestions: int, planned: int}> Per run, its limits. */
     protected static array $limits = [];
 

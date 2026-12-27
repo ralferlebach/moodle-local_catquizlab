@@ -355,15 +355,27 @@ class live_progress {
         ];
         // The times rest on the same counts the bar shows (#125).
         $snapshot['time'] = eta::estimate($experimentid, ['forecast' => $forecast] + $snapshot, $now);
-        $times = array_column($snapshot['time']['runs'], 'text', 'runid');
-        foreach ($snapshot['runs'] as $i => $row) {
-            $snapshot['runs'][$i]['time'] = $times[$row['runid']] ?? null;
-        }
+        $snapshot = self::with_run_times($snapshot);
         // A long run list is folded; the overall figures are what is watched.
         $snapshot['manyruns'] = count($snapshot['runs']) > self::FOLD_RUNS;
         // Mustache in PHP has no ".length": the per-run table never rendered. A run has a row each, and an experiment
         // without runs is empty_snapshot()'s.
         $snapshot['hasruns'] = true;
+
+        return $snapshot;
+    }
+
+    /**
+     * The runs' times as text, in the runs' rows.
+     *
+     * @param mixed[] $snapshot A snapshot with its times.
+     * @return array<mixed>
+     */
+    public static function with_run_times(array $snapshot): array {
+        $times = array_column($snapshot['time']['runs'], 'text', 'runid');
+        foreach ($snapshot['runs'] as $i => $row) {
+            $snapshot['runs'][$i]['time'] = $times[$row['runid']] ?? null;
+        }
 
         return $snapshot;
     }

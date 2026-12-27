@@ -524,6 +524,39 @@ class engine_validity {
     }
 
     /**
+     * Name the runs a pass goes through next: what the rules need of one of them is read for all of them, when it is asked
+     * for and not before (#199 AK02).
+     *
+     * @param int[] $runids The runs.
+     * @return void
+     */
+    public static function ahead(array $runids): void {
+        self::$memo['batch'] = $runids;
+    }
+
+    /**
+     * Why there is nothing to measure for engine attempts without a row of the engine: unmeasured_reason() for many at once.
+     *
+     * @param int[] $engineattemptids The adaptivequiz attempts, none of them with a CAT attempt.
+     * @return array<int, string> Each with one of UNKNOWN_REASONS.
+     */
+    public static function reasons_without_cat_attempt(array $engineattemptids): array {
+        global $DB;
+
+        if ($engineattemptids === []) {
+            return [];
+        }
+        if (!self::available()) {
+            return array_fill_keys($engineattemptids, self::UNKNOWN_ENGINE_UNAVAILABLE);
+        }
+        [$insql, $params] = $DB->get_in_or_equal($engineattemptids, SQL_PARAMS_NAMED, 'att');
+        $there = $DB->get_fieldset_select('adaptivequiz_attempt', 'id', "id $insql", $params);
+
+        return array_fill_keys(array_map('intval', $there), self::UNKNOWN_NO_CAT_ATTEMPT)
+            + array_fill_keys($engineattemptids, self::UNKNOWN_NO_ENGINE_ATTEMPT);
+    }
+
+    /**
      * The thresholds the engine ran the test with: from the settings of the run's test.
      *
      * @param int $runid The run.
@@ -532,6 +565,10 @@ class engine_validity {
     public static function thresholds(int $runid): array {
         if (isset(self::$memo['thresholds'][$runid])) {
             return self::$memo['thresholds'][$runid];
+        }
+        $batch = self::$memo['batch'] ?? [];
+        if (!isset(self::$memo['settings'][$runid]) && in_array($runid, $batch, true)) {
+            self::preload($batch);
         }
         $settings = self::$memo['settings'][$runid] ?? provisioning_check::engine_settings($runid) ?? [];
         $semax = $settings['catquiz_standarderrorgroup']['catquiz_standarderror_max'] ?? null;

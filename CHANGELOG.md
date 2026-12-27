@@ -6,15 +6,60 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-24 — Version 2026122400. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-25 — Version 2026122500. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of sixteen builds, newest first: 2026122400 (this one), 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of seventeen builds, newest first: 2026122500 (this one), 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122500 — 2026-12-25 (re-audit 2026122400, closing order of 24.12.2026)
+
+#### Fixed (red CI)
+
+- Progress (#199 AK07): a stored card said "as of", "ends" and "remaining" of the minute it was built in, in the time zone of
+  whoever caused the build. Times are kept as times now and said when the card is read, to the reader's clock and zone. The
+  test had found a real difference; it now also reads three minutes later and in another zone.
+- Checks that play (#201): `check_workers` could read a worker that had just started before the kernel had given it its
+  environment, and took the empty answer for "no fault set". It reads again for up to a second while the process lives. An
+  environment that stays unreadable is said and is not harmless: such a worker is asked to stop.
+- Coverage on Moodle 5.3 (#190): PHPUnit 11 takes its scope from `<source>` only, found none in `phpunit.xml` and wrote no
+  report. `phpunit-11.xml` is for Moodle 5; the gate measures with the CI's own command.
+- Five tests that compare numbers of queries depended on the clock: the load guard counts again every fifteen seconds, and what it
+  counted for a view is kept for one second. They settle it first now; the budget of an unchanged poll is the 12 queries a
+  request of its own takes.
+
+#### Fixed (#198: which commit was played)
+
+- A run whose executions recorded no engine kept the commit of its setup, as if it had been played under it. Three states
+  now: a commit the executions recorded; proven to be without git (a ZIP installation, where the component versions stand in);
+  not known. The last pairs with nothing (`engine-commit-unproven`). The commit of the setup is told as such, beside it.
+- **After the upgrade**: a run from before build 2026122400 that was set up with a git checkout of the engine has no proven
+  commit. It can neither be a CLASSIC reference nor have one until it is played again. Its own results stay as they are.
+- What proves each side is told in the same words on the assignment's page, in the pair list and in the research package (four
+  new columns); `detection.R` stops at a pair whose two engines are not proven to be the same.
+
+#### Changed (#199: what a CLASSIC reference costs)
+
+- The comparison with a reference was computed anew at every view, run by run, also where the figures below it were stored. It
+  is decided from facts of each run now, read for all runs together and kept for each that has ended. The number of queries
+  does not depend on the number of runs, computed or stored; with one run still playing, only that one is read.
+- Cron runs one build after another in one process. The second went on with the reference as the first had looked it up: a source
+  corrected in between was shown as compared before, under its new revision. Each build starts from the database now.
+- Deleting a person's data raises the revision of the runs it was in; stored figures of them went on being shown.
+
+#### Changed (#183 AK04, #181: probes)
+
+- `cli/phase_profile.php`: the parts of the REST call are timed inside one request and add up to it; before, they were
+  differences of medians of separate requests and could be negative. Rows fetched by index, met in a table read from end to end,
+  and returned are three figures. A small table read whole is said with its size and checked once more by index; a figure that
+  is missing is no pass; loading the whole history is the negative control and must be found to grow.
+- `cli/smoke.php`: 100 % of the questions is accepted while the last sitting is handed in, as for the single run. It stays an
+  error while a question is unanswered or a sitting waits.
+- `cli/seed_reference.php`: two finished experiments with a CLASSIC reference, for `cli/bench_http.php`.
 
 ### Build 2026122400 — 2026-12-24 (re-audit 2026122301, closing order of 23.12.2026)
 

@@ -1,6 +1,6 @@
 # Abschluss-Snapshots und Revisionen (#199)
 
-Stand: Build 2026122400. Code: `classes/local/run_revision.php`, `classes/local/result_snapshots.php`,
+Stand: Build 2026122500. Code: `classes/local/run_revision.php`, `classes/local/result_snapshots.php`,
 `classes/local/live_revision.php`, `classes/local/results_query.php` (`pass_over()`), `classes/local/pass_aggregate.php`,
 `classes/task/build_snapshots.php`, `classes/task/maintain_snapshots.php`, `classes/external/prepare_results.php`.
 
@@ -12,6 +12,7 @@ Stand: Build 2026122400. Code: `classes/local/run_revision.php`, `classes/local/
 | Ansicht | ein Aggregat einer Auswahl, deren Läufe alle beendet sind | dieselbe Auswahl |
 | Teil | Zwischenstand eines Aggregats über die beendeten Läufe einer Auswahl, die noch spielt | dieselbe Auswahl; die laufenden Läufe werden live dazugerechnet |
 | Skalenergebnisse | gültige Skalenergebnisse je Sitzung eines beendeten Laufs, gepackt | Robustheit, solange ein anderer Lauf spielt oder eine andere Auswahl gefragt ist |
+| Tatsachen | je beendetem Lauf und für sich: Kennzeichen von Pool, Skalen und Personen; Engine der Ausführungen; Sitzungen des Modusvergleichs mit dem Ergebnis ihrer Prüfung gegen das Orakel. Keine Antwort, kein Text | Modusvergleich, Statuszeile, Paarliste und Export mit CLASSIC-Referenz, auch neben laufenden Läufen |
 | Vertrag | was die Sitzungen eines beendeten Laufs vom Parametervertrag zeigten | Laufseite, Forschungspaket |
 | Fortschritt | Zahlen und Zeiten eines beendeten Experiments, als Karte (mit Läufen) und davon getrennt die wenigen Zahlen für die Gesamtsumme | Übersicht, eigene Seite, Live-Abfrage |
 
@@ -31,6 +32,11 @@ Revision wird nie ausgeliefert.
   beider Seiten, die gespielte Engine, die Testeinstellungen der Engine sowie Anzahl und Summen von Items, Skalen und
   Personen. Grenze: Wer ein Personenprofil von Hand in der Datenbank ändert, ohne dass sich Länge oder Fähigkeitssumme
   ändern, wird erst beim nächsten Bau bemerkt. Kein Codeweg tut das.
+- **Tatsachen je Lauf** gelten unter dem Zähler ihres eigenen Laufs. Ändert sich ein Lauf der Quelle, wird nur er neu
+  gelesen. Die Kennzeichen von Pool, Skalen und Personen gelten, solange Anzahl, höchste ID und Summen der Zeilen gleich
+  sind; sie gelten auch, während der Lauf noch spielt.
+- **Zeiten im Fortschritt:** Gespeichert sind Zeitpunkte. Texte wie „Stand“, „Ende“ und „noch“ entstehen beim Lesen, zur Uhr
+  des Aufrufs und in der Zeitzone der lesenden Person.
 - **Eine Revision je Ausgabe:** Ändert sich ein beendeter Lauf, während eine Seite oder ein Export ihn liest, endet das
   Lesen mit `snapshot:changed` und beginnt einmal von vorn. CSV und JSON werden erst gesendet, wenn sie vollständig
   sind. Ausnahme ist die Schrittebene: Sie läuft direkt durch und endet bei einer Änderung mit der Zeile
@@ -51,10 +57,12 @@ Revision wird nie ausgeliefert.
 - **Kleine Auswahl:** wird beim Öffnen berechnet und danach im Hintergrund gespeichert.
 - **Laufendes Experiment:** Beendete Läufe werden nicht noch einmal gelesen, weder ihre Spuren noch ihre Blöcke. Das gilt
   für Übersicht, Item-Nutzung, Exposition, Provenienz und Skalen. Die Reiter Robustheit und Modusvergleich werten alle
-  Läufe gemeinsam aus (Paare über Läufe hinweg, Ränge) und lassen sich nicht aus Summen zusammensetzen. Robustheit wird
+  Läufe gemeinsam aus (Paare über Läufe hinweg, Ränge) und lassen sich nicht aus Summen zusammensetzen. Der Modusvergleich
+  rechnet aus den Tatsachen der beendeten Läufe und liest nur die laufenden live, mit und ohne CLASSIC-Referenz. Robustheit wird
   aus den Blöcken und den gespeicherten Skalenergebnissen neu gerechnet, ohne eine Spur der beendeten Läufe zu lesen.
   Diese Rechnung bleibt: bei 100 Läufen mit 50 000 Sitzungen gut 2 bis 3 Sekunden.
-- **Abfragen je Lauf:** keine, auf keinem Reiter (`query_growth_test::test_no_tab_reads_run_by_run`). Ausnahme ist der
+- **Abfragen je Lauf:** keine, auf keinem Reiter (`query_growth_test::test_no_tab_reads_run_by_run`; mit CLASSIC-Referenz
+  `classic_reference_test::test_a_reference_costs_the_same_for_any_number_of_runs`). Ausnahme ist der
   Vergleich im Testverlauf: eine ganze Spur je gezeichneter Linie, weil die Linie aus ihr entsteht.
 - **Übersicht aller Experimente:** Erst wird die Seite geschnitten, dann gelesen. Von jedem beendeten Experiment kommen
   die wenigen Zahlen der Gesamtsumme, eine Karte nur für die Experimente dieser Seite. Offene Experimente werden immer
@@ -78,5 +86,6 @@ unvollständig ist: Populationsfehler, Design-Verluste, unvollständiges Design,
 
 - `profile=1` auf der Ergebnisseite (nur Administratoren): Phasen, Cache- und Snapshot-Treffer und je normalisierter
   Abfrage Aufrufe, Zeilen, Zeit und Tabellen, sofern die Datenbank Statistiken liefert. Keine Werte, keine Token.
+- `cli/seed_reference.php`: zwei beendete Experimente, das zweite mit dem ersten als CLASSIC-Referenz, für diese Messung.
 - `cli/bench_http.php`: jeder Aufruf mit Zeit, PHP-Spitze, Abfragen, gelesenen Zeilen, Bytes der Spuren und der Antwort,
   kalt und warm. „Zeilen gelesen“ kennt nur MariaDB, „Blockbytes“ nur PostgreSQL; beide sind keine Spurgröße.

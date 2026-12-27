@@ -64,7 +64,7 @@ class result_snapshots {
     protected static bool $building = false;
 
     /** @var int[] Reads and hits of this request, for the request profile and the tests. */
-    public static array $figures = ['hit' => 0, 'miss' => 0, 'stored' => 0];
+    public static array $figures = ['hit' => 0, 'miss' => 0, 'stored' => 0, 'kept' => 0, 'read' => 0];
 
     /** @var array<string, array{token: string|null, runs: array<int, int>, finished: array<int, bool>, engine: string[]}> Per request. */
     protected static array $states = [];
@@ -76,7 +76,7 @@ class result_snapshots {
      */
     public static function reset(): void {
         self::$states = [];
-        self::$figures = ['hit' => 0, 'miss' => 0, 'stored' => 0];
+        self::$figures = ['hit' => 0, 'miss' => 0, 'stored' => 0, 'kept' => 0, 'read' => 0];
         self::$block = null;
     }
 
@@ -87,6 +87,21 @@ class result_snapshots {
      */
     public static function forget_states(): void {
         self::$states = [];
+    }
+
+    /**
+     * Forget all that this process looked up of runs and references: before figures are computed anew in a process that did so
+     * before — cron runs one build after another —, or what was read then is stored as what is true now (#199 AK05).
+     *
+     * @return void
+     */
+    public static function afresh(): void {
+        self::$states = [];
+        classic_reference::reset_caches();
+        engine_use::reset_caches();
+        engine_validity::reset();
+        results_query::reset_caches();
+        results_export::reset_caches();
     }
 
     /**
@@ -119,16 +134,17 @@ class result_snapshots {
     /**
      * What every entry depends on beside its runs: versions, format, settings, language.
      *
+     * @param bool $spoken Whether the entry holds text: without, it is the same in every language.
      * @return string
      */
-    public static function algorithm(): string {
+    public static function algorithm(bool $spoken = true): string {
         $versions = [];
         foreach (['local_catquizlab', 'local_catquiz', 'mod_adaptivequiz', 'adaptivequizcatmodel_catquiz'] as $component) {
             $versions[$component] = (string) get_config($component, 'version');
         }
 
         return hash('sha256', (string) json_encode([self::FORMAT, $versions, live_revision::settings_fingerprint(true),
-            current_language()]));
+            $spoken ? current_language() : '']));
     }
 
     /**
@@ -369,6 +385,95 @@ class result_snapshots {
                     $out[] = $keys[$key];
                 }
             }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The tokens of runs that have ended, for facts(); null for one that plays.
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, string|null>
+     */
+    public static function run_tokens(array $runids): array {
+        $out = [];
+        $state = $runids === [] ? [] : self::state($runids);
+        foreach ($runids as $runid) {
+            $out[$runid] = empty($state['finished'][$runid]) ? null : self::run_token_from($runid, $state);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Facts of many runs, each kept by itself under a token its caller names: what is there is read in one query, the
+     * others are computed together, and a build stores them (#199 AK02/AK04).
+     *
+     * Without text, and so the same in every language. A run whose token is null is computed and never stored.
+     *
+     * @param string $name What they are, with what they depend on beside the run.
+     * @param callable $tokens The runs' tokens now: run => token or null. Asked again before anything is stored.
+     * @param callable $compute Computes the facts of some of the runs: int[] => run => fact.
+     * @param int[] $experiments Run => its experiment, in the order wanted.
+     * @return array<int, mixed> Run => its fact, in that order.
+     */
+    public static function facts(string $name, callable $tokens, callable $compute, array $experiments): array {
+        $runids = array_keys($experiments);
+        if ($runids === []) {
+            return [];
+        }
+        $now = $tokens($runids);
+        $keys = [];
+        foreach ($runids as $runid) {
+            if ($now[$runid] !== null) {
+                $keys[hash('sha256', "facts|$name|$runid")] = $runid;
+            }
+        }
+        $there = [];
+        foreach (array_chunk($keys, 500, true) as $chunk) {
+            $rows = self::read_raw(array_keys($chunk));
+            foreach ($chunk as $key => $runid) {
+                $row = $rows[$key] ?? null;
+                $value = $row !== null && (string) $row->revision === self::stamp((string) $now[$runid], false)
+                    ? self::unpack($row) : null;
+                if ($value !== null) {
+                    $there[$runid] = $value[0];
+                }
+            }
+        }
+        // Counted apart from the entries a page shows: facts found, and facts read now.
+        self::$figures['kept'] += count($there);
+        self::$figures['read'] += count($runids) - count($there);
+        $missing = array_values(array_diff($runids, array_keys($there)));
+        if ($missing !== []) {
+            // One that plays is read live by every view; the others are a build's.
+            self::demanded(array_values(array_filter($missing, static fn(int $id): bool => $now[$id] !== null)));
+            $start = microtime(true);
+            $made = $compute($missing);
+            $took = (int) round((microtime(true) - $start) * 1000 / count($missing));
+            $there += $made;
+            if (self::$building) {
+                self::$states = [];
+                foreach ($tokens($missing) as $runid => $token) {
+                    if ($token !== null && $token === $now[$runid] && array_key_exists($runid, $made)) {
+                        $key = hash('sha256', "facts|$name|$runid");
+                        // Two builds of the same: the second finds the entry of the first or writes the same.
+                        $lock = self::lock($key, self::WAIT);
+                        if ($lock !== null) {
+                            try {
+                                self::write($key, $experiments[$runid], $runid, 'facts', $token, $made[$runid], $took, 0, false);
+                            } finally {
+                                $lock->release();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $out = [];
+        foreach ($runids as $runid) {
+            $out[$runid] = $there[$runid];
         }
 
         return $out;
@@ -783,10 +888,11 @@ class result_snapshots {
      * The revision stamp of an entry: the token of its runs and what every entry depends on.
      *
      * @param string $token The token.
+     * @param bool $spoken Whether the entry holds text.
      * @return string
      */
-    protected static function stamp(string $token): string {
-        return hash('sha256', $token . '|' . self::algorithm());
+    protected static function stamp(string $token, bool $spoken = true): string {
+        return hash('sha256', $token . '|' . self::algorithm($spoken));
     }
 
     /**
@@ -929,6 +1035,7 @@ class result_snapshots {
      * @param mixed $value The value.
      * @param int $buildms What it took.
      * @param int $entries For the head of a run's blocks: how many there are.
+     * @param bool $spoken Whether it holds text.
      * @return bool Whether it was stored (not when it is larger than an entry may be).
      */
     protected static function write(
@@ -939,7 +1046,8 @@ class result_snapshots {
         string $token,
         mixed $value,
         int $buildms,
-        int $entries = 0
+        int $entries = 0,
+        bool $spoken = true
     ): bool {
         global $DB;
 
@@ -955,7 +1063,7 @@ class result_snapshots {
         }
         $now = time();
         $row = (object) ['entrykey' => $key, 'experimentid' => $experimentid, 'runid' => $runid, 'name' => $name,
-            'revision' => self::stamp($token), 'checksum' => hash('sha256', $packed), 'bytes' => strlen($payload),
+            'revision' => self::stamp($token, $spoken), 'checksum' => hash('sha256', $packed), 'bytes' => strlen($payload),
             'buildms' => $buildms, 'entries' => $entries, 'payload' => $payload, 'timecreated' => $now, 'timeused' => $now];
         // The builder holds the entry's lock: found is found, and the unique key stands behind it.
         $id = $DB->get_field('local_catquizlab_snapshot', 'id', ['entrykey' => $key]);
@@ -1048,12 +1156,15 @@ class result_snapshots {
     public static function touch(int $experimentid): void {
         global $DB;
 
+        // What its CLASSIC reference rests on is kept with the source, and used here.
+        [$insql, $params] = $DB->get_in_or_equal(array_filter([$experimentid,
+            (int) (classic_reference::active($experimentid)->sourceexperimentid ?? 0)]), SQL_PARAMS_NAMED, 'ex');
         $DB->set_field_select(
             'local_catquizlab_snapshot',
             'timeused',
             time(),
-            'experimentid = :experiment AND timeused < :day',
-            ['experiment' => $experimentid, 'day' => time() - DAYSECS]
+            "experimentid $insql AND timeused < :day",
+            $params + ['day' => time() - DAYSECS]
         );
     }
 }

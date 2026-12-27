@@ -217,7 +217,7 @@ class provider implements
         global $DB;
 
         if ($context instanceof context_system) {
-            $DB->delete_records_select('local_catquizlab_person', 'moodleuserid IS NOT NULL');
+            self::delete_people('moodleuserid IS NOT NULL', []);
             // The audits stay as records of what happened; who did it is no longer said.
             $DB->execute('UPDATE {local_catquizlab_globalop} SET userid = 0');
             $DB->execute('UPDATE {local_catquizlab_importlog} SET userid = 0');
@@ -237,9 +237,7 @@ class provider implements
         if (!self::has_system_context($contextlist->get_contexts())) {
             return;
         }
-        $DB->delete_records('local_catquizlab_person', [
-            'moodleuserid' => $contextlist->get_user()->id,
-        ]);
+        self::delete_people('moodleuserid = :person', ['person' => $contextlist->get_user()->id]);
         $DB->set_field('local_catquizlab_globalop', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
         $DB->set_field('local_catquizlab_importlog', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
         $DB->set_field('local_catquizlab_classicref', 'usercreated', 0, ['usercreated' => $contextlist->get_user()->id]);
@@ -263,11 +261,29 @@ class provider implements
             return;
         }
         [$insql, $params] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
-        $DB->delete_records_select('local_catquizlab_person', "moodleuserid $insql", $params);
+        self::delete_people("moodleuserid $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_globalop} SET userid = 0 WHERE userid $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_importlog} SET userid = 0 WHERE userid $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_classicref} SET usercreated = 0 WHERE usercreated $insql", $params);
         $DB->execute("UPDATE {local_catquizlab_classicref} SET userrevoked = 0 WHERE userrevoked $insql", $params);
+    }
+
+    /**
+     * Delete people, and say so to what was computed of their runs (#199 AK05): a comparison stored before would go on
+     * showing them.
+     *
+     * @param string $select Which.
+     * @param mixed[] $params Its parameters.
+     * @return void
+     */
+    protected static function delete_people(string $select, array $params): void {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        $runids = $DB->get_fieldset_select('local_catquizlab_person', 'DISTINCT runid', $select, $params);
+        $DB->delete_records_select('local_catquizlab_person', $select, $params);
+        \local_catquizlab\local\run_revision::bump(array_map('intval', $runids));
+        $transaction->allow_commit();
     }
 
     /**

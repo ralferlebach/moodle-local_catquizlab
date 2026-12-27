@@ -172,26 +172,49 @@ class manifest {
      * @return string|null The 40-character commit hash, or null if unavailable.
      */
     public static function engine_commit(): ?string {
-        $dir = \core_component::get_component_directory('local_catquiz');
-        if ($dir === null) {
+        $commit = self::engine_checkout();
+
+        return is_string($commit) ? $commit : null;
+    }
+
+    /**
+     * The commit of the engine's checkout, told apart from an engine that is none (#198 AK02).
+     *
+     * @param string|null $dir The engine's directory; null for the installed one.
+     * @return string|null|false The commit; null where the engine is installed without git; false where it is a checkout
+     *     whose commit cannot be read — which says nothing of the kind "no git here".
+     */
+    public static function engine_checkout(?string $dir = null): string|null|false {
+        $dir ??= \core_component::get_component_directory('local_catquiz');
+        if ($dir === null || !file_exists($dir . '/.git')) {
             return null;
         }
-
-        $headfile = $dir . '/.git/HEAD';
-        if (!is_readable($headfile)) {
-            return null;
-        }
-
-        $head = trim((string) file_get_contents($headfile));
-        if (strpos($head, 'ref:') === 0) {
-            $ref = trim(substr($head, 4));
-            $reffile = $dir . '/.git/' . $ref;
-            if (!is_readable($reffile)) {
-                return null;
+        $git = $dir . '/.git';
+        if (is_file($git)) {
+            // A submodule or a worktree: the file names the directory.
+            if (preg_match('/^gitdir: (.+)$/m', (string) @file_get_contents($git), $m) !== 1) {
+                return false;
             }
-            $head = trim((string) file_get_contents($reffile));
+            $git = str_starts_with(trim($m[1]), '/') ? trim($m[1]) : $dir . '/' . trim($m[1]);
+        }
+        // A worktree keeps its own HEAD and shares the references.
+        $common = trim((string) @file_get_contents($git . '/commondir'));
+        $shared = $common === '' ? $git : (str_starts_with($common, '/') ? $common : $git . '/' . $common);
+        $head = trim((string) @file_get_contents($git . '/HEAD'));
+        if (str_starts_with($head, 'ref:')) {
+            $ref = trim(substr($head, 4));
+            $head = trim((string) @file_get_contents($git . '/' . $ref)) ?: trim((string) @file_get_contents($shared . '/' . $ref));
+            if (
+                $head === '' && preg_match(
+                    '/^([0-9a-f]{40}) ' . preg_quote($ref, '/') . '$/m',
+                    (string) @file_get_contents($shared . '/packed-refs'),
+                    $m
+                ) === 1
+            ) {
+                $head = $m[1];
+            }
         }
 
-        return preg_match('/^[0-9a-f]{40}$/', $head) === 1 ? $head : null;
+        return preg_match('/^[0-9a-f]{40}$/', $head) === 1 ? $head : false;
     }
 }

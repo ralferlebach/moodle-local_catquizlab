@@ -18,6 +18,7 @@ namespace local_catquizlab;
 
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\engine_use;
+use local_catquizlab\local\manifest;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\engine_use::class)]
 /**
@@ -44,7 +45,8 @@ final class engine_use_test extends \advanced_testcase {
      * The run is set up at hour 10, its manifest names version A unless the case says otherwise.
      *
      * @return array<string, array<mixed>> log [hour, version, info], history [hour, outcome, version stamped or null],
-     *     manifest version (or false for none), the version proven or the problem.
+     *     manifest version (or false for none), the version proven or the problem; and what is known of the commit where it is
+     *     not that there is none: false for not known.
      */
     public static function courses(): array {
         $install = [1, self::A, 'Plugin installed'];
@@ -55,7 +57,7 @@ final class engine_use_test extends \advanced_testcase {
             'the pin untouched, recorded' => [[$install], [[20, 'started', self::A], [20, 'bound', self::A],
                 [21, 'collected', null]], self::A, self::A],
             'updated between the setup and the play' => [[$install, $update(15)],
-                [[20, 'started', null], [21, 'collected', null]], self::A, self::B],
+                [[20, 'started', null], [21, 'collected', null]], self::A, self::B, false],
             'updated between the setup and the play, recorded' => [[$install, $update(15)],
                 [[20, 'started', self::B], [21, 'collected', null]], self::A, self::B],
             'updated after the last end' => [[$install, $update(30)],
@@ -99,10 +101,17 @@ final class engine_use_test extends \advanced_testcase {
      * @param mixed[] $history The history of the run's sitting.
      * @param int|false $manifest The version the manifest names.
      * @param int|string $proven The version, or the problem.
+     * @param bool|null $commit null: installed without git; false: the commit is not known.
      * @return void
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('courses')]
-    public function test_what_is_proven(array $log, array $history, int|false $manifest, int|string $proven): void {
+    public function test_what_is_proven(
+        array $log,
+        array $history,
+        int|false $manifest,
+        int|string $proven,
+        ?bool $commit = null
+    ): void {
         global $DB;
 
         $this->resetAfterTest();
@@ -134,9 +143,19 @@ final class engine_use_test extends \advanced_testcase {
             array_fill_keys(engine_use::COMPONENTS, is_int($proven) ? (string) $proven : null),
             $use['plugins']
         );
+        $problems = $commit === false ? ['engine-commit-unproven:local_catquiz'] : [];
         $this->assertSame(
-            is_int($proven) ? [] : array_map(static fn(string $c): string => $proven . ':' . $c, engine_use::COMPONENTS),
+            is_int($proven) ? $problems : array_map(static fn(string $c): string => $proven . ':' . $c, engine_use::COMPONENTS),
             $use['problems']
+        );
+        if (is_int($proven)) {
+            $this->assertSame($commit, $use['commit']);
+        }
+        $stamped = count(array_filter($history, static fn(array $h): bool => $h[2] !== null));
+        $open = count(array_filter($history, static fn(array $h): bool => $h[1] === 'started' && $h[2] === null));
+        $this->assertSame(
+            implode('+', array_filter([$stamped > 0 ? 'history' : '', $stamped === 0 || $open > 0 ? 'upgrade-log' : ''])),
+            $use['proof']
         );
         $this->assertEquals($record, $DB->get_record('local_catquizlab_run', ['id' => $run->id]), 'nothing filled in');
     }
@@ -162,6 +181,86 @@ final class engine_use_test extends \advanced_testcase {
         $this->assertSame([], $use['problems']);
         $write(str_repeat('b', 40));
         $this->assertSame(['engine-changed-while-played:commit'], engine_use::of_runs([$record])[(int) $run->id]['problems']);
+    }
+
+    /**
+     * The commit noted at the setup proves nothing of the executions: kept as what it is, and the played one said not known
+     * where the history does not record it (re-audit 2026122400).
+     *
+     * @return void
+     */
+    public function test_the_setups_commit_is_no_execution(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run(['experimentid' => $generator->create_experiment()->id]);
+        $setup = str_repeat('a', 40);
+        $DB->delete_records_list('upgrade_log', 'plugin', engine_use::COMPONENTS);
+        foreach (engine_use::COMPONENTS as $component) {
+            $DB->insert_record('upgrade_log', (object) ['type' => 0, 'plugin' => $component, 'details' => '',
+                'backtrace' => '', 'userid' => 0, 'version' => self::A, 'targetversion' => self::A,
+                'info' => 'Plugin installed', 'timemodified' => self::T]);
+        }
+        $DB->update_record('local_catquizlab_run', (object) ['id' => $run->id, 'timecreated' => self::T + HOURSECS,
+            'manifestjson' => json_encode(['engine' => ['githash' => $setup]])]);
+        $write = static fn(string $outcome, ?string $commit): int => (int) $DB->insert_record(
+            'local_catquizlab_attemptlog',
+            (object) ['attemptid' => 1, 'runid' => $run->id, 'outcome' => $outcome, 'timecreated' => self::T + 2 * HOURSECS,
+                'engine' => $commit === null ? null : implode('/', [self::A, self::A, self::A, $commit])]
+        );
+        $use = static function () use ($DB, $run): array {
+            return engine_use::of_runs([$DB->get_record('local_catquizlab_run', ['id' => $run->id])])[(int) $run->id];
+        };
+        $line = static fn(string $commit): string => implode('/', [self::A, self::A, self::A, $commit]);
+        // Nothing recorded: the versions from the upgrade log, no commit — whatever the setup noted.
+        $first = $write(attempt_history::STARTED, null);
+        $this->assertSame([false, $setup, 'upgrade-log', ['engine-commit-unproven:local_catquiz'], $line('?')], [$use()['commit'],
+            $use()['setupcommit'], $use()['proof'], $use()['problems'], engine_use::line($use())]);
+        // One execution recorded, one not: still not known, of the run as a whole.
+        $write(attempt_history::STARTED, $setup);
+        $this->assertSame([false, 'history+upgrade-log'], [$use()['commit'], $use()['proof']]);
+        // Both recorded: known, and another one than the setup's.
+        $played = str_repeat('b', 40);
+        $DB->set_field('local_catquizlab_attemptlog', 'engine', $line($played), ['runid' => $run->id]);
+        $this->assertSame([$played, $setup, 'history', [], $line($played)], [$use()['commit'], $use()['setupcommit'],
+            $use()['proof'], $use()['problems'], engine_use::line($use())]);
+        // Recorded that it could not be read: not known, and not "no git".
+        $DB->set_field('local_catquizlab_attemptlog', 'engine', $line('?'), ['id' => $first]);
+        $this->assertSame(['engine-commit-unproven:local_catquiz'], $use()['problems']);
+        $DB->set_field('local_catquizlab_attemptlog', 'engine', $line('-'), ['runid' => $run->id]);
+        $this->assertSame([null, []], [$use()['commit'], $use()['problems']]);
+    }
+
+    /**
+     * The commit of a checkout however git keeps it; no checkout is said as that, and one that cannot be read as neither.
+     *
+     * @return void
+     */
+    public function test_a_checkout_is_told_from_an_installation(): void {
+        $dir = make_request_directory();
+        $hash = str_repeat('c', 40);
+        $this->assertNull(manifest::engine_checkout($dir));
+        mkdir($dir . '/.git/refs/heads', 0777, true);
+        $this->assertFalse(manifest::engine_checkout($dir));
+        file_put_contents($dir . '/.git/HEAD', $hash . "\n");
+        $this->assertSame($hash, manifest::engine_checkout($dir), 'detached');
+        file_put_contents($dir . '/.git/HEAD', "ref: refs/heads/main\n");
+        $this->assertFalse(manifest::engine_checkout($dir), 'a branch without a commit');
+        file_put_contents($dir . '/.git/packed-refs', "# pack-refs with: peeled fully-peeled sorted\n$hash refs/heads/main\n");
+        $this->assertSame($hash, manifest::engine_checkout($dir), 'packed');
+        $other = str_repeat('d', 40);
+        file_put_contents($dir . '/.git/refs/heads/main', $other . "\n");
+        $this->assertSame($other, manifest::engine_checkout($dir), 'loose, the newer one');
+        // A worktree of it.
+        $tree = make_request_directory();
+        mkdir($dir . '/.git/worktrees/w', 0777, true);
+        file_put_contents($tree . '/.git', "gitdir: $dir/.git/worktrees/w\n");
+        file_put_contents($dir . '/.git/worktrees/w/HEAD', "ref: refs/heads/main\n");
+        file_put_contents($dir . '/.git/worktrees/w/commondir', "../..\n");
+        $this->assertSame($other, manifest::engine_checkout($tree), 'a worktree');
+        file_put_contents($tree . '/.git', 'nothing');
+        $this->assertFalse(manifest::engine_checkout($tree));
     }
 
     /**

@@ -40,6 +40,14 @@ detection_sittings <- function(p, threshold) {
   }
   paired <- pairs[txt(pairs$pairstatus) == "paired", , drop = FALSE]
   if (nrow(paired) == 0) return(own)
+  # Both sides of a pair were played under the same engine, and something proves it: a pair without that is none, and the
+  # package that names one is not what the dashboard compared (#198 AK05).
+  engine <- txt(paired$targetengine)
+  proven <- engine == txt(paired$referenceengine) & engine != "" & !grepl("?", engine, fixed = TRUE) &
+    txt(paired$targetengineproof) != "" & txt(paired$referenceengineproof) != ""
+  if (!all(proven)) {
+    stop("classic_reference_pairs: ", sum(!proven), " pair(s) without the same proven engine on both sides")
+  }
   rp <- list(tables = list(attempts = p$tables$reference_attempts, runs = p$tables$reference_runs,
                            truth_profiles = p$tables$reference_truth_profiles,
                            estimated_profiles = p$tables$reference_estimated_profiles,

@@ -217,4 +217,17 @@ class local_catquizlab_generator extends component_generator_base {
 
         return $row;
     }
+
+    /**
+     * Have the load guard checked just now: for a test that compares numbers of queries. The guard counts its window again
+     * every fifteen seconds of the clock, eight queries more in whatever is measured then, and a comparison was red when that
+     * came between its two sides (gate of 25.12.2026).
+     *
+     * @return void
+     */
+    public function settle_load_guard(): void {
+        set_config('loadguard', json_encode(['checked' => time()]), 'local_catquizlab');
+        // Moodle reads the changed settings again: here, and not in what is measured.
+        get_config('local_catquizlab');
+    }
 }

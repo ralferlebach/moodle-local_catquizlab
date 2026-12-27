@@ -73,6 +73,11 @@ final class live_status_revision_test extends \advanced_testcase {
     protected function poll(int $experimentid, string $revision = ''): array {
         global $DB;
 
+        // A request of its own: what the last one evaluated of the load guard, for its second, is not there. Two calls within
+        // one second of the clock cost two queries fewer than two in different ones (MariaDB, gate of 25.12.2026).
+        $memo = new \ReflectionProperty(\local_catquizlab\local\worker_capacity::class, 'viewverdict');
+        $memo->setAccessible(true);
+        $memo->setValue(null, []);
         $before = $DB->perf_get_reads();
         $answer = live_status::execute($experimentid, 0, $revision);
         $reads = $DB->perf_get_reads() - $before;
@@ -101,7 +106,7 @@ final class live_status_revision_test extends \advanced_testcase {
         $this->assertTrue($again['unchanged']);
         $this->assertSame($full['revision'], $again['revision']);
         $this->assertArrayNotHasKey('runs', $again, 'the view is not computed');
-        $this->assertLessThanOrEqual(10, $againreads, 'a few counts');
+        $this->assertLessThanOrEqual(12, $againreads, 'a few counts: what a request of its own takes, at any time');
         $this->assertGreaterThan($againreads * 2, $fullreads, 'against the full view');
 
         // Without its revision (a first load, a reload): the full answer.

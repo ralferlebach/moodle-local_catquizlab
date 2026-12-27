@@ -35,12 +35,18 @@ use local_catquizlab\local\item_identity;
 use local_catquizlab\local\local_analysis;
 use local_catquizlab\local\mode_detection;
 use local_catquizlab\local\person_generator;
+use local_catquizlab\local\registry;
+use local_catquizlab\local\request_mode;
 use local_catquizlab\local\result_snapshots;
 use local_catquizlab\local\results_export;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\run_registry;
+use local_catquizlab\local\run_revision;
 use local_catquizlab\local\scale_provisioner;
+use local_catquizlab\local\trace_reader;
 use local_catquizlab\local\twin_response;
+use local_catquizlab\output\results_page;
+use local_catquizlab\task\build_snapshots;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\classic_reference::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\mode_detection::class)]
@@ -69,6 +75,9 @@ final class classic_reference_test extends \advanced_testcase {
     /** @var array<string, array<int, int[]>> Scale structures: name => category => its subscales. */
     protected const STRUCTURES = ['one-by-four' => [1 => [1, 2, 3, 4]], 'two-by-two' => [1 => [1, 2], 2 => [1, 2]]];
 
+    /** @var string|null What an execution records of the engine it is played under; null as before 2026122400. */
+    protected ?string $engine = null;
+
     /** @var int The admin, who may assign. */
     protected int $admin = 0;
 
@@ -78,7 +87,9 @@ final class classic_reference_test extends \advanced_testcase {
         $this->setAdminUser();
         global $USER;
         $this->admin = (int) $USER->id;
-        classic_reference::reset_caches();
+        // Ids come again from test to test; what the process knows of them must not.
+        $this->next_request();
+        $this->engine = \local_catquizlab\local\engine_use::now();
     }
 
     /**
@@ -227,7 +238,7 @@ final class classic_reference_test extends \advanced_testcase {
             $ses[$catscaleid] = $strategy === 'classic' ? 0.3 : 0.45;
         }
 
-        return (int) $DB->insert_record('local_catquizlab_attempt', (object) [
+        $id = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
             'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
             'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
             // The engine attempt it was played as, one of its own (#198 AK03).
@@ -238,6 +249,14 @@ final class classic_reference_test extends \advanced_testcase {
                 'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
                 'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale')]),
         ]);
+        // Its execution, with the engine it was played under, as the lab records it.
+        foreach ([attempt_history::STARTED, attempt_history::COLLECTED] as $outcome) {
+            $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => $id, 'runid' => $run->id,
+                'outcome' => $outcome, 'timecreated' => time(),
+                'engine' => $outcome === attempt_history::STARTED ? $this->engine : null]);
+        }
+
+        return $id;
     }
 
     /**
@@ -653,6 +672,9 @@ final class classic_reference_test extends \advanced_testcase {
         $targetruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$middle]);
         $DB->set_field_select('local_catquizlab_run', 'status', \local_catquizlab\local\registry::STATUS_FINISHED, '1 = 1');
         array_map([\local_catquizlab\local\run_revision::class, 'start'], array_merge($sourceruns, $targetruns));
+        // Played in one second, whichever the fixture took: an upgrade in it is one during every run.
+        $played = time();
+        $DB->set_field('local_catquizlab_attemptlog', 'timecreated', $played, []);
         if ($change === 'testsettings') {
             // The source's first run bound to a test of the engine: what the lab reads of it, as provisioning writes it.
             $cm = $DB->insert_record('course_modules', (object) ['course' => SITEID, 'instance' => 990001,
@@ -713,7 +735,7 @@ final class classic_reference_test extends \advanced_testcase {
             case 'upgradelog':
                 $DB->insert_record('upgrade_log', (object) ['type' => 0, 'plugin' => 'local_catquiz', 'details' => '',
                     'backtrace' => '', 'userid' => 0, 'version' => '2', 'targetversion' => '2', 'info' => 'Plugin upgraded',
-                    'timemodified' => (int) $DB->get_field_select('local_catquizlab_run', 'MAX(timecreated)', '1 = 1')]);
+                    'timemodified' => $played]);
                 break;
             case 'testsettings':
                 $DB->set_field(
@@ -743,6 +765,315 @@ final class classic_reference_test extends \advanced_testcase {
         $this->assertSame($pairs ? $before['pairs'] : 0, (int) ($after['pairs'] ?? 0));
         $build();
         $page(true);
+    }
+
+    /**
+     * The statements a call sends, as Moodle logs them.
+     *
+     * @param callable $call The call.
+     * @return string[]
+     */
+    protected function statements(callable $call): array {
+        global $DB;
+
+        $options = new \ReflectionProperty(\moodle_database::class, 'dboptions');
+        $before = $options->getValue($DB);
+        $last = (int) $DB->get_field_sql('SELECT MAX(id) FROM {log_queries}');
+        $options->setValue($DB, ['logall' => true] + (array) $before);
+        try {
+            $call();
+        } finally {
+            $options->setValue($DB, $before);
+        }
+
+        return $DB->get_fieldset_select('log_queries', 'sqltext', 'id > ?', [$last]);
+    }
+
+    /**
+     * Forget what this request knows, as the next one does.
+     *
+     * @return void
+     */
+    protected function next_request(): void {
+        result_snapshots::afresh();
+        result_snapshots::reset();
+    }
+
+    /**
+     * #199 AK02/AK04: what a reference costs does not grow with the runs of source and target — computed, from what was
+     * stored, and with one run of the target still playing — on the page, in the pair list and in the export. Stored, the
+     * page reads no trace, no history, no item and no profile again.
+     *
+     * @return void
+     */
+    public function test_a_reference_costs_the_same_for_any_number_of_runs(): void {
+        global $DB, $PAGE;
+
+        $targets = [];
+        foreach (['small' => 1, 'large' => 7] as $size => $replications) {
+            $times = static function (array $d) use ($replications): array {
+                $d['replications'] = $replications;
+                return $d;
+            };
+            $source = $this->campaign('Source ' . $size, ['classic'], 6, 'one-by-four', $times);
+            $targets[$size] = $this->campaign('Target ' . $size, ['lowestsub', 'relsubs'], 9, 'one-by-four', $times);
+            classic_reference::assign($targets[$size], $source, '', $this->admin);
+            // One twin of each source without a sitting: something is out, and said, in both.
+            $first = (int) $DB->get_field_sql('SELECT MIN(a.id) FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r
+                ON r.id = a.runid WHERE r.experimentid = ?', [$source]);
+            $DB->set_field('local_catquizlab_attempt', 'status', attempt_scheduler::STATUS_FAILED, ['id' => $first]);
+        }
+        $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FINISHED, []);
+        $runids = $DB->get_fieldset_select('local_catquizlab_run', 'id', '1 = 1');
+        array_map([run_revision::class, 'start'], array_map('intval', $runids));
+        $views = [
+            'page' => static function (int $id) use ($PAGE): string {
+                $filter = ['experimentid' => $id, 'validityrule' => 'uniform'];
+                $PAGE->set_url('/local/catquizlab/results.php', $filter + ['tab' => 'deficits']);
+                return results_page::view('deficits', $filter, $id);
+            },
+            'pair list' => static fn(int $id): string => json_encode(iterator_to_array(classic_reference::pair_rows($id), false)),
+            'export' => static fn(int $id): string => json_encode(iterator_to_array(
+                mode_detection::export(new results_query(['experimentid' => $id]))['rows'],
+                false
+            )),
+        ];
+        $said = [];
+        $grown = [];
+        foreach (['computed', 'stored', 'mixed'] as $state) {
+            foreach ($state === 'computed' ? [] : $targets as $id) {
+                if ($state === 'mixed') {
+                    $last = (int) $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$id]);
+                    $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_RUNNING, ['id' => $last]);
+                    run_revision::bump($last);
+                }
+                $this->next_request();
+                build_snapshots::build($id);
+            }
+            foreach ($views as $name => $view) {
+                $sent = [];
+                foreach ($targets as $size => $id) {
+                    // Twice: Moodle's own caches are filled by the first.
+                    $this->next_request();
+                    $view($id);
+                    $this->next_request();
+                    trace_reader::reset();
+                    $sent[$size] = $this->statements(static function () use ($view, $id, $name, $size, &$said): void {
+                        $said[$name][$size][] = $view($id);
+                    });
+                    $read = trace_reader::figures();
+                    if ($name === 'page' && $state !== 'computed') {
+                        // The one run that plays, for the counts above the figures and for the comparison; nothing of the source.
+                        $this->assertSame($state === 'mixed' ? 2 : 0, $read['batches'], "$size, $state");
+                        $again = array_filter($sent[$size], static fn(string $sql): bool => $state === 'stored' && (preg_match(
+                            '/tracejson|digestjson|attemptlog|stepsjson|truedifficulty/',
+                            $sql
+                        ) === 1 || preg_match('/[ ,.]profilejson(?! *\\))/', $sql) === 1));
+                        $this->assertSame([], array_values($again), "$size, $state: read again");
+                    }
+                }
+                if (count($sent['small']) !== count($sent['large'])) {
+                    $count = static fn(array $list): array => array_count_values(array_map(static fn(string $sql): string =>
+                        substr((string) preg_replace(
+                            ['/\s+/', '/\d+/', '/(\$#|\?)(, ?(\$#|\?))+/'],
+                            [' ', '#', '..'],
+                            $sql
+                        ), 0, 160), $list));
+                    $grown["$name, $state"] = [count($sent['small']), count($sent['large']), array_diff_assoc(
+                        $count($sent['large']),
+                        $count($sent['small'])
+                    )];
+                }
+            }
+        }
+        $this->assertSame([], $grown);
+        // The same whichever way it came: every page, list and export of an experiment that has ended.
+        foreach ($said as $name => $sizes) {
+            foreach ($sizes as $size => $answers) {
+                $this->assertSame(
+                    $this->without_occasion($answers[0]),
+                    $this->without_occasion($answers[1]),
+                    "$name, $size: computed and stored"
+                );
+            }
+        }
+    }
+
+    /**
+     * What a target with a reference shows: the page, the pair list of its export, and the figures behind the page.
+     *
+     * @param int $targetid The target.
+     * @return string[] By view.
+     */
+    protected function shown(int $targetid): array {
+        global $PAGE;
+
+        $filter = ['experimentid' => $targetid, 'validityrule' => 'uniform'];
+        $PAGE->set_url('/local/catquizlab/results.php', $filter + ['tab' => 'deficits']);
+        $out = [];
+        $this->next_request();
+        $out['page'] = $this->without_occasion(results_page::view('deficits', $filter, $targetid));
+        $this->next_request();
+        $out['pairs'] = json_encode(iterator_to_array(classic_reference::pair_rows($targetid), false));
+        $this->next_request();
+        $out['export'] = json_encode(iterator_to_array(
+            mode_detection::export(new results_query(['experimentid' => $targetid]))['rows'],
+            false
+        ));
+
+        return $out;
+    }
+
+    /**
+     * #199 AK05/AK07: a stored comparison with a reference through a correction of the source in the same second, a build
+     * overtaken by one, damage, eviction and a run that plays again. After each, what is shown is what is computed from
+     * nothing — and a view never writes.
+     *
+     * @return void
+     */
+    public function test_a_stored_reference_through_correction_damage_and_eviction(): void {
+        global $DB;
+
+        [$source, $target] = array_slice($this->campaigns('one-by-four'), 0, 2);
+        classic_reference::assign($target, $source, '', $this->admin);
+        $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_FINISHED, []);
+        $runids = $DB->get_fieldset_select('local_catquizlab_run', 'id', '1 = 1');
+        array_map([run_revision::class, 'start'], array_map('intval', $runids));
+        // From nothing: with no entry in the table, every figure is computed.
+        $computed = function () use ($DB, $target): array {
+            $DB->delete_records('local_catquizlab_snapshot');
+            return $this->shown($target);
+        };
+        $view = function () use ($DB, $target): array {
+            request_mode::view();
+            $writes = $DB->perf_get_writes();
+            try {
+                return $this->shown($target);
+            } finally {
+                request_mode::reset();
+                $this->assertSame($writes, $DB->perf_get_writes(), 'a view writes nothing');
+            }
+        };
+        $build = function () use ($target): void {
+            $this->next_request();
+            build_snapshots::build($target);
+        };
+        // A corrected result of one sitting of the source, as a late report stores it: the row, then the counter.
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => (int) array_values(array_filter(
+            iterator_to_array(classic_reference::pair_rows($target), false),
+            static fn(array $r): bool => $r['pairstatus'] === classic_reference::PAIRED
+        ))[0]['referenceattemptid']], 'id, runid', MUST_EXIST);
+        $correct = static function () use ($DB, $sitting): void {
+            $trace = json_decode((string) $DB->get_field('local_catquizlab_attempt', 'tracejson', ['id' => $sitting->id]), true);
+            foreach ($trace['scaleabilities'] as &$value) {
+                $value += 0.25;
+            }
+            // The time of the row stays as it was: the same second.
+            $DB->set_field('local_catquizlab_attempt', 'tracejson', json_encode($trace), ['id' => $sitting->id]);
+            run_revision::bump_attempts((int) $sitting->id);
+        };
+
+        $first = $computed();
+        $build();
+        $this->assertGreaterThan(0, $DB->count_records('local_catquizlab_snapshot', ['name' => 'facts']));
+        $this->assertSame($first, $view());
+
+        $correct();
+        $second = $view();
+        $this->assertNotSame($first['page'], $second['page']);
+        // The export names the sitting of the reference and none of its values: the same row.
+        $this->assertSame($first['export'], $second['export']);
+        $this->assertSame($computed(), $second, 'corrected in the same second');
+        $build();
+        $this->assertSame($second, $view());
+
+        // Another build in the same process, as cron runs its tasks one after another: of the data as they are now, though this
+        // process has the reference as it was before.
+        $DB->delete_records('local_catquizlab_snapshot');
+        build_snapshots::build($target);
+        $correct();
+        $entries = $DB->count_records('local_catquizlab_snapshot');
+        $DB->delete_records('local_catquizlab_snapshot');
+        build_snapshots::build($target);
+        $this->assertSame($entries, $DB->count_records('local_catquizlab_snapshot'), 'as complete as the build before it');
+        $again = $view();
+        $this->assertNotSame($second['page'], $again['page']);
+        $this->assertSame($computed(), $again, 'built twice in one process');
+        $second = $again;
+
+        // Corrected while a build reads: what it read is not kept under the newer revision.
+        $DB->delete_records('local_catquizlab_snapshot');
+        $this->next_request();
+        $runid = (int) $sitting->runid;
+        $say = static fn(string $said, ?callable $between = null): array => result_snapshots::building(
+            static fn(): array => result_snapshots::facts('probe', [result_snapshots::class, 'run_tokens'], static function (
+                array $runids
+            ) use (
+                $said,
+                $between
+            ): array {
+                if ($between !== null) {
+                    $between();
+                }
+                return array_fill_keys($runids, $said);
+            }, [$runid => $source])
+        );
+        $this->assertSame([$runid => 'old'], $say('old', $correct), 'the caller gets what it computed');
+        $this->assertSame(0, $DB->count_records('local_catquizlab_snapshot', ['name' => 'facts']));
+        $this->next_request();
+        $this->assertSame([$runid => 'new'], $say('new'));
+        $this->next_request();
+        $this->assertSame([$runid => 'new'], $say('never asked'));
+
+        // Every entry damaged, one after another and all at once: computed in its place, the figures the same.
+        $third = $computed();
+        $this->assertNotSame($second['page'], $third['page']);
+        $build();
+        $damage = ['name = ?' => ['facts'], '1 = 1' => []];
+        foreach ($damage as $where => $params) {
+            $DB->set_field_select('local_catquizlab_snapshot', 'payload', 'd3Jvbmc=', $where, $params);
+            $this->assertSame($third, $view(), 'damaged: ' . $where);
+        }
+        $build();
+        $this->next_request();
+        $this->assertSame($third, $view());
+
+        // Taken out for the space they need: computed, and built again when asked.
+        $this->assertGreaterThan(0, result_snapshots::clean(1)['evicted']);
+        $this->assertSame($third, $view());
+
+        // One run of the source, one of the target plays again: the others from what is stored, together as from nothing.
+        $build();
+        foreach ([$source, $target] as $id) {
+            $run = (int) $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [$id]);
+            $DB->set_field('local_catquizlab_run', 'status', registry::STATUS_RUNNING, ['id' => $run]);
+            run_revision::bump($run);
+        }
+        $mixed = $view();
+        $this->assertSame($computed(), $mixed);
+    }
+
+    /**
+     * A page without what differs from one call to the next: element ids, the time of the call, the key of a prepared
+     * download. The downloads in it are unpacked, so that their figures are compared as well.
+     *
+     * @param string $said The page.
+     * @return string
+     */
+    protected function without_occasion(string $said): string {
+        $said = (string) preg_replace_callback(
+            '~;base64,([A-Za-z0-9+/=]+)~',
+            static fn(array $m): string => ';' . base64_decode($m[1]),
+            $said
+        );
+
+        return (string) preg_replace(
+            ['/catlab(title|desc)[0-9a-f]+/', '/\d{8}-\d{6}/', '/name="key" value="[0-9a-f]+"/',
+                '/\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d)?(Z|[+-]\d\d:?\d\d)?/',
+                '~\d{1,2}/\d\d/\d\d, \d\d:\d\d|\d{1,2}:\d\d(:\d\d)? [AP]M~'],
+            ['catlab$1', 'TIME', 'KEY', 'TIME', 'TIME'],
+            $said
+        );
     }
 
     /**
@@ -886,6 +1217,16 @@ final class classic_reference_test extends \advanced_testcase {
             'the response seed without its schema on both sides' => ['crnnoschema', 'target-response-seed-missing', false],
             'another run\'s response seed on both sides' => ['crnforeign', 'source-response-seed-not-of-this-run', false],
             'an engine commit that is none' => ['githashtext', 'engine-provenance-unreadable', false],
+            'set up under one commit, played under two' => ['githashdiffers', 'engine-differs', false],
+            'set up under two commits, played under one' => ['setupsdiffer', '"ok":true', true],
+            'played under an engine installed without git' => ['nogit', '"ok":true', true],
+            'a checkout whose commit could not be read' => ['gitunread', 'source-engine-commit-unproven', false],
+            'the commit recorded on one side, on the other only the setup\'s' => ['recordedonesided',
+                'source-engine-commit-unproven', false],
+            'nothing recorded, the same commit at both setups' => ['legacysamesetup', 'target-engine-commit-unproven', false],
+            'nothing recorded, installed without git and never updated' => ['legacyzip', '"ok":true', true],
+            'nothing recorded, updated between the setup and the play' => ['legacyupgraded',
+                'source-engine-commit-unproven', false],
             'another ability model under the same cell' => ['ability', 'design-differs:cat.ability', false],
             'a design field recorded on one side only' => ['recipe', 'design-one-sided:model.parameters', false],
             'the pool layout recorded on neither side' => ['noscales', 'design-missing:pool.scales', false],
@@ -905,6 +1246,11 @@ final class classic_reference_test extends \advanced_testcase {
     public function test_provenance_and_identity_conflicts(string $case, string $said, bool $compatible): void {
         global $DB;
 
+        // Cases of runs from before the executions recorded their engine: of an engine installed without git, unless the case
+        // says otherwise.
+        $legacy = in_array($case, ['enginemissing', 'noversion', 'catmodelunproven', 'catmodelproven', 'catmodelupgraded',
+            'legacyzip', 'legacysamesetup', 'legacyupgraded'], true);
+        $this->engine = $legacy ? null : $this->engine;
         [$short, $middle] = array_slice($this->campaigns('one-by-four'), 0, 2);
         $sourceruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$short]);
         $targetruns = $DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$middle]);
@@ -914,7 +1260,71 @@ final class classic_reference_test extends \advanced_testcase {
                 $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($change($m)), ['id' => $id]);
             }
         };
+        if ($legacy) {
+            $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
+                $m['engine']['githash'] = null;
+                return $m;
+            });
+        }
+        // What the executions of these runs recorded: this commit under the versions of now, or nothing.
+        $record = static function (array $runs, ?string $commit, ?string $version = null, int $part = 0) use ($DB): void {
+            $engine = explode('/', engine_use::now());
+            $engine[3] = (string) $commit;
+            $engine[$part] = $version ?? $engine[$part];
+            [$insql, $params] = $DB->get_in_or_equal($runs);
+            $DB->set_field_select(
+                'local_catquizlab_attemptlog',
+                'engine',
+                $commit === null ? null : implode('/', $engine),
+                "runid $insql AND outcome = ?",
+                array_merge($params, [attempt_history::STARTED])
+            );
+        };
+        // What the manifests note of the setup.
+        $setup = static fn(array $runs, ?string $commit) => $manifests($runs, static function (array $m) use ($commit): array {
+            $m['engine']['githash'] = $commit;
+            return $m;
+        });
+        [$a, $b] = [str_repeat('a', 40), str_repeat('b', 40)];
         switch ($case) {
+            case 'githashonesided':
+                $record($sourceruns, $a);
+                $record($targetruns, '-');
+                break;
+            case 'githashdiffers':
+                $setup(array_merge($sourceruns, $targetruns), $a);
+                $record($sourceruns, $a);
+                $record($targetruns, $b);
+                break;
+            case 'setupsdiffer':
+                $setup($sourceruns, $a);
+                $setup($targetruns, $b);
+                $record(array_merge($sourceruns, $targetruns), $b);
+                break;
+            case 'nogit':
+                $record(array_merge($sourceruns, $targetruns), '-');
+                break;
+            case 'gitunread':
+                $setup(array_merge($sourceruns, $targetruns), $a);
+                $record(array_merge($sourceruns, $targetruns), '?');
+                break;
+            case 'recordedonesided':
+                $setup(array_merge($sourceruns, $targetruns), $a);
+                $record($sourceruns, null);
+                $record($targetruns, $a);
+                break;
+            case 'legacysamesetup':
+                $setup(array_merge($sourceruns, $targetruns), $a);
+                break;
+            case 'legacyupgraded':
+                // Set up without git, the engine then updated by whatever means, played after it: a version, no commit.
+                $DB->set_field_select('local_catquizlab_run', 'timecreated', time() - 2 * HOURSECS, '1 = 1');
+                foreach (engine_use::COMPONENTS as $component) {
+                    $DB->insert_record('upgrade_log', (object) ['type' => 0, 'plugin' => $component, 'details' => '',
+                        'backtrace' => '', 'userid' => 0, 'version' => '2099010100', 'targetversion' => '2099010100',
+                        'info' => 'Plugin upgraded', 'timemodified' => time() - HOURSECS]);
+                }
+                break;
             case 'keytwice':
             case 'nofingerprint':
                 foreach ($sourceruns as $id) {
@@ -932,16 +1342,6 @@ final class classic_reference_test extends \advanced_testcase {
                         'level' => scale_provisioner::LEVEL_SUBSCALE], 'id ASC', '*', 0, 2));
                     $DB->set_field('local_catquizlab_scalemap', 'catscaleid', $maps[0]->catscaleid, ['id' => $maps[1]->id]);
                 }
-                break;
-            case 'githashonesided':
-                $manifests($sourceruns, static fn(array $m): array => array_replace_recursive(
-                    $m,
-                    ['engine' => ['githash' => str_repeat('a', 40)]]
-                ));
-                $manifests($targetruns, static function (array $m): array {
-                    $m['engine']['githash'] = null;
-                    return $m;
-                });
                 break;
             case 'enginemissing':
             case 'labmissing':
@@ -961,12 +1361,7 @@ final class classic_reference_test extends \advanced_testcase {
             case 'playedlater':
                 // What the history says the target was played under: another adapter; or the engine of an update that came
                 // after the target had been set up, whose manifest still names the one before.
-                $now = explode('/', engine_use::now());
-                $now[$case === 'playedlater' ? 0 : 2] = '2026010100';
-                foreach ($targetruns as $id) {
-                    $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => 0, 'runid' => $id,
-                        'outcome' => attempt_history::STARTED, 'timecreated' => time(), 'engine' => implode('/', $now)]);
-                }
+                $record($targetruns, explode('/', engine_use::now())[3], '2026010100', $case === 'playedlater' ? 0 : 2);
                 break;
             case 'catmodelunproven':
             case 'catmodelproven':
@@ -985,6 +1380,8 @@ final class classic_reference_test extends \advanced_testcase {
                 if ($case === 'catmodelupgraded') {
                     $DB->set_field('local_catquizlab_run', 'timecreated', time() - HOURSECS, ['id' => $sourceruns[0]]);
                     $DB->set_field_select('local_catquizlab_run', 'timecreated', time() - HOURSECS, '1 = 1');
+                    $DB->set_field('local_catquizlab_attemptlog', 'timecreated', time() - 600, ['outcome' =>
+                        attempt_history::STARTED]);
                     $DB->insert_record('upgrade_log', (object) (['timemodified' => time() - 60, 'info' => 'Plugin upgraded']
                         + $log));
                 }
@@ -1005,10 +1402,7 @@ final class classic_reference_test extends \advanced_testcase {
                 });
                 break;
             case 'githashtext':
-                $manifests(array_merge($sourceruns, $targetruns), static function (array $m): array {
-                    $m['engine']['githash'] = 'main';
-                    return $m;
-                });
+                $record(array_merge($sourceruns, $targetruns), 'main');
                 break;
             case 'ability':
                 $manifests($targetruns, static function (array $m): array {

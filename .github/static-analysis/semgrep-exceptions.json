@@ -189,6 +189,12 @@
         },
         {
             "rule": "moodle-exec-use",
+            "file": "cli/phase_profile.php",
+            "match": "$server = proc_open(",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line measuring tool starting its own PHP web server on 127.0.0.1 and ending it; the only value that is not a constant or a path of the installation is the port, cast to an integer."
+        },
+        {
+            "rule": "moodle-exec-use",
             "file": "cli/identity_race.php",
             "match": "proc_open($command",
             "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."

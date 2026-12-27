@@ -750,8 +750,10 @@ final class result_snapshots_test extends \advanced_testcase {
             'classic_reference.php:assign' => 'in the token itself', 'classic_reference.php:revoke' => 'in the token itself',
             'run_lifecycle.php:aggregated' => 'after set_status()', 'trace_digest.php:fill' => 'a digest of the same trace',
             'trace_digest.php:replace_if_unchanged' => '',
-            'provider.php:delete_data_for_all_users_in_context' => '', 'provider.php:delete_data_for_user' => '',
-            'provider.php:delete_data_for_users' => '',
+            // Of the assignments only who made them; the people through delete_people(), which raises it.
+            'provider.php:delete_data_for_all_users_in_context' => 'who assigned',
+            'provider.php:delete_data_for_user' => 'who assigned',
+            'provider.php:delete_data_for_users' => 'who assigned',
         ];
         $tables = 'attempt|run|person|item|scalemap|provenance|classicref';
         $writes = "/(?:->(?:insert_records?|insert_record_raw|update_record|set_field|set_field_select|delete_records"

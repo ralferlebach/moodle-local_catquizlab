@@ -1978,14 +1978,16 @@ class smoke_eta_probe {
         if (in_array($s['reliability'], ['estimate', 'provisional'], true) && $s['remaining'] !== $latest) {
             $this->violations[] = $at . 'the experiment\'s remaining time is not its last run\'s';
         }
-        // The poll, read just after: the same total, nothing behind the snapshot, no 100 % while anything is open.
+        // The poll, read just after: the same total, nothing behind the snapshot, no 100 % while a question is open.
         if (isset($s['poll'])) {
             $p = $s['poll'];
             if ($p['total'] !== $s['total'] || $p['done'] < $s['done'] || $p['questions'] < $s['questions']) {
                 $this->violations[] = $at . 'the poll disagrees with the snapshot: ' . json_encode($p);
             }
-            if ($open > 0 && $p['qpercent'] >= 100 && $p['done'] < $p['total']) {
-                $this->violations[] = $at . 'the poll shows 100 % of the questions with sittings open';
+            // Every question answered is not every sitting ended: the last one is still handed in. The rule of the runs above.
+            $early = \local_catquizlab\local\question_progress::not_complete($s['runs'], $p['runs']);
+            foreach ($p['qpercent'] >= 100 ? $early : [] as $why) {
+                $this->violations[] = $at . 'the poll shows 100 % of the questions: ' . $why;
             }
             foreach ($s['runs'] as $r) {
                 $pr = $p['runs'][$r['runid']] ?? null;

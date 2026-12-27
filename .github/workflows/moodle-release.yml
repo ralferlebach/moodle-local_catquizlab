@@ -502,10 +502,15 @@ jobs:
           if [ "$COVERAGE_CELL" = 1 ]; then
             coverage=(--coverage-clover --coverage-pcov)
           fi
-          moodle-plugin-ci phpunit --fail-on-warning --fail-on-incomplete --testdox "${coverage[@]}" 2>&1 \
+          # PHPUnit 9 (Moodle 4.5) reads phpunit.xml, PHPUnit 10 and later phpunit-11.xml: with the older one it knows no
+          # coverage filter, writes no report and fails on that warning.
+          config=phpunit-11.xml
+          if [ "$MOODLE_BRANCH" = MOODLE_405_STABLE ]; then config=phpunit.xml; fi
+          moodle-plugin-ci phpunit --configuration "$config" --fail-on-warning --fail-on-incomplete --testdox "${coverage[@]}" 2>&1 \
               | tee "$GITHUB_WORKSPACE/phpunit.log"
         env:
           CATQUIZLAB_REQUIRE_R: '1'
+          MOODLE_BRANCH: ${{ matrix.moodle }}
           COVERAGE_CELL: ${{ (matrix.moodle == 'MOODLE_503_STABLE' && matrix.php == '8.3' && matrix.db.engine == 'pgsql') && '1' || '0' }}
 
       # #190 AK05/DoD03, independent of any external service: the report is of this commit's code, every productive

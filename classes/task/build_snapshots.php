@@ -92,6 +92,7 @@ class build_snapshots extends \core\task\adhoc_task {
         // very data it reads, and the build thrown away).
         request_mode::view();
         $stored = result_snapshots::$figures['stored'];
+        result_snapshots::afresh();
         try {
             result_snapshots::building(static function () use ($experimentid, $filter, $DB): void {
                 $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
@@ -151,7 +152,14 @@ class build_snapshots extends \core\task\adhoc_task {
         if ($whole) {
             $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\mode_detection::analysis_of($q);
             $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\robustness_analysis::cells_of($q);
+        } else {
+            // Of the comparison of the modes, what each run that has ended brings to it, the CLASSIC reference included.
+            $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\mode_detection::keep($q);
         }
+        $asks[] = static fn(results_query $q): mixed => \local_catquizlab\local\classic_reference::status(
+            (int) $filter['experimentid'],
+            (string) $filter['validityrule']
+        );
         foreach ($asks as $ask) {
             // Each from a query of its own: a page that opens on one tab has made none of the other passes.
             $ask(new results_query($filter));

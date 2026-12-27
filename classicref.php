@@ -93,6 +93,39 @@ $names = $DB->get_records_menu('local_catquizlab_experiment', null, 'id ASC', 'i
 $name = static fn(int $id): string => format_string(($names[$id] ?? '?') . ' (#' . $id . ')');
 $active = classic_reference::active($targetid);
 $canedit = has_capability('local/catquizlab:edit', $context);
+// The engine every compared run was played under, what proves it, and the commit its setup noted — which proves nothing.
+$engines = static function (array $compared, array $cells) use ($component): string {
+    $sources = array_filter(array_column($cells, 'source'));
+    $groups = [];
+    foreach ($compared as $runid => $of) {
+        $side = in_array($runid, $sources, true) ? 'source' : 'target';
+        $groups[json_encode([$side, $of['engine'], $of['proof'], $of['setupcommit']])][] = $runid;
+    }
+    if ($groups === []) {
+        return '';
+    }
+    $table = new html_table();
+    $table->attributes['data-region'] = 'catquizlab-classicref-engines';
+    $table->head = array_map(static fn(string $key): string => get_string($key, $component), ['classicref:side',
+        'classicref:runs', 'classicref:engineplayed', 'classicref:engineproof', 'classicref:setupcommit']);
+    foreach ($groups as $group => $runids) {
+        [$side, $engine, $proof, $setup] = json_decode((string) $group, true);
+        $commit = (string) substr((string) strrchr($engine, '/'), 1);
+        $table->data[] = [get_string('classicref:side' . $side, $component), s(implode(', ', $runids)),
+            s(implode(' / ', array_slice(explode('/', $engine), 0, -1))) . html_writer::empty_tag('br')
+                . ($commit === '-' ? get_string('classicref:commitnone', $component)
+                    : ($commit === '?' ? get_string('classicref:commitunknown', $component)
+                        : html_writer::tag('code', s($commit)))),
+            implode(', ', array_map(
+                static fn(string $by): string => get_string('classicref:proof' . str_replace('-', '', $by), $component),
+                explode('+', $proof)
+            )),
+            $setup === null ? '–' : html_writer::tag('code', s($setup))];
+    }
+
+    return html_writer::tag('h3', get_string('classicref:enginesheading', $component), ['class' => 'h5'])
+        . html_writer::table($table);
+};
 if ($active !== null) {
     $reference = classic_reference::sittings($targetid);
     $a = (object) ['source' => $name((int) $active->sourceexperimentid), 'time' => userdate((int) $active->timecreated),
@@ -117,6 +150,7 @@ if ($active !== null) {
         echo html_writer::tag('h3', get_string('classicref:excludedheading', $component), ['class' => 'h5']);
         echo html_writer::table($table);
     }
+    echo $engines($reference['engines'], $reference['cells']);
     if (has_capability('local/catquizlab:export', $context)) {
         echo html_writer::link(
             new moodle_url($pageurl, ['action' => 'export']),
@@ -185,6 +219,7 @@ if ($active !== null) {
             }
             $table->attributes['data-region'] = 'catquizlab-classicref-check';
             echo html_writer::table($table);
+            echo $engines($compat['engines'], $compat['cells']);
             if ($compat['problems'] !== []) {
                 echo html_writer::div(s(implode(', ', $compat['problems'])), 'alert alert-warning');
             }

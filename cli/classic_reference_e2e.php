@@ -188,21 +188,18 @@ foreach (['middle' => $middle, 'long' => $long] as $label => $target) {
             cli_writeln("  pair list: {$row['twinid']} {$row['strategy']} {$row['pairstatus']} {$row['pairreason']}");
             continue;
         }
-        $observation = null;
-        $targetquery = new results_query(['runid' => (int) $row['targetrunid'], 'validity' => 'all']);
-        foreach ($targetquery->each_observation() as $o) {
-            if ((int) $o['attemptid'] === (int) $row['targetattemptid']) {
-                $observation = $o;
+        // The scores both sittings really stored, read from each of them.
+        $stored = static function (int $runid, int $attemptid): array {
+            foreach ((new results_query(['runid' => $runid, 'validity' => 'all']))->each_observation() as $o) {
+                if ((int) $o['attemptid'] === $attemptid) {
+                    return (array) classic_reference::target_scores($o);
+                }
             }
-        }
-        $targetscores = $observation === null ? null : classic_reference::target_scores($observation);
-        $refscores = [];
-        foreach ($reference['sittings'] as $pairkey => $sitting) {
-            if ((int) $sitting['reference']['sourceattemptid'] === (int) $row['referenceattemptid']) {
-                $refscores = (array) ($reference['itemscores'][$pairkey] ?? []);
-            }
-        }
-        $shared = array_intersect_key((array) $targetscores, $refscores);
+            return [];
+        };
+        $targetscores = $stored((int) $row['targetrunid'], (int) $row['targetattemptid']);
+        $refscores = $stored((int) $row['referencerunid'], (int) $row['referenceattemptid']);
+        $shared = array_intersect_key($targetscores, $refscores);
         $same = count(array_filter(array_keys($shared), static fn(string $k): bool =>
             abs($shared[$k] - $refscores[$k]) < 1e-9));
         cli_writeln(sprintf(

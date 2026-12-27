@@ -496,8 +496,13 @@ jobs:
           Rscript --version
 
       - name: PHPUnit – all tests
-        run: moodle-plugin-ci phpunit --fail-on-warning
+        # PHPUnit 9 (Moodle 4.5) reads phpunit.xml, PHPUnit 10 and later phpunit-11.xml.
+        run: |
+          config=phpunit-11.xml
+          if [ "$MOODLE_BRANCH" = MOODLE_405_STABLE ]; then config=phpunit.xml; fi
+          moodle-plugin-ci phpunit --configuration "$config" --fail-on-warning
         env:
+          MOODLE_BRANCH: ${{ matrix.moodle }}
           # Without R the re-analysis test fails instead of being skipped.
           CATQUIZLAB_REQUIRE_R: '1'
 

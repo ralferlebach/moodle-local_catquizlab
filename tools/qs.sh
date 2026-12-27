@@ -30,7 +30,8 @@
 #   QS_SYNC=1 kopiert vorher den Checkout dieses Skripts (ohne .git und Caches) nach MOODLE[53]/…/local/catquizlab.
 #   QS_PHPUNIT Datenbanken der PHPUnit-Suite, "name=VAR=wert VAR2=wert;name2=…": je Eintrag ein vollständiger Lauf mit
 #             diesen Umgebungsvariablen (Moodles config.php wählt daran die Test-Datenbank). Standard: nur "pgsql=".
-#   QS_COVERAGE=1 schreibt im ersten PHPUnit-Lauf (pcov) den Clover-Report mit und prüft ihn mit coverage_check.py
+#   QS_COVERAGE=1 schreibt im PHPUnit-Lauf auf Moodle 5.3 (pcov) den Clover-Report mit — in der Zelle, in der ihn auch
+#             die Release-CI schreibt; ohne MOODLE53 im ersten Lauf — und prüft ihn mit coverage_check.py
 #             (Scope, Commit, Aggregat) — kein zusätzlicher Testlauf. Ohne: coverage ist PARTIAL-relevant (fehlt).
 #
 # Ausgabe in QS_OUT: matrix.tsv (je Prüfung Tool/Version, Scope, Scope-Hash, Status, Exit, Sekunden, Grund, Rohlog,
@@ -430,18 +431,21 @@ fi
 # PHPUnit: the whole suite per database, skips fail, R required, the JUnit report must exist and be clean. The server
 # version is the one Moodle's PHPUnit header reports for its connection, not a client's.
 phpunit_db() { # NAME ENVASSIGNMENTS COVER [MOODLE PLUGIN PUBLIC]
-    local name="$1" envs="$2" cover="$3" root="${4:-$MOODLE}" plugin="${5:-$PLUGIN}" public="${6:-}" rc
+    local name="$1" envs="$2" cover="$3" root="${4:-$MOODLE}" plugin="${5:-$PLUGIN}" public="${6:-}" config rc
     local -a envv=() ini=() cov=()
     read -r -a envv <<< "$envs"
     if [ "$cover" = 1 ]; then
-        ini=(-d pcov.enabled=1 -d "pcov.directory=$PLUGIN")
+        ini=(-d pcov.enabled=1 -d "pcov.directory=$plugin")
         cov=(--coverage-clover "$QS_OUT/coverage.xml")
     fi
     cd "$root" || return 2
     env "${envv[@]}" php "${public}admin/tool/phpunit/cli/util.php" --buildconfig > /dev/null || return 2
-    # The plugin's own phpunit.xml, as moodle-plugin-ci phpunit uses it in the CI: its test suite and its coverage
-    # section (tests/coverage.php), not Moodle's top-level configuration with every component in it.
-    env "${envv[@]}" CATQUIZLAB_REQUIRE_R=1 php "${ini[@]}" vendor/bin/phpunit --configuration "$plugin/phpunit.xml" \
+    # The plugin's own configuration, as moodle-plugin-ci phpunit is given it in the CI: its test suite and its coverage
+    # section (tests/coverage.php), not Moodle's top-level configuration with every component in it. phpunit.xml is
+    # PHPUnit 9's; from PHPUnit 10 on phpunit-11.xml (with the other one no coverage is written and a warning fails the run).
+    config=phpunit.xml
+    [ "$(php vendor/bin/phpunit --version | grep -oE '[0-9]+' | head -1)" -ge 10 ] && config=phpunit-11.xml
+    env "${envv[@]}" CATQUIZLAB_REQUIRE_R=1 php "${ini[@]}" vendor/bin/phpunit --configuration "$plugin/$config" \
         --fail-on-skipped --fail-on-warning --fail-on-incomplete --log-junit "$QS_OUT/phpunit-$name.junit.xml" \
         "${cov[@]}"
     rc=$?
@@ -454,7 +458,7 @@ for entry in "${PHPUNIT_DBS[@]}"; do
     name="${entry%%=*}"
     envs="${entry#*=}"
     cover=0
-    [ "$first" = 1 ] && [ "$QS_COVERAGE" = 1 ] && cover=1
+    [ "$first" = 1 ] && [ "$QS_COVERAGE" = 1 ] && [ -z "$MOODLE53" ] && cover=1
     if selected "phpunit-$name"; then
         tool="PHPUnit $(cd "$MOODLE" && php vendor/bin/phpunit --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1), $PHPV"
         [ "$cover" = 1 ] && tool="$tool, pcov $(php -r 'echo phpversion("pcov");')"
@@ -471,7 +475,12 @@ if selected phpunit-moodle53; then
         extern phpunit-moodle53 "PHPUnit" "MOODLE53 nicht gesetzt: lokal nicht geprüft, CI-Pflicht bleibt"
     else
         tool="PHPUnit $(cd "$MOODLE53" && php vendor/bin/phpunit --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1), $PHPV"
-        run phpunit-moodle53 "$tool" -- phpunit_db moodle53 "" 0 "$MOODLE53" "$MOODLE53/public/local/catquizlab" public/
+        cover=0
+        if [ "$QS_COVERAGE" = 1 ]; then
+            cover=1
+            tool="$tool, pcov $(php -r 'echo phpversion("pcov");')"
+        fi
+        run phpunit-moodle53 "$tool" -- phpunit_db moodle53 "" "$cover" "$MOODLE53" "$MOODLE53/public/local/catquizlab" public/
         server=$(grep -m1 -oE '(pgsql|mariadb|mysqli|sqlsrv): [^,)]+' "$QS_OUT/phpunit-moodle53.log" || echo "unbekannt")
         awk -F'\t' -v OFS='\t' -v s="$server" '$1 == "phpunit-moodle53" { $2 = $2 ", server " s } 1' "$MATRIX" \
             > "$MATRIX.tmp" && mv "$MATRIX.tmp" "$MATRIX"
@@ -480,7 +489,8 @@ fi
 if selected coverage; then
     if [ "$QS_COVERAGE" = 1 ] && [ -f "$QS_OUT/coverage.xml" ]; then
         run coverage "coverage_check.py, pcov $(php -r 'echo phpversion("pcov");')" -- python3 -I \
-            "$PLUGIN/.github/scripts/coverage_check.py" report --clover "$QS_OUT/coverage.xml" --installed "$PLUGIN" \
+            "$PLUGIN/.github/scripts/coverage_check.py" report --clover "$QS_OUT/coverage.xml" \
+            --installed "$([ -n "$MOODLE53" ] && echo "$MOODLE53/public/local/catquizlab" || echo "$PLUGIN")" \
             --repo "$HERE" --sha "$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)" --out "$QS_OUT/coverage-php"
     elif [ "$QS_COVERAGE" = 1 ]; then
         row coverage "coverage_check.py" "" "FAIL" "-" "0" "kein Clover-Report (PHPUnit-Lauf fehlt oder schrieb keinen)" "-" "run"

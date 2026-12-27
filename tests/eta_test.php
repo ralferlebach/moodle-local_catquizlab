@@ -890,6 +890,7 @@ final class eta_test extends \advanced_testcase {
             }
             $this->workers(2);
             question_progress::reset_caches();
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
             $before = $DB->perf_get_reads();
             live_progress::snapshot($experimentid);
             $counts[$n] = $DB->perf_get_reads() - $before;
