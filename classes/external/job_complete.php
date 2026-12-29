@@ -158,6 +158,8 @@ class job_complete extends external_api {
                 'message'      => get_string('job:busy', 'local_catquizlab'),
             ];
         }
+        // The sitting is no longer played: its account is closed until somebody claims it again.
+        \local_catquizlab\local\simulated_account::close_of((int) $params['attemptid']);
 
         return $answer;
     }

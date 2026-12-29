@@ -136,13 +136,14 @@ Die Dateien liegen im System-Kontext (Dateibereich `export`) und werden über
 Auf einem Node mit konfigurierter Hub-Verbindung (Einstellungen *Hub-Verbindung*:
 URL + Token):
 
-```php
-\local_catquizlab\local\transfer_package::submit_to_hub($runid);
+```bash
+php local/catquizlab/cli/hub_transfer.php --submit=RUNID   # fertigen Lauf übergeben
+php local/catquizlab/cli/hub_transfer.php --fetch=RUNID    # Kennzahlen holen und vergleichen
 ```
 
-Der Hub verifiziert die Integrität (SHA-256), nimmt den Run auf und rechnet
-Metriken + DPF mit **identischer** Bibliothek nach — der eingebaute
-Konsistenz-Check (Hub-Ergebnis = Node-Ergebnis).
+Der Hub prüft das Paket gegen den Vertrag und rechnet alle Kennzahlen mit
+**derselben** Bibliothek neu. Einrichtung, Vertrauensgrenze und Umfang:
+[hub-vertrag.md](hub-vertrag.md).
 
 ## 7. Aufräumen
 

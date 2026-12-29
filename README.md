@@ -4,6 +4,7 @@
 [![Moodle Plugin Release CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/moodle-release.yml?query=branch%3Amain)
 [![Worker CI](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/worker-e2e.yml?query=branch%3Amain)
 [![Interface end-to-end](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml/badge.svg?branch=main)](https://github.com/ralferlebach/moodle-local_catquizlab/actions/workflows/ui-e2e.yml?query=branch%3Amain)
+[![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-local_catquizlab/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-local_catquizlab?branch=main)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17731/badge)](https://www.bestpractices.dev/projects/17731)
 <!--
   The Best Practices badge shows the project's real state on bestpractices.dev (project 17731, registered; the
@@ -13,8 +14,8 @@
   - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main
     (api.scorecard.dev answered 404 on 08.12.2026):
     [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ralferlebach/moodle-local_catquizlab/badge)](https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab)
-  - Coveralls, after the first upload of coverage-publish.yml:
-    [![Coverage Status](https://coveralls.io/repos/github/ralferlebach/moodle-local_catquizlab/badge.svg?branch=main)](https://coveralls.io/github/ralferlebach/moodle-local_catquizlab?branch=main)
+  The Coverage badge reads what coverage-publish.yml sent for main; it says "unknown" until the first green release CI
+  on main after the merge.
 -->
 
 The **CAT experiment suite** (`local_catquizlab`) is a Moodle local plugin
@@ -27,8 +28,9 @@ One plugin covers everything — definition, provisioning, execution, trace
 collection, evaluation, reporting and export:
 
 - **Test preparation** happens through internal routines and Moodle APIs
-  (user/enrol API, course-module API, question bank API, the engine's CSV
-  importer and CAT contexts). No hand-crafted SQL into core tables.
+  (user/enrol API, course-module API, question bank API). Where neither Moodle
+  nor the engine offers a suitable function, the plugin writes its own rows
+  directly; [every such place is listed with its reason](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/schreibvertraege.en.md).
 - **Execution** is maximally implementation-near: simulated attempts are
   played by an external **Puppeteer worker** through the real
   `mod_adaptivequiz` attempt UI, triggered by **timed ad-hoc tasks** of this
@@ -38,18 +40,19 @@ collection, evaluation, reporting and export:
 - **Evaluation** runs inside the plugin (PHP metric library: RMSE,
   correlation, bias, Spearman-ρ, precision@k, recall, nDCG@k, confusion
   matrices, test-length and stability analyses) — either directly on the
-  collecting instance, or recalculated on a **central hub instance** running
-  the same plugin in hub role. External computation is never required.
+  collecting instance, or computed anew on a **central hub instance** running
+  the same plugin in hub role (off by default, [contract](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/hub-vertrag.en.md)).
+  External computation is never required.
 - **Export** of every dataset level (raw traces, ground truth, metrics,
   aggregations) is available as **xlsx, ods, csv, json** (Moodle dataformat
   API) and **xml**, so external tooling remains an option.
 
 The full architecture and the epic/milestone backlog live in
-[`docs/design/architektur.md`](docs/design/architektur.md) and
-[`docs/design/backlog.md`](docs/design/backlog.md). For an end-to-end
+[`docs/design/architektur.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/design/architektur.md) and
+[`docs/design/backlog.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/design/backlog.md). For an end-to-end
 walkthrough (define → orchestrate → run → collect → report → export), see
-[`docs/dev/durchfuehrung.md`](docs/dev/durchfuehrung.md); how the plugin is
-tested is described in [`docs/dev/testen.md`](docs/dev/testen.md).
+[`docs/dev/durchfuehrung.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/durchfuehrung.md); how the plugin is
+tested is described in [`docs/dev/testen.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/testen.md).
 
 ## Repository
 
@@ -132,7 +135,7 @@ Install the engine plugins listed above first, or together with this one; then t
 
 (from Moodle 5.1 on `/public/local/catquizlab`), then visit *Site administration → Notifications* (or run
 `php admin/cli/upgrade.php`). See
-[`docs/dev/testsystem-setup.md`](docs/dev/testsystem-setup.md) for the
+[`docs/dev/testsystem-setup.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/testsystem-setup.md) for the
 test-system walkthrough including verification steps.
 
 After installation, check *Site administration → Plugins → Local plugins →
@@ -254,7 +257,9 @@ alive, `-` closed. The last two fields tie a line to the sitting.
     classes/local/answer_matrix.php      persons x items response matrix (E6.2)
     classes/local/run_exporter.php       export a run answer matrix to files (E6.3)
     classes/local/export_dataset.php     export level/scope selection (E6.1)
-    classes/local/transfer_package.php   hub run packaging + ingest (E5)
+    classes/local/run_package.php        a finished run as one package, and its contract (#203)
+    classes/local/hub.php                the central installation: receive, compute, compare
+    classes/local/hub_client.php         the sending side (cli/hub_transfer.php)
     classes/local/run_orchestrator.php   set up a full run end to end (E7)
     classes/local/tier_planner.php       order experiments by tier (E7)
     classes/local/se_diagnostics.php     SE-aware diagnostic measures (E4.2)
@@ -308,9 +313,9 @@ worker's pure helpers, and an offline self test that also starts a browser.
 Its end-to-end job is opt-in and provisions PostgreSQL, Moodle, the CAT engine
 and its host activity, prepares a run with a queued attempt, issues a worker
 token, plays one attempt through the real `mod_adaptivequiz` interface and
-verifies the queue afterwards. The preparation lives in
-`cli/e2e_prepare.php`, so the end-to-end path uses the same provisioning an
-operator does.
+verifies the queue afterwards. The preparation is a command of the repository
+(`e2e_prepare.php`, not delivered), so the end-to-end path uses the same
+provisioning an operator does.
 
 ## Feedback and contributing
 
@@ -323,7 +328,7 @@ operator does.
   analysis, Semgrep — no new finding), PHPUnit and Behat on the Moodle/PHP/database matrix.
 - **Tests with every change**: new or changed functionality comes with tests that show it (PHPUnit; Behat or
   Playwright for the interface; Node tests for the worker), and a fixed defect with a test that fails without the fix.
-  How the plugin is tested: [`docs/dev/testen.md`](docs/dev/testen.md).
+  How the plugin is tested: [`docs/dev/testen.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/testen.md).
 - **Obtaining it**: the source from this repository (`git clone`, or GitHub's ZIP of `main`); installation as
   described above.
 
@@ -331,10 +336,12 @@ operator does.
 
 - **Static analysis** (every push and pull request, release CI before PHPUnit): PHPStan level 8, Psalm error level 2
   with a taint analysis of Moodle's request, SQL, HTML, JavaScript, header and shell APIs, and Semgrep. Configuration
-  and limits: [`.github/static-analysis/README.md`](.github/static-analysis/README.md).
-- **Coverage**: PHP coverage of the plugin's productive files from one PHPUnit cell of the release CI (artifact
-  `coverage-php`); the worker's JavaScript coverage separately (artifact `coverage-js-worker`). Publication to
-  Coveralls after each green release CI on `main`.
+  and limits: [`.github/static-analysis/README.md`](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/.github/static-analysis/README.md).
+- **Coverage**: at least 90 % of the statements in each delivered layer — pages, classes, commands, installation and
+  upgrade, worker, page scripts — and of all PHP together; the CI fails below that. PHPUnit, a site with every page and
+  command, and two runs by the real worker are measured (artifacts `coverage-php`, `coverage-js-worker`;
+  [docs/dev/testabdeckung.en.md](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/testabdeckung.en.md)).
+  Published to Coveralls after each green release CI on `main`.
 - **OpenSSF Scorecard**: on every push to `main` and weekly —
   <https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab>.
 - **Reporting a vulnerability**: privately, see [SECURITY.md](SECURITY.md).

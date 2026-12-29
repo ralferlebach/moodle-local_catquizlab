@@ -49,6 +49,11 @@ parameters:
         -
             message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
             identifier: missingType.iterableValue
+            path: %env.PLUGIN_DIR%/classes/local/subscale_evaluator.php
+            count: 1
+        -
+            message: '#^Method local_catquizlab\\[a-z_\\]+::[a-z_]+\(\) has parameter \$(rows|observations|sittings) with no value type specified in iterable type iterable\.$#'
+            identifier: missingType.iterableValue
             path: %env.PLUGIN_DIR%/classes/local/research_package.php
             count: 2
         -
@@ -116,10 +121,18 @@ parameters:
         # Moodle 5.2/5.3 core API (cmactions::delete(), core\user::create_user(), core\user::get_users_by_id()): under
         # 5.3 the guard is always true, under 4.5 the older function is taken.
         -
-            message: '#^Call to function method_exists\(\) with ''(core_courseformat\\\\local\\\\cmactions'' and ''delete''|core\\\\user'' and ''(create_user|get_users_by_id)'') will always evaluate to true\.$#'
+            message: '#^Call to function method_exists\(\) with ''(core_courseformat\\\\local\\\\cmactions'' and ''delete''|core\\\\user'' and ''(create_user|update_user|get_users_by_id)'') will always evaluate to true\.$#'
             identifier: function.alreadyNarrowedType
             path: %env.PLUGIN_DIR%/classes/local/core_compat.php
-            count: 3
+            count: 4
+            reportUnmatched: false
+        # The same in the repository's checks, which run before the plugin is there or with an old one.
+        -
+            message: '#^Call to function method_exists\(\) with ''core\\\\user'' and ''create_user'' will always evaluate to true\.$#'
+            identifier: function.alreadyNarrowedType
+            paths:
+                - %env.PLUGIN_DIR%/tools/drill_check.php
+                - %env.PLUGIN_DIR%/tools/coverage/upgrade_checks.php
             reportUnmatched: false
         # The engine's own reader of a progress (local_catquiz #177, 2026112700), which an older engine does not have:
         # there the progress's JSON is read as before.

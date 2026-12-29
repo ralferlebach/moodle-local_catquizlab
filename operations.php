@@ -33,6 +33,7 @@ require_once($CFG->libdir . '/adminlib.php');
 require_once($CFG->dirroot . '/webservice/lib.php');
 
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\page_guard;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\system_health;
@@ -41,21 +42,10 @@ use local_catquizlab\local\worker_registry;
 
 $action = optional_param('action', '', PARAM_ALPHA);
 
-// Recorded where the action is known and before it is carried out, so a
-// defect reads as a sequence rather than as fragments in five logs.
-if ($action !== '') {
-    \local_catquizlab\local\debug_trace::record(
-        \local_catquizlab\local\debug_trace::UI,
-        $action,
-        array_diff_key($_REQUEST, array_flip(['sesskey'])),
-        'ok',
-        [],
-        0
-    );
-}
 $runid = optional_param('runid', 0, PARAM_INT);
 
 admin_externalpage_setup(registry::ADMIN_PAGE);
+page_guard::trace($action, $runid);
 
 $component = 'local_catquizlab';
 $context = context_system::instance();
@@ -63,8 +53,13 @@ $pageurl = new moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']);
 $PAGE->set_url($pageurl);
 
 if ($action !== '') {
+    page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
+    // What sets the site up — accounts, roles, web services, the runtime and its browser — is the administrator's.
+    if (in_array($action, ['wizard', 'wizardstart', 'setupruntime', 'setupaccess', 'installbrowser'], true)) {
+        page_guard::require_site();
+    }
 
     if ($action === 'wizard' || $action === 'wizardstart') {
         // One button for the whole dependency chain, in order. Doing the
@@ -120,6 +115,7 @@ if ($action !== '') {
             $message .= html_writer::tag('pre', s(implode("\n\n", $log)), [
                 'class' => 'small mt-2 mb-0',
                 'style' => 'max-height: 20rem; overflow: auto; white-space: pre-wrap;',
+                'tabindex' => '0',
             ]);
         }
 

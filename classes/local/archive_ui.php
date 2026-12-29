@@ -150,7 +150,7 @@ class archive_ui {
                 $findings === [] ? '—' : \html_writer::alist($findings, ['class' => 'small mb-0']),
             ];
         }
-        $out .= \html_writer::div(\html_writer::table($table), 'table-responsive');
+        $out .= \local_catquizlab\output\accessible_table::render($table);
         $out .= \html_writer::div(\html_writer::checkbox(
             'confirmpartial',
             '1',
@@ -209,7 +209,7 @@ class archive_ui {
             }
             $table->data[] = [\html_writer::tag('code', s($path)), $text];
         }
-        $out = \html_writer::div(\html_writer::table($table), 'table-responsive');
+        $out = \local_catquizlab\output\accessible_table::render($table);
         if ($ids !== [] && has_capability('local/catquizlab:execute', \context_system::instance())) {
             $out .= \html_writer::link(
                 new \moodle_url('/local/catquizlab/batch.php', execution_queue::batch_params($ids)),

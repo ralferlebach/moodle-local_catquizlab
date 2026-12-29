@@ -57,7 +57,7 @@ class job_claim extends external_api {
      *     generation, and the server applies it only for the process registered under the worker id now; the claim
      *     answers with it. A worker of contract 3 names none: it is given nothing and drains.
      */
-    public const WORKER_CONTRACT = 4;
+    public const WORKER_CONTRACT = 5;
 
     /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
     public const REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'notyet', 'guard', 'busy', 'empty'];
@@ -189,10 +189,17 @@ class job_claim extends external_api {
                 (self::$afterrecheck)($workerid);
             }
 
-            return ['generation' => $generation] + self::claim_next($params, $none, $admission);
+            $answer = ['generation' => $generation] + self::claim_next($params, $none, $admission);
         } finally {
             $lock->release();
         }
+        // After the claim's lock: the account of this sitting is opened for this execution, with a password only this
+        // answer carries.
+        if ($answer['hasjob']) {
+            $answer['password'] = \local_catquizlab\local\simulated_account::open((int) $answer['userid']);
+        }
+
+        return $answer;
     }
 
     /**
@@ -815,6 +822,12 @@ class job_claim extends external_api {
             'username'  => new external_value(
                 PARAM_USERNAME,
                 'Username to log in as. Supplied by the server because the provisioner chooses it.',
+                VALUE_OPTIONAL,
+                ''
+            ),
+            'password'  => new external_value(
+                PARAM_RAW,
+                'The password of the simulated user for this execution only; empty when none was opened.',
                 VALUE_OPTIONAL,
                 ''
             ),

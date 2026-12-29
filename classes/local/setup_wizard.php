@@ -143,6 +143,8 @@ class setup_wizard {
      * @return array{ready: bool, changed: string[], log: string[], stages: array<array<mixed>>}
      */
     public static function run(bool $enablepipeline = false): array {
+        page_guard::require_site();
+
         $changed = [];
         $log = [];
 
@@ -195,6 +197,8 @@ class setup_wizard {
      */
     public static function enable_pipeline(): bool {
         global $CFG;
+
+        page_guard::require_site();
 
         $changed = false;
 
@@ -738,7 +742,7 @@ class setup_wizard {
         ];
 
         $action = $actions[$id] ?? null;
-        if ($action === null) {
+        if ($action === null || !has_capability('moodle/site:config', \context_system::instance())) {
             return null;
         }
 

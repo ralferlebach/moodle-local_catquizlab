@@ -131,7 +131,16 @@ class db_readiness {
      * @return array{pool: ?int, max: ?int, automin: ?int}|null Bytes.
      */
     public static function profile(): ?array {
-        $set = trim((string) get_config('local_catquizlab', 'dbreadiness_profile'));
+        return self::parse_profile(trim((string) get_config('local_catquizlab', 'dbreadiness_profile')));
+    }
+
+    /**
+     * Read a reference profile as it is written in the setting.
+     *
+     * @param string $set "pool/max/auto_min" in GiB.
+     * @return array{pool: ?int, max: ?int, automin: ?int}|null Bytes; null when it cannot be read.
+     */
+    public static function parse_profile(string $set): ?array {
         if ($set === '') {
             return null;
         }

@@ -28,23 +28,77 @@ use core_privacy\local\metadata\collection;
 use core_privacy\local\request\approved_contextlist;
 use core_privacy\local\request\approved_userlist;
 use core_privacy\local\request\contextlist;
+use core_privacy\local\request\transform;
 use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use context;
 use context_system;
+use local_catquizlab\local\attempt_history;
+use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\deletion_log;
+use local_catquizlab\local\result_snapshots;
+use local_catquizlab\local\run_revision;
+use local_catquizlab\local\simulated_account;
 
 /**
  * Privacy provider.
  *
- * The lab store links a simulated person's ground-truth ability profile to the
- * Moodle user provisioned to embody it (local_catquizlab_person.moodleuserid).
- * That link makes the row personal data, so the plugin declares it and answers
- * export/delete requests at the system context.
+ * Two kinds of accounts appear in the plugin's tables, and they are treated apart:
+ *
+ * - People who work with the suite: who changed, started, imported, paused, exported or explained something, with the note
+ *   they gave. All of it is personal data, listed in ACTORS and in JSON; exported on request. On deletion the record of
+ *   what happened stays — a measurement has to remain explicable — but no longer says who, and the notes go. The action
+ *   trace, kept for days only, goes altogether.
+ * - Simulated people: accounts the plugin made for a measurement, recognised by their reserved address. They are nobody's
+ *   data: no request finds them, and none deletes a frozen or running result with them. A person row that names a real
+ *   account instead (made by hand) is that person's data: exported, and on deletion no longer linked; sittings still open
+ *   are cancelled, and the result keeps its simulated ability, which was never the person's.
+ *
+ * The inventory with its reasons: docs/dev/datenschutz.md.
  */
 class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
     \core_privacy\local\request\plugin\provider {
+    /**
+     * @var array<string, array{by: string[], notes: string[], shown: string[], remove?: bool}> Every table that says who did
+     *     something: the columns that say who, the free text given with it, what else is exported, and whether the row goes.
+     */
+    protected const ACTORS = [
+        'local_catquizlab_experiment' => ['by' => ['usermodified'], 'notes' => [],
+            'shown' => ['name', 'timecreated', 'timemodified']],
+        'local_catquizlab_run' => ['by' => ['usermodified'], 'notes' => [],
+            'shown' => ['experimentid', 'timecreated', 'timemodified']],
+        'local_catquizlab_preset' => ['by' => ['usermodified'], 'notes' => [],
+            'shown' => ['kind', 'name', 'timecreated', 'timemodified']],
+        'local_catquizlab_exportlog' => ['by' => ['usermodified'], 'notes' => [],
+            'shown' => ['runid', 'experimentid', 'format', 'dataset', 'timecreated']],
+        'local_catquizlab_runlog' => ['by' => ['userid'], 'notes' => [],
+            'shown' => ['runid', 'event', 'detail', 'timecreated']],
+        'local_catquizlab_debug' => ['by' => ['userid'], 'notes' => [], 'remove' => true,
+            'shown' => ['channel', 'action', 'page', 'params', 'outcome', 'timecreated']],
+        'local_catquizlab_execqueue' => ['by' => ['userid'], 'notes' => [],
+            'shown' => ['experimentid', 'state', 'timecreated']],
+        'local_catquizlab_provenance' => ['by' => ['userid'], 'notes' => ['note'],
+            'shown' => ['attemptid', 'decision', 'note', 'timecreated']],
+        'local_catquizlab_retired' => ['by' => ['userid'], 'notes' => ['note'],
+            'shown' => ['attemptid', 'reason', 'note', 'timecreated']],
+        'local_catquizlab_globalop' => ['by' => ['userid'], 'notes' => ['reason'],
+            'shown' => ['kind', 'reason', 'timecreated']],
+        'local_catquizlab_importlog' => ['by' => ['userid'], 'notes' => [],
+            'shown' => ['path', 'experimentid', 'timecreated']],
+        'local_catquizlab_transfer' => ['by' => ['sourceuserid'], 'notes' => [],
+            'shown' => ['runref', 'timecreated']],
+        'local_catquizlab_classicref' => ['by' => ['usercreated', 'userrevoked'], 'notes' => ['note', 'revokereason'],
+            'shown' => ['targetexperimentid', 'sourceexperimentid', 'note', 'revokereason', 'timecreated', 'timerevoked']],
+    ];
+
+    /** @var array<string, string[]> Tables with entries in JSON that name who confirmed something, and their text columns. */
+    protected const IN_JSON = [
+        'local_catquizlab_runlog' => ['detail'],
+        'local_catquizlab_attemptlog' => ['diagnosis'],
+    ];
+
     /**
      * Describe the personal data the plugin stores.
      *
@@ -63,86 +117,161 @@ class provider implements
             ],
             'privacy:metadata:local_catquizlab_person'
         );
-        // The operator's own records (#194, #195): who paused, stopped or resumed all execution, and who imported what.
-        $collection->add_database_table('local_catquizlab_globalop', [
-            'userid' => 'privacy:metadata:local_catquizlab_globalop:userid',
-            'reason' => 'privacy:metadata:local_catquizlab_globalop:reason',
-            'timecreated' => 'privacy:metadata:local_catquizlab_globalop:timecreated',
-        ], 'privacy:metadata:local_catquizlab_globalop');
-        $collection->add_database_table('local_catquizlab_importlog', [
-            'userid' => 'privacy:metadata:local_catquizlab_importlog:userid',
-            'path' => 'privacy:metadata:local_catquizlab_importlog:path',
-            'timecreated' => 'privacy:metadata:local_catquizlab_importlog:timecreated',
-        ], 'privacy:metadata:local_catquizlab_importlog');
-        $collection->add_database_table('local_catquizlab_classicref', [
-            'usercreated' => 'privacy:metadata:local_catquizlab_classicref:usercreated',
-            'userrevoked' => 'privacy:metadata:local_catquizlab_classicref:userrevoked',
-            'note' => 'privacy:metadata:local_catquizlab_classicref:note',
-            'timecreated' => 'privacy:metadata:local_catquizlab_classicref:timecreated',
-        ], 'privacy:metadata:local_catquizlab_classicref');
+        foreach (self::ACTORS as $table => $of) {
+            $fields = [];
+            foreach (array_unique(array_merge($of['by'], $of['notes'], $of['shown'])) as $column) {
+                $fields[$column] = 'privacy:metadata:column:' . $column;
+            }
+            $collection->add_database_table($table, $fields, 'privacy:metadata:' . $table);
+        }
+        $collection->add_database_table('local_catquizlab_attemptlog', [
+            'diagnosis' => 'privacy:metadata:local_catquizlab_attemptlog:diagnosis',
+            'timecreated' => 'privacy:metadata:column:timecreated',
+        ], 'privacy:metadata:local_catquizlab_attemptlog');
+        $collection->add_subsystem_link('core_files', [], 'privacy:metadata:core_files');
+        $collection->add_external_location_link('hub', [
+            'run' => 'privacy:metadata:hub:run',
+            'persons' => 'privacy:metadata:hub:persons',
+        ], 'privacy:metadata:hub');
+
         return $collection;
     }
 
     /**
-     * Return the contexts that contain data for the given user.
+     * Find the contexts that hold data for a user (the system context).
      *
-     * @param int $userid The user to search.
-     * @return contextlist The list of contexts.
+     * @param int $userid The user.
+     * @return contextlist The context list.
      */
     public static function get_contexts_for_userid(int $userid): contextlist {
         $contextlist = new contextlist();
-
-        // The person data lives at the system context; add it when this user has any.
-        $sql = "SELECT ctx.id
-                  FROM {context} ctx
-                 WHERE ctx.contextlevel = :level
-                   AND (EXISTS (
-                       SELECT 1
-                         FROM {local_catquizlab_person} p
-                        WHERE p.moodleuserid = :userid
-                   ) OR EXISTS (SELECT 1 FROM {local_catquizlab_globalop} g WHERE g.userid = :userid2)
-                     OR EXISTS (SELECT 1 FROM {local_catquizlab_importlog} i WHERE i.userid = :userid3)
-                     OR EXISTS (SELECT 1 FROM {local_catquizlab_classicref} c
-                                 WHERE c.usercreated = :userid4 OR c.userrevoked = :userid5))";
-        $contextlist->add_from_sql($sql, ['level' => \CONTEXT_SYSTEM, 'userid' => $userid, 'userid2' => $userid,
-            'userid3' => $userid, 'userid4' => $userid, 'userid5' => $userid]);
+        if (self::holds($userid)) {
+            $contextlist->add_system_context();
+        }
 
         return $contextlist;
     }
 
     /**
-     * Return the users who have data in the given (system) context.
+     * Whether anything here is about an account.
      *
-     * @param userlist $userlist The userlist to add matching users to.
-     * @return void
+     * @param int $userid The account.
+     * @return bool
      */
-    public static function get_users_in_context(userlist $userlist): void {
-        if (!$userlist->get_context() instanceof context_system) {
-            return;
+    protected static function holds(int $userid): bool {
+        global $DB;
+
+        if ($userid <= 0) {
+            return false;
+        }
+        if (self::people($userid) !== []) {
+            return true;
+        }
+        foreach (self::ACTORS as $table => $of) {
+            foreach ($of['by'] as $column) {
+                if ($DB->record_exists($table, [$column => $userid])) {
+                    return true;
+                }
+            }
+        }
+        foreach (array_keys(self::IN_JSON) as $table) {
+            if (self::entries($table, $userid, 1) !== []) {
+                return true;
+            }
         }
 
-        $sql = "SELECT moodleuserid
-                  FROM {local_catquizlab_person}
-                 WHERE moodleuserid IS NOT NULL";
-        $userlist->add_from_sql('moodleuserid', $sql, []);
-        $userlist->add_from_sql('userid', 'SELECT userid FROM {local_catquizlab_globalop} WHERE userid > 0', []);
-        $userlist->add_from_sql('userid', 'SELECT userid FROM {local_catquizlab_importlog} WHERE userid > 0', []);
-        $userlist->add_from_sql(
-            'usercreated',
-            'SELECT usercreated FROM {local_catquizlab_classicref} WHERE usercreated > 0',
-            []
-        );
-        $userlist->add_from_sql(
-            'userrevoked',
-            'SELECT userrevoked FROM {local_catquizlab_classicref} WHERE userrevoked > 0',
-            []
+        return $DB->record_exists('files', ['component' => 'local_catquizlab', 'userid' => $userid]);
+    }
+
+    /**
+     * The person rows that name a real account; those of simulated accounts are nobody's data.
+     *
+     * @param int $userid The account, or 0 for every real one.
+     * @return \stdClass[]
+     */
+    protected static function people(int $userid = 0): array {
+        global $DB;
+
+        return $DB->get_records_sql(
+            'SELECT p.id, p.runid, p.stratum, p.abilityglobal, p.profilejson, p.moodleuserid
+               FROM {local_catquizlab_person} p
+               JOIN {user} u ON u.id = p.moodleuserid
+              WHERE ' . $DB->sql_like('u.email', ':address', true, true, true)
+                . ($userid > 0 ? ' AND p.moodleuserid = :userid' : '') . '
+           ORDER BY p.id',
+            ['address' => '%@' . simulated_account::DOMAIN] + ($userid > 0 ? ['userid' => $userid] : [])
         );
     }
 
     /**
-     * Export all lab-store data for the approved contexts of a user.
+     * The rows whose JSON names an account.
      *
-     * @param approved_contextlist $contextlist The approved contexts to export for.
+     * @param string $table One of IN_JSON.
+     * @param int $userid The account.
+     * @param int $limit At most this many, 0 for all.
+     * @return \stdClass[]
+     */
+    protected static function entries(string $table, int $userid, int $limit = 0): array {
+        global $DB;
+
+        $where = [];
+        $params = [];
+        foreach (self::IN_JSON[$table] as $column) {
+            foreach (['userid', 'user'] as $name) {
+                // Followed by the end of the number: 12 is not 123.
+                foreach ([',', '}'] as $end) {
+                    $key = 'p' . count($params);
+                    $where[] = $DB->sql_like($column, ':' . $key);
+                    $params[$key] = '%' . $DB->sql_like_escape('"' . $name . '":' . $userid . $end) . '%';
+                }
+            }
+        }
+
+        return $DB->get_records_select($table, implode(' OR ', $where), $params, 'id', '*', 0, $limit);
+    }
+
+    /**
+     * Find the users who have data in the given (system) context.
+     *
+     * @param userlist $userlist The user list to add to.
+     * @return void
+     */
+    public static function get_users_in_context(userlist $userlist): void {
+        global $DB;
+
+        if (!$userlist->get_context() instanceof context_system) {
+            return;
+        }
+        $userlist->add_users(array_map('intval', array_column(self::people(), 'moodleuserid')));
+        foreach (self::ACTORS as $table => $of) {
+            foreach ($of['by'] as $column) {
+                $userlist->add_from_sql($column, "SELECT $column FROM {" . $table . "} WHERE $column > 0", []);
+            }
+        }
+        foreach (self::IN_JSON as $table => $columns) {
+            foreach ($columns as $column) {
+                $like = $DB->sql_like($column, ':one') . ' OR ' . $DB->sql_like($column, ':two');
+                $rows = $DB->get_recordset_select($table, $like, ['one' => '%"userid":%', 'two' => '%"user":%'], '', "id, $column");
+                $named = [];
+                foreach ($rows as $row) {
+                    preg_match_all('/"user(?:id)?":([1-9]\d*)[,}]/', (string) $row->$column, $found);
+                    $named += array_flip(array_map('intval', $found[1]));
+                }
+                $rows->close();
+                $userlist->add_users(array_keys($named));
+            }
+        }
+        $userlist->add_from_sql(
+            'userid',
+            'SELECT userid FROM {files} WHERE component = :component AND userid > 0',
+            ['component' => 'local_catquizlab']
+        );
+    }
+
+    /**
+     * Export the user's data to the system context.
+     *
+     * @param approved_contextlist $contextlist The approved contexts for the user.
      * @return void
      */
     public static function export_user_data(approved_contextlist $contextlist): void {
@@ -152,44 +281,36 @@ class provider implements
             return;
         }
 
-        $userid = $contextlist->get_user()->id;
-        $operations = array_values(array_map(
-            static fn($r): array => ['kind' => $r->kind, 'reason' => $r->reason,
-            'time' => \core_privacy\local\request\transform::datetime($r->timecreated)],
-            $DB->get_records('local_catquizlab_globalop', ['userid' => $userid], 'id')
-        ));
-        $imports = array_values(array_map(
-            static fn($r): array => ['path' => $r->path, 'experimentid' => $r->experimentid,
-            'time' => \core_privacy\local\request\transform::datetime($r->timecreated)],
-            $DB->get_records('local_catquizlab_importlog', ['userid' => $userid], 'id')
-        ));
-        $references = array_values(array_map(
-            static fn($r): array => ['targetexperimentid' => $r->targetexperimentid,
-                'sourceexperimentid' => $r->sourceexperimentid, 'note' => (int) $r->usercreated === (int) $userid
-                    ? $r->note : null, 'assigned' => (int) $r->usercreated === (int) $userid
-                    ? \core_privacy\local\request\transform::datetime($r->timecreated) : null,
-                'revoked' => (int) $r->userrevoked === (int) $userid
-                    ? \core_privacy\local\request\transform::datetime($r->timerevoked) : null],
-            $DB->get_records_select(
-                'local_catquizlab_classicref',
-                'usercreated = ? OR userrevoked = ?',
-                [$userid, $userid],
-                'id'
-            )
-        ));
-        if ($operations !== [] || $imports !== [] || $references !== []) {
-            writer::with_context(context_system::instance())->export_data(
-                [get_string('pluginname', 'local_catquizlab'), get_string('privacy:path:operations', 'local_catquizlab')],
-                (object) ['operations' => $operations, 'imports' => $imports, 'classicreferences' => $references]
+        $userid = (int) $contextlist->get_user()->id;
+        $writer = writer::with_context(context_system::instance());
+        $root = get_string('pluginname', 'local_catquizlab');
+        foreach (self::ACTORS as $table => $of) {
+            $rows = [];
+            $mine = implode(' OR ', array_map(static fn(string $column): string => "$column = ?", $of['by']));
+            foreach ($DB->get_records_select($table, $mine, array_fill(0, count($of['by']), $userid), 'id') as $row) {
+                $rows[] = self::shown($row, $of, $userid);
+            }
+            if ($rows !== []) {
+                $writer->export_data(
+                    [$root, get_string('privacy:path:operations', 'local_catquizlab'), substr($table, strlen('local_catquizlab_'))],
+                    (object) ['entries' => $rows]
+                );
+            }
+        }
+        $confirmed = [];
+        foreach (self::entries('local_catquizlab_attemptlog', $userid) as $row) {
+            $said = json_decode((string) $row->diagnosis, true)['reconciliation'] ?? [];
+            $confirmed[] = ['attemptid' => (int) $row->attemptid, 'note' => $said['note'] ?? null,
+                'timecreated' => transform::datetime($row->timecreated)];
+        }
+        if ($confirmed !== []) {
+            $writer->export_data(
+                [$root, get_string('privacy:path:operations', 'local_catquizlab'), 'attemptlog'],
+                (object) ['entries' => $confirmed]
             );
         }
-        $rows = $DB->get_records('local_catquizlab_person', ['moodleuserid' => $userid]);
-        if (!$rows) {
-            return;
-        }
-
         $data = [];
-        foreach ($rows as $row) {
+        foreach (self::people($userid) as $row) {
             $data[] = [
                 'runid'         => $row->runid,
                 'stratum'       => $row->stratum,
@@ -197,99 +318,204 @@ class provider implements
                 'profile'       => $row->profilejson,
             ];
         }
-
-        writer::with_context(context_system::instance())->export_data(
-            [get_string('pluginname', 'local_catquizlab')],
-            (object) ['persons' => $data]
-        );
+        if ($data !== []) {
+            $writer->export_data([$root], (object) ['persons' => $data]);
+        }
     }
 
     /**
-     * Delete all lab-store person data in the given (system) context.
+     * A row as its author gets it: a note of somebody else on the same row is not theirs.
      *
-     * The synthetic person rows are throwaway experiment fixtures, so the row is
-     * removed outright rather than anonymised.
+     * @param \stdClass $row The row.
+     * @param mixed[] $of Its entry of ACTORS.
+     * @param int $userid Whose data is exported.
+     * @return array<string, mixed>
+     */
+    protected static function shown(\stdClass $row, array $of, int $userid): array {
+        $out = [];
+        foreach ($of['shown'] as $column) {
+            $value = $row->$column;
+            if (in_array($column, $of['notes'], true) && (int) $row->{self::author_of($column, $of)} !== $userid) {
+                $value = null;
+            } else if (str_starts_with($column, 'time')) {
+                $value = (int) $value > 0 ? transform::datetime($value) : null;
+            }
+            $out[$column] = $value;
+        }
+
+        return $out;
+    }
+
+    /**
+     * The column that says who wrote a note.
      *
-     * @param context $context The context to delete in.
+     * @param string $note The note's column.
+     * @param mixed[] $of The table's entry of ACTORS.
+     * @return string
+     */
+    protected static function author_of(string $note, array $of): string {
+        return $of['by'][min((int) array_search($note, $of['notes'], true), count($of['by']) - 1)];
+    }
+
+    /**
+     * Delete the data of all users in a context: the system context.
+     *
+     * @param context $context The context.
      * @return void
      */
     public static function delete_data_for_all_users_in_context(context $context): void {
-        global $DB;
-
-        if ($context instanceof context_system) {
-            self::delete_people('moodleuserid IS NOT NULL', []);
-            // The audits stay as records of what happened; who did it is no longer said.
-            $DB->execute('UPDATE {local_catquizlab_globalop} SET userid = 0');
-            $DB->execute('UPDATE {local_catquizlab_importlog} SET userid = 0');
-            $DB->execute('UPDATE {local_catquizlab_classicref} SET usercreated = 0, userrevoked = 0');
+        if (!$context instanceof context_system) {
+            return;
         }
+        $userlist = new userlist($context, 'local_catquizlab');
+        self::get_users_in_context($userlist);
+        self::forget(array_map('intval', $userlist->get_userids()));
     }
 
     /**
-     * Delete a user's lab-store person data across their approved contexts.
+     * Delete one user's data within the approved contexts.
      *
-     * @param approved_contextlist $contextlist The approved contexts to delete in.
+     * @param approved_contextlist $contextlist The approved contexts.
      * @return void
      */
     public static function delete_data_for_user(approved_contextlist $contextlist): void {
-        global $DB;
-
-        if (!self::has_system_context($contextlist->get_contexts())) {
-            return;
+        if (self::has_system_context($contextlist->get_contexts())) {
+            self::forget([(int) $contextlist->get_user()->id]);
         }
-        self::delete_people('moodleuserid = :person', ['person' => $contextlist->get_user()->id]);
-        $DB->set_field('local_catquizlab_globalop', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
-        $DB->set_field('local_catquizlab_importlog', 'userid', 0, ['userid' => $contextlist->get_user()->id]);
-        $DB->set_field('local_catquizlab_classicref', 'usercreated', 0, ['usercreated' => $contextlist->get_user()->id]);
-        $DB->set_field('local_catquizlab_classicref', 'userrevoked', 0, ['userrevoked' => $contextlist->get_user()->id]);
     }
 
     /**
-     * Delete the data of the approved users in the given (system) context.
+     * Delete several users' data within a context.
      *
-     * @param approved_userlist $userlist The approved users to delete.
+     * @param approved_userlist $userlist The approved user list.
      * @return void
      */
     public static function delete_data_for_users(approved_userlist $userlist): void {
-        global $DB;
-
-        if (!$userlist->get_context() instanceof context_system) {
-            return;
+        if ($userlist->get_context() instanceof context_system) {
+            self::forget(array_map('intval', $userlist->get_userids()));
         }
-        $userids = $userlist->get_userids();
-        if (!$userids) {
-            return;
-        }
-        [$insql, $params] = $DB->get_in_or_equal($userids, SQL_PARAMS_NAMED);
-        self::delete_people("moodleuserid $insql", $params);
-        $DB->execute("UPDATE {local_catquizlab_globalop} SET userid = 0 WHERE userid $insql", $params);
-        $DB->execute("UPDATE {local_catquizlab_importlog} SET userid = 0 WHERE userid $insql", $params);
-        $DB->execute("UPDATE {local_catquizlab_classicref} SET usercreated = 0 WHERE usercreated $insql", $params);
-        $DB->execute("UPDATE {local_catquizlab_classicref} SET userrevoked = 0 WHERE userrevoked $insql", $params);
     }
 
     /**
-     * Delete people, and say so to what was computed of their runs (#199 AK05): a comparison stored before would go on
-     * showing them.
+     * Say no longer who: the records of what happened stay, without the account and without its notes.
      *
-     * @param string $select Which.
-     * @param mixed[] $params Its parameters.
+     * One account in one transaction. A run is told that something of it changed, so that no stored figure of before is
+     * shown on; its seeds, sittings, answers and estimates are not touched.
+     *
+     * @param int[] $userids The accounts.
      * @return void
      */
-    protected static function delete_people(string $select, array $params): void {
+    protected static function forget(array $userids): void {
         global $DB;
 
-        $transaction = $DB->start_delegated_transaction();
-        $runids = $DB->get_fieldset_select('local_catquizlab_person', 'DISTINCT runid', $select, $params);
-        $DB->delete_records_select('local_catquizlab_person', $select, $params);
-        \local_catquizlab\local\run_revision::bump(array_map('intval', $runids));
-        $transaction->allow_commit();
+        foreach (array_filter($userids, static fn(int $id): bool => $id > 0) as $userid) {
+            $transaction = $DB->start_delegated_transaction();
+            self::unlink_people($userid);
+            foreach (self::ACTORS as $table => $of) {
+                if (!empty($of['remove'])) {
+                    $DB->delete_records($table, [$of['by'][0] => $userid]);
+                    continue;
+                }
+                foreach ($of['notes'] as $note) {
+                    $DB->set_field($table, $note, null, [self::author_of($note, $of) => $userid]);
+                }
+                foreach ($of['by'] as $column) {
+                    $DB->set_field($table, $column, 0, [$column => $userid]);
+                }
+            }
+            foreach (self::IN_JSON as $table => $columns) {
+                self::forget_in_json($table, $columns, $userid);
+            }
+            $DB->set_field('files', 'userid', null, ['component' => 'local_catquizlab', 'userid' => $userid]);
+            $transaction->allow_commit();
+            // Files are no part of a transaction: after it, so that a rolled back request changes none.
+            deletion_log::forget($userid);
+        }
     }
 
     /**
-     * Whether the given context list contains the system context.
+     * Take a real account off the simulated people it was linked to.
      *
-     * @param context[] $contexts The contexts to check.
+     * The person row stays: sittings, pairs of twins and results refer to it. What is still to be played is cancelled —
+     * without its account it cannot be — and an execution in play is refused with its next call.
+     *
+     * @param int $userid The account.
+     * @return void
+     */
+    protected static function unlink_people(int $userid): void {
+        global $DB;
+
+        $people = self::people($userid);
+        if ($people === []) {
+            return;
+        }
+        foreach (array_chunk(array_keys($people), 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'p');
+            $DB->set_field_select('local_catquizlab_person', 'moodleuserid', null, "id $insql", $params);
+            $open = $DB->get_fieldset_select(
+                'local_catquizlab_attempt',
+                'id',
+                "personid $insql AND status IN (:queued, :running, :pending)",
+                $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING,
+                    'pending' => attempt_scheduler::STATUS_TRACEPENDING]
+            );
+            $DB->execute(
+                "UPDATE {local_catquizlab_attempt}
+                    SET status = :cancelled, lasterror = 'account_unlinked', leaseowner = NULL, leaseexpires = 0,
+                        timemodified = :now
+                  WHERE personid $insql AND status IN (:queued, :running, :pending)",
+                $params + ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'now' => time(),
+                    'queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING,
+                    'pending' => attempt_scheduler::STATUS_TRACEPENDING]
+            );
+            attempt_history::record_many(
+                array_map('intval', $open),
+                attempt_history::CANCELLED,
+                'account_unlinked',
+                get_string('history:accountunlinked', 'local_catquizlab')
+            );
+        }
+        $runids = array_values(array_unique(array_map('intval', array_column($people, 'runid'))));
+        run_revision::bump($runids);
+        foreach ($runids as $runid) {
+            // What was derived from the runs with the link is not kept until somebody asks: it goes now.
+            result_snapshots::drop(0, $runid);
+        }
+    }
+
+    /**
+     * Take an account and its note out of entries kept as JSON.
+     *
+     * @param string $table The table.
+     * @param string[] $columns Its JSON columns.
+     * @param int $userid The account.
+     * @return void
+     */
+    protected static function forget_in_json(string $table, array $columns, int $userid): void {
+        global $DB;
+
+        foreach (self::entries($table, $userid) as $row) {
+            foreach ($columns as $column) {
+                $said = json_decode((string) $row->$column, true);
+                if (!is_array($said)) {
+                    continue;
+                }
+                $notes = [];
+                $said = deletion_log::without($said, $userid, $notes);
+                $change = ['id' => $row->id, $column => json_encode($said, JSON_UNESCAPED_SLASHES)];
+                if ($table === 'local_catquizlab_attemptlog') {
+                    // The line people read repeats the note.
+                    $change['detail'] = str_replace($notes, '…', (string) $row->detail);
+                }
+                $DB->update_record($table, (object) $change);
+            }
+        }
+    }
+
+    /**
+     * Whether the approved contexts include the system context.
+     *
+     * @param mixed[] $contexts The approved contexts.
      * @return bool
      */
     protected static function has_system_context(array $contexts): bool {

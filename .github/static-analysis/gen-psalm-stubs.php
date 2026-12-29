@@ -20,6 +20,10 @@
 //
 // Usage: MOODLE_ROOT=... PLUGIN_DIR=... PHPSTAN_MOODLE_DIR=... php gen-psalm-stubs.php <alias stub file> <stub list>
 // The stub list is the <file name="..."/> lines run.sh puts into psalm.xml.
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 require __DIR__ . '/autoload-phpstan-moodle.php';
 (new \PhpstanMoodle\MoodleRootManager((string) getenv('MOODLE_ROOT'), true))->initialise();
 

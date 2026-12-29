@@ -328,8 +328,7 @@ class experiment_container {
      * @return int The category id, or 0 when there is no container to put it in.
      */
     public static function question_category(int $experimentid): int {
-        global $DB, $CFG;
-        require_once($CFG->libdir . '/questionlib.php');
+        global $DB;
 
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid]);
         if (!$experiment) {
@@ -363,7 +362,8 @@ class experiment_container {
             return (int) $existing->id;
         }
 
-        $parent = $DB->get_record('question_categories', ['contextid' => $context->id, 'parent' => 0]);
+        // Under the context's top category, made where there is none yet: every other category has a parent.
+        $parent = core_compat::top_question_category((int) $context->id);
 
         return (int) $DB->insert_record('question_categories', (object) [
             'name'         => $name,
@@ -371,7 +371,7 @@ class experiment_container {
             'info'         => get_string('container:questioncategoryinfo', 'local_catquizlab'),
             'infoformat'   => FORMAT_HTML,
             'stamp'        => make_unique_id_code(),
-            'parent'       => $parent ? (int) $parent->id : 0,
+            'parent'       => $parent,
             'sortorder'    => 999,
             'idnumber'     => null,
         ]);
@@ -418,6 +418,17 @@ class experiment_container {
     }
 
     /**
+     * Whether the course cache does not know a section that is in the database.
+     *
+     * @param int $courseid The course.
+     * @param int $sectionid The section.
+     * @return bool
+     */
+    protected static function is_unknown(int $courseid, int $sectionid): bool {
+        return get_fast_modinfo($courseid)?->get_section_info_by_id($sectionid) === null;
+    }
+
+    /**
      * Append a section to a course and give it a name.
      *
      * @param \stdClass $course The course.
@@ -433,31 +444,14 @@ class experiment_container {
         );
         $number = $last + 1;
 
-        // The helper course_create_section() exists in every supported release;
-        // the fallback keeps this working if a future one renames it rather than
-        // failing the whole provisioning over a helper.
-        if (function_exists('course_create_section')) {
-            $section = course_create_section($course, $number);
-        } else {
-            $sectionid = $DB->insert_record('course_sections', (object) [
-                'course'        => $course->id,
-                'section'       => $number,
-                'name'          => null,
-                'summary'       => '',
-                'summaryformat' => FORMAT_HTML,
-                'sequence'      => '',
-                'visible'       => 1,
-                'timemodified'  => time(),
-            ]);
-            $section = $DB->get_record('course_sections', ['id' => $sectionid]);
+        // Moodle's own functions (#209): the section, its place in the course format, the cache and the event.
+        $section = course_create_section($course, $number);
+        // A provisioning that broke off here moments ago was rolled back, the course cache was not: what it kept has a
+        // revision, a time counted up, that is ahead of the course's. Counted on until the database is read again.
+        for ($i = 0; $i < 10 && self::is_unknown((int) $course->id, (int) $section->id); $i++) {
+            rebuild_course_cache((int) $course->id, true);
         }
-
-        if (!$section) {
-            return null;
-        }
-
-        $DB->set_field('course_sections', 'name', $name, ['id' => $section->id]);
-        rebuild_course_cache((int) $course->id, true);
+        course_update_section((int) $course->id, $section, ['name' => $name]);
 
         return $DB->get_record('course_sections', ['id' => $section->id]);
     }

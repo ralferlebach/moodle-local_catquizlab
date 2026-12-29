@@ -72,7 +72,7 @@ class resume_view {
             $table->data[] = $row;
         }
 
-        return \html_writer::div(\html_writer::table($table), 'table-responsive')
+        return accessible_table::render($table)
             . \html_writer::tag('p', get_string('resume:keeps', $component), ['class' => 'small text-muted']);
     }
 
@@ -129,7 +129,7 @@ class resume_view {
             $table->data[] = $row;
         }
 
-        return \html_writer::div(\html_writer::table($table), 'table-responsive')
+        return accessible_table::render($table)
             . \html_writer::tag('p', get_string('continue:keeps', $component), ['class' => 'small text-muted']);
     }
 
@@ -156,6 +156,6 @@ class resume_view {
                 $run['items'], $run['results']]);
         }
 
-        return \html_writer::div(\html_writer::table($table), 'table-responsive');
+        return accessible_table::render($table);
     }
 }

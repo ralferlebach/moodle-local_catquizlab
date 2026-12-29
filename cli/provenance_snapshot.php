@@ -206,7 +206,10 @@ foreach (['valid', 'invalid', 'unknown', 'all'] as $validity) {
         $json = provenance_download_rows($query(), $level, 'json', (int) $options['jsonlimitmb'] * 1024 * 1024);
         $entry['levels'][$level] = ['table' => (int) $table[$level], 'csv' => $csv['rows'], 'json' => $json['rows'],
             'csvbytes' => $csv['bytes'], 'jsonbytes' => $json['bytes']];
-        if ((int) $table[$level] !== $csv['rows']) {
+        // The subscale level is told as "at most" on the tab (results_export::most_subscale_rows()).
+        $told = (int) $table[$level];
+        $agrees = $level === results_export::LEVEL_SUBSCALE ? $csv['rows'] <= $told : $csv['rows'] === $told;
+        if (!$agrees) {
             $problems[] = "$validity/$level: the export tab says {$table[$level]}, the CSV has {$csv['rows']} rows";
         }
         if ($json['rows'] !== null && $json['rows'] !== $csv['rows']) {

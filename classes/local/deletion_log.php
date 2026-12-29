@@ -126,4 +126,58 @@ class deletion_log {
 
         return $CFG->dataroot . '/' . self::DIRECTORY . '/experiment-' . $experimentid . '.jsonl';
     }
+
+    /**
+     * Say no longer who asked for a deletion, in every record of one.
+     *
+     * @param int $userid The account.
+     * @return void
+     */
+    public static function forget(int $userid): void {
+        global $CFG;
+
+        foreach (paths::glob($CFG->dataroot . '/' . self::DIRECTORY . '/experiment-*.jsonl') as $file) {
+            $lines = file($file, FILE_IGNORE_NEW_LINES);
+            if ($lines === false) {
+                continue;
+            }
+            $kept = [];
+            foreach ($lines as $line) {
+                $said = json_decode($line, true);
+                $notes = [];
+                $clean = is_array($said) ? self::without($said, $userid, $notes) : $said;
+                $kept[] = is_array($said) && $clean !== $said ? json_encode($clean, JSON_UNESCAPED_SLASHES) : $line;
+            }
+            if ($kept !== $lines) {
+                file_put_contents($file, implode("\n", $kept) . "\n", LOCK_EX);
+            }
+        }
+    }
+
+    /**
+     * An entry without an account: who did it is 0, the note given with it is gone.
+     *
+     * @param mixed[] $said The entry.
+     * @param int $userid The account.
+     * @param mixed[] $notes Filled with the notes taken out (texts).
+     * @return array<mixed>
+     */
+    public static function without(array $said, int $userid, array &$notes): array {
+        foreach (['userid', 'user'] as $name) {
+            if (is_int($said[$name] ?? null) && $said[$name] === $userid) {
+                $said[$name] = 0;
+                if (is_string($said['note'] ?? null) && $said['note'] !== '') {
+                    $notes[] = $said['note'];
+                    $said['note'] = '';
+                }
+            }
+        }
+        foreach ($said as $key => $value) {
+            if (is_array($value)) {
+                $said[$key] = self::without($value, $userid, $notes);
+            }
+        }
+
+        return $said;
+    }
 }

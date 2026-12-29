@@ -45,6 +45,8 @@ class export_run extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        global $DB;
+
         // Announce which task this is, and continue the id of the click that
         // queued it: a failure inside a task otherwise reads as a failure from
         // nowhere.
@@ -62,6 +64,11 @@ class export_run extends \core\task\adhoc_task {
         $data = $this->get_custom_data();
         $runid = (int) ($data->runid ?? 0);
         if ($runid <= 0) {
+            return;
+        }
+        if (!$DB->record_exists('local_catquizlab_run', ['id' => $runid])) {
+            // Deleted since: nothing to export, and nothing that a later try would find.
+            mtrace("local_catquizlab: run {$runid} is gone; nothing exported.");
             return;
         }
         $formats = isset($data->formats) ? (array) $data->formats : ['csv'];

@@ -63,6 +63,9 @@ class result_snapshots {
     /** @var bool Whether this process may store (the background build); a page view never does. */
     protected static bool $building = false;
 
+    /** @var callable|null Tests only: runs between the computation of facts and the lock they are stored under. */
+    public static $beforepublishing = null;
+
     /** @var int[] Reads and hits of this request, for the request profile and the tests. */
     public static array $figures = ['hit' => 0, 'miss' => 0, 'stored' => 0, 'kept' => 0, 'read' => 0];
 
@@ -78,6 +81,7 @@ class result_snapshots {
         self::$states = [];
         self::$figures = ['hit' => 0, 'miss' => 0, 'stored' => 0, 'kept' => 0, 'read' => 0];
         self::$block = null;
+        self::$beforepublishing = null;
     }
 
     /**
@@ -454,21 +458,7 @@ class result_snapshots {
             $took = (int) round((microtime(true) - $start) * 1000 / count($missing));
             $there += $made;
             if (self::$building) {
-                self::$states = [];
-                foreach ($tokens($missing) as $runid => $token) {
-                    if ($token !== null && $token === $now[$runid] && array_key_exists($runid, $made)) {
-                        $key = hash('sha256', "facts|$name|$runid");
-                        // Two builds of the same: the second finds the entry of the first or writes the same.
-                        $lock = self::lock($key, self::WAIT);
-                        if ($lock !== null) {
-                            try {
-                                self::write($key, $experiments[$runid], $runid, 'facts', $token, $made[$runid], $took, 0, false);
-                            } finally {
-                                $lock->release();
-                            }
-                        }
-                    }
-                }
+                self::publish_facts($name, $tokens, array_intersect_key($now, $made), $made, $experiments, $took);
             }
         }
         $out = [];
@@ -477,6 +467,78 @@ class result_snapshots {
         }
 
         return $out;
+    }
+
+    /**
+     * Store facts computed under a token, unless they are of yesterday's state by now (#199 AK05).
+     *
+     * One view and the scheduled build compute the same facts under locks of their own. What decides is therefore asked
+     * again here, with the facts' own lock held: the token of now, and what is stored. A build overtaken by a change —
+     * and perhaps by the build that followed it — stores nothing, so an older revision never takes the place of a newer
+     * one, and what another build has stored of the same revision is left as it is.
+     *
+     * @param string $name What they are.
+     * @param callable $tokens The runs' tokens now: run => token or null.
+     * @param mixed[] $computed Run => the token its fact was computed under.
+     * @param mixed[] $made Run => its fact.
+     * @param int[] $experiments Run => its experiment.
+     * @param int $took Milliseconds one of them took.
+     * @return void
+     */
+    protected static function publish_facts(
+        string $name,
+        callable $tokens,
+        array $computed,
+        array $made,
+        array $experiments,
+        int $took
+    ): void {
+        $computed = array_filter($computed, static fn(?string $token): bool => $token !== null);
+        if ($computed === []) {
+            return;
+        }
+        if (self::$beforepublishing !== null) {
+            (self::$beforepublishing)($name);
+        }
+        $lock = self::lock('facts|' . hash('sha256', $name), self::WAIT);
+        if ($lock === null) {
+            // Others are at it: the next reader finds theirs, or computes.
+            return;
+        }
+        try {
+            self::$states = [];
+            $keys = [];
+            foreach ($tokens(array_keys($computed)) as $runid => $token) {
+                if ($token !== null && $token === $computed[$runid]) {
+                    $keys[hash('sha256', "facts|$name|$runid")] = (int) $runid;
+                }
+            }
+            foreach (array_chunk($keys, 500, true) as $chunk) {
+                $there = self::read_raw(array_keys($chunk));
+                foreach ($chunk as $key => $runid) {
+                    $stored = $there[$key] ?? null;
+                    if (
+                        $stored !== null && (string) $stored->revision === self::stamp((string) $computed[$runid], false)
+                            && self::unpack($stored) !== null
+                    ) {
+                        continue;
+                    }
+                    self::write(
+                        $key,
+                        $experiments[$runid],
+                        $runid,
+                        'facts',
+                        (string) $computed[$runid],
+                        $made[$runid],
+                        $took,
+                        0,
+                        false
+                    );
+                }
+            }
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

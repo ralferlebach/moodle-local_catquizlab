@@ -48,9 +48,16 @@ class result_aggregator {
      * @return int The number of result rows written.
      */
     public static function aggregate(int $runid, ?int $poolsize = null): int {
-        $attempts = self::collect_attempts($runid);
+        global $DB;
 
-        return self::persist_results($runid, $attempts, $poolsize);
+        $rows = self::rows(self::observations($runid), $poolsize);
+        $now = time();
+        $DB->delete_records('local_catquizlab_result', ['runid' => $runid]);
+        foreach ($rows as $row) {
+            $DB->insert_record('local_catquizlab_result', (object) ($row + ['runid' => $runid, 'timecreated' => $now]));
+        }
+
+        return count($rows);
     }
 
     /**
@@ -95,12 +102,14 @@ class result_aggregator {
     }
 
     /**
-     * Build the metrics-ready attempt list from a run's traces.
+     * What the figures of a run are computed from: its sittings, each with how it ended and whether it counts.
+     *
+     * Decided where the engine is; a hub computes from it without the engine (#203).
      *
      * @param int $runid The run.
      * @return array<mixed> Attempts with truetheta, esttheta, se, nitems, items and stratum.
      */
-    protected static function collect_attempts(int $runid): array {
+    public static function observations(int $runid): array {
         // From the one place every view reads (#118): the same end, the same
         // validity, from the engine's code and the run's design — not from a
         // list of English stop texts, which "You ran out of questions" and
@@ -109,6 +118,7 @@ class result_aggregator {
         $attempts = [];
         foreach ($query->each_observation() as $row) {
             $attempts[] = [
+                'attemptid'   => (int) $row['attemptid'],
                 'truetheta'   => (float) $row['truetheta'],
                 'esttheta'    => (float) $row['esttheta'],
                 'se'          => $row['se'],
@@ -127,24 +137,20 @@ class result_aggregator {
     }
 
     /**
-     * Replace a run's result rows with run-scope and per-stratum-scope metrics.
+     * The result rows of a list of sittings: run-scope and per-stratum-scope metrics. Reads and writes nothing.
      *
-     * @param int $runid The run.
-     * @param mixed[] $attempts The run's attempts (each carrying a 'stratum').
+     * @param mixed[] $attempts The sittings (observations()).
      * @param int|null $poolsize Total pool items, for exposure.
-     * @return int The number of rows written.
+     * @return array<int, array{metric: string, scope: string, value: float|int|null, detailjson: string|null}>
      */
-    protected static function persist_results(int $runid, array $attempts, ?int $poolsize): int {
-        global $DB;
-
-        $now = time();
-        $DB->delete_records('local_catquizlab_result', ['runid' => $runid]);
-
+    public static function rows(array $attempts, ?int $poolsize = null): array {
         // Figures from valid sittings only; the process — how many stopped as
         // planned, why the others ended, how many were valid — from all (#118).
         $valid = array_values(array_filter($attempts, static fn(array $a): bool => !empty($a['valid'])));
-        $count = self::write_scope($runid, 'run', metrics::summarise($valid, $poolsize), $now);
-        $count += self::write_process_metrics($runid, 'run', $attempts, $now);
+        $rows = array_merge(
+            self::scope_rows('run', metrics::summarise($valid, $poolsize)),
+            self::process_rows('run', $attempts)
+        );
 
         $bystratum = [];
         foreach ($attempts as $attempt) {
@@ -152,31 +158,33 @@ class result_aggregator {
         }
         foreach ($bystratum as $stratum => $group) {
             $validgroup = array_values(array_filter($group, static fn(array $a): bool => !empty($a['valid'])));
-            $count += self::write_scope($runid, 'stratum:' . $stratum, metrics::summarise($validgroup, $poolsize), $now);
-            $count += self::write_process_metrics($runid, 'stratum:' . $stratum, $group, $now);
+            $rows = array_merge(
+                $rows,
+                self::scope_rows('stratum:' . $stratum, metrics::summarise($validgroup, $poolsize)),
+                self::process_rows('stratum:' . $stratum, $group)
+            );
         }
 
-        return $count;
+        return $rows;
     }
 
     /**
-     * Write the process outcomes of a scope: stop-rule success and runtime.
+     * The process outcomes of a scope: stop-rule success and runtime.
      *
      * Both are primary outcomes of the design rather than diagnostics. A stop
      * rule that never bites and one that always does are different procedures,
      * and the computational cost is what makes a strategy usable in practice.
      *
-     * @param int $runid The run.
      * @param string $scope The aggregation scope.
      * @param mixed[] $attempts The attempts of that scope.
-     * @param int $now Timestamp.
-     * @return int The number of rows written.
+     * @return array<int, array{metric: string, scope: string, value: float|int|null, detailjson: string|null}>
      */
-    protected static function write_process_metrics(int $runid, string $scope, array $attempts, int $now): int {
+    protected static function process_rows(string $scope, array $attempts): array {
         $n = count($attempts);
         if ($n === 0) {
-            return 0;
+            return [];
         }
+        $rows = [];
 
         $stopped = 0;
         $runtimes = [];
@@ -197,17 +205,15 @@ class result_aggregator {
         // The success rate, plus the reasons behind it: a rate of 0.6 says
         // nothing about whether the other 40% ran out of items or were cut
         // short by another criterion.
-        self::write_result(
-            $runid,
+        $rows[] = self::row(
             'stopsuccess',
             $scope,
             round($stopped / $n, 6),
-            json_encode($reasons, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
-            $now
+            json_encode($reasons, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
         );
 
         $mean = $runtimes === [] ? null : round(array_sum($runtimes) / count($runtimes), 3);
-        self::write_result($runid, 'runtimems', $scope, $mean, null, $now);
+        $rows[] = self::row('runtimems', $scope, $mean);
 
         // The share of valid sittings, and why the others are not (#118).
         $validcount = count(array_filter($attempts, static fn(array $a): bool => !empty($a['valid'])));
@@ -217,31 +223,27 @@ class result_aggregator {
                 $excluded[$attempt['stopreason']] = ($excluded[$attempt['stopreason']] ?? 0) + 1;
             }
         }
-        self::write_result(
-            $runid,
+        $rows[] = self::row(
             'validshare',
             $scope,
             round($validcount / $n, 6),
             json_encode(
                 ['valid' => $validcount, 'total' => $n, 'excluded' => $excluded],
                 JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
-            ),
-            $now
+            )
         );
 
-        return 3;
+        return $rows;
     }
 
     /**
-     * Write the scalar metric rows (plus an exposure detail row) for one scope.
+     * The scalar metric rows (plus an exposure detail row) of one scope.
      *
-     * @param int $runid The run.
      * @param string $scope The aggregation scope (run, stratum:name).
      * @param mixed[] $summary The {@see metrics::summarise()} output.
-     * @param int $now Timestamp.
-     * @return int The number of rows written.
+     * @return array<int, array{metric: string, scope: string, value: float|int|null, detailjson: string|null}>
      */
-    protected static function write_scope(int $runid, string $scope, array $summary, int $now): int {
+    protected static function scope_rows(string $scope, array $summary): array {
         $recovery = $summary['abilityrecovery'];
         $efficiency = $summary['efficiency'];
         $scalars = [
@@ -256,61 +258,38 @@ class result_aggregator {
             'meanse'      => $efficiency['meanse'],
         ];
 
-        $count = 0;
+        $rows = [];
         foreach ($scalars as $metric => $value) {
-            self::write_result($runid, $metric, $scope, $value, null, $now);
-            $count++;
+            $rows[] = self::row($metric, $scope, $value);
         }
-        self::write_result(
-            $runid,
+        $rows[] = self::row(
             'exposure',
             $scope,
             $summary['exposure']['maxrate'],
-            json_encode($summary['exposure'], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
-            $now
+            json_encode($summary['exposure'], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
         );
-        $count++;
 
         // Exposure concentration as a figure of its own: a mean rate cannot
         // tell an evenly used pool from one where a tenth of the items carry
         // every test, and it is the second that the design cares about.
         $concentration = $summary['exposure']['concentration'] ?? [];
         foreach (['gini' => 'concentration', 'hhi' => 'concentrationhhi'] as $key => $metric) {
-            self::write_result($runid, $metric, $scope, $concentration[$key] ?? null, null, $now);
-            $count++;
+            $rows[] = self::row($metric, $scope, $concentration[$key] ?? null);
         }
 
-        return $count;
+        return $rows;
     }
 
     /**
-     * Insert one result row.
+     * One result row.
      *
-     * @param int $runid The run.
      * @param string $metric The metric key.
      * @param string $scope The aggregation scope.
      * @param float|int|null $value The scalar value.
      * @param string|null $detailjson Optional structured detail.
-     * @param int $now Timestamp.
-     * @return void
+     * @return array{metric: string, scope: string, value: float|int|null, detailjson: string|null}
      */
-    protected static function write_result(
-        int $runid,
-        string $metric,
-        string $scope,
-        $value,
-        ?string $detailjson,
-        int $now
-    ): void {
-        global $DB;
-
-        $DB->insert_record('local_catquizlab_result', (object) [
-            'runid'       => $runid,
-            'metric'      => $metric,
-            'scope'       => $scope,
-            'value'       => $value === null ? null : $value,
-            'detailjson'  => $detailjson,
-            'timecreated' => $now,
-        ]);
+    protected static function row(string $metric, string $scope, $value, ?string $detailjson = null): array {
+        return ['metric' => $metric, 'scope' => $scope, 'value' => $value, 'detailjson' => $detailjson];
     }
 }

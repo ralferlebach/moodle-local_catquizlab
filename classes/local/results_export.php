@@ -128,14 +128,12 @@ class results_export {
 
         $runs = [];
         $steps = [];
-        $subscales = 0;
         $sittings = 0;
         foreach ($query->each_observation() as $row) {
             $sittings++;
             $runid = (int) $row['runid'];
             $runs[$runid] = true;
             $steps[$runid] = ($steps[$runid] ?? 0) + (int) ($row['nitems'] ?? 0);
-            $subscales += (int) ($row['nscales'] ?? 0);
         }
         $work = 0.0;
         $pool = 0;
@@ -160,7 +158,8 @@ class results_export {
             // counts every sitting with a trace, valid or not, and the table said so for an export of fewer rows.
             self::LEVEL_ATTEMPT => $sittings,
             self::LEVEL_STEP => array_sum($steps),
-            self::LEVEL_SUBSCALE => $subscales,
+            // At most: which of them have an estimate and are of the chosen validity is decided scale by scale.
+            self::LEVEL_SUBSCALE => self::most_subscale_rows($selectionruns),
             self::LEVEL_ITEM => $itemrows,
         ];
         foreach (array_keys(self::levels()) as $level) {
@@ -233,6 +232,36 @@ class results_export {
     }
 
     /**
+     * The most rows the subscale level can have: a sitting has at most one per subscale of its run.
+     *
+     * The tab used to add up every scale a sitting's trace names — the root and the categories too, which have no row
+     * (20 for a download of 6). The exact number is known only once every sitting's scales have been judged, which is the
+     * download itself; so the bound is told, and told as one.
+     *
+     * @param int[] $runids The runs of the selection.
+     * @return int
+     */
+    public static function most_subscale_rows(array $runids): int {
+        global $DB;
+
+        $total = 0;
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $scales = $DB->get_records_sql_menu("SELECT runid, COUNT(DISTINCT catscaleid) AS n FROM {local_catquizlab_scalemap}
+                WHERE runid {$insql} AND level = :level AND categoryindex IS NOT NULL AND subscaleindex IS NOT NULL
+             GROUP BY runid", $params + ['level' => scale_provisioner::LEVEL_SUBSCALE]);
+            $sittings = $DB->get_records_sql_menu("SELECT runid, COUNT(1) AS n FROM {local_catquizlab_attempt}
+                WHERE runid {$insql} AND status IN (:collected, :validated) GROUP BY runid", $params + [
+                'collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED]);
+            foreach ($scales as $runid => $n) {
+                $total += (int) $n * (int) ($sittings[$runid] ?? 0);
+            }
+        }
+
+        return $total;
+    }
+
+    /**
      * How many rows an export would have, without building it.
      *
      * Opening the export tab used to build all four datasets — run, sitting,
@@ -267,13 +296,7 @@ class results_export {
                 return $total;
 
             case self::LEVEL_SUBSCALE:
-                // One row per subscale a sitting reports on, which each observation carries as a count.
-                $total = 0;
-                foreach ($observations as $row) {
-                    $total += (int) ($row['nscales'] ?? 0);
-                }
-
-                return $total;
+                return self::most_subscale_rows(array_keys($query->runs()));
 
             case self::LEVEL_DETECTION:
             case self::LEVEL_DETECTIONSUMMARY:
@@ -1213,16 +1236,13 @@ class results_export {
         }
 
         if ($format === 'csv') {
-            // The escape character is given, as an empty string: RFC 4180 CSV,
-            // quotes doubled. PHP 8.4 deprecates leaving it to the default and
-            // raises the deprecation for every line written.
-            fputcsv($out, $dataset['columns'], ',', '"', '');
+            spreadsheet_csv::row($out, $dataset['columns']);
             foreach ($dataset['rows'] as $row) {
                 $line = [];
                 foreach ($dataset['columns'] as $column) {
                     $line[] = $row[$column] ?? '';
                 }
-                fputcsv($out, $line, ',', '"', '');
+                spreadsheet_csv::row($out, $line);
             }
         } else {
             // Written by hand rather than json_encode() on the whole thing,

@@ -57,7 +57,8 @@ class db_readiness_view {
                 // page on Moodle 5 (Boost of 5.x, CI 0.7.94 and 0.7.95: experiments_resume.spec.js), and the whole
                 // page scrolled sideways.
                 . html_writer::div(html_writer::tag('table', html_writer::tag('tbody', $rows), ['class' => 'table table-sm',
-                    'aria-label' => get_string('dbready:heading', $component)]), 'table-responsive'),
+                    'aria-label' => get_string('dbready:heading', $component)]), 'table-responsive', ['tabindex' => '0',
+                    'role' => 'region', 'aria-label' => get_string('dbready:heading', $component)]),
             'catquizlab-dbreadiness',
             ['data-region' => 'catquizlab-dbreadiness', 'data-overall' => \local_catquizlab\local\db_readiness::overall($findings)]
         );

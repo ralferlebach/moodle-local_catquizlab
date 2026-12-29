@@ -193,6 +193,8 @@ class worker_access {
      */
     public static function ensure(): array {
         global $DB, $CFG;
+
+        page_guard::require_site();
         require_once($CFG->dirroot . '/webservice/lib.php');
         require_once($CFG->dirroot . '/user/lib.php');
         require_once($CFG->libdir . '/accesslib.php');
@@ -201,14 +203,14 @@ class worker_access {
         $context = \context_system::instance();
 
         if ((int) get_config('core', 'enablewebservices') !== 1) {
-            set_config('enablewebservices', 1);
+            self::set_site_config('enablewebservices', '1');
             $changed[] = 'webservices';
         }
 
         $protocols = array_filter(explode(',', (string) get_config('core', 'webserviceprotocols')));
         if (!in_array('rest', $protocols, true)) {
             $protocols[] = 'rest';
-            set_config('webserviceprotocols', implode(',', $protocols));
+            self::set_site_config('webserviceprotocols', implode(',', $protocols));
             $changed[] = 'rest';
         }
 
@@ -217,7 +219,7 @@ class worker_access {
         $auths = array_filter(explode(',', (string) get_config('core', 'auth')));
         if (!in_array('webservice', $auths, true)) {
             $auths[] = 'webservice';
-            set_config('auth', implode(',', $auths));
+            self::set_site_config('auth', implode(',', $auths));
             \core\session\manager::gc();
             $changed[] = 'authplugin';
         }
@@ -226,11 +228,13 @@ class worker_access {
         if (!$service) {
             // Declared in db/services.php, so its absence means the plugin is
             // not installed properly — nothing here can repair that.
+            self::told($changed);
+
             return ['ok' => false, 'changed' => $changed, 'steps' => self::verify()['steps']];
         }
         if ((int) $service->enabled !== 1) {
-            $DB->set_field('external_services', 'enabled', 1, ['id' => $service->id]);
             $service->enabled = 1;
+            (new \webservice())->update_external_service($service);
             $changed[] = 'service';
         }
 
@@ -251,10 +255,9 @@ class worker_access {
             'externalserviceid' => $service->id, 'userid' => $user->id,
             ])
         ) {
-            $DB->insert_record('external_services_users', (object) [
+            (new \webservice())->add_ws_authorised_user((object) [
                 'externalserviceid' => $service->id,
                 'userid'            => $user->id,
-                'timecreated'       => time(),
             ]);
             $changed[] = 'authorisation';
         }
@@ -264,8 +267,35 @@ class worker_access {
         }
 
         $verified = self::verify();
+        self::told($changed);
 
         return ['ok' => $verified['ok'], 'changed' => $changed, 'steps' => $verified['steps']];
+    }
+
+    /**
+     * Change a setting of the site itself, and say so where Moodle says such changes.
+     *
+     * @param string $name The setting.
+     * @param string $value Its new value.
+     * @return void
+     */
+    protected static function set_site_config(string $name, string $value): void {
+        $old = get_config('core', $name);
+        set_config($name, $value);
+        add_to_config_log($name, (string) $old, $value, '');
+    }
+
+    /**
+     * Say in the site's log what of the worker's setup changed; nothing when nothing did.
+     *
+     * @param string[] $changed The parts.
+     * @return void
+     */
+    public static function told(array $changed): void {
+        if ($changed !== []) {
+            \local_catquizlab\event\setup_changed::create(['context' => \context_system::instance(),
+                'other' => ['changed' => array_values(array_unique($changed))]])->trigger();
+        }
     }
 
     /**
@@ -280,14 +310,14 @@ class worker_access {
         $user = $DB->get_record('user', ['username' => self::USERNAME, 'deleted' => 0]);
         if ($user) {
             if ((int) $user->suspended === 1) {
-                $DB->set_field('user', 'suspended', 0, ['id' => $user->id]);
+                core_compat::update_user((object) ['id' => $user->id, 'suspended' => 0], false);
                 $changed[] = 'user';
             }
 
             // An account created by an earlier version, or by hand, with an
             // authentication type web services refuse.
             if ($user->auth !== 'webservice') {
-                $DB->set_field('user', 'auth', 'webservice', ['id' => $user->id]);
+                core_compat::update_user((object) ['id' => $user->id, 'auth' => 'webservice'], false);
                 $user->auth = 'webservice';
                 $changed[] = 'user';
             }

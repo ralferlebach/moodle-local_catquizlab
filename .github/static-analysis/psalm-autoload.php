@@ -3,6 +3,10 @@
 // phpstan-moodle sets them up, so that both analysers read Moodle core the same way. MOODLE_ROOT: the Moodle code root.
 // Psalm finds a class's file through a registered Composer class loader, not through Moodle's own; Moodle's class map
 // (core_component) is therefore handed to one.
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 require __DIR__ . '/autoload-phpstan-moodle.php';
 (new \PhpstanMoodle\MoodleRootManager((string) getenv('MOODLE_ROOT'), true))->initialise();
 

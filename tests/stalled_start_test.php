@@ -328,7 +328,7 @@ final class stalled_start_test extends \advanced_testcase {
         set_config('enabled', 1, 'local_catquizlab');
         set_config('worker_exec_enabled', 1, 'local_catquizlab');
         set_config('worker_node_path', '/usr/bin/node', 'local_catquizlab');
-        set_config('worker_base_url', 'https://example.invalid', 'local_catquizlab');
+        set_config('worker_base_url', 'http://127.0.0.1:9', 'local_catquizlab');
         set_config('worker_token', str_repeat('a', 32), 'local_catquizlab');
 
         /** @var \local_catquizlab_generator $generator */

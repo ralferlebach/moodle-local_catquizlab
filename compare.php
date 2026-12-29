@@ -29,12 +29,12 @@ use local_catquizlab\local\export_dataset;
 use local_catquizlab\local\metrics;
 use local_catquizlab\local\run_registry;
 
-$experimentid = required_param('experimentid', PARAM_INT);
 $groupby = optional_param('groupby', 'strategy', PARAM_ALPHA);
 $metric = optional_param('metric', 'rmse', PARAM_ALPHANUMEXT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
 admin_externalpage_setup('local_catquizlab_manage');
+$experimentid = required_param('experimentid', PARAM_INT);
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
@@ -74,7 +74,7 @@ if ($action === 'export') {
     foreach ($dataset['rows'] as $row) {
         $cells = [];
         foreach ($dataset['columns'] as $column) {
-            $value = (string) ($row[$column] ?? '');
+            $value = (string) \local_catquizlab\local\spreadsheet_csv::cell((string) ($row[$column] ?? ''));
             $cells[] = '"' . str_replace('"', '""', $value) . '"';
         }
         $lines[] = implode(',', $cells);

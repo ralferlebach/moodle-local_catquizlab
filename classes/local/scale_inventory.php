@@ -194,6 +194,8 @@ class scale_inventory {
     public static function cleanup(int $runid): array {
         global $DB;
 
+        page_guard::require_purge();
+
         $preview = self::preview_cleanup($runid);
         if (!$preview['ok']) {
             return ['ok' => false, 'removed' => [], 'reason' => 'nothing-to-clean'];

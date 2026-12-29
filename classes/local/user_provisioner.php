@@ -54,7 +54,7 @@ class user_provisioner {
         require_once($CFG->dirroot . '/user/lib.php');
 
         $prefix = (string) ($options['usernameprefix'] ?? 'catlab');
-        $domain = (string) ($options['emaildomain'] ?? 'catlab.invalid');
+        $domain = (string) ($options['emaildomain'] ?? simulated_account::DOMAIN);
         $cohortid = self::resolve_cohort($options['cohortname'] ?? null);
 
         $persons = $DB->get_records_select(
@@ -98,6 +98,9 @@ class user_provisioner {
         $user = (object) [
             'auth'      => 'manual',
             'confirmed' => 1,
+            // Closed, without a password, until its sitting is claimed (simulated_account).
+            'suspended' => 1,
+            'password'  => AUTH_PASSWORD_NOT_CACHED,
             'mnethostid' => 1,
             'username'  => $username,
             'firstname' => $label,
@@ -108,13 +111,6 @@ class user_provisioner {
         ];
 
         $userid = core_compat::create_user($user, false, false);
-
-        // A simulated person has to be able to log in, or the worker cannot
-        // play its attempt. Without a password the account was unusable, and
-        // nothing noticed because no worker had ever tried. The password is
-        // derived from the user id so the worker can compute it, and the
-        // accounts exist only inside an experiment installation.
-        self::set_password($userid);
 
         return $userid;
     }
@@ -344,43 +340,6 @@ class user_provisioner {
         }
 
         return $written;
-    }
-
-    /**
-     * Give a simulated user the password the worker will use.
-     *
-     * @param int $userid The new user's id.
-     * @param string|null $suffix The login suffix, or null to read the setting.
-     * @return void
-     */
-    protected static function set_password(int $userid, ?string $suffix = null): void {
-        global $DB, $CFG;
-        require_once($CFG->dirroot . '/user/lib.php');
-
-        // The function get_config() returns false for an unset setting, so the
-        // fallback has to come before the cast rather than around a false.
-        if ($suffix === null) {
-            $configured = get_config('local_catquizlab', 'worker_login_suffix');
-            $suffix = is_string($configured) ? $configured : '';
-        }
-        $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
-
-        update_internal_user_password($user, self::password_for($userid, $suffix));
-    }
-
-    /**
-     * The password of a simulated user.
-     *
-     * Mirrors the worker's own convention, which is why it is a function of the
-     * user id rather than a random string: the worker has the id from the job
-     * and can derive the rest.
-     *
-     * @param int $userid The Moodle user id.
-     * @param string $suffix The configured login suffix.
-     * @return string
-     */
-    public static function password_for(int $userid, string $suffix = ''): string {
-        return $userid . $suffix;
     }
 
     /**

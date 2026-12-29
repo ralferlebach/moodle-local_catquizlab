@@ -101,8 +101,9 @@ foreach ($known['candidates'] as $c) {
 }
 $completion = $known['completion'];
 if (is_array($completion) && $completion !== []) {
-    echo 'Completion: ' . $completion['class'] . ' (' . $completion['why'] . '), recovery '
-        . $completion['recovery'] . "\n";
+    // A verdict taken over from before the contract carries its class alone.
+    echo 'Completion: ' . ($completion['class'] ?? '-') . ' (' . ($completion['why'] ?? '-') . '), recovery '
+        . ($completion['recovery'] ?? '-') . "\n";
 }
 if (isset($out['decision'])) {
     echo 'Decision: ' . json_encode($out['decision'], JSON_UNESCAPED_SLASHES) . "\n";

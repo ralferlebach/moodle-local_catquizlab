@@ -36,7 +36,7 @@ require_once($CFG->libdir . '/clilib.php');
 [$options] = cli_get_params(['id' => 0, 'help' => false]);
 if (!empty($options['help']) || (int) $options['id'] <= 0) {
     cli_writeln('php cli/delete_experiment.php --id=N');
-    exit((int) $options['id'] > 0 ? 0 : 1);
+    exit($options['help'] ? 0 : 1);
 }
 \local_catquizlab\local\cli_admin::login();
 $id = (int) $options['id'];

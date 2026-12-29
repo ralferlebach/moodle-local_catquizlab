@@ -43,7 +43,7 @@ if (!empty($options['snapshot'])) {
 }
 if (!empty($options['help']) || (string) $options['before'] === '' || (int) $options['from'] <= 0) {
     cli_writeln('php cli/db_health.php --snapshot | --before=FILE --from=UNIXTIME [--until=UNIXTIME]');
-    exit(2);
+    exit($options['help'] ? 0 : 2);
 }
 $before = json_decode((string) @file_get_contents((string) $options['before']), true) ?: [];
 $until = (int) $options['until'] > 0 ? (int) $options['until'] : time();

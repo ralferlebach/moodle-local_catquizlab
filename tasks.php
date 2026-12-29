@@ -32,15 +32,16 @@ require_once($CFG->libdir . '/adminlib.php');
 
 use local_catquizlab\local\registry;
 
-$action = required_param('action', PARAM_ALPHA);
 $classname = optional_param('classname', '', PARAM_RAW_TRIMMED);
 
 admin_externalpage_setup(registry::ADMIN_PAGE);
+$action = required_param('action', PARAM_ALPHA);
 
 $component = 'local_catquizlab';
 $context = context_system::instance();
 $returnurl = new moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']);
 
+\local_catquizlab\local\page_guard::require_post();
 require_sesskey();
 require_capability('local/catquizlab:execute', $context);
 

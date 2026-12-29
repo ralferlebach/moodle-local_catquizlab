@@ -134,6 +134,13 @@ class engine_dryrun {
             $USER = $previoususer;
 
             if ($rolledback->errorcode !== 'dryrun') {
+                // The engine's own exception: the transaction is still open and is rolled back here, as in replay().
+                try {
+                    $transaction->rollback($rolledback);
+                } catch (\Throwable $ignored) {
+                    $ignored = null;
+                }
+
                 return self::from_throwable($rolledback, $CFG->dirroot);
             }
 

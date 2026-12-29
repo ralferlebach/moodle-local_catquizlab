@@ -70,6 +70,9 @@ wachsende `db/upgrade.php`-Funktion und die von Moodle vorgeschriebenen
 nicht flaggt. `@SuppressWarnings` ist **nicht** nutzbar, da Moodles phpcs es als
 ungültigen Docblock-Tag ablehnt.
 
+Wie viel davon ausgeführt wird, misst die CI: [testabdeckung.md](testabdeckung.md). Welche Entscheidungen beide Ausgänge
+getestet haben: [kritische-pfade.md](kritische-pfade.md).
+
 ## 4. PHPUnit (in Moodle bzw. CI)
 
 Init einmalig, dann die Suite des Plugins:
@@ -88,9 +91,9 @@ Abgedeckt sind u. a.: `experiment_definition`, `sweep`, `registry`, `naming`,
 `run_exporter`, `attempt_collector` (inkl. `parse_debug_info`), `test_binder`,
 `test_provisioner` (inkl. PF(t)-Toggle), `item_repository`, `item_registrar`,
 `scale_provisioner`, `question_template`, `materialiser`, `worker_launcher`
-(inkl. Pool-ids), `capacity`, `report_builder`, `transfer_package`,
+(inkl. Pool-ids), `capacity`, `report_builder`, `hub`,
 `tier_planner`, `run_orchestrator`, `run_cleanup` (inkl. Teardown), `events`,
-`privacy`, plus die externen Funktionen.
+`privacy/provider`, plus die externen Funktionen.
 
 ## 5. Behat (in Moodle bzw. CI)
 

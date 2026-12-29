@@ -1513,7 +1513,11 @@ class results_page {
             $table->data[] = [
                 get_string($stringkey, $component),
                 get_string($stringkey . '_desc', $component),
-                $rowcount < 0 ? get_string('export:sizeunknown', $component) : $rowcount,
+                match (true) {
+                    $rowcount < 0 => get_string('export:sizeunknown', $component),
+                    $level === results_export::LEVEL_SUBSCALE => get_string('export:atmost', $component, $rowcount),
+                    default => $rowcount,
+                },
                 $links,
             ];
         }

@@ -65,6 +65,7 @@ if ($action === 'delete' && $id > 0) {
 // Lifting a block out of an existing experiment is the path that actually gets
 // used: an author builds a pool once in the editor and then wants it again.
 if ($action === 'extract' && $fromexperiment > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:edit', $context);
     if (!in_array($kind, preset_library::kinds(), true)) {

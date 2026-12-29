@@ -12,6 +12,10 @@
 //   Psalm's exit status does not always count an issue outside the project's files (CI 48176487119, taint on 4.5 and
 //   5.3: exit 0, one TaintedHtml in core); they are listed apart and decide nothing.
 // Usage: php psalm-report.php <psalm json report> <plugin dir> [--rc=N]
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 $args = array_slice($argv, 1);
 $rc = null;
 foreach ($args as $i => $arg) {

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -18,12 +19,8 @@ sys.path.insert(0, HERE)
 import coverage_check as cc  # noqa: E402
 
 FILES = {
-    'version.php': '<?php // version',
-    'lib.php': '<?php // lib',
-    'classes/a.php': '<?php // a',
-    'classes/local/b.php': '<?php // b',
-    'cli/run.php': '<?php // cli',
-    'db/access.php': '<?php // access',
+    rel: '<?php\n' + f'$x = "{rel}";\n' * 20
+    for rel in ('version.php', 'lib.php', 'classes/a.php', 'classes/local/b.php', 'cli/run.php', 'db/access.php')
 }
 NOT_PRODUCTIVE = {
     'tests/x_test.php': '<?php // test',
@@ -50,16 +47,22 @@ class Base(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def clover(self, counts=None, extra=(), name='coverage.xml'):
+    def clover(self, counts=None, extra=(), name='coverage.xml', claims=None, project=None):
+        """A report; claims: rel => (lines written, metrics claimed) in place of the honest ones."""
+        claims = claims or {}
         counts = self.counts if counts is None else counts
         parts = ['<?xml version="1.0"?>', '<coverage generated="1"><project timestamp="1">']
         for rel, (statements, covered) in list(counts.items()) + list(extra):
             path = rel if rel.startswith('/') else os.path.join(self.installed, rel)
             parts.append(f'<file name="{path}">')
-            for i in range(statements):
-                parts.append(f'<line num="{i + 1}" type="stmt" count="{1 if i < covered else 0}"/>')
-            parts.append(f'<metrics statements="{statements}" coveredstatements="{covered}"/></file>')
-        parts.append('<metrics files="1"/></project></coverage>')
+            written, claimed = claims.get(rel, ((statements, covered), (statements, covered)))
+            for i in range(written[0]):
+                parts.append(f'<line num="{i + 1}" type="stmt" count="{1 if i < written[1] else 0}"/>')
+            parts.append(f'<metrics statements="{claimed[0]}" coveredstatements="{claimed[1]}"/></file>')
+        every = list(counts.values()) + [c for _, c in extra]
+        total = project or (len(every), sum(c[0] for c in every), sum(c[1] for c in every))
+        parts.append(f'<metrics files="{total[0]}" statements="{total[1]}" coveredstatements="{total[2]}"/>'
+                     '</project></coverage>')
         path = os.path.join(self.tmp, name)
         with open(path, 'w') as f:
             f.write('\n'.join(parts))
@@ -131,6 +134,35 @@ class Report(Base):
         code, _ = self.report(self.clover({rel: (0, 0) for rel in FILES}))
         self.assertEqual(code, 1)
 
+    def test_figures_without_measured_lines_fail(self):
+        # Every expected file named, not one line in the report, and one file claiming 1 of 1: was 100 % and exit 0.
+        counts = {rel: (0, 0) for rel in FILES}
+        counts['lib.php'] = (1, 1)
+        claims = {rel: ((0, 0), counts[rel]) for rel in FILES}
+        self.assertEqual(self.report(self.clover(counts, claims=claims))[0], 1)
+
+    def test_one_measured_file_among_silent_ones_fails(self):
+        counts = {rel: (0, 0) for rel in FILES}
+        counts['lib.php'] = (1, 1)
+        self.assertEqual(self.report(self.clover(counts))[0], 1)
+
+    def test_metrics_other_than_the_lines_fail(self):
+        self.assertEqual(self.report(self.clover(claims={'lib.php': ((2, 1), (2, 2))}))[0], 1)
+
+    def test_project_metrics_other_than_the_files_fail(self):
+        self.assertEqual(self.report(self.clover(project=(6, 12, 12)))[0], 1)
+
+    def test_a_statement_beyond_the_file_fails(self):
+        self.counts['lib.php'] = (99, 99)
+        self.assertEqual(self.report(self.clover())[0], 1)
+
+    def test_an_interface_has_no_statement(self):
+        for root in (self.repo, self.installed):
+            with open(os.path.join(root, 'classes/i.php'), 'w') as f:
+                f.write('<?php\n// function named() { in a comment }\ninterface i {\n    public function x(int $a): int;\n}\n')
+        self.counts['classes/i.php'] = (0, 0)
+        self.assertEqual(self.report(self.clover())[0], 0)
+
     def test_a_file_twice_fails(self):
         code, _ = self.report(self.clover(extra=[('lib.php', (2, 2))]))
         self.assertEqual(code, 1)
@@ -139,20 +171,83 @@ class Report(Base):
         self.assertEqual(cc.productive_files(self.repo), sorted(FILES))
 
 
-class PublishReady(Base):
-    def artifact(self, flag, sha='abc123', statements=10):
-        d = os.path.join(self.tmp, 'dl', f'coverage-{flag}')
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, 'coverage-summary.json'), 'w') as f:
-            json.dump({'commit': sha, 'statements': statements}, f)
-        with open(os.path.join(d, 'clover.xml'), 'w') as f:
-            f.write('<coverage/>')
+class Layers(Base):
+    def setUp(self):
+        super().setUp()
+        for root in (self.repo, self.installed):
+            for rel, text in {'cli/check.php': '<?php\n' + '$x = 1;\n' * 20,
+                              '.gitattributes': '# not delivered\n/tests export-ignore\n/cli/check.php export-ignore\n'}.items():
+                with open(os.path.join(root, rel), 'w') as f:
+                    f.write(text)
+        self.counts = {rel: (10, 9) for rel in FILES}
+        self.counts['cli/check.php'] = (10, 0)
 
-    def ready(self, *flags):
-        args = ['publish-ready', '--dir', os.path.join(self.tmp, 'dl'), '--sha', 'abc123']
+    def least(self, least='90'):
+        out = os.path.join(self.tmp, 'out')
+        code = cc.main(['report', '--clover', self.clover(), '--installed', self.installed, '--repo', self.repo, '--sha',
+                        'abc123', '--out', out, '--least', least])
+        return code, json.load(open(os.path.join(out, 'coverage-summary.json')))
+
+    def test_every_layer_has_its_ninety(self):
+        code, summary = self.least()
+        self.assertEqual(code, 0)
+        self.assertEqual({k: v['percent'] for k, v in summary['by_layer'].items()},
+                         {'root': 90.0, 'classes': 90.0, 'cli': 90.0, 'db': 90.0, 'delivered': 90.0, 'tools': 0.0})
+        self.assertEqual((summary['statements'], summary['covered']), (70, 54), 'what is not delivered stays in the report')
+
+    def test_one_layer_below_is_not_made_up_for_by_the_others(self):
+        self.counts.update({'classes/a.php': (20, 20), 'classes/local/b.php': (20, 20), 'db/access.php': (10, 8)})
+        code, summary = self.least()
+        self.assertGreater(summary['by_layer']['delivered']['percent'], 90)
+        self.assertEqual(code, 1)
+
+    def test_just_below_is_below(self):
+        self.counts['db/access.php'] = (20, 17)
+        self.assertEqual(self.least()[0], 1)
+        self.assertEqual(self.least('85')[0], 0)
+
+    def test_a_layer_without_a_statement_has_nothing_to_show(self):
+        self.counts['db/access.php'] = (0, 0)
+        for root in (self.repo, self.installed):
+            with open(os.path.join(root, 'db/access.php'), 'w') as f:
+                f.write('<?php\ninterface i {}\n')
+        self.assertEqual(self.least()[0], 1)
+
+    def test_a_pattern_takes_nothing_out(self):
+        for root in (self.repo, self.installed):
+            with open(os.path.join(root, '.gitattributes'), 'w') as f:
+                f.write('/cli/*.php export-ignore\n/classes/a.php export-ignore\n')
+        self.assertEqual(self.least()[1]['by_layer']['cli']['statements'], 20)
+
+    def test_what_is_sent_is_what_is_delivered(self):
+        self.least()
+        text = open(os.path.join(self.tmp, 'out', 'clover-delivered.xml')).read()
+        self.assertNotIn('cli/check.php', text)
+        self.assertIn('<metrics files="6" statements="60" coveredstatements="54"', text)
+
+
+class PublishReady(Base):
+    def artifact(self, flag, sha='abc123', run='77'):
+        """What the coverage cell keeps, made by the check itself."""
+        d = os.path.join(self.tmp, 'dl', f'coverage-{flag}')
+        with unittest.mock.patch.dict(os.environ, {'GITHUB_RUN_ID': run}):
+            self.assertEqual(cc.main(['report', '--clover', self.clover(), '--installed', self.installed, '--repo',
+                                      self.repo, '--sha', sha, '--out', d]), 0)
+        return d
+
+    def ready(self, *flags, run='77'):
+        args = ['publish-ready', '--dir', os.path.join(self.tmp, 'dl'), '--sha', 'abc123', '--repo', self.repo,
+                '--run', run]
         for flag in flags:
             args += ['--expect', flag]
         return cc.main(args)
+
+    def change(self, directory, **values):
+        path = os.path.join(directory, 'coverage-summary.json')
+        summary = json.load(open(path))
+        summary.update(values)
+        with open(path, 'w') as f:
+            json.dump(summary, f)
 
     def test_all_expected_reports_of_the_commit(self):
         self.artifact('php')
@@ -162,16 +257,53 @@ class PublishReady(Base):
         self.artifact('php')
         self.assertEqual(self.ready('php', 'js'), 1)
 
-    def test_a_report_of_another_commit_is_not_published(self):
+    def test_a_report_of_another_commit_or_run_is_not_published(self):
         self.artifact('php', sha='def456')
         self.assertEqual(self.ready('php'), 1)
+        self.artifact('php')
+        self.assertEqual(self.ready('php', run='78'), 1)
 
     def test_nothing_expected_is_not_published(self):
         self.artifact('php')
         self.assertEqual(self.ready(), 1)
 
-    def test_an_empty_report_is_not_published(self):
-        self.artifact('php', statements=0)
+    def test_a_report_that_is_no_xml_is_not_published(self):
+        # The summary of this commit beside a file that is no report: was exit 0. Also with the hash made to fit.
+        d = self.artifact('php')
+        with open(os.path.join(d, 'clover.xml'), 'w') as f:
+            f.write('not xml')
+        self.assertEqual(self.ready('php'), 1)
+        self.change(d, clover_sha256=cc.digest(os.path.join(d, 'clover.xml')))
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_a_delivered_part_made_better_is_not_published(self):
+        d = self.artifact('php')
+        path = os.path.join(d, 'clover-delivered.xml')
+        text = open(path).read()
+        with open(path, 'w') as f:
+            f.write(text.replace('count="0"', 'count="1"'))
+        self.assertEqual(self.ready('php'), 1)
+        self.change(d, delivered_sha256=cc.digest(path))
+        self.assertEqual(self.ready('php'), 1)
+        os.remove(path)
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_too_little_is_not_published(self):
+        self.artifact('php')
+        args = ['publish-ready', '--dir', os.path.join(self.tmp, 'dl'), '--sha', 'abc123', '--repo', self.repo, '--run', '77',
+                '--expect', 'php', '--least']
+        self.assertEqual(cc.main(args + ['50']), 0)
+        self.assertEqual(cc.main(args + ['51']), 1)
+
+    def test_a_summary_of_other_figures_is_not_published(self):
+        d = self.artifact('php')
+        self.change(d, statements=123)
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_a_report_of_other_files_is_not_published(self):
+        self.artifact('php')
+        with open(os.path.join(self.repo, 'classes/new.php'), 'w') as f:
+            f.write('<?php\n$x = 1;\n')
         self.assertEqual(self.ready('php'), 1)
 
 

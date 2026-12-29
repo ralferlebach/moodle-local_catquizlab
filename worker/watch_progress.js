@@ -82,7 +82,8 @@ const read = () => {
     const user = process.env.CATQUIZLAB_WATCH_USER || '';
     const password = process.env.CATQUIZLAB_WATCH_PASSWORD || '';
     const puppeteer = require('puppeteer');
-    const browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox']});
+    // The one decision on the sandbox (docs/dev/worker-runtime.md, #196): the worker's, for this browser too.
+    const browser = await puppeteer.launch({headless: 'new', args: require('./run_attempt.js').chromeArgs()});
     let stop = false;
     process.on('SIGTERM', () => {
         stop = true;

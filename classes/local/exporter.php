@@ -121,7 +121,7 @@ class exporter {
      * @return string
      */
     protected static function csv_line(array $cells): string {
-        return implode(',', array_map(static fn($cell): string => self::csv_field($cell), $cells));
+        return implode(',', array_map(static fn($cell): string => self::csv_field(spreadsheet_csv::cell($cell)), $cells));
     }
 
     /**
@@ -206,6 +206,7 @@ class exporter {
         foreach ($rows as $row) {
             $ordered = [];
             foreach ($columns as $column) {
+                // A text that begins like a formula: Moodle's writer keeps it a text (core\dataformat).
                 $ordered[$column] = $row[$column] ?? '';
             }
             $writer->write_record($ordered, $rownumber++);

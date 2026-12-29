@@ -66,6 +66,8 @@ class pipeline_tick extends \core\task\scheduled_task {
         // execution queue was starting experiments while saying it was off,
         // which is the one thing a switch must not do.
         if (!get_config('local_catquizlab', 'enabled')) {
+            // What a switched-off suite still does: leave no account open.
+            self::close_accounts();
             return;
         }
 
@@ -159,6 +161,8 @@ class pipeline_tick extends \core\task\scheduled_task {
         if ($reclaimed > 0) {
             mtrace("local_catquizlab: reclaimed {$reclaimed} stale attempt(s).");
         }
+        // After everything that takes a sitting back, and before anything is handed out again.
+        self::close_accounts();
 
         // Old log entries, once an hour's worth of ticks. Cheap, and it keeps
         // the debug store from growing without a ceiling.
@@ -170,6 +174,18 @@ class pipeline_tick extends \core\task\scheduled_task {
         }
 
         self::dispatch_workers($advanced);
+    }
+
+    /**
+     * Close the accounts of simulated people nobody plays with any more: their worker died, or their sitting was stopped.
+     *
+     * @return void
+     */
+    protected static function close_accounts(): void {
+        $closed = \local_catquizlab\local\simulated_account::sweep();
+        if ($closed > 0) {
+            mtrace("local_catquizlab: {$closed} account(s) of simulated people closed.");
+        }
     }
 
     /**

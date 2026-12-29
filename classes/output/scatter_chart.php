@@ -1032,14 +1032,14 @@ class scatter_chart {
             if ($handle === false) {
                 throw new \coding_exception('No temporary stream for the chart data.');
             }
-            fputcsv($handle, array_keys(reset($rows)), ',', '"', '');
+            \local_catquizlab\local\spreadsheet_csv::row($handle, array_keys(reset($rows)));
             foreach ($rows as $row) {
                 // Numbers as stored, not rounded to 14 digits: the CSV and the markers' data-x/data-y agree (#143).
                 $cells = array_map(
                     static fn(mixed $cell): mixed => is_float($cell) ? self::exact($cell) : $cell,
                     array_values($row)
                 );
-                fputcsv($handle, $cells, ',', '"', '');
+                \local_catquizlab\local\spreadsheet_csv::row($handle, $cells);
             }
             rewind($handle);
             $csv = (string) stream_get_contents($handle);

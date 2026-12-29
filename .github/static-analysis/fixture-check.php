@@ -5,6 +5,10 @@
 // cannot pass.
 // Usage: php fixture-check.php psalm <directory of psalm json reports, one per fixture: <fixture>.json> <fixture dir>
 //        php fixture-check.php semgrep <semgrep json report> <fixture dir>
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 [, $tool, $report, $dir] = $argv + [1 => '', 2 => '', 3 => ''];
 $dir = rtrim((string) realpath($dir), '/') . '/';
 if ($dir === '/') {

@@ -126,12 +126,8 @@ class worker_runtime {
         // needs a URL that resolves from the server itself. Defaulting to
         // wwwroot is right far more often than leaving it empty.
         $baseurl = trim((string) get_config($component, 'worker_base_url'));
-        $steps[] = self::step(
-            'baseurl',
-            get_string('runtime:baseurl', $component),
-            $baseurl !== '',
-            $baseurl !== '' ? $baseurl : get_string('runtime:baseurlmissing', $component)
-        );
+        $refusal = $baseurl === '' ? get_string('runtime:baseurlmissing', $component) : worker_target::refusal($baseurl);
+        $steps[] = self::step('baseurl', get_string('runtime:baseurl', $component), $refusal === null, $refusal ?? $baseurl);
 
         // What the installation itself needs from the server: somewhere to
         // write, room to write it, and — only while something still has to be
@@ -265,7 +261,8 @@ class worker_runtime {
             return ['ok' => (bool) $cached['ok'], 'error' => (string) $cached['error']];
         }
 
-        $curl = new \curl(['ignoresecurity' => true]);
+        // Two fixed hosts of the open internet (NPM_PING, BROWSER_HOST), nothing sent with it.
+        $curl = new \curl();
         $curl->head($url, ['CURLOPT_TIMEOUT' => 10, 'CURLOPT_CONNECTTIMEOUT' => 8]);
         $info = $curl->get_info();
         $status = (int) ($info['http_code'] ?? 0);
@@ -431,6 +428,8 @@ class worker_runtime {
     public static function ensure(): array {
         global $CFG;
 
+        page_guard::require_site();
+
         $component = 'local_catquizlab';
         $changed = [];
         $log = [];
@@ -506,6 +505,7 @@ class worker_runtime {
         }
 
         $verified = self::verify();
+        worker_access::told($changed);
 
         return [
             'ok'      => $verified['ok'],

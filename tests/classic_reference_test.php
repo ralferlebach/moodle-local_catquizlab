@@ -1025,6 +1025,26 @@ final class classic_reference_test extends \advanced_testcase {
         $this->next_request();
         $this->assertSame([$runid => 'new'], $say('never asked'));
 
+        // Two builds of the same facts for two selections, each under a lock of its own: the first computed the state
+        // before a correction and is overtaken between its computation and its writing by the build that has the
+        // corrected one. The newer entry stays, untouched, and the next reader finds it.
+        foreach (['corrected' => $correct, 'nothing changed' => static fn() => null] as $what => $change) {
+            $DB->delete_records('local_catquizlab_snapshot');
+            $this->next_request();
+            $newer = null;
+            result_snapshots::$beforepublishing = static function () use ($say, $change, $DB, &$newer): void {
+                result_snapshots::$beforepublishing = null;
+                $change();
+                $say('newer');
+                $newer = $DB->get_record('local_catquizlab_snapshot', ['name' => 'facts'], '*', MUST_EXIST);
+            };
+            $this->assertSame([$runid => 'older'], $say('older'), $what);
+            $this->assertNotNull($newer, $what);
+            $this->assertEquals($newer, $DB->get_record('local_catquizlab_snapshot', ['name' => 'facts']), $what);
+            $this->next_request();
+            $this->assertSame([$runid => 'newer'], $say('never asked'), $what);
+        }
+
         // Every entry damaged, one after another and all at once: computed in its place, the figures the same.
         $third = $computed();
         $this->assertNotSame($second['page'], $third['page']);

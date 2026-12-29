@@ -80,9 +80,6 @@ class worker_launcher {
         if (!empty($config['loginurltemplate'])) {
             $argv[] = '--login-url-template=' . $config['loginurltemplate'];
         }
-        if (($config['loginsuffix'] ?? '') !== '') {
-            $argv[] = '--login-suffix=' . $config['loginsuffix'];
-        }
         return $argv;
     }
 
@@ -106,7 +103,6 @@ class worker_launcher {
             'captureall'  => (bool) get_config('local_catquizlab', 'artefacts_capture_all'),
             'loginmode' => (string) get_config('local_catquizlab', 'worker_login_mode'),
             'loginurltemplate' => (string) get_config('local_catquizlab', 'worker_login_url_template'),
-            'loginsuffix' => (string) get_config('local_catquizlab', 'worker_login_suffix'),
             // The limit in force: configured, safety cap and load guard (#124).
             'concurrency' => worker_capacity::effective()['limit'],
         ];
@@ -1406,7 +1402,8 @@ class worker_launcher {
         if (empty($config['node'])) {
             $missing[] = 'worker_node_path';
         }
-        if (empty($config['baseurl'])) {
+        // An address the key must not go to is as good as none.
+        if (empty($config['baseurl']) || worker_target::refusal((string) $config['baseurl']) !== null) {
             $missing[] = 'worker_base_url';
         }
         if (empty($config['token'])) {

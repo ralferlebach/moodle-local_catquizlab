@@ -729,11 +729,13 @@ final class worker_registry_test extends \advanced_testcase {
         $this->assertNull(\local_catquizlab\local\system_health::worker_token());
 
         // This was the one step that forced an operator out of the workflow.
-        $this->assertTrue(\local_catquizlab\local\worker_setup::ensure_token());
+        $this->assertNotSame([], \local_catquizlab\local\worker_access::ensure()['changed']);
         $this->assertNotNull(\local_catquizlab\local\system_health::worker_token());
 
         // Creating it twice must not mint a second one.
-        $this->assertFalse(\local_catquizlab\local\worker_setup::ensure_token());
+        $tokens = $GLOBALS['DB']->count_records('external_tokens');
+        \local_catquizlab\local\worker_access::ensure();
+        $this->assertSame($tokens, $GLOBALS['DB']->count_records('external_tokens'));
     }
 
     /**

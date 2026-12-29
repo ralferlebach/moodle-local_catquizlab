@@ -739,9 +739,6 @@ final class result_snapshots_test extends \advanced_testcase {
             'scale_provisioner.php:provision' => 'setup', 'course_provisioner.php:provision' => 'setup',
             'run_orchestrator.php:count_setup_retry' => 'setup', 'run_orchestrator.php:stage_container' => 'setup',
             'user_provisioner.php:provision' => 'setup', 'experiment_continue.php:ensure_setup_task' => 'setup',
-            'transfer_package.php:ingest_persons' => 'a run being imported: its counter starts after its data',
-            'transfer_package.php:ingest_attempts' => 'a run being imported',
-            'transfer_package.php:ingest' => 'starts the counter',
             'experiment_service.php:create_missing_runs' => 'starts the counter',
             'experiment_service.php:create_sweep' => 'starts the counter',
             'registry.php:persist_expansion' => 'starts the counter', 'run_lifecycle.php:reproduce' => 'starts the counter',
@@ -750,10 +747,6 @@ final class result_snapshots_test extends \advanced_testcase {
             'classic_reference.php:assign' => 'in the token itself', 'classic_reference.php:revoke' => 'in the token itself',
             'run_lifecycle.php:aggregated' => 'after set_status()', 'trace_digest.php:fill' => 'a digest of the same trace',
             'trace_digest.php:replace_if_unchanged' => '',
-            // Of the assignments only who made them; the people through delete_people(), which raises it.
-            'provider.php:delete_data_for_all_users_in_context' => 'who assigned',
-            'provider.php:delete_data_for_user' => 'who assigned',
-            'provider.php:delete_data_for_users' => 'who assigned',
         ];
         $tables = 'attempt|run|person|item|scalemap|provenance|classicref';
         $writes = "/(?:->(?:insert_records?|insert_record_raw|update_record|set_field|set_field_select|delete_records"
@@ -813,7 +806,7 @@ final class result_snapshots_test extends \advanced_testcase {
         // Settings of playing, keeping and connecting: no result reads them.
         $none = '/^(artefact|capacity_seen|dbreadiness|debuglevel|enabled|experimentcourseid|hub_|lastdispatch|loadguard|'
             . 'logretention|nativetelemetry|retry_spread|snapshot_maxmb|snapshot_direct|version|worker|reconcile|runtime|'
-            . 'globalcontrol|guardmetrics|instancerole)/';
+            . 'globalcontrol|guardmetrics|instance)/';
         $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($CFG->dirroot . '/local/catquizlab/classes'));
         foreach ($files as $file) {
             preg_match_all("/get_config\(\s*'local_catquizlab',\s*'(\w+)'/", (string) @file_get_contents($file->getPathname()), $m);

@@ -122,6 +122,8 @@ class operations_view {
         'canruntime' => !$runtime['ok'],
         'access'     => $access,
         'cansetup'   => !$access['ok'],
+        // Setting up changes the site: offered to who may.
+        'maysetup'   => has_capability('moodle/site:config', \context_system::instance()),
         'empty'      => (static function (): ?array {
             $rows = \local_catquizlab\local\engine_hygiene::list_empty_attempts();
 

@@ -1,6 +1,8 @@
 <?php
 // Fixture (#190 DoD01), never part of the plugin: a web service parameter concatenated into SQL.
 // Expected: TaintedSql
+// Never run, also not when somebody asks a web server for it.
+defined('MOODLE_INTERNAL') || die();
 require(__DIR__ . '/../../../../config.php');
 class fixture_external extends \core_external\external_api {
     public static function execute(string $name): array {

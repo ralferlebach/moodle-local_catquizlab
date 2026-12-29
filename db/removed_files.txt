@@ -5,3 +5,7 @@
 # affected, which is why this file is excluded from the release archive.
 #
 # The stale-files CI job fails while any of these paths still exists.
+classes/local/worker_setup.php
+classes/local/transfer_package.php
+tests/transfer_package_test.php
+tests/privacy_test.php

@@ -25,6 +25,7 @@
 require(__DIR__ . '/../../config.php');
 require_once($CFG->libdir . '/adminlib.php');
 
+use local_catquizlab\local\page_guard;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\registry;
 use local_catquizlab\local\run_registry;
@@ -32,18 +33,6 @@ use local_catquizlab\local\run_registry;
 $runid = optional_param('runid', 0, PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
-// Recorded where the action is known and before it is carried out, so a
-// defect reads as a sequence rather than as fragments in five logs.
-if ($action !== '') {
-    \local_catquizlab\local\debug_trace::record(
-        \local_catquizlab\local\debug_trace::UI,
-        $action,
-        array_diff_key($_REQUEST, array_flip(['sesskey'])),
-        'ok',
-        [],
-        (int) ($runid ?? 0)
-    );
-}
 $page = optional_param('page', 0, PARAM_INT);
 
 $filters = [];
@@ -65,6 +54,7 @@ foreach (['strategy', 'model', 'variant', 'stratum', 'severity'] as $key) {
 }
 
 admin_externalpage_setup('local_catquizlab_manage');
+page_guard::trace($action, $runid);
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
@@ -74,7 +64,13 @@ $PAGE->set_url($baseurl);
 require_capability('local/catquizlab:view', $context);
 
 // State-changing actions. Each is a POST guarded by sesskey and the execute
-// capability, so a link in a mail cannot cancel somebody's sweep.
+// capability, so a link in a mail cannot cancel somebody's sweep. Only the
+// first look at an action with a preview — nothing done yet — may be a link.
+$previewed = ['stopexperiment', 'resumeexperiment', 'continueexperiment', 'restartstopped', 'restartattempt', 'delete',
+    'deletedeep', 'resumerun', 'resetrerun'];
+if ($action !== '' && (optional_param('confirm', 0, PARAM_BOOL) || !in_array($action, $previewed, true))) {
+    page_guard::require_post();
+}
 // Experiment-level actions, before the run-scoped block below. They carry an
 // experiment id and no run id, so inside that block they were unreachable:
 // the button rendered, the form posted, the page came back without a word,
@@ -704,8 +700,8 @@ if ($action !== '' && $runid > 0) {
     $returnurl = new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid]);
 
     if ($action === 'delete' || $action === 'deletedeep') {
-        require_sesskey();
-        require_capability('local/catquizlab:execute', $context);
+        // Its own capability, as for an experiment: who may start and stop runs may not therefore destroy one.
+        page_guard::require_purge();
 
         $deep = $action === 'deletedeep';
         $force = optional_param('force', 0, PARAM_BOOL);
@@ -764,8 +760,7 @@ if ($action !== '' && $runid > 0) {
     }
 
     if ($action === 'cleanscales') {
-        require_sesskey();
-        require_capability('local/catquizlab:execute', $context);
+        page_guard::require_purge();
 
         $result = \local_catquizlab\local\scale_inventory::cleanup($runid);
         if (!$result['ok']) {
@@ -1644,13 +1639,15 @@ if ($runid > 0) {
         }
         echo \local_catquizlab\output\accessible_table::render($scaletable);
 
-        echo $OUTPUT->single_button(
-            new moodle_url('/local/catquizlab/runs.php', [
-                'runid' => $runid, 'action' => 'cleanscales', 'sesskey' => sesskey(),
-            ]),
-            get_string('scales:cleanup', $component),
-            'post'
-        );
+        if (has_capability('local/catquizlab:purge', $context)) {
+            echo $OUTPUT->single_button(
+                new moodle_url('/local/catquizlab/runs.php', [
+                    'runid' => $runid, 'action' => 'cleanscales', 'sesskey' => sesskey(),
+                ]),
+                get_string('scales:cleanup', $component),
+                'post'
+            );
+        }
     }
 
     // What actually happened, kept across resets. A failed run's story used to
@@ -1742,7 +1739,8 @@ if ($runid > 0) {
     echo html_writer::tag(
         'pre',
         s((string) json_encode($detail['manifest'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)),
-        ['class' => 'bg-light p-3 small', 'style' => 'max-height:24em;overflow:auto']
+        ['class' => 'bg-light p-3 small', 'style' => 'max-height:24em;overflow:auto', 'tabindex' => '0', 'role' => 'region',
+            'aria-label' => get_string('heading:manifest', $component)]
     );
 
     // Only the actions this status allows: a button that cannot work reads as
@@ -1750,20 +1748,22 @@ if ($runid > 0) {
     $allowed = $run['actions'];
     if (has_capability('local/catquizlab:execute', $context)) {
         $buttons = '';
-        $buttons .= $OUTPUT->single_button(
-            new moodle_url('/local/catquizlab/runs.php', [
-                'runid' => $runid, 'action' => 'delete', 'sesskey' => sesskey(),
-            ]),
-            get_string('purge:deleterun', $component),
-            'post'
-        );
-        $buttons .= $OUTPUT->single_button(
-            new moodle_url('/local/catquizlab/runs.php', [
-                'runid' => $runid, 'action' => 'deletedeep', 'sesskey' => sesskey(), 'force' => 1,
-            ]),
-            get_string('purge:deleterundeep', $component),
-            'post'
-        );
+        if (has_capability('local/catquizlab:purge', $context)) {
+            $buttons .= $OUTPUT->single_button(
+                new moodle_url('/local/catquizlab/runs.php', [
+                    'runid' => $runid, 'action' => 'delete', 'sesskey' => sesskey(),
+                ]),
+                get_string('purge:deleterun', $component),
+                'post'
+            );
+            $buttons .= $OUTPUT->single_button(
+                new moodle_url('/local/catquizlab/runs.php', [
+                    'runid' => $runid, 'action' => 'deletedeep', 'sesskey' => sesskey(), 'force' => 1,
+                ]),
+                get_string('purge:deleterundeep', $component),
+                'post'
+            );
+        }
         // A cancelled run goes on keeping what it collected (#165): offered before the destructive reset.
         if ((int) $run['status'] === registry::STATUS_CANCELLED) {
             $buttons .= $OUTPUT->single_button(
@@ -1839,7 +1839,7 @@ if ($runid > 0) {
             );
         }
         if ($buttons !== '') {
-            echo html_writer::div($buttons, 'd-flex');
+            echo html_writer::div($buttons, 'd-flex flex-wrap');
         }
     }
 

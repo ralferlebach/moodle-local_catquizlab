@@ -182,10 +182,6 @@ class subscale_evaluator {
      * @return array<mixed> The aggregated DPF summary.
      */
     public static function evaluate_run(int $runid, array $options = []): array {
-        global $DB;
-
-        $scalemapindex = self::scalemap_index($runid);
-
         // In batches bounded by bytes (#147): the whole run at once was more than a request's memory for long
         // sittings, and on MySQL/MariaDB the driver holds a whole result in PHP's memory.
         $rows = (static function () use ($runid): \Generator {
@@ -204,7 +200,21 @@ class subscale_evaluator {
                 }
             }
         })();
+        $summary = self::summarise($rows, self::scalemap_index($runid), $options);
+        self::persist($runid, $summary);
 
+        return $summary;
+    }
+
+    /**
+     * The diagnostics of a list of sittings. Reads and writes nothing.
+     *
+     * @param iterable $rows The sittings, each with its trace or digest and the person's profile (JSON). (Shape: iterable<mixed>.)
+     * @param string[] $scalemapindex Engine scale => "category:subscale".
+     * @param mixed[] $options See evaluate_person.
+     * @return array<mixed> The aggregated DPF summary.
+     */
+    public static function summarise(iterable $rows, array $scalemapindex, array $options = []): array {
         $people = [];
         // Sittings whose global reference is not known (#197 AK03): no deviation, no person in the figures; and
         // older traces without a final θ, measured against the mean of their subscale estimates, said apart.
@@ -239,10 +249,7 @@ class subscale_evaluator {
             }
         }
 
-        $summary = self::aggregate($people) + ['unknownreference' => $unknownreference, 'meanreference' => $meanreference];
-        self::persist($runid, $summary);
-
-        return $summary;
+        return self::aggregate($people) + ['unknownreference' => $unknownreference, 'meanreference' => $meanreference];
     }
 
     /**
@@ -403,7 +410,18 @@ class subscale_evaluator {
 
         $now = time();
         $DB->delete_records('local_catquizlab_result', ['runid' => $runid, 'scope' => 'dpf']);
+        foreach (self::rows($summary) as $row) {
+            $DB->insert_record('local_catquizlab_result', (object) ($row + ['runid' => $runid, 'timecreated' => $now]));
+        }
+    }
 
+    /**
+     * The result rows of a DPF summary.
+     *
+     * @param mixed[] $summary The aggregated summary.
+     * @return array<int, array{metric: string, scope: string, value: float|int|null, detailjson: string|null}>
+     */
+    public static function rows(array $summary): array {
         $scalars = [
             'dpf_n'         => $summary['n'],
             'dpf_spearman'  => $summary['spearman'],
@@ -425,23 +443,13 @@ class subscale_evaluator {
                 $scalars['dpf_' . $name . '_k' . $k] = $value;
             }
         }
+        $rows = [];
         foreach ($scalars as $metric => $value) {
-            $DB->insert_record('local_catquizlab_result', (object) [
-                'runid'       => $runid,
-                'metric'      => $metric,
-                'scope'       => 'dpf',
-                'value'       => $value,
-                'detailjson'  => null,
-                'timecreated' => $now,
-            ]);
+            $rows[] = ['metric' => $metric, 'scope' => 'dpf', 'value' => $value, 'detailjson' => null];
         }
-        $DB->insert_record('local_catquizlab_result', (object) [
-            'runid'       => $runid,
-            'metric'      => 'dpf_confusion',
-            'scope'       => 'dpf',
-            'value'       => null,
-            'detailjson'  => json_encode($summary['confusion'], JSON_UNESCAPED_SLASHES),
-            'timecreated' => $now,
-        ]);
+        $rows[] = ['metric' => 'dpf_confusion', 'scope' => 'dpf', 'value' => null,
+            'detailjson' => json_encode($summary['confusion'], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)];
+
+        return $rows;
     }
 }

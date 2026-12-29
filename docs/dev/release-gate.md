@@ -185,7 +185,7 @@ Vor jeder Code-Lieferung läuft die lokale Pflicht-QS `tools/qs.sh` (`make qs`):
 CI — PHP-Syntax 8.2/8.3/8.4, PHPCS, PHPDoc, validate, Savepoints, XMLDB, Mustache, Grunt (YUI nur mit `yui/`),
 Node-Syntax einschließlich `amd/src`, Worker-Unit-Tests, actionlint/shellcheck, die Selbsttests unter `.github/scripts`,
 die statische Analyse in beiden API-Kontexten (4.5 und 5.3), die ganze PHPUnit-Suite je konfigurierter Datenbank und die
-PHP-Coverage mit `coverage_check.py`. Gesamt-PASS nur, wenn jede erwartete Prüfung PASS oder begründet N/A ist; eine
+Testabdeckung wie in der CI ([testabdeckung.md](testabdeckung.md)). Gesamt-PASS nur, wenn jede erwartete Prüfung PASS oder begründet N/A ist; eine
 Teilprüfung (`--only`) ist PARTIAL, nie PASS. Ein früheres Ergebnis wird mit `--reuse` nur übernommen, wenn der
 Scope-Hash seiner Dateien und die Werkzeug-/Engine-Umgebung gleich sind. Jede Zeile nennt Werkzeug und Version, bei
 PHPUnit den Datenbankserver der Verbindung; dazu Freeze vorher/nachher und der Abgleich mit dem Checkout. Alle Pfade
@@ -253,29 +253,14 @@ Konfiguration und Grenzen: `.github/static-analysis/README.md`. Werkzeuge, Zeite
 `static-analysis-inventar.md`. Selbsttest gegen Schein-PASS: `.github/scripts/test_static_analysis_gate.sh` im Job
 „Issue 170 — benchmark gate …“ (gate-selftest).
 
-**PHP-Coverage** misst eine PHPUnit-Zelle der Release-CI mit pcov: Moodle 5.3 / PHP 8.3 / PostgreSQL. Es ist derselbe
-Testlauf, kein zweiter. Ab Moodle 5.0 (PHPUnit 11) läuft PHPUnit mit `phpunit-11.xml`: Diese Fassung liest den Messumfang nur
-aus `<source>`, nicht mehr aus `<coverage>`. Moodle 4.5 (PHPUnit 9) nutzt `phpunit.xml`; `tests/coverage_scope_test.php` hält beide
-gleich. Danach prüft `.github/scripts/coverage_check.py report`, unabhängig von jedem externen Dienst:
-
-- Der Bericht stammt von dem Code dieses Commits.
-- Jede produktive PHP-Datei steht im Nenner, auch eine ungetestete: `*.php` auf oberster Ebene, `classes/`, `cli/` und
-  `db/`.
-- Sonst steht nichts im Nenner: kein Core, keine Tests, Generatoren, Fixtures, `lang/`, `tools/` oder `worker/`.
-- Die Summe wird über Statements gebildet, nicht als Mittel von Prozentwerten.
-
-Eine Mindestquote gibt es nicht; den Vorschlag dafür enthält `static-analysis-inventar.md`. Das Artefakt
-`coverage-php` enthält `clover.xml` mit Repository-Pfaden und die Zusammenfassung.
+**Testabdeckung**: mindestens 90 % je ausgelieferter Schicht und in der Summe, für PHP und JavaScript getrennt; darunter ist
+die Release-CI rot. Was gemessen wird und wie, steht in [testabdeckung.md](testabdeckung.md).
 
 **Coveralls**: `coverage-publish.yml` startet nach einer grünen Release-CI eines Pushs auf `main` (`workflow_run`).
-Veröffentlicht wird nur, wenn jeder erwartete Bericht vorliegt und zum Commit passt (`publish-ready`). Danach folgt
-der Upload als paralleler Build mit Abschluss, ohne Carry-forward und ohne Secret (GITHUB_TOKEN). Coveralls ist
-also kein Teil der Gate-Entscheidung.
-
-**Worker-JavaScript-Coverage**: Der Unit-Test-Lauf des Jobs „Worker toolchain and unit tests“ misst sie gleich mit
-(Node-Testrunner, LCOV). Sie erscheint getrennt in der Job-Zusammenfassung und im Artefakt `coverage-js-worker`. Sie
-ist nicht Teil der PHP-Zahl und geht nicht an Coveralls. Für die AMD-Module unter `amd/src` gibt es keine
-JS-Coverage; das ist offen dokumentiert.
+Veröffentlicht wird nur, wenn der Bericht vorliegt, zum Commit passt und die 90 % hält (`publish-ready`). Danach folgt
+der Upload als paralleler Build mit Abschluss, ohne Carry-forward und ohne Secret (GITHUB_TOKEN). Hochgeladen wird der Bericht
+der ausgelieferten PHP-Dateien; das Badge im README zeigt also diese Zahl für den Stand von `main`. Coveralls ist kein Teil
+der Gate-Entscheidung.
 
 **OpenSSF Scorecard**: `scorecard.yml` ist die offizielle Action, gepinnt auf ihren Commit, mit minimalen Rechten.
 `publish_results` ist an und `fail_on_publish_error` auch. Die Ergebnisse gehen als SARIF an Code Scanning und als

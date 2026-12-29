@@ -2,8 +2,9 @@
 """The PHP coverage of local_catquizlab, checked before anything publishes it (#190 AK05, DoD03).
 
     coverage_check.py report --clover coverage.xml --installed <plugin dir in the Moodle tree> \
-        --repo <plugin checkout> --sha <commit> --out <dir>
-    coverage_check.py publish-ready --dir <downloaded artifact dir> --sha <commit> --expect php [--expect ...]
+        --repo <plugin checkout> --sha <commit> --out <dir> [--least 90]
+    coverage_check.py publish-ready --dir <downloaded artifact dir> --sha <commit> --repo <its checkout> \
+        [--run <run id>] --expect php [--expect ...] [--least 90]
 
 report: reads the Clover report PHPUnit wrote in the coverage cell of the release CI and fails (exit 1) when
   - the report is missing, unreadable or holds no statement at all;
@@ -16,16 +17,28 @@ report: reads the Clover report PHPUnit wrote in the coverage cell of the releas
   classes/, cli/ and db/. Writes <out>/clover.xml (the report with repository-relative paths, for Coveralls),
   <out>/coverage-summary.json and <out>/coverage-summary.md: statements and covered statements summed over all files
   (one aggregate, not a mean of percentages), per top-level directory, the commit, the files without any covered
-  statement. No minimum is enforced: docs/dev/static-analysis-inventar.md proposes thresholds, none is set.
+  statement.
 
-publish-ready: before an upload to Coveralls, the downloaded reports are those of <commit> and every expected one is
-  there (one per --expect flag, coverage-<flag>/coverage-summary.json); otherwise exit 1 and nothing is published.
+  Layers (#205): root (the pages), classes, cli (the operators' commands), db (installation and upgrade) and, apart from
+  them, tools: the development commands below cli/, which .gitattributes keeps out of the delivered archive. They stay in
+  the report with their own figure; the total that is published is of what is delivered. With --least, every delivered
+  layer and their total need at least that percentage (the operator's decision of 27.12.2026: 90); one layer never makes
+  up for another. <out>/clover-delivered.xml is the report without tools.
+
+  - a figure is claimed that was not measured: metrics without the lines they count, lines, file metrics and project
+    metrics that disagree, a file with code and no line, a statement beyond the end of its file.
+
+publish-ready: before an upload to Coveralls, every expected report is there (one per --expect flag, in coverage-<flag>/)
+  and is read again: of <commit> and of the run that measured it, the very file its summary was made of (SHA-256), of
+  exactly the productive files of the checkout, its lines, metrics and summary in agreement. Otherwise exit 1 and
+  nothing is published.
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -52,6 +65,52 @@ def productive_files(repo):
     return sorted(out)
 
 
+def development_files(repo):
+    """The commands below cli/ that are not delivered: named one by one in .gitattributes."""
+    path = os.path.join(repo, '.gitattributes')
+    if not os.path.isfile(path):
+        return set()
+    with open(path, encoding='utf-8') as f:
+        return {m.group(1) for m in (re.match(r'/(cli/[^\s*?\[]+\.php)\s+export-ignore\s*$', line) for line in f) if m}
+
+
+def layer_of(rel, development):
+    if rel in development:
+        return 'tools'
+    return rel.split('/')[0] if '/' in rel else 'root'
+
+
+def layers(counts, development):
+    """Files, statements and covered statements per layer, and of everything that is delivered."""
+    out = {}
+    for rel, (statements, covered) in counts.items():
+        names = [layer_of(rel, development)]
+        names += [] if names[0] == 'tools' else ['delivered']
+        for name in names:
+            entry = out.setdefault(name, {'files': 0, 'statements': 0, 'covered': 0})
+            entry['files'] += 1
+            entry['statements'] += statements
+            entry['covered'] += covered
+    for entry in out.values():
+        # Rounded down: 89.999 is not 90.
+        entry['percent'] = int(10000 * entry['covered'] / entry['statements']) / 100 if entry['statements'] else 0.0
+    return out
+
+
+def below(bylayer, least):
+    """The delivered layers with less than they need, in words. A layer that is not there at all has nothing to show."""
+    if least is None:
+        return []
+    out = []
+    for name in ('root', 'classes', 'cli', 'db', 'delivered'):
+        entry = bylayer.get(name)
+        if entry is None or entry['statements'] == 0:
+            out.append(f'{name}: no statement')
+        elif 100 * entry['covered'] < least * entry['statements']:
+            out.append(f"{name}: {entry['covered']} of {entry['statements']} statements, {entry['percent']} %, needed {least} %")
+    return out
+
+
 def digest(path):
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
@@ -70,18 +129,62 @@ def read_clover(path):
     return tree, project
 
 
-def file_counts(element):
-    """Statements and covered statements of one <file>, from its lines (metrics as a fallback)."""
-    lines = [l for l in element.iter('line') if l.get('type') == 'stmt']
-    if lines:
-        return len(lines), sum(1 for l in lines if int(l.get('count', '0')) > 0)
+def number(element, name, where):
+    """A count as the report writes it: a whole number, not negative."""
+    value = element.get(name)
+    if value is None or not value.isdigit():
+        raise CoverageError(f'{where}: {name} is {value!r}, not a count')
+    return int(value)
+
+
+def file_counts(element, where):
+    """Statements and covered statements of one <file>: counted from its lines, and its own metrics say the same.
+
+    The lines are what was measured. Metrics without lines are a claim, so they are never taken in place of them.
+    """
+    seen = set()
+    statements = covered = 0
+    for line in element.iter('line'):
+        if line.get('type') != 'stmt':
+            continue
+        at = number(line, 'num', where)
+        if at < 1 or at in seen:
+            raise CoverageError(f'{where}: line {at} is counted twice or does not exist')
+        seen.add(at)
+        statements += 1
+        covered += 1 if number(line, 'count', where) > 0 else 0
     metrics = element.find('metrics')
     if metrics is None:
-        return 0, 0
-    return int(metrics.get('statements', '0')), int(metrics.get('coveredstatements', '0'))
+        raise CoverageError(f'{where}: no metrics')
+    claimed = (number(metrics, 'statements', where), number(metrics, 'coveredstatements', where))
+    if claimed != (statements, covered):
+        raise CoverageError(f'{where}: its metrics say {claimed[1]} of {claimed[0]} statements, its lines {covered} of '
+                            f'{statements}')
+    return statements, covered, max(seen, default=0)
 
 
-def check_report(clover, installed, repo, sha):
+def without_statements(path):
+    """Whether a source file can have no statement: an interface or constants, no function with a body."""
+    with open(path, encoding='utf-8') as f:
+        source = re.sub(r'/\*.*?\*/|//[^\n]*|#[^\n\[]*', '', f.read(), flags=re.S)
+    return re.search(r'\b(interface|class|trait|enum)\b', source) is not None \
+        and re.search(r'\bfunction\b[^;{]*\{', source) is None
+
+
+def project_counts(project, counts):
+    """The sums over all files; the report's own project metrics say the same."""
+    statements, covered = sum(c[0] for c in counts), sum(c[1] for c in counts)
+    metrics = project.find('metrics')
+    if metrics is None:
+        raise CoverageError('the report has no metrics of the project')
+    claimed = (number(metrics, 'files', 'project'), number(metrics, 'statements', 'project'),
+               number(metrics, 'coveredstatements', 'project'))
+    if claimed != (len(counts), statements, covered):
+        raise CoverageError(f'the project metrics say {claimed}, the files {(len(counts), statements, covered)}')
+    return statements, covered
+
+
+def check_report(clover, installed, repo, sha, least=None):
     """The accepted report: (tree, per-file counts, summary); CoverageError when it is not acceptable."""
     tree, project = read_clover(clover)
     installed = os.path.realpath(installed).rstrip('/') + '/'
@@ -105,15 +208,25 @@ def check_report(clover, installed, repo, sha):
             continue
         if digest(real) != digest(os.path.join(repo, rel)):
             problems.append(f'{rel}: the file measured is not the one of commit {sha}')
-        seen[rel] = (element, file_counts(element))
+        try:
+            statements, covered, last = file_counts(element, rel)
+        except CoverageError as e:
+            problems.append(str(e))
+            continue
+        with open(real, 'rb') as f:
+            length = f.read().count(b'\n') + 1
+        if last > length:
+            problems.append(f'{rel}: a statement on line {last} of {length}')
+        if statements == 0 and not without_statements(real):
+            problems.append(f'{rel}: no line measured, though the file has code (an untested file has its lines, uncovered)')
+        seen[rel] = (element, (statements, covered))
     missing = [rel for rel in expected if rel not in seen]
     problems += [f'{rel}: missing from the report (an untested file counts in the denominator)' for rel in missing]
-    statements = sum(c[0] for _, c in seen.values())
-    if statements == 0 and not problems:
-        problems.append('the report holds no statement')
     if problems:
         raise CoverageError('\n'.join(problems))
-    covered = sum(c[1] for _, c in seen.values())
+    statements, covered = project_counts(project, [c for _, c in seen.values()])
+    if statements == 0:
+        raise CoverageError('the report holds no statement')
     bydir = {}
     for rel, (_, (s, c)) in seen.items():
         top = rel.split('/')[0] if '/' in rel else '(top level)'
@@ -130,46 +243,120 @@ def check_report(clover, installed, repo, sha):
         'by_directory': dict(sorted(bydir.items())),
         'files_without_coverage': sorted(rel for rel, (_, (s, c)) in seen.items() if s > 0 and c == 0),
         'scope': 'top-level *.php, classes/, cli/, db/ (lang/, tests/, tools/, worker/, amd/ excluded)',
-        'threshold': None,
+        'by_layer': layers({rel: c for rel, (_, c) in seen.items()}, development_files(repo)),
+        'threshold': least,
+        # The run whose cell measured it, when a workflow did.
+        'run': os.environ.get('GITHUB_RUN_ID', ''),
     }
     return tree, {rel: e for rel, (e, _) in seen.items()}, summary
 
 
-def write_outputs(tree, elements, summary, out):
+def write_delivered(clover, path, development):
+    """The same report without the commands that are not delivered, its sums made anew."""
+    tree = ET.parse(clover)
+    project = tree.getroot().find('project')
+    for parent in [project] + list(project.iter('package')):
+        for element in [e for e in parent.findall('file') if e.get('name') in development]:
+            parent.remove(element)
+    files = list(project.iter('file'))
+    metrics = project.find('metrics')
+    metrics.set('files', str(len(files)))
+    for name in ('statements', 'coveredstatements', 'elements', 'coveredelements', 'methods', 'coveredmethods', 'loc', 'ncloc',
+                 'classes', 'conditionals', 'coveredconditionals'):
+        if metrics.get(name) is not None:
+            metrics.set(name, str(sum(int(e.find('metrics').get(name) or 0) for e in files)))
+    tree.write(path, encoding='UTF-8', xml_declaration=True)
+
+
+def write_outputs(tree, elements, summary, out, repo):
     os.makedirs(out, exist_ok=True)
     for rel, element in elements.items():
         element.set('name', rel)
-    tree.write(os.path.join(out, 'clover.xml'), encoding='UTF-8', xml_declaration=True)
+    clover = os.path.join(out, 'clover.xml')
+    tree.write(clover, encoding='UTF-8', xml_declaration=True)
+    # The summary is of this very file: read again before it is published.
+    summary['clover_sha256'] = digest(clover)
+    delivered = os.path.join(out, 'clover-delivered.xml')
+    write_delivered(clover, delivered, development_files(repo))
+    summary['delivered_sha256'] = digest(delivered)
     with open(os.path.join(out, 'coverage-summary.json'), 'w') as f:
         json.dump(summary, f, indent=2)
+    needed = f"at least {summary['threshold']:g} % in each delivered layer and in all" if summary['threshold'] is not None \
+        else 'no threshold set'
     lines = [f"### PHP coverage, commit {summary['commit']}", '',
-             f"{summary['covered']} of {summary['statements']} statements in {summary['files']} files: "
-             f"{summary['percent']} % (no threshold set)", '',
-             '| Directory | Files | Statements | Covered | % |', '|---|---:|---:|---:|---:|']
-    for top, e in summary['by_directory'].items():
-        pct = round(100.0 * e['covered'] / e['statements'], 2) if e['statements'] else 0.0
-        lines.append(f"| {top} | {e['files']} | {e['statements']} | {e['covered']} | {pct} |")
+             f"Lines/statements, {needed}. Every productive file is in the denominator.", '',
+             '| Layer | Files | Statements | Covered | % |', '|---|---:|---:|---:|---:|']
+    names = {'root': 'pages (top level)', 'classes': 'classes', 'cli': 'operator commands (cli)', 'db': 'installation, upgrade (db)',
+             'delivered': '**everything delivered**', 'tools': 'development commands (cli, not delivered)'}
+    for name, label in names.items():
+        e = summary['by_layer'].get(name)
+        if e:
+            lines.append(f"| {label} | {e['files']} | {e['statements']} | {e['covered']} | {e['percent']:.2f} |")
+    lines.append(f"| all PHP, with development commands | {summary['files']} | {summary['statements']} | {summary['covered']} | "
+                 f"{summary['percent']:.2f} |")
     lines += ['', f"Files without any covered statement: {len(summary['files_without_coverage'])}"]
     with open(os.path.join(out, 'coverage-summary.md'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
 
 
-def publish_ready(directory, sha, flags):
+def published_report(directory, flag, sha, run, repo, least=None):
+    """The downloaded report of one flag, read again: the one the summary was made of, of this commit's files."""
+    path = os.path.join(directory, f'coverage-{flag}', 'coverage-summary.json')
+    clover = os.path.join(directory, f'coverage-{flag}', 'clover.xml')
+    if not os.path.isfile(path) or not os.path.isfile(clover):
+        raise CoverageError(f'report missing ({path})')
+    try:
+        with open(path) as f:
+            summary = json.load(f)
+    except ValueError as e:
+        raise CoverageError(f'the summary cannot be read: {e}') from e
+    if not isinstance(summary, dict) or summary.get('commit') != sha:
+        raise CoverageError(f"report of commit {summary.get('commit') if isinstance(summary, dict) else None}, not {sha}")
+    if run and str(summary.get('run', '')) != run:
+        raise CoverageError(f"report of run {summary.get('run')!r}, not {run}")
+    if summary.get('clover_sha256') != digest(clover):
+        raise CoverageError('the Clover report is not the one its summary was made of')
+    _, project = read_clover(clover)
+    counts = {}
+    for element in project.iter('file'):
+        name = element.get('name', '')
+        if name in counts:
+            raise CoverageError(f'{name}: twice in the report')
+        counts[name] = file_counts(element, name)
+    expected = productive_files(repo)
+    if sorted(counts) != expected:
+        apart = sorted(set(counts) ^ set(expected))
+        raise CoverageError(f'the files of the report are not those of the commit ({len(apart)} differ: {apart[:5]})')
+    statements, covered = project_counts(project, list(counts.values()))
+    if statements == 0:
+        raise CoverageError('report without statements')
+    if (summary.get('files'), summary.get('statements'), summary.get('covered')) != (len(counts), statements, covered):
+        raise CoverageError('the summary says other figures than its report')
+    # What is sent is the delivered part: cut out of this report once more, and the same bytes.
+    development = development_files(repo)
+    sent = os.path.join(directory, f'coverage-{flag}', 'clover-delivered.xml')
+    if not os.path.isfile(sent):
+        raise CoverageError(f'report missing ({sent})')
+    again = sent + '.again'
+    write_delivered(clover, again, development)
+    same = digest(again) == digest(sent) == summary.get('delivered_sha256')
+    os.remove(again)
+    if not same:
+        raise CoverageError('the report of what is delivered is not cut out of the whole one')
+    short = below(layers({rel: c[:2] for rel, c in counts.items()}, development), least)
+    if short:
+        raise CoverageError('; '.join(short))
+
+
+def publish_ready(directory, sha, flags, repo, run='', least=None):
     problems = []
     if not flags:
         problems.append('no expected report named')
     for flag in flags:
-        path = os.path.join(directory, f'coverage-{flag}', 'coverage-summary.json')
-        clover = os.path.join(directory, f'coverage-{flag}', 'clover.xml')
-        if not os.path.isfile(path) or not os.path.isfile(clover):
-            problems.append(f'{flag}: report missing ({path})')
-            continue
-        with open(path) as f:
-            summary = json.load(f)
-        if summary.get('commit') != sha:
-            problems.append(f"{flag}: report of commit {summary.get('commit')}, not {sha}")
-        if not summary.get('statements'):
-            problems.append(f'{flag}: report without statements')
+        try:
+            published_report(directory, flag, sha, run, repo, least)
+        except CoverageError as e:
+            problems.append(f'{flag}: {e}')
     if problems:
         raise CoverageError('\n'.join(problems))
 
@@ -183,19 +370,28 @@ def main(argv=None):
     rep.add_argument('--repo', required=True)
     rep.add_argument('--sha', required=True)
     rep.add_argument('--out', required=True)
+    rep.add_argument('--least', type=float)
     pub = sub.add_parser('publish-ready')
     pub.add_argument('--dir', required=True)
     pub.add_argument('--sha', required=True)
+    pub.add_argument('--repo', required=True)
+    pub.add_argument('--run', default='')
     pub.add_argument('--expect', action='append', default=[])
+    pub.add_argument('--least', type=float)
     args = parser.parse_args(argv)
     try:
         if args.command == 'report':
-            tree, elements, summary = check_report(args.clover, args.installed, args.repo, args.sha)
-            write_outputs(tree, elements, summary, args.out)
+            tree, elements, summary = check_report(args.clover, args.installed, args.repo, args.sha, args.least)
+            write_outputs(tree, elements, summary, args.out, args.repo)
             print(f"coverage: {summary['covered']}/{summary['statements']} statements, {summary['files']} files, "
                   f"{summary['percent']} %, commit {args.sha}")
+            for name, e in sorted(summary['by_layer'].items()):
+                print(f"coverage:   {name}: {e['covered']}/{e['statements']}, {e['percent']} %")
+            short = below(summary['by_layer'], args.least)
+            if short:
+                raise CoverageError('\n'.join(short))
         else:
-            publish_ready(args.dir, args.sha, args.expect)
+            publish_ready(args.dir, args.sha, args.expect, args.repo, args.run, args.least)
             print(f"coverage: reports {', '.join(args.expect)} of commit {args.sha} complete")
     except CoverageError as e:
         print(f'coverage: FAIL\n{e}', file=sys.stderr)

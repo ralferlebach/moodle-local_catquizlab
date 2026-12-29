@@ -71,7 +71,7 @@ class engine_perf_view {
             }
             $out .= \html_writer::div(
                 \local_catquizlab\output\accessible_table::render($table),
-                'table-responsive position-relative',
+                'position-relative',
                 ['data-region' => 'catquizlab-engineperf-' . $kind]
             );
         }

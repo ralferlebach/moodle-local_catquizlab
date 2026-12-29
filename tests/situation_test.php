@@ -93,7 +93,7 @@ final class situation_test extends \advanced_testcase {
         // switches are on, so the detail is about the crashed worker.
         set_config('worker_exec_enabled', 1, 'local_catquizlab');
         set_config('worker_token', 'abc', 'local_catquizlab');
-        set_config('worker_base_url', 'http://example.test', 'local_catquizlab');
+        set_config('worker_base_url', 'http://localhost', 'local_catquizlab');
         set_config('worker_node_path', '/usr/bin/node', 'local_catquizlab');
 
         // Reported: 150 queued, 0 live workers, 1 crashed, experiment

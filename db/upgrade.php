@@ -328,10 +328,10 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
             null,
             'subscaleindex'
         );
-        $dbman->change_field_notnull($table, $notnull);
-
+        // A site from before this table got it on the way here in its present form, index and all: nothing is left to do.
         $index = new xmldb_index('runnodekey', XMLDB_INDEX_UNIQUE, ['runid', 'generation', 'nodekey']);
         if (!$dbman->index_exists($table, $index)) {
+            $dbman->change_field_notnull($table, $notnull);
             $dbman->add_index($table, $index);
         }
 
@@ -568,7 +568,10 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         // One claim per twin and run (#116). Existing people are left as they
         // are — duplicates included, which only an operator may remove — but
         // every (run, twin) already present is claimed, so that none of them
-        // can be materialised again.
+        // can be materialised again. A site installed (not upgraded) with an early build has no twin columns yet: they
+        // were missing from its installation.
+        local_catquizlab_upgrade_add_person_twin_columns($dbman);
+        local_catquizlab_upgrade_add_run_masterseed($dbman);
         $table = new xmldb_table('local_catquizlab_twinclaim');
         if (!$dbman->table_exists($table)) {
             $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
@@ -957,6 +960,22 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026122400, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026122800) {
+        // The account of a simulated person is open only while its sitting is played: every one nobody plays with is
+        // suspended, without a password, its sessions ended. A sitting in play keeps its account until it ends. The
+        // reserved address says whose account it is, never a person's.
+        local_catquizlab_upgrade_close_simulated_accounts();
+        unset_config('worker_login_suffix', 'local_catquizlab');
+        // A new service key: workers of the build before are not admitted any more, and the old key ends with them.
+        local_catquizlab_upgrade_renew_worker_token();
+        // A run handed to the central installation is known by its counterpart and its own name (#203).
+        local_catquizlab_upgrade_add_transfer_identity($dbman);
+        // Installed or upgraded, the tables are the same (#204).
+        local_catquizlab_upgrade_align_tables($dbman);
+
+        upgrade_plugin_savepoint(true, 2026122800, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.
@@ -1235,5 +1254,144 @@ function local_catquizlab_upgrade_add_experiment_container(database_manager $dbm
         if (!$dbman->field_exists($table, $field)) {
             $dbman->add_field($table, $field);
         }
+    }
+}
+
+/**
+ * Suspend the accounts of simulated people nobody plays with, and end their sessions.
+ *
+ * @return void
+ */
+function local_catquizlab_upgrade_close_simulated_accounts(): void {
+    global $DB;
+
+    $address = $DB->sql_like('email', ':address');
+    $idle = "deleted = 0 AND $address AND NOT EXISTS (
+                 SELECT 1
+                   FROM {local_catquizlab_person} p
+                   JOIN {local_catquizlab_attempt} a ON a.personid = p.id AND a.status = 10
+                  WHERE p.moodleuserid = {user}.id)";
+    $DB->execute("UPDATE {user} SET suspended = 1, password = :none WHERE $idle", [
+        'none' => AUTH_PASSWORD_NOT_CACHED,
+        'address' => '%@catlab.invalid',
+    ]);
+    // Moodle's own session table names who is signed in; another session store ends them with the suspended account's
+    // next sign-in and its own lifetime.
+    $signedin = $DB->get_fieldset_sql(
+        "SELECT DISTINCT s.userid
+           FROM {sessions} s
+           JOIN {user} u ON u.id = s.userid
+          WHERE u.suspended = 1 AND " . $DB->sql_like('u.email', ':address'),
+        ['address' => '%@catlab.invalid']
+    );
+    foreach ($signedin as $userid) {
+        \core\session\manager::destroy_user_sessions((int) $userid);
+    }
+}
+
+/**
+ * Add what identifies a transferred run, and what the hub computed for it (#203).
+ *
+ * Entries from before have no identity and get none: nothing is guessed for them.
+ *
+ * @param database_manager $dbman The database manager.
+ * @return void
+ */
+function local_catquizlab_upgrade_add_transfer_identity(database_manager $dbman): void {
+    $table = new xmldb_table('local_catquizlab_transfer');
+    $fields = [
+        new xmldb_field('sourcekey', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'status'),
+        new xmldb_field('runref', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'sourcekey'),
+        new xmldb_field('sourceuserid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'runref'),
+        new xmldb_field('bytes', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0', 'sourceuserid'),
+        new xmldb_field('resultjson', XMLDB_TYPE_TEXT, null, null, null, null, null, 'bytes'),
+        new xmldb_field('error', XMLDB_TYPE_TEXT, null, null, null, null, null, 'resultjson'),
+    ];
+    foreach ($fields as $field) {
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+    }
+    $index = new xmldb_index('direction-sourcekey-runref', XMLDB_INDEX_UNIQUE, ['direction', 'sourcekey', 'runref']);
+    if (!$dbman->index_exists($table, $index)) {
+        $dbman->add_index($table, $index);
+    }
+}
+
+/**
+ * A site installed with one of the builds from 0.5 on lacks what the upgrade gave the others: defaults and two indexes.
+ *
+ * Nothing is done where they are there already, which is every site that was upgraded.
+ *
+ * @param database_manager $dbman The database manager.
+ * @return void
+ */
+function local_catquizlab_upgrade_align_tables(database_manager $dbman): void {
+    global $DB;
+
+    $defaults = [
+        ['local_catquizlab_runlog', 'runid', XMLDB_TYPE_INTEGER, '10', '0', ['runattempt' => ['runid', 'attemptno'],
+            'runid-id' => ['runid', 'id']]],
+        ['local_catquizlab_runlog', 'timecreated', XMLDB_TYPE_INTEGER, '10', '0', []],
+        ['local_catquizlab_debug', 'timecreated', XMLDB_TYPE_INTEGER, '10', '0', ['timecreated' => ['timecreated']]],
+        ['local_catquizlab_execqueue', 'experimentid', XMLDB_TYPE_INTEGER, '10', '0', ['experimentid' => ['experimentid']]],
+        ['local_catquizlab_execqueue', 'state', XMLDB_TYPE_CHAR, '20', 'waiting', ['statepos' => ['state', 'position']]],
+        ['local_catquizlab_execqueue', 'timecreated', XMLDB_TYPE_INTEGER, '10', '0', []],
+        ['local_catquizlab_scalemap', 'nodekey', XMLDB_TYPE_CHAR, '40', 'root',
+            ['runnodekey' => ['runid', 'generation', 'nodekey']]],
+    ];
+    foreach ($defaults as [$tablename, $name, $type, $length, $default, $indexes]) {
+        $column = $DB->get_columns($tablename, false)[$name];
+        if ($column->has_default && (string) $column->default_value === $default) {
+            continue;
+        }
+        $table = new xmldb_table($tablename);
+        // A column with an index over it cannot be changed: the index goes and comes back.
+        $over = [];
+        foreach ($indexes as $indexname => $fields) {
+            $unique = $indexname === 'runnodekey' ? XMLDB_INDEX_UNIQUE : XMLDB_INDEX_NOTUNIQUE;
+            $over[] = new xmldb_index($indexname, $unique, $fields);
+        }
+        foreach ($over as $index) {
+            if ($dbman->index_exists($table, $index)) {
+                $dbman->drop_index($table, $index);
+            }
+        }
+        $dbman->change_field_default($table, new xmldb_field($name, $type, $length, null, XMLDB_NOTNULL, null, $default));
+        foreach ($over as $index) {
+            $dbman->add_index($table, $index);
+        }
+    }
+    $debug = new xmldb_table('local_catquizlab_debug');
+    foreach (['workerid', 'attemptid'] as $name) {
+        $index = new xmldb_index($name, XMLDB_INDEX_NOTUNIQUE, [$name]);
+        if (!$dbman->index_exists($debug, $index)) {
+            $dbman->add_index($debug, $index);
+        }
+    }
+}
+
+/**
+ * Give the worker's service account a new key, where the plugin keeps one.
+ *
+ * Only the key the plugin itself stored for its own service is replaced, in place; every other token of the site stays.
+ *
+ * @return void
+ */
+function local_catquizlab_upgrade_renew_worker_token(): void {
+    global $DB;
+
+    $stored = (string) get_config('local_catquizlab', 'worker_token');
+    $service = $DB->get_field('external_services', 'id', ['shortname' => 'local_catquizlab_worker']);
+    if ($stored === '' || !$service) {
+        return;
+    }
+    $id = $DB->get_field('external_tokens', 'id', ['token' => $stored, 'externalserviceid' => $service]);
+    if ($id) {
+        $new = bin2hex(random_bytes(16));
+        $transaction = $DB->start_delegated_transaction();
+        $DB->update_record('external_tokens', (object) ['id' => $id, 'token' => $new, 'privatetoken' => random_string(64)]);
+        set_config('worker_token', $new, 'local_catquizlab');
+        $transaction->allow_commit();
     }
 }

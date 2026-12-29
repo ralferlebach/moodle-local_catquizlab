@@ -7,6 +7,10 @@
 // when the scan left out a production file of the plugin (a PHP, JavaScript or Mustache file outside the directories
 // excluded on purpose: test code, amd/build, node_modules, vendor, .github).
 // Usage: php semgrep-report.php <semgrep json report>[,<another>...] <plugin dir> <exceptions json>
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 [, $reports, $plugin, $exceptionsfile] = $argv + [1 => '', 2 => '', 3 => ''];
 $json = ['results' => [], 'errors' => []];
 $scanned = [];

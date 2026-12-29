@@ -134,7 +134,7 @@ Der Backlog E0–E7 ist vollständig umgesetzt. Kernkomponenten (Klassen unter `
 
 **Auswertung (E4):** `metrics` (Bias/RMSE/MAE/Korrelation/Testlänge/SE/Exposition), `diagnostics` (Spearman/Top-k/nDCG/Konfusion/Precision-Recall, SE-Toleranz), `subscale_evaluator` (per-Subskala-DPF gegen Ground Truth), `trend_analysis` (Stabilität/Trend/Konvergenz), `result_aggregator` + Task `aggregate_results` (global + Stratum + DPF), Report-UI `report.php`/`report_builder` (Tabellen + Moodle-Charts).
 
-**Hub-Modus (E5):** `transfer_package` (Paketbau, SHA-256-Integrität, Ingest, Cross-Instance-Aggregation), WS `hub_submit_run`/`hub_fetch_results`, Hub-Settings.
+**Hub-Modus (E5, seit #203 neu):** `run_package` (Paket und Vertrag), `hub` (Annahme, Neuberechnung, Vergleich), `hub_client` und `cli/hub_transfer.php` (Senden), Vertrag in `docs/dev/hub-vertrag.md`, WS `hub_submit_run`/`hub_fetch_results`, Hub-Settings.
 
 **Export (E6):** `exporter` (csv/json/XML-Writer + xlsx/ods über Dataformat), `answer_matrix` (Personen×Items, Nachfolger getit-horst), `export_dataset` (Ebenen raw/groundtruth/metrics × Umfang run/experiment/tier), `run_exporter` + Task `export_run`, `local_catquizlab_pluginfile` (Auslieferung).
 

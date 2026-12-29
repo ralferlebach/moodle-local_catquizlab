@@ -112,8 +112,9 @@ class access_readiness {
         $checks = [];
         $code = '';
 
-        // The account itself.
-        $active = (int) $user->suspended === 0 && (int) $user->confirmed === 1 && (int) $user->deleted === 0;
+        // The account itself. A simulated person's is closed until its sitting is claimed, and the claim opens it.
+        $active = ((int) $user->suspended === 0 || simulated_account::is($user))
+            && (int) $user->confirmed === 1 && (int) $user->deleted === 0;
         $checks[] = self::check_row('user', get_string('access:useractive', $component), $active);
         if (!$active) {
             // The first check: nothing failed before it.
@@ -217,9 +218,8 @@ class access_readiness {
             // once, and that purpose was wrong.
             $course = $DB->get_record('course', ['id' => $cm->course]);
             if ($course && (int) $course->visible === 0) {
-                $DB->set_field('course', 'visible', 1, ['id' => $course->id]);
-                $DB->set_field('course', 'visibleold', 1, ['id' => $course->id]);
-                rebuild_course_cache((int) $course->id, true);
+                // Moodle's own way: the column, the course cache and the event of an updated course (#209).
+                course_change_visibility((int) $course->id, true);
                 $fixed[] = self::COURSE_HIDDEN;
             }
 

@@ -33,6 +33,7 @@
         "queuestatus": {"level": "good", "good": true, "watch": false, "bad": false, "state": "Nothing queued", "reason": "", "action": null},
         "pipelinestatus": {"level": "good", "good": true, "watch": false, "bad": false, "state": "Pipeline active", "reason": "ran 20 secs ago", "action": null},
         "taskadminurl": "/admin/tool/task/scheduledtasks.php",
+        "maysetup": true,
         "cantoken": false
     }
 }}
@@ -74,6 +75,8 @@
             </div>
         {{/wizard.ready}}
 
+        {{^maysetup}}<p class="mb-0" data-region="catquizlab-setup-siteadmin">{{#str}}setup:siteadmin, local_catquizlab{{/str}}</p>{{/maysetup}}
+        {{#maysetup}}
         <form method="post" action="{{formurl}}" class="d-inline">
             <input type="hidden" name="sesskey" value="{{sesskey}}">
             <input type="hidden" name="action" value="wizard">
@@ -84,6 +87,7 @@
             <input type="hidden" name="action" value="wizardstart">
             <button type="submit" class="btn btn-primary">{{#str}}wizard:runandenable, local_catquizlab{{/str}}</button>
         </form>
+        {{/maysetup}}
     </div>
 </div>
 

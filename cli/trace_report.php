@@ -67,7 +67,7 @@ if ((string) $options['querylog'] !== '') {
 if (!empty($options['help']) || (int) $options['from'] <= 0) {
     cli_writeln('php cli/trace_report.php --from=UNIXTIME [--until=UNIXTIME] [--json] [--rows=20] '
         . '[--spans-ndjson=FILE] | --querylog=on|off');
-    exit((int) $options['from'] > 0 ? 0 : 1);
+    exit($options['help'] ? 0 : 1);
 }
 $from = (int) $options['from'];
 $until = (int) $options['until'] > 0 ? (int) $options['until'] : time();

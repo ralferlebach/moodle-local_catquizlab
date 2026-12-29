@@ -188,6 +188,6 @@ class global_control_view {
             $table->data[] = [get_string('global:preview_' . $key, $component), (int) $preview[$key]];
         }
 
-        return \html_writer::table($table);
+        return accessible_table::render($table);
     }
 }

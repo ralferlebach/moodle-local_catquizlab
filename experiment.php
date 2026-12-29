@@ -39,20 +39,8 @@ use local_catquizlab\local\preset_library;
 $id = (int) optional_param('id', 0, PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
-// Recorded where the action is known and before it is carried out, so a
-// defect reads as a sequence rather than as fragments in five logs.
-if ($action !== '') {
-    \local_catquizlab\local\debug_trace::record(
-        \local_catquizlab\local\debug_trace::UI,
-        $action,
-        array_diff_key($_REQUEST, array_flip(['sesskey'])),
-        'ok',
-        [],
-        $id
-    );
-}
-
 admin_externalpage_setup('local_catquizlab_manage');
+\local_catquizlab\local\page_guard::trace($action, $id);
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
@@ -275,6 +263,7 @@ if ($id > 0 && experiment_service::run_count($id) > 0 && has_capability('local/c
 }
 
 if ($action === 'startdrafts' && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
 
@@ -293,6 +282,7 @@ if ($action === 'startdrafts' && $id > 0) {
 }
 
 if ($action === 'archive' && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:edit', $context);
     experiment_service::archive($id);
@@ -304,23 +294,8 @@ if ($action === 'archive' && $id > 0) {
     );
 }
 
-if ($action === 'delete' && $id > 0) {
-    require_sesskey();
-    require_capability('local/catquizlab:edit', $context);
-    try {
-        experiment_service::delete($id);
-        redirect(
-            $manageurl,
-            get_string('notice:deleted', $component),
-            null,
-            \core\output\notification::NOTIFY_SUCCESS
-        );
-    } catch (moodle_exception $e) {
-        redirect($pageurl, $e->getMessage(), null, \core\output\notification::NOTIFY_ERROR);
-    }
-}
-
 if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
     try {
@@ -637,5 +612,5 @@ function local_catquizlab_metadata_history(int $id): string {
             . ($row['description'] ? ' ' . get_string('metadata:descriptionchanged', 'local_catquizlab') : '')];
     }
 
-    return html_writer::table($table);
+    return \local_catquizlab\output\accessible_table::render($table);
 }

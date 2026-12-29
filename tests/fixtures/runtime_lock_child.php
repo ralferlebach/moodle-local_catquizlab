@@ -26,6 +26,11 @@
 
 // phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
 // phpcs:disable moodle.Files.RequireLogin.Missing
+
+// Run by its test on the command line only: reached over the web, a request without an account would run it.
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
 define('PHPUNIT_UTIL', true);
 // Composer's autoloader: beside the plugin's Moodle root up to 5.0, one level above it (the root of the checkout) since
 // 5.1, where the web root is public/.

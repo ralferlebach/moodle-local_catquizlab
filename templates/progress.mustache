@@ -386,7 +386,7 @@
         </p>
         {{#runs.hasany}}
             {{! Scrolls inside its box on a phone, the page does not (#150 AK7). }}
-            <div class="table-responsive">
+            <div class="table-responsive" tabindex="0" role="region" aria-label="{{#str}}progress:runs, local_catquizlab{{/str}}">
             <table class="table table-sm">
                 <tbody>
                     {{#runs.rows}}
@@ -429,7 +429,7 @@
             <div class="mb-3" data-card="pipeline">{{> local_catquizlab/statuscard }}</div>
         {{/pipelinestatus}}
 
-        <div class="table-responsive">
+        <div class="table-responsive" tabindex="0" role="region" aria-label="{{#str}}task:heading, local_catquizlab{{/str}}">
         <table class="table table-sm mb-2">
             {{!
                 Two times side by side with no headings: a reader had to guess
@@ -646,7 +646,8 @@
         <div class="card-body">
             <h3 class="h5">{{#str}}debug:heading, local_catquizlab{{/str}}</h3>
             {{#debug.hasany}}
-                <div style="max-height: 24rem; overflow-y: auto;">
+                <div style="max-height: 24rem; overflow-y: auto;" tabindex="0" role="region"
+                     aria-label="{{#str}}debug:heading, local_catquizlab{{/str}}">
                     <table class="table table-sm small">
                         <thead>
                             <tr>

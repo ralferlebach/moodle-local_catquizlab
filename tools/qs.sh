@@ -32,7 +32,11 @@
 #             diesen Umgebungsvariablen (Moodles config.php wählt daran die Test-Datenbank). Standard: nur "pgsql=".
 #   QS_COVERAGE=1 schreibt im PHPUnit-Lauf auf Moodle 5.3 (pcov) den Clover-Report mit — in der Zelle, in der ihn auch
 #             die Release-CI schreibt; ohne MOODLE53 im ersten Lauf — und prüft ihn mit coverage_check.py
-#             (Scope, Commit, Aggregat) — kein zusätzlicher Testlauf. Ohne: coverage ist PARTIAL-relevant (fehlt).
+#             (Scope, Commit, mindestens 90 % je ausgelieferter Schicht). Davor läuft tools/coverage/run.sh: eine
+#             eigene Site mit Installation, allen Seiten, zwei echten Läufen, den Befehlen, Upgrade und Deinstallation
+#             (etwa 45 min). Ihre Datenbank nennt QS_COVERAGE_DB. Ohne: coverage ist PARTIAL-relevant (fehlt).
+#   QS_COVERAGE_DB  Datenbankserver dieser Site, "DB=pgsql DBPORT=5432 DBUSER=… DBPASS=…": legt eigene Datenbanken an und
+#             entfernt sie wieder.
 #
 # Ausgabe in QS_OUT: matrix.tsv (je Prüfung Tool/Version, Scope, Scope-Hash, Status, Exit, Sekunden, Grund, Rohlog,
 # Herkunft), ein Rohlog je Prüfung, freeze-before.txt/freeze-after.txt, versions.txt (Server, Werkzeuge, Engine-Pins),
@@ -48,6 +52,7 @@ ACTIONLINT=${ACTIONLINT:-actionlint}
 CHROME=${CHROME:-}
 QS_PHPUNIT=${QS_PHPUNIT:-pgsql=}
 QS_COVERAGE=${QS_COVERAGE:-0}
+QS_COVERAGE_DB=${QS_COVERAGE_DB:-}
 ONLY=""
 REUSE=""
 LIST=0
@@ -87,7 +92,7 @@ scope_of() {
         mustache) echo "templates" ;;
         grunt|grunt-yui) echo "amd styles.css tests/behat yui templates" ;;
         node-syntax) echo "worker amd/src tests/playwright" ;;
-        worker-unit) echo "worker amd/src" ;;
+        worker-unit) echo "worker amd/src tools/coverage/js.py .gitattributes" ;;
         worker-runtime) echo "worker/package.json worker/package-lock.json classes/local/runtime_generation.php" ;;
         actionlint) echo ".github/workflows" ;;
         shell) echo "cli .github/scripts .github/static-analysis tools" ;;
@@ -95,7 +100,8 @@ scope_of() {
         gate-selftests) echo ".github" ;;
         qs-selftest) echo "tools/qs.sh" ;;
         static-analysis-*) echo "*.php classes cli db lang templates amd .github/static-analysis .github/scripts version.php" ;;
-        phpunit-*|coverage) echo ". :!docs :!.github :!tools :!README.md :!CHANGELOG.md :!makefile" ;;
+        phpunit-*) echo ". :!docs :!.github :!tools :!README.md :!CHANGELOG.md :!makefile" ;;
+        coverage) echo ". :!docs :!README.md :!CHANGELOG.md :!makefile" ;;
         *) echo "." ;;
     esac
 }
@@ -373,16 +379,33 @@ worker_unit() { # the worker's tests read ../amd/src: a copy of the whole plugin
     mkdir -p "$copy" && rsync -a --delete --exclude .git --exclude node_modules "$PLUGIN/" "$copy/" || return 2
     cd "$copy/worker" && PUPPETEER_SKIP_DOWNLOAD=1 npm ci --no-audit --no-fund > /dev/null || return 2
     local rc
-    if [ -n "$CHROME" ]; then PUPPETEER_EXECUTABLE_PATH="$CHROME" npm test; else npm test; fi | tee "$QS_OUT/worker-unit.tap"
+    # The long sittings by themselves, unmeasured. The other tests also measure the JavaScript as worker-e2e.yml does: the worker's scripts and the page scripts, 90 % each.
+    rm -rf coverage && mkdir -p coverage/pages
+    (
+        [ -n "$CHROME" ] && export PUPPETEER_EXECUTABLE_PATH="$CHROME"
+        mapfile -t others < <(find test -name '*.test.js' ! -name long_run.test.js | sort)
+        node --test --test-reporter=tap test/long_run.test.js > "$QS_OUT/worker-long.tap" || exit 1
+        CATQUIZLAB_PAGE_COV="$PWD/coverage/pages" CATQUIZLAB_AMD_LCOV="$PWD/coverage/amd.info" \
+            NODE_OPTIONS="--require $PWD/testlib/page_coverage.js" node --test --experimental-test-coverage \
+            --test-coverage-exclude='test/**' --test-coverage-exclude='testlib/**' \
+            --test-reporter=tap --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=coverage/lcov.info "${others[@]}"
+    ) | tee "$QS_OUT/worker-unit.tap"
     rc=${PIPESTATUS[0]}
+    node testlib/page_coverage.js coverage/pages > coverage/pages.info || rc=1
+    rm -rf coverage/pages
+    python3 "$HERE/tools/coverage/js.py" --root "$copy" --layer worker=coverage/lcov.info --layer worker=coverage/pages.info \
+        --layer amd=coverage/amd.info --least 90 --markdown "$QS_OUT/coverage-js.md" --json "$QS_OUT/coverage-js.json" || rc=1
     # node --test exits 0 with skipped, todo or cancelled tests: the summary decides, and there must be tests at all.
-    python3 -I - "$QS_OUT/worker-unit.tap" <<'EOF' || rc=1
+    python3 -I - "$QS_OUT/worker-long.tap" "$QS_OUT/worker-unit.tap" <<'EOF' || rc=1
 import re, sys
-text = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-n = {k: int(v) for k, v in re.findall(r'^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$', text, re.M)}
-print('qs: worker summary', n)
-ok = all(k in n for k in ('tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo')) and n['tests'] > 0 \
-    and n['pass'] == n['tests'] and n['fail'] == n['cancelled'] == n['skipped'] == n['todo'] == 0
+ok = True
+for path in sys.argv[1:]:
+    text = open(path, encoding='utf-8', errors='replace').read()
+    n = {k: int(v) for k, v in re.findall(r'^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$', text, re.M)}
+    print('qs: worker summary', n)
+    ok = ok and all(k in n for k in ('tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo')) and n['tests'] > 0 \
+        and n['pass'] == n['tests'] and n['fail'] == n['cancelled'] == n['skipped'] == n['todo'] == 0
 sys.exit(0 if ok else 1)
 EOF
     return "$rc"
@@ -437,6 +460,8 @@ phpunit_db() { # NAME ENVASSIGNMENTS COVER [MOODLE PLUGIN PUBLIC]
     if [ "$cover" = 1 ]; then
         ini=(-d pcov.enabled=1 -d "pcov.directory=$plugin")
         cov=(--coverage-clover "$QS_OUT/coverage.xml")
+        # What a test executes counts for all of it, not for the one class it names (untarget.sh): in the copy only.
+        bash "$HERE/tools/coverage/untarget.sh" "$plugin" || return 2
     fi
     cd "$root" || return 2
     env "${envv[@]}" php "${public}admin/tool/phpunit/cli/util.php" --buildconfig > /dev/null || return 2
@@ -486,12 +511,22 @@ if selected phpunit-moodle53; then
             > "$MATRIX.tmp" && mv "$MATRIX.tmp" "$MATRIX"
     fi
 fi
+coverage_all() { # the site's checks, then one report of both and its thresholds
+    local root="${MOODLE53:-$MOODLE}" plugin="$PLUGIN" assignment
+    [ -n "$MOODLE53" ] && plugin="$MOODLE53/public/local/catquizlab"
+    [ -n "$QS_COVERAGE_DB" ] || { echo "QS_COVERAGE_DB fehlt"; return 2; }
+    (
+        for assignment in $QS_COVERAGE_DB; do export "${assignment?}"; done
+        [ -n "$CHROME" ] && export PUPPETEER_EXECUTABLE_PATH="$CHROME"
+        MOODLE="$root" WORK="$QS_OUT/coverage-site" HITS="$QS_OUT/coverage-hits" bash "$HERE/tools/coverage/run.sh"
+    ) || return 1
+    bash "$HERE/tools/coverage/report.sh" --clover "$QS_OUT/coverage.xml" --plugin "$plugin" --vendor "$root/vendor" \
+        --hits "$QS_OUT/coverage-hits" --sha "$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)" \
+        --out "$QS_OUT/coverage-php" --least 90
+}
 if selected coverage; then
     if [ "$QS_COVERAGE" = 1 ] && [ -f "$QS_OUT/coverage.xml" ]; then
-        run coverage "coverage_check.py, pcov $(php -r 'echo phpversion("pcov");')" -- python3 -I \
-            "$PLUGIN/.github/scripts/coverage_check.py" report --clover "$QS_OUT/coverage.xml" \
-            --installed "$([ -n "$MOODLE53" ] && echo "$MOODLE53/public/local/catquizlab" || echo "$PLUGIN")" \
-            --repo "$HERE" --sha "$(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)" --out "$QS_OUT/coverage-php"
+        run coverage "run.sh, coverage_check.py, pcov $(php -r 'echo phpversion("pcov");')" -- coverage_all
     elif [ "$QS_COVERAGE" = 1 ]; then
         row coverage "coverage_check.py" "" "FAIL" "-" "0" "kein Clover-Report (PHPUnit-Lauf fehlt oder schrieb keinen)" "-" "run"
     fi

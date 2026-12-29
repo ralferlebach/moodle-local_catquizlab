@@ -534,6 +534,174 @@
             "file": "classes/local/se_check.php",
             "match": "exec($command, $output, $status);",
             "reason": "Called only by cli/se_check.php --rscript (#197 DoD02), never from a page: it runs the R re-analysis of a package it wrote itself into its own request directory. The Rscript path comes from that command-line option, and every part of the command is quoted with escapeshellarg() where it is built."
+        },
+        {
+            "rule": "weak-crypto",
+            "file": "tools/coverage/ask.php",
+            "match": "md5((string) $row->value)",
+            "reason": "A development tool that is not delivered (.gitattributes): a fingerprint that says whether a setting changed during a check, no secret and no signature."
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "tools/coverage/ask.php",
+            "match": "echo json_encode(['ok'",
+            "reason": "A development tool that is not delivered (.gitattributes): a command-line process answering its parent on a pipe, not a page."
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "tools/coverage/ask.php",
+            "match": "echo json_encode(['error'",
+            "reason": "A development tool that is not delivered (.gitattributes): a command-line process answering its parent on a pipe, not a page."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "tools/coverage/cli_checks.py",
+            "match": "subprocess.run([self.php",
+            "reason": "A development tool that is not delivered (.gitattributes): the plugin's own commands with the arguments the check names, as a list, without a shell."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "tools/coverage/gone.php",
+            "match": "admin/cli/scheduled_task.php",
+            "reason": "A development tool that is not delivered (.gitattributes): Moodle's own command of this site, every part escaped."
+        },
+        {
+            "rule": "dangerous-subprocess-use-audit",
+            "file": "tools/coverage/http_client.py",
+            "match": "subprocess.Popen([php",
+            "reason": "A development tool that is not delivered (.gitattributes): ask.php beside it, with the PHP and the configuration the caller names, as a list, without a shell."
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "tools/coverage/lines.php",
+            "match": "echo json_encode($out)",
+            "reason": "A development tool that is not delivered (.gitattributes): command-line output for merge.py, not a page."
+        },
+        {
+            "rule": "use-defused-xml",
+            "file": "tools/coverage/merge.py",
+            "match": "import xml.etree.ElementTree as ET",
+            "reason": "A development tool that is not delivered (.gitattributes): it reads the report PHPUnit wrote in the same job."
+        },
+        {
+            "rule": "use-defused-xml-parse",
+            "file": "tools/coverage/merge.py",
+            "match": "tree = ET.parse(args.clover)",
+            "reason": "A development tool that is not delivered (.gitattributes): it reads the report PHPUnit wrote in the same job."
+        },
+        {
+            "rule": "moodle-json-into-html",
+            "file": "tools/coverage/people.php",
+            "match": "echo json_encode($out)",
+            "reason": "A development tool that is not delivered (.gitattributes): command-line output for http_checks.py, not a page."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "tools/coverage/tasks.php",
+            "match": "admin/cli/adhoc_task.php",
+            "reason": "A development tool that is not delivered (.gitattributes): Moodle's own command of this site, every part escaped."
+        },
+        {
+            "rule": "missing-template-string-indicator",
+            "file": "worker/testlib/amd_page.js",
+            "match": "ajax: `export default",
+            "reason": "A stand-in for the worker's unit tests, never delivered: a module as text, whose braces are JavaScript's and not a forgotten placeholder."
+        },
+        {
+            "rule": "missing-template-string-indicator",
+            "file": "worker/testlib/amd_page.js",
+            "match": "templates: `export default",
+            "reason": "A stand-in for the worker's unit tests, never delivered: a module as text, whose braces are JavaScript's and not a forgotten placeholder."
+        },
+        {
+            "rule": "missing-template-string-indicator",
+            "file": "worker/testlib/amd_page.js",
+            "match": "notification: `export const",
+            "reason": "A stand-in for the worker's unit tests, never delivered: a module as text, whose braces are JavaScript's and not a forgotten placeholder."
+        },
+        {
+            "rule": "missing-template-string-indicator",
+            "file": "worker/testlib/amd_page.js",
+            "match": "const PAGE = `",
+            "reason": "A stand-in for the worker's unit tests, never delivered: a script as text, whose braces are JavaScript's and not a forgotten placeholder."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/amd_page.js",
+            "match": "response.end(fs.readFileSync(path.join(SRC, name + '.js')))",
+            "reason": "A stand-in for the worker's unit tests, never delivered: only a name out of the list of amd/src."
+        },
+        {
+            "rule": "unknown-value-with-script-tag",
+            "file": "worker/testlib/amd_page.js",
+            "match": "<script type=\"importmap\">",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the page is made of the test's own text."
+        },
+        {
+            "rule": "puppeteer-goto-injection",
+            "file": "worker/testlib/amd_page.js",
+            "match": "page.goto(base + '/page')",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the address of the server it has just started."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/amd_page.js",
+            "match": "const text = fs.readFileSync(path.join(SRC, name + '.js')",
+            "reason": "A stand-in for the worker's unit tests, never delivered: only names out of the list of amd/src."
+        },
+        {
+            "rule": "path-join-resolve-traversal",
+            "file": "worker/testlib/amd_page.js",
+            "match": "const text = fs.readFileSync(path.join(SRC, name + '.js')",
+            "reason": "A stand-in for the worker's unit tests, never delivered: only names out of the list of amd/src."
+        },
+        {
+            "rule": "unsafe-dynamic-method",
+            "file": "worker/testlib/fake_moodle.js",
+            "match": "options.answers[fn](params",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the functions a test hands in for named web services."
+        },
+        {
+            "rule": "unsafe-dynamic-method",
+            "file": "worker/testlib/fake_moodle.js",
+            "match": "options.pages[path](state",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the functions a test hands in for named pages."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "fs.readFileSync(path.join(WORKER, name)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the worker's own files, listed from its directory."
+        },
+        {
+            "rule": "path-join-resolve-traversal",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "fs.readFileSync(path.join(WORKER, name)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the worker's own files, listed from its directory."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "await watch(page)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: no file at all: a function named watch."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "fs.readdirSync(dir)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the directory named on the command line of the coverage run."
+        },
+        {
+            "rule": "detect-non-literal-fs-filename",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "JSON.parse(fs.readFileSync(path.join(dir, name)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the files the coverage run wrote there itself."
+        },
+        {
+            "rule": "path-join-resolve-traversal",
+            "file": "worker/testlib/page_coverage.js",
+            "match": "JSON.parse(fs.readFileSync(path.join(dir, name)",
+            "reason": "A stand-in for the worker's unit tests, never delivered: the files the coverage run wrote there itself."
         }
     ],
     "replaced": [

@@ -30,11 +30,11 @@ require_once($CFG->libdir . '/adminlib.php');
 
 use local_catquizlab\local\classic_reference;
 
-$targetid = required_param('experimentid', PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 $sourceid = optional_param('sourceid', 0, PARAM_INT);
 
 admin_externalpage_setup('local_catquizlab_manage');
+$targetid = required_param('experimentid', PARAM_INT);
 $context = context_system::instance();
 $component = 'local_catquizlab';
 $pageurl = new moodle_url('/local/catquizlab/classicref.php', ['experimentid' => $targetid]);
@@ -51,27 +51,33 @@ if ($action === 'export') {
     if ($out === false) {
         throw new \coding_exception('The pair list cannot be written to the response.');
     }
-    // The escape given (PHP 8.4 deprecates relying on its default).
-    fputcsv($out, classic_reference::PAIR_COLUMNS, ',', '"', '');
+    \local_catquizlab\local\spreadsheet_csv::row($out, classic_reference::PAIR_COLUMNS);
     foreach (classic_reference::pair_rows($targetid) as $row) {
-        fputcsv($out, array_map(
+        \local_catquizlab\local\spreadsheet_csv::row($out, array_map(
             static fn($c) => $c === null ? '' : (string) $c,
             array_values(array_merge(array_fill_keys(classic_reference::PAIR_COLUMNS, null), $row))
-        ), ',', '"', '');
+        ));
     }
     fclose($out);
     exit;
 }
 
-if (($action === 'assign' || $action === 'revoke') && confirm_sesskey()) {
+if ($action === 'assign' || $action === 'revoke') {
+    \local_catquizlab\local\page_guard::require_post();
+    require_sesskey();
     require_capability('local/catquizlab:edit', $context);
     try {
         if ($action === 'assign') {
             classic_reference::assign($targetid, $sourceid, optional_param('note', '', PARAM_TEXT), (int) $USER->id);
             $message = get_string('classicref:assigned', $component);
         } else {
+            // Only the reference of the experiment this page is about.
+            $id = required_param('id', PARAM_INT);
+            if (!$DB->record_exists('local_catquizlab_classicref', ['id' => $id, 'targetexperimentid' => $targetid])) {
+                throw new moodle_exception('classicref:notactive', $component);
+            }
             classic_reference::revoke(
-                required_param('id', PARAM_INT),
+                $id,
                 (int) $USER->id,
                 optional_param('reason', '', PARAM_TEXT)
             );
@@ -124,7 +130,7 @@ $engines = static function (array $compared, array $cells) use ($component): str
     }
 
     return html_writer::tag('h3', get_string('classicref:enginesheading', $component), ['class' => 'h5'])
-        . html_writer::table($table);
+        . \local_catquizlab\output\accessible_table::render($table);
 };
 if ($active !== null) {
     $reference = classic_reference::sittings($targetid);
@@ -148,7 +154,7 @@ if ($active !== null) {
             $table->data[] = [s($why), $count];
         }
         echo html_writer::tag('h3', get_string('classicref:excludedheading', $component), ['class' => 'h5']);
-        echo html_writer::table($table);
+        echo \local_catquizlab\output\accessible_table::render($table);
     }
     echo $engines($reference['engines'], $reference['cells']);
     if (has_capability('local/catquizlab:export', $context)) {
@@ -218,7 +224,7 @@ if ($active !== null) {
                         )];
             }
             $table->attributes['data-region'] = 'catquizlab-classicref-check';
-            echo html_writer::table($table);
+            echo \local_catquizlab\output\accessible_table::render($table);
             echo $engines($compat['engines'], $compat['cells']);
             if ($compat['problems'] !== []) {
                 echo html_writer::div(s(implode(', ', $compat['problems'])), 'alert alert-warning');
@@ -250,6 +256,6 @@ if ($history !== []) {
                 . s((string) $row->revokereason) : '–', s((string) $row->note)];
     }
     echo html_writer::tag('h3', get_string('classicref:history', $component), ['class' => 'h5 mt-3']);
-    echo html_writer::table($table);
+    echo \local_catquizlab\output\accessible_table::render($table);
 }
 echo $OUTPUT->footer();

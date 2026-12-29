@@ -17,7 +17,7 @@
  *
  * The token comes from the environment. `--token=<wstoken>` still works, but a
  * command line is visible to every user of the machine in a process listing.
- *                       [--max-jobs=<n>] [--login-suffix=<pw>]
+ *                       [--max-jobs=<n>]
  *
  * This is a reference implementation. The DOM interaction is written defensively
  * against theme variation (each interaction tries a list of selectors), but the
@@ -87,7 +87,6 @@ const PROTOCOL_TIMEOUT_S = Math.max(30, parseInt(args['protocol-timeout'] || pro
 // How long to wait after reporting in before claiming work (#120): the launcher
 // gives every worker its own, so that they do not all begin in the same second.
 const START_DELAY_MS = startDelayMs(args['start-delay']);
-const LOGIN_SUFFIX = args['login-suffix'] || '';
 const LOGIN_MODE = args['login-mode'] || 'password';
 const LOGIN_URL_TEMPLATE = args['login-url-template'] || '';
 
@@ -121,7 +120,7 @@ const watchModule = require('./sitting_watch.js');
  * Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names this process's generation
  * (processGeneration); the server applies them only for the process registered under the worker id now.
  */
-const WORKER_CONTRACT = 4;
+const WORKER_CONTRACT = 5;
 
 /** The web service functions that name this process's generation (#184). */
 const GENERATION_FUNCTIONS = ['local_catquizlab_job_claim', 'local_catquizlab_worker_heartbeat',
@@ -227,7 +226,8 @@ async function callWs(wsfunction, params) {
     let response = null;
     let data = null;
     try {
-        response = await postWs(url, {method: 'POST', headers, body}, wsfunction, fetch,
+        // The key is for this address: a redirect is an error, never followed with it.
+        response = await postWs(url, {method: 'POST', headers, body, redirect: 'error'}, wsfunction, fetch,
             (line) => console.log(`${line} Worker ${WORKER_ID}, sitting ${currentAttemptId}.`));
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
@@ -567,7 +567,7 @@ async function playAttempt(browser, job) {
             throw new Error(`[state:unavailable] The server speaks worker contract ${Number(job.contract || 0)}, this `
                 + `worker ${WORKER_CONTRACT}: nothing played. Update the plugin or start its own worker.`);
         }
-        await login(page, job.userid, job.username, recorder);
+        await login(page, job, recorder);
         await gotoActivity(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
         // Where the sitting stands before anything is clicked (#173): an engine attempt already complete is collected,
         // not started again — the activity would offer a new attempt, and a second attempt of the same person is a
@@ -797,7 +797,7 @@ async function playAttempt(browser, job) {
                 recoveries = 0;
             }
             if (sessionlost) {
-                await login(page, job.userid, job.username, recorder);
+                await login(page, job, recorder);
             }
             // Back in through the activity page, to whatever the engine presents now: the next question when the
             // answer was stored, the same one again when it was not. Never the same answer twice — and never a new
@@ -1116,6 +1116,20 @@ async function injectFaults(page, faults) {
 }
 
 /**
+ * That a page is of the site the worker was started for: its password goes nowhere else.
+ *
+ * @param {string} url Where the browser is.
+ * @param {string} base The site.
+ * @returns {void}
+ */
+function requireOrigin(url, base) {
+    const [here, site] = [new URL(url), new URL(base)];
+    if (here.origin !== site.origin) {
+        throw new Error(`[nav:foreign] The login led to ${here.origin}, not to ${site.origin}: nothing was entered.`);
+    }
+}
+
+/**
  * Log in as the simulated user.
  *
  * Two modes are supported. In 'urltemplate' mode the worker navigates to a
@@ -1128,14 +1142,18 @@ async function injectFaults(page, faults) {
  * @param {string} username The username the server supplied for this job.
  * @returns {Promise<void>}
  */
-async function login(page, userid, username, recorder = null, base = BASE_URL) {
+async function login(page, job, recorder = null, base = BASE_URL) {
+    const {userid, username, password} = job;
     if (LOGIN_MODE === 'urltemplate' && LOGIN_URL_TEMPLATE) {
         await gotoSettle(page, loginUrlFor(LOGIN_URL_TEMPLATE, userid));
+        requireOrigin(page.url(), base);
         return;
     }
 
     const name = username || usernameFor(userid);
-    const password = passwordFor(userid, LOGIN_SUFFIX);
+    if (!password) {
+        throw new Error('The claim carried no password: the account of this sitting is not one of a simulated person.');
+    }
 
     // Twice at most. Moodle answers "Invalid login" for a wrong password and
     // for a login token its session no longer holds. A second refusal is real
@@ -1148,6 +1166,8 @@ async function login(page, userid, username, recorder = null, base = BASE_URL) {
     // set before that is gone. So the form is waited for before it is filled.
     for (let round = 1; round <= 2; round++) {
         await gotoSettle(page, `${base}/login/index.php`);
+        // Before anything is entered: the form is this site's, wherever a redirect may have led.
+        requireOrigin(page.url(), base);
         const form = await loginFormReady(page);
         if (form === 'toggle missing' && recorder) {
             recorder.event('login-form', 'the password toggle did not appear within 20 s; filling anyway');
@@ -1978,17 +1998,6 @@ function usernameFor(userid) {
 }
 
 /**
- * The simulated user's password for a Moodle user id (test convention).
- *
- * @param {number} userid The Moodle user id.
- * @param {string} suffix The configured login suffix.
- * @returns {string}
- */
-function passwordFor(userid, suffix) {
-    return `${userid}${suffix || ''}`;
-}
-
-/**
  * Substitute the user id into a pre-authenticated login URL template.
  *
  * @param {string} template A URL with a {userid} placeholder.
@@ -2738,6 +2747,7 @@ module.exports = {
     NODE_MIN,
     nodeOk,
     chromeArgs,
+    requireOrigin,
     puppeteerVersions,
     resolvePuppeteer,
     loadPuppeteer,
@@ -2771,7 +2781,6 @@ module.exports = {
     parseQuestionId,
     parseEngineAttemptId,
     usernameFor,
-    passwordFor,
     loginUrlFor,
     errorPageTag,
     chooseOptionIndex,

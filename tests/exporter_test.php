@@ -130,4 +130,26 @@ final class exporter_test extends \advanced_testcase {
             $this->assertSame('PK', substr((string) file_get_contents($path), 0, 2), $format);
         }
     }
+
+    /**
+     * A text that begins like a formula is a text in every file a spreadsheet opens; numbers are numbers.
+     */
+    public function test_no_formula_in_any_spreadsheet_format(): void {
+        $rows = [['name' => '=1+1', 'theta' => -1.5, 'n' => '-2', 'note' => '@SUM(A1)']];
+        $columns = ['name', 'theta', 'n', 'note'];
+        $this->assertSame("name,theta,n,note\n'=1+1,-1.5,-2,'@SUM(A1)\n", exporter::to_csv($rows, $columns));
+        $this->assertStringContainsString('"=1+1"', exporter::to_json($rows));
+        foreach (['excel' => 'xl/worksheets/sheet1.xml', 'ods' => 'content.xml'] as $format => $part) {
+            $file = make_request_directory() . ($format === 'ods' ? '/x.ods' : '/x.xlsx');
+            $this->assertTrue(exporter::to_spreadsheet_file($columns, $rows, $format, $file));
+            $zip = new \ZipArchive();
+            $this->assertTrue($zip->open($file));
+            $content = $zip->getFromName($part) . $zip->getFromName('xl/sharedStrings.xml');
+            $zip->close();
+            $this->assertStringNotContainsString('<f>', $content);
+            $this->assertStringNotContainsString('formula=', $content);
+            $this->assertStringContainsString('=1+1', $content);
+            $this->assertStringContainsString('-1.5', $content);
+        }
+    }
 }

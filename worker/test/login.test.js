@@ -67,7 +67,7 @@ function loginServer(refusals, toggleAfterMs = 0) {
             request.on('end', () => {
                 const form = new URLSearchParams(body);
                 seen.push(form.get('username') + '|' + form.get('password'));
-                const right = form.get('username') === 'catlab_u' && form.get('password') === '86';
+                const right = form.get('username') === 'catlab_u' && form.get('password') === JOB.password;
                 if (refused < refusals || !right) {
                     refused++;
                     response.writeHead(303, {Location: '/login/index.php?loginredirect=1&u=' + form.get('username')});
@@ -113,6 +113,14 @@ async function browserOrNull() {
     }
 }
 
+// What a claim hands out: the account and its password for this execution (never derived from the id).
+const JOB = {userid: 86, username: 'catlab_u', password: 'of-this-execution'};
+
+test('a claim without a password signs nobody in', async() => {
+    await assert.rejects(worker.login({}, {userid: 86, username: 'catlab_u', password: ''}, null, 'http://127.0.0.1'),
+        /no password/);
+});
+
 test('a transient "Invalid login" is retried once, with the fields set exactly', async(t) => {
     const browser = await browserOrNull();
     if (!browser) {
@@ -123,11 +131,11 @@ test('a transient "Invalid login" is retried once, with the fields set exactly',
     try {
         const page = await browser.newPage();
         const recorder = new nav.Recorder(page);
-        await worker.login(page, 86, 'catlab_u', recorder, base);
+        await worker.login(page, JOB, recorder, base);
         assert.ok(page.url().endsWith('/my/'), page.url());
         // Both submissions carried exactly the credentials, the second one not
         // appended to the username the failed page put back into the field.
-        assert.deepStrictEqual(seen, ['catlab_u|86', 'catlab_u|86']);
+        assert.deepStrictEqual(seen, ['catlab_u|of-this-execution', 'catlab_u|of-this-execution']);
         assert.ok(recorder.events.some((e) => e.type === 'login-retried'));
     } finally {
         server.close();
@@ -144,7 +152,7 @@ test('a lasting refusal is reported after the second try', async(t) => {
     const {server, base, seen} = await loginServer(99);
     try {
         const page = await browser.newPage();
-        await assert.rejects(worker.login(page, 86, 'catlab_u', null, base), /Login as catlab_u failed: Invalid login/);
+        await assert.rejects(worker.login(page, JOB, null, base), /Login as catlab_u failed: Invalid login/);
         assert.strictEqual(seen.length, 2, 'two tries, not more');
     } finally {
         server.close();
@@ -163,11 +171,11 @@ test('the form is filled only after the password toggle has replaced the field (
     try {
         const page = await browser.newPage();
         const recorder = new nav.Recorder(page);
-        await worker.login(page, 86, 'catlab_u', recorder, base);
+        await worker.login(page, JOB, recorder, base);
         assert.ok(page.url().endsWith('/my/'), page.url());
         // The form was filled after the toggle had replaced the field, and sent once, with the password. Without
         // the wait the login is sent before the toggle (the window in which the field can be replaced under it).
-        assert.deepStrictEqual(seen, ['toggled', 'catlab_u|86'], 'filled after the toggle, one try');
+        assert.deepStrictEqual(seen, ['toggled', 'catlab_u|of-this-execution'], 'filled after the toggle, one try');
         assert.ok(!recorder.events.some((e) => e.type === 'login-form'), 'the toggle was waited for');
     } finally {
         server.close();
@@ -195,3 +203,49 @@ test('a toggle that never appears is noted and the login goes on', async(t) => {
         await browser.close();
     }
 });
+
+test('nothing is entered on a page of another site', async(t) => {
+    const puppeteer = require('puppeteer');
+    const entered = [];
+    const foreign = http.createServer((request, response) => {
+        let body = '';
+        request.on('data', (part) => {
+            body += part;
+        });
+        request.on('end', () => {
+            entered.push(body);
+            response.end('<form method="post"><input id="username" name="username"><input id="password" name="password">'
+                + '<button id="loginbtn" type="submit">Log in</button></form>');
+        });
+    });
+    await new Promise((resolve) => foreign.listen(0, '127.0.0.1', resolve));
+    const away = `http://127.0.0.1:${foreign.address().port}/login/index.php`;
+    const site = http.createServer((request, response) => {
+        response.writeHead(302, {Location: away});
+        response.end();
+    });
+    await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${site.address().port}`;
+    const browser = await puppeteer.launch({headless: true, args: worker.chromeArgs()});
+    t.after(async() => {
+        await browser.close();
+        foreign.closeAllConnections();
+        foreign.close();
+        site.closeAllConnections();
+        site.close();
+    });
+    const page = await browser.newPage();
+    await assert.rejects(
+        worker.login(page, {userid: 7, username: 'catlab_7', password: 'only-for-this-site'}, null, base),
+        /\[nav:(foreign|elsewhere)\]/
+    );
+    assert.deepStrictEqual(entered.filter((body) => body !== ''), []);
+});
+
+test('the origin is compared whole, not by its beginning', () => {
+    assert.doesNotThrow(() => worker.requireOrigin('https://moodle.example/login/index.php', 'https://moodle.example/moodle'));
+    for (const url of ['http://moodle.example/', 'https://moodle.example:8443/', 'https://moodle.example.evil.example/']) {
+        assert.throws(() => worker.requireOrigin(url, 'https://moodle.example/moodle'), /nothing was entered/);
+    }
+});
+

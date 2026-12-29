@@ -28,6 +28,11 @@
 // phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
 // phpcs:disable moodle.Files.RequireLogin.Missing
 
+// Run by its test on the command line only: reached over the web, a request without an account would run it.
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 require(__DIR__ . '/../../classes/local/log_redactor.php');
 require(__DIR__ . '/../../classes/local/resource_guard.php');
 

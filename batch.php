@@ -135,7 +135,7 @@ foreach ($ids as $id) {
         $why === '' ? get_string('batch:ok', $component) : html_writer::span($whytext($why), 'text-danger'),
     ];
 }
-echo html_writer::div(html_writer::table($table), 'table-responsive');
+echo \local_catquizlab\output\accessible_table::render($table);
 echo html_writer::tag('p', get_string('batch:explain', $component), ['class' => 'small text-muted']);
 
 // The database's readiness for what will be in the line with these (#182): the same judgement as a single start's —

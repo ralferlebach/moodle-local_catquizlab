@@ -453,7 +453,12 @@ if ($tab === 'settings') {
         $before = \local_catquizlab\local\worker_capacity::configured();
         foreach (\local_catquizlab\form\settings_form::saved_fields() as $name) {
             if (isset($data->$name)) {
+                $old = get_config($component, $name);
                 set_config($name, $data->$name, $component);
+                if ((string) $old !== (string) $data->$name) {
+                    // As Moodle's own settings page does: who changed what, in the site's list of configuration changes.
+                    add_to_config_log($name, (string) $old, $data->$name, $component);
+                }
             }
         }
         // A lowered limit takes effect now, by draining, and is logged (#124).

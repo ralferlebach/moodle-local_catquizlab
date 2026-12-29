@@ -107,7 +107,8 @@ if ($options['json']) {
     echo count($list) . " sitting(s) with parameters left.\n";
 }
 if (!$options['apply']) {
-    echo "Dry run: nothing written.\n";
+    // Beside the figures, not among them: with --json the output is JSON and nothing else.
+    fwrite(STDERR, "Dry run: nothing written.\n");
     exit(0);
 }
 if ($named === [] || trim((string) $options['note']) === '') {

@@ -74,6 +74,50 @@ final class core_compat {
     }
 
     /**
+     * Change a user: \core\user::update_user() from Moodle 5.3, user_update_user() before.
+     *
+     * @param \stdClass $user The id and the fields to change.
+     * @param bool $updatepassword Whether a password given is set by the authentication plugin.
+     * @return void
+     */
+    public static function update_user(\stdClass $user, bool $updatepassword = true): void {
+        global $CFG;
+        if (method_exists(\core\user::class, 'update_user')) {
+            \core\user::update_user($user, $updatepassword);
+            return;
+        }
+        require_once($CFG->dirroot . '/user/lib.php');
+        user_update_user($user, $updatepassword);
+    }
+
+    /**
+     * The category above all question categories of a course's context, made where there is none.
+     *
+     * Moodle 4.5 has question_get_top_category() for it. From 5.0 that function serves activities only, because the
+     * question bank of a course became one; the engine still reads the questions of an experiment from the course's
+     * context, so there the category is looked up and made here, with the same fields.
+     *
+     * @param int $contextid The course's context.
+     * @return int The category.
+     */
+    public static function top_question_category(int $contextid): int {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/questionlib.php');
+        if ((int) $CFG->branch < 500) {
+            $top = question_get_top_category($contextid, true);
+            if (!is_object($top)) {
+                throw new \coding_exception('No top question category in context ' . $contextid);
+            }
+            return (int) $top->id;
+        }
+        $where = ['contextid' => $contextid, 'parent' => 0, 'name' => 'top'];
+        $id = $DB->get_field('question_categories', 'id', $where, IGNORE_MULTIPLE);
+
+        return (int) ($id ?: $DB->insert_record('question_categories', (object) ['name' => 'top', 'info' => '', 'infoformat' => 0,
+            'contextid' => $contextid, 'parent' => 0, 'sortorder' => 0, 'stamp' => make_unique_id_code()]));
+    }
+
+    /**
      * Delete a course module now, with the activity's own callbacks.
      *
      * From Moodle 5.2 through the course format's action (formatactions::cm()->delete()), before through

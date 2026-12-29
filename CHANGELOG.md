@@ -6,15 +6,64 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-25 — Version 2026122500. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-28 — Version 2026122800. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of seventeen builds, newest first: 2026122500 (this one), 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of eighteen builds, newest first: 2026122800 (this one), 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122800 — 2026-12-28 (production readiness, closing order of 27.12.2026)
+
+#### After the upgrade
+
+- **Accounts of simulated persons** are open only while their sitting is played. The upgrade closes all others: suspended,
+  without a password, their sessions ended. A sitting in play keeps its account until it ends. No account is deleted.
+- **The worker's service key** is a new one. Workers of the build before are not admitted any more; pause or finish running
+  experiments before the upgrade.
+- **The central installation** (hub) is off unless the setting "role" says otherwise.
+
+#### Security
+
+- Rights, accounts and service keys are tightened.
+  [docs/dev/vertrauensgrenzen.en.md](docs/dev/vertrauensgrenzen.en.md) says who may do what, and what leaves the site.
+- CSV downloads: a text that begins like a formula stays a text in a spreadsheet. Numbers are unchanged. The research package
+  holds every value as stored. [docs/dev/r-reanalyse.md](docs/dev/r-reanalyse.md)
+
+#### Added
+
+- Test coverage (#190, #205): at least 90 % in each delivered layer and in all PHP, checked by the CI. Besides PHPUnit, a site of
+  its own measures every page, two runs by the real worker, all commands, the upgrade and the uninstallation.
+  [docs/dev/testabdeckung.en.md](docs/dev/testabdeckung.en.md), [docs/dev/kritische-pfade.en.md](docs/dev/kritische-pfade.en.md)
+- One release archive with manifest and bill of materials, installed, upgraded, restored and uninstalled on both databases
+  (#204). [docs/dev/sicherung-wiederherstellung.en.md](docs/dev/sicherung-wiederherstellung.en.md),
+  [docs/dev/abhaengigkeiten.en.md](docs/dev/abhaengigkeiten.en.md)
+- Handing a run to the central installation (#203): one versioned contract, the source identified, all or nothing, the same
+  transfer twice is one. [docs/dev/hub-vertrag.en.md](docs/dev/hub-vertrag.en.md)
+- Data requests (#206): what people did with the suite is found, exported and removed; research data of simulated persons stay.
+  [docs/dev/datenschutz.en.md](docs/dev/datenschutz.en.md)
+- Accessibility (#208): planning, acting and reading by keyboard, at 320 pixels, from right to left, and with a screen reader.
+  [docs/dev/barrierefreiheit.en.md](docs/dev/barrierefreiheit.en.md)
+- Every write to a table of Moodle or the engine is listed and checked (#209).
+  [docs/dev/schreibvertraege.en.md](docs/dev/schreibvertraege.en.md)
+
+#### Changed
+
+- Numeric settings have one set of limits, on the setup page and in Moodle's settings. A wrong value is refused at its field and
+  no longer corrected silently (#207).
+- Facts of finished runs are stored under one lock, against the revision of the moment. An older build never replaces a newer one
+  (#199).
+- The export tab names the number of subscale rows as "at most": sittings without an estimate have none.
+- Installed or upgraded, a site has the same tables. The upgrade adds two indexes and defaults that new installations lacked.
+
+#### Fixed
+
+- Upgrading from a version before 0.3 stopped at build 2026091604: the table was there in its present form already.
+- An error of the engine during a trial question before the start of a run left a database transaction open.
+- The export of a run deleted in the meantime failed and was tried again and again.
 
 ### Build 2026122500 — 2026-12-25 (re-audit 2026122400, closing order of 24.12.2026)
 

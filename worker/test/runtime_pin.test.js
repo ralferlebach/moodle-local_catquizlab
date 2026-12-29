@@ -3,6 +3,8 @@
 // #196: Node is checked semantically, Puppeteer is the pinned version, the sandbox decision is explicit.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
 const {NODE_MIN, nodeOk, chromeArgs, puppeteerVersions} = require('../run_attempt.js');
 const manifest = require('../package.json');
 const lock = require('../package-lock.json');
@@ -82,4 +84,12 @@ test('Puppeteer is taken from the released runtime, never from beside the script
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
     }
+});
+
+test('every browser the worker\'s programs start follows the one decision on the sandbox (#196 DoD03)', () => {
+    const programs = fs.readdirSync(path.resolve(__dirname, '..')).filter((f) => f.endsWith('.js'));
+    const starts = programs.flatMap((f) => fs.readFileSync(path.resolve(__dirname, '..', f), 'utf8').split('\n')
+        .filter((line) => /'--no-sandbox'/.test(line)).map((line) => f + ': ' + line.trim()));
+    assert.deepStrictEqual(starts.filter((line) => !line.includes('CATQUIZLAB_CHROME_SANDBOX') && !line.includes('chromeArgs()')), []);
+    assert.match(fs.readFileSync(path.resolve(__dirname, '../watch_progress.js'), 'utf8'), /args: require\('.\/run_attempt.js'\)\.chromeArgs\(\)/);
 });

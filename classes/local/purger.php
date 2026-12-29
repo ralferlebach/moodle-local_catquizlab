@@ -334,6 +334,8 @@ class purger {
     public static function delete_run(int $runid, bool $deep = false, bool $force = false): array {
         global $DB;
 
+        page_guard::require_purge();
+
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         if (!$run) {
             return ['ok' => false, 'removed' => [], 'reason' => 'run-not-found'];
@@ -395,6 +397,9 @@ class purger {
         if ($experimentid > 0 && $DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
             run_lifecycle::refresh_experiment_by_id($experimentid);
         }
+        // Here and nowhere before: refused or broken off, there is nothing to tell.
+        \local_catquizlab\event\run_deleted::create(['objectid' => $runid, 'context' => \context_system::instance(),
+            'other' => ['experimentid' => $experimentid, 'deep' => $deep]])->trigger();
 
         return ['ok' => true, 'removed' => array_filter($removed), 'reason' => ''];
     }
@@ -409,6 +414,8 @@ class purger {
      */
     public static function delete_experiment(int $experimentid, bool $deep = false, bool $force = false): array {
         global $DB;
+
+        page_guard::require_purge();
 
         if (!$DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
             return ['ok' => false, 'removed' => [], 'reason' => 'experiment-not-found'];
@@ -505,6 +512,8 @@ class purger {
         } finally {
             classic_reference::unlock($locks);
         }
+        \local_catquizlab\event\experiment_deleted::create(['objectid' => $experimentid,
+            'context' => \context_system::instance(), 'other' => ['runs' => count($runids), 'deep' => $deep]])->trigger();
 
         return ['ok' => true, 'removed' => array_filter($totals), 'reason' => '', 'stopped' => $stopped];
     }

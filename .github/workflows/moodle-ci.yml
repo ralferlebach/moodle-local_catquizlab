@@ -774,16 +774,22 @@ jobs:
           cp plugin/cli/upgrade_check.php "$PLUGIN/cli/upgrade_check.php"
           php "$PLUGIN/cli/upgrade_check.php" --phase=before --out=/tmp/upgrade-before.json | tee /tmp/upgrade-before.txt
 
+      - name: Issue 204 — the archive as it is delivered, built from this commit and checked
+        run: python3 plugin/tools/release_archive.py --out=/tmp/archive | tee /tmp/upgrade-archive.txt; exit "${PIPESTATUS[0]}"
+
       - name: Issue 167 — the code of this commit in place, upgraded, checked
         run: |
           set -o pipefail
           # --checksum: the two checkouts of this job can land in the same second, and a file of the same size
           # (version.php: 2026111400 → 2026112102, '0.7.60' → '0.7.77') was then skipped by rsync's size-and-time test
           # — release CI 2026-11-22, 5.2/PostgreSQL: "No upgrade needed", 0.7.60 left in place. Then: nothing may differ.
-          rsync -a --checksum --delete --exclude .git plugin/ "$PLUGIN/"
-          diff -rq --exclude .git plugin/ "$PLUGIN/"
+          # What is put in place is the delivered archive, not the checkout (#204 AK02). The commands that check it are
+          # not part of it; they are copied in afterwards.
+          rsync -a --checksum --delete /tmp/archive/catquizlab/ "$PLUGIN/"
+          python3 plugin/tools/release_archive.py --check="$PLUGIN" --manifest=/tmp/archive/manifest.json
           # Moodle's upgrade script writes its "no upgrade needed" (and its errors) to STDERR: both into the record.
           php moodle/admin/cli/upgrade.php --non-interactive 2>&1 | tee /tmp/upgrade-1.txt
+          cp plugin/cli/upgrade_check.php plugin/cli/legacy_recovery_check.php "$PLUGIN/cli/"
           php "$PLUGIN/cli/upgrade_check.php" --phase=after --before=/tmp/upgrade-before.json | tee /tmp/upgrade-after-1.txt
 
       - name: Issue 167 — upgraded again changes nothing
@@ -804,6 +810,17 @@ jobs:
           # the foreign account's — as they were.
           php "$PLUGIN/cli/legacy_recovery_check.php" --seed=/tmp/upgrade-legacy-seed.json | tee /tmp/upgrade-legacy-recovery.txt
 
+      # On sites of their own beside this job's: installed, worked with, backed up, restored elsewhere, uninstalled,
+      # installed again. On 4.5, whose database servers the runner's own clients can dump.
+      - name: Issue 204 — installed, restored and uninstalled on its own
+        if: matrix.moodle == 'MOODLE_405_STABLE'
+        run: |
+          set -o pipefail
+          command -v mariadb-dump >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client; }
+          MOODLE="$GITHUB_WORKSPACE/moodle" ARCHIVE=/tmp/archive/catquizlab MANIFEST=/tmp/archive/manifest.json \
+            WORK="$RUNNER_TEMP/drill" DB=${{ matrix.db.type }} DBPORT=${{ matrix.db.port }} DBUSER=${{ matrix.db.user }} \
+            DBPASS=${{ matrix.db.pass }} bash plugin/tools/artifact_drill.sh 2>&1 | tee /tmp/upgrade-drill.txt
+
       - name: Keep the upgrade record
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -813,6 +830,8 @@ jobs:
             /tmp/upgrade-*.txt
             /tmp/upgrade-before.json
             /tmp/upgrade-legacy-seed.json
+            /tmp/archive/manifest.json
+            /tmp/archive/sbom.cdx.json
             ${{ github.workspace }}/engine-manifest.txt
           retention-days: 30
           if-no-files-found: warn

@@ -81,52 +81,41 @@ jobs:
       # With the long sittings of #172/#173 against a stand-in for Moodle: the real worker process and a real browser,
       # 999, 1000, 1001 and 2500 answers in one sitting, a retry from 264 to 2500, and the faults that end an
       # execution before any answer (test/long_run.test.js, about 20 minutes).
-      # The same run (npm test is "node --test") also measures the worker's JavaScript coverage (#190 AK05): Node's own
-      # V8 coverage, LCOV, the tests and their stand-ins (test/, testlib/) excluded. JavaScript coverage is reported
-      # here, apart; it is not part of the PHP figure and not sent to Coveralls.
+      # The same run (npm test is "node --test") also measures the JavaScript coverage (#190 AK05, #205 AK03): Node's own V8
+      # coverage as LCOV, the tests and their stand-ins (test/, testlib/) excluded; what the worker's functions ran inside the
+      # pages they were handed to (testlib/page_coverage.js), which Node cannot see; and the page scripts of amd/src in the
+      # same browser (test/amd.test.js). JavaScript is reported here, apart; it is not part of the PHP figure and not sent
+      # to Coveralls. The long sittings run by themselves, unmeasured: a page of 2500 questions that is asked after every
+      # one of them which of its lines ran takes hours.
       - name: Run worker unit tests
         working-directory: worker
         timeout-minutes: 45
         env:
           CATQUIZLAB_LONG_RUN: '1'
+          CATQUIZLAB_PAGE_COV: ${{ github.workspace }}/worker/coverage/pages
+          CATQUIZLAB_AMD_LCOV: ${{ github.workspace }}/worker/coverage/amd.info
         run: |
           set -o pipefail
-          mkdir -p coverage
-          node --test --experimental-test-coverage \
+          mkdir -p coverage/pages
+          node --test --test-reporter=spec test/long_run.test.js
+          mapfile -t others < <(find test -name '*.test.js' ! -name long_run.test.js | sort)
+          NODE_OPTIONS="--require $PWD/testlib/page_coverage.js" node --test --experimental-test-coverage \
               --test-coverage-exclude='test/**' --test-coverage-exclude='testlib/**' \
               --test-reporter=spec --test-reporter-destination=stdout \
-              --test-reporter=lcov --test-reporter-destination=coverage/lcov.info
+              --test-reporter=lcov --test-reporter-destination=coverage/lcov.info "${others[@]}"
 
-      # The worker's productive files are its top-level scripts; one that no test loads is named, not counted as covered.
-      - name: "Issue 190 — worker JavaScript coverage (separate from PHP)"
+      # At least 90 percent of the lines of each layer (the operator's decision of 27.12.2026): the worker's scripts and the
+      # page scripts, each for itself. A script no test loads counts with all its lines.
+      - name: "Issue 190/205 — JavaScript coverage, worker and page scripts (at least 90 % each)"
         if: always()
-        working-directory: worker
         run: |
           set -o pipefail
-          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          import glob, os
-          files, cur = {}, None
-          for line in open('coverage/lcov.info'):
-              line = line.strip()
-              if line.startswith('SF:'):
-                  cur = os.path.relpath(line[3:])
-              elif line.startswith('LF:'):
-                  files.setdefault(cur, [0, 0])[0] = int(line[3:])
-              elif line.startswith('LH:'):
-                  files.setdefault(cur, [0, 0])[1] = int(line[3:])
-          # A productive script no test loads counts with all its lines, uncovered (#190 AK05: the whole denominator).
-          missing = sorted(f for f in glob.glob('*.js') if f not in files)
-          for name in missing:
-              files[name] = [sum(1 for text in open(name, encoding='utf-8') if text.strip()), 0]
-          found = sum(v[0] for v in files.values())
-          hit = sum(v[1] for v in files.values())
-          print('### Worker JavaScript coverage (Node test runner, LCOV)\n')
-          print(f'{hit} of {found} lines in {len(files)} productive scripts, untested ones included: '
-                f'{round(100.0 * hit / found, 2) if found else 0} % (not part of the PHP coverage)\n')
-          for name, (lf, lh) in sorted(files.items()):
-              print(f'- {name}: {lh}/{lf}')
-          print(f'\nProductive scripts no test loads (in the figure, uncovered): {", ".join(missing) or "none"}')
-          PY
+          node worker/testlib/page_coverage.js worker/coverage/pages > worker/coverage/pages.info
+          rm -rf worker/coverage/pages
+          python3 tools/coverage/js.py --root . --layer worker=worker/coverage/lcov.info \
+              --layer worker=worker/coverage/pages.info --layer amd=worker/coverage/amd.info --least 90 \
+              --markdown worker/coverage/coverage-js.md --json worker/coverage/coverage-js.json
+          { echo '### JavaScript coverage (lines with code)'; echo; cat worker/coverage/coverage-js.md; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the worker JavaScript coverage
         if: always()
@@ -136,7 +125,7 @@ jobs:
           name: coverage-js-worker
           path: worker/coverage
           retention-days: 90
-          if-no-files-found: warn
+          if-no-files-found: error
 
       # This is what the old step was actually meant to prove: that Puppeteer
       # resolved and its Chromium download works on this runner. It contacts no

@@ -103,9 +103,6 @@ class selftest {
      * @return array<mixed>
      */
     protected static function check_webservice(string $component): array {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
         $token = (string) get_config('local_catquizlab', 'worker_token');
         if ($token === '') {
             return self::row(
@@ -116,16 +113,14 @@ class selftest {
             );
         }
 
-        $base = (string) get_config('local_catquizlab', 'worker_base_url') ?: $CFG->wwwroot;
-        $url = rtrim($base, '/') . '/webservice/rest/server.php';
-
-        // Moodle's curl blocks local addresses by default, which is right for
-        // a URL a user supplied and wrong here: this is the site calling
-        // itself, at the address the worker is configured to use. Without the
-        // exemption the check reports "The URL is blocked" as a service
-        // failure, which sends somebody looking at the token.
-        $curl = new \curl(['ignoresecurity' => true]);
-        $curl->setopt(['CURLOPT_TIMEOUT' => 20, 'CURLOPT_CONNECTTIMEOUT' => 10]);
+        // To the address the worker is configured to use, when that is this site, and to no other (worker_target).
+        $base = worker_target::url();
+        $refusal = worker_target::refusal($base);
+        if ($refusal !== null) {
+            return self::row('webservice', get_string('selftest:webservice', $component), false, $refusal);
+        }
+        $url = $base . '/webservice/rest/server.php';
+        $curl = worker_target::client();
         $response = $curl->post($url, self::probe_request($token));
 
         $errno = $curl->get_errno();

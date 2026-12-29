@@ -32,8 +32,6 @@ require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/engine_world.php'
 use local_catquizlab\external\oracle_answer;
 use local_catquizlab\external\job_claim;
 use local_catquizlab\external\job_complete;
-use local_catquizlab\external\hub_submit_run;
-use local_catquizlab\external\hub_fetch_results;
 use local_catquizlab\local\worker_registry;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\oracle_answer::class)]
@@ -183,50 +181,6 @@ final class external_test extends \advanced_testcase {
             (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $second])
         );
         $this->assertFalse(job_complete::execute(0, 'finished', 0, 0)['acknowledged']);
-    }
-
-    /**
-     * The hub submit endpoint verifies the payload hash and reports not-stored.
-     *
-     * @return void
-     */
-    public function test_hub_submit_verifies_hash(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-
-        // A well-formed (if empty) run package; the hub verifies and ingests it.
-        $payload = json_encode([
-            'version'  => 1,
-            'run'      => [
-                'cellkey' => 'cell-hub', 'seed' => 1, 'replication' => 1,
-                'status' => 20, 'manifestjson' => null,
-            ],
-            'persons'  => [],
-            'attempts' => [],
-            'results'  => [],
-        ]);
-
-        $good = hub_submit_run::execute($payload, hash('sha256', $payload));
-        $this->assertTrue($good['verified']);
-        $this->assertTrue($good['accepted']);
-
-        $bad = hub_submit_run::execute($payload, hash('sha256', 'tampered'));
-        $this->assertFalse($bad['verified']);
-        $this->assertFalse($bad['accepted']);
-    }
-
-    /**
-     * The hub fetch endpoint reports no results yet.
-     *
-     * @return void
-     */
-    public function test_hub_fetch_stub(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-
-        $result = hub_fetch_results::execute('run-ref-1');
-        $this->assertFalse($result['available']);
-        $this->assertSame('', $result['resultsjson']);
     }
 
     /**

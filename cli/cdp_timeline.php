@@ -40,7 +40,7 @@ use local_catquizlab\local\cdp_timeline;
 [$options] = cli_get_params(['from' => 0, 'until' => 0, 'json' => false, 'expect' => '', 'help' => false]);
 if (!empty($options['help']) || (int) $options['from'] <= 0) {
     cli_writeln('php cli/cdp_timeline.php --from=UNIXTIME [--until=UNIXTIME] [--json] [--expect=cause:n,…]');
-    exit((int) $options['from'] > 0 ? 0 : 2);
+    exit($options['help'] ? 0 : 2);
 }
 $from = (int) $options['from'];
 $until = (int) $options['until'] > 0 ? (int) $options['until'] : time();
