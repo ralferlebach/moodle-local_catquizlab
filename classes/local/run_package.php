@@ -125,8 +125,7 @@ class run_package {
     public static function instance(): string {
         $known = (string) get_config('local_catquizlab', 'instanceid');
         if (!preg_match('/^[0-9a-f]{32}$/', $known)) {
-            $known = bin2hex(random_bytes(16));
-            set_config('instanceid', $known, 'local_catquizlab');
+            $known = kept_state::once('instanceid', bin2hex(random_bytes(16)));
         }
 
         return $known;

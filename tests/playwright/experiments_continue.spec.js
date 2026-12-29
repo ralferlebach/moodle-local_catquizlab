@@ -34,6 +34,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows, resized} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -49,8 +50,7 @@ const login = async(page, user = ADMIN, password = PASSWORD) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', user);
     await page.fill('#password', password);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 const progress = async(page) => {
@@ -76,10 +76,8 @@ test.afterEach(async({page}) => {
     await progress(page);
     const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)$/});
     if (await stop.count() > 0) {
-        await stop.first().click();
-        await page.waitForLoadState('networkidle');
-        await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => stop.first().click());
+        await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     }
 });
 
@@ -125,8 +123,7 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     // The preview, run by run, by keyboard.
     await card.focus();
     await expect(card).toBeFocused();
-    await page.keyboard.press('Enter');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.keyboard.press('Enter'));
     const table = page.locator('[data-region="catquizlab-continue-preview"]');
     await expect(table.locator('caption')).toHaveText(/What continuing does, run by run|Was das Weiterführen tut, Run für Run/);
     await expect(table.locator('tbody tr')).toHaveCount(6);
@@ -135,15 +132,14 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     await expect(table.locator('tbody tr[data-action="setup"]').first().locator('th[scope="row"]')).toBeVisible();
     await expect(table.locator('tbody tr[data-action="setup"]').first()).toContainText(/Removed first|Vorher entfernt/);
     await expect(page.locator('#region-main')).toContainText(/Kept as they are|Unverändert bleiben/);
-    await page.setViewportSize({width: 320, height: 800});
+    await resized(page, 320, 800);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
-    await page.setViewportSize({width: 1440, height: 900});
+    await resized(page, 1440, 900);
 
     // Confirmed: said so.
     going = true;
-    await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body'))
         .toContainText(/Continued: 5 run\(s\) set up again|Weitergeführt: 5 Run\(s\) neu eingerichtet/);
     // A second press (a double click, a second tab): nothing is set up twice.

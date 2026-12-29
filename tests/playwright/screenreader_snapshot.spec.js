@@ -36,6 +36,7 @@ const path = require('path');
 const {execFileSync} = require('child_process');
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -111,8 +112,7 @@ test('the results pages are recorded for the screen reader jobs', async({browser
     await door.goto('/login/index.php', {waitUntil: 'networkidle'});
     await door.fill('#username', ADMIN);
     await door.fill('#password', PASSWORD);
-    await door.click('#loginbtn');
-    await door.waitForLoadState('networkidle');
+    await follows(door, () => door.click('#loginbtn'));
     const state = await login.storageState();
     await login.close();
 

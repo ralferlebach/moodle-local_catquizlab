@@ -25,6 +25,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -50,8 +51,7 @@ test('the form hides and disables what does not apply, and checks budgets agains
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // The classical test alone: no question budget, no subscales — hidden and disabled.
@@ -135,8 +135,7 @@ test('the preview computes from the form without saving; saving and creating run
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // One primary action (#126): save and create the runs; saving alone and the preview beside it.
@@ -186,8 +185,7 @@ test('the runs the preview announces are the runs that are created (#126, 0.7.50
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // A 2-level sweep of the global budget, entered in the form.
@@ -236,8 +234,7 @@ test('#159: log-normal discrimination as three coupled inputs with a live densit
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     const mu = '#id_lognormalmu';
@@ -335,8 +332,7 @@ test('#159: keyboard, decimal comma, a phone, 1PL, and the three reference cases
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
     await page.selectOption('#id_discriminationdist', 'lognormal');
 
@@ -426,8 +422,7 @@ test('#159 AK-12: the axis fits narrow and strongly skewed distributions, said i
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
     await page.selectOption('#id_discriminationdist', 'lognormal');
     const svg = page.locator('[data-region="catquizlab-lognormal-svg"]');

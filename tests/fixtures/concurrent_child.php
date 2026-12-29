@@ -45,6 +45,7 @@ require(dirname(__DIR__, 4) . '/lib/phpunit/bootstrap.php');
 use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\experiment_service;
+use local_catquizlab\local\kept_state;
 
 [, $role, $go, $experimentid] = $argv + [null, '', '', 0];
 $experimentid = (int) $experimentid;
@@ -71,6 +72,13 @@ try {
             break;
         case 'start':
             $out += experiment_runner::start($experimentid);
+            break;
+        case 'keep':
+            // Many keys nobody has written yet, in the same order in every process: they meet at some of them.
+            for ($i = 0; $i < 150; $i++) {
+                kept_state::put('keptput' . $i, getmypid());
+                $out['once'][] = kept_state::once('keptonce' . $i, getmypid());
+            }
             break;
         default:
             fwrite(STDERR, 'unknown role ' . $role);

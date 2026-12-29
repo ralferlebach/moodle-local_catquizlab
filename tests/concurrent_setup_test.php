@@ -26,6 +26,7 @@ use local_catquizlab\local\execution_queue;
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_service::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_container::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\kept_state::class)]
 /**
  * No double objects when the same step runs in several processes at once (#186 AK02/AK03, finding of 09.12.2026):
  * the runs of a sweep, the experiment's section and the start order, each created once — by real processes on the
@@ -38,6 +39,7 @@ use local_catquizlab\local\execution_queue;
  * @covers     \local_catquizlab\local\experiment_service
  * @covers     \local_catquizlab\local\experiment_container
  * @covers     \local_catquizlab\local\execution_queue
+ * @covers     \local_catquizlab\local\kept_state
  */
 final class concurrent_setup_test extends \advanced_testcase {
     /** @var string The go marker's path. */
@@ -182,5 +184,30 @@ final class concurrent_setup_test extends \advanced_testcase {
         foreach ($results as $result) {
             $this->assertTrue(($result['ok'] ?? false) || ($result['reason'] ?? '') === 'busy', json_encode($result));
         }
+    }
+
+    /**
+     * What the plugin keeps in its configuration, written for the first time by several processes at once: none of them
+     * fails, and what is decided once is the same for all.
+     *
+     * Two pipeline ticks at once on a new site ended with a database error in one of them (CI of 29.12.2026).
+     *
+     * @return void
+     */
+    public function test_state_is_kept_by_several_processes_at_once(): void {
+        global $DB;
+
+        $results = $this->together(array_fill(0, 4, ['keep', 0]));
+
+        foreach ($results as $result) {
+            $this->assertArrayNotHasKey('exception', $result, json_encode($result));
+            $this->assertCount(150, $result['once']);
+            $this->assertSame($results[0]['once'], $result['once'], 'the first one written stands, for everybody');
+        }
+        $this->assertSame(300, $DB->count_records_select(
+            'config_plugins',
+            'plugin = ? AND ' . $DB->sql_like('name', '?'),
+            ['local_catquizlab', 'kept%']
+        ));
     }
 }

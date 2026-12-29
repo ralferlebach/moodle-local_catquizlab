@@ -1123,13 +1123,15 @@ if ($rolledback <= 0 || $entry['aborted']['left'] !== [] || $entry['aborted']['d
 // Moodle's own record of the entries: the task log of the window (result 0: the task returned normally).
 $entry['tasklog'] = $DB->get_manager()->table_exists('task_log') ? array_values(array_map(
     static fn(\stdClass $r): array => ['classname' => (string) $r->classname, 'type' => (int) $r->type,
-        'result' => (int) $r->result, 'pid' => (int) $r->pid],
+        'result' => (int) $r->result, 'pid' => (int) $r->pid,
+        // A failed task in its own words, or nobody knows why from the log alone (CI of 29.12.2026).
+        'said' => (int) $r->result === 0 ? '' : trim(\core_text::substr((string) $r->output, -3000))],
     $DB->get_records_select(
         'task_log',
         'timestart >= ? AND classname IN (?, ?)',
         [$tasklogsince, 'local_catquizlab\\task\\pipeline_tick', 'local_catquizlab\\task\\kick_pipeline'],
         'id ASC',
-        'id, classname, type, result, pid'
+        'id, classname, type, result, pid, output'
     )
 )) : [];
 foreach ($entry['tasklog'] as $row) {

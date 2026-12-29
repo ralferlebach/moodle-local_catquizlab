@@ -291,11 +291,11 @@ final class host_reconciliation {
         ) {
             // Armed once: what exists now is historical. A second, concurrent arming keeps the first value.
             if ($since === false || $since === '' || !is_numeric($since)) {
-                set_config(self::SINCE, $now, 'local_catquizlab');
+                kept_state::once(self::SINCE, $now);
             }
             $max = (int) $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_attempt}');
             if (get_config('local_catquizlab', self::SINCE_ID) === false) {
-                set_config(self::SINCE_ID, $max, 'local_catquizlab');
+                kept_state::once(self::SINCE_ID, $max);
             }
 
             return ['since' => (int) get_config('local_catquizlab', self::SINCE),
@@ -356,7 +356,7 @@ final class host_reconciliation {
         }
         // The cursor: the last one looked at when the batch was full, else the beginning again.
         $out['cursor'] = count($ids) >= self::SWEEP_LIMIT ? $last : $out['sinceid'];
-        set_config(self::CURSOR, $out['cursor'], 'local_catquizlab');
+        kept_state::put(self::CURSOR, $out['cursor']);
         $out['looked'] = count($ids);
         // What the tick did, as one structured event (#176): ids and reason codes only, no answers, no names.
         if ($out['collected'] > 0 || $out['skipped'] !== [] || $out['cleaned'] > 0) {

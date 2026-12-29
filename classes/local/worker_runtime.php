@@ -304,38 +304,10 @@ class worker_runtime {
         if ($seen !== null) {
             $seen->set($key, $answer);
         } else {
-            self::remember($key, (string) json_encode($answer));
+            kept_state::put($key, (string) json_encode($answer));
         }
 
         return ['ok' => $ok, 'error' => $error];
-    }
-
-    /**
-     * Keep a preflight answer for its TTL, also when another process writes the same key in the same moment.
-     *
-     * set_config() reads whether the row exists and then inserts it. Two starts at once on a site where the key does not
-     * exist yet (a fresh site, or the first preflight of a release) both read "missing" and both insert: the second
-     * insert hits the unique key and its start failed with a database error (MariaDB, concurrent_setup_test). The value
-     * is only a cache of a reachability answer, so the loser writes again — the row exists now, so it is an update.
-     * Inside a caller's transaction it is written as before: a failed statement there would abort that transaction on
-     * PostgreSQL, so it cannot be retried in it.
-     *
-     * @param string $key The config key.
-     * @param string $value The value.
-     * @return void
-     */
-    protected static function remember(string $key, string $value): void {
-        global $DB;
-
-        if ($DB->is_transaction_started()) {
-            set_config($key, $value, 'local_catquizlab');
-            return;
-        }
-        try {
-            set_config($key, $value, 'local_catquizlab');
-        } catch (\dml_write_exception $e) {
-            set_config($key, $value, 'local_catquizlab');
-        }
     }
 
     /**
@@ -469,7 +441,7 @@ class worker_runtime {
         if (self::$assumed !== null) {
             // Only what needs the network is assumed; the plugin's own setting is made as always.
             if (trim((string) get_config($component, 'worker_base_url')) === '') {
-                set_config('worker_base_url', $CFG->wwwroot, $component);
+                kept_state::put('worker_base_url', $CFG->wwwroot);
                 $changed[] = 'baseurl';
             }
 
@@ -501,7 +473,7 @@ class worker_runtime {
         if (system_health::node_version() === null) {
             $found = self::find_node();
             if ($found !== null) {
-                set_config('worker_node_path', $found, $component);
+                kept_state::put('worker_node_path', $found);
                 $changed[] = 'node';
                 $log[] = get_string('runtime:nodefound', $component, $found);
             } else {
@@ -532,7 +504,7 @@ class worker_runtime {
         }
 
         if (trim((string) get_config($component, 'worker_base_url')) === '') {
-            set_config('worker_base_url', $CFG->wwwroot, $component);
+            kept_state::put('worker_base_url', $CFG->wwwroot);
             $changed[] = 'baseurl';
         }
 

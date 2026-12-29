@@ -23,6 +23,7 @@ const {test, expect} = require('@playwright/test');
 const {execFileSync} = require('child_process');
 const path = require('path');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 /**
  * The six-strategy experiment (#122): from the environment, or seeded now on the installation under test.
@@ -56,8 +57,7 @@ test('a chosen strategy leaves the others in its menu, and switching needs no re
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     await page.goto('/local/catquizlab/results.php?experimentid=' + EXPERIMENT + '&tab=overview', {waitUntil: 'networkidle'});
     const menu = page.locator('#catlabfilter_strategy');
@@ -101,8 +101,7 @@ test('a factor keeps the validity choice, and the menus work by keyboard and by 
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/results.php?experimentid=' + EXPERIMENT + '&tab=overview&validity=all',
         {waitUntil: 'networkidle'});
 
@@ -133,8 +132,7 @@ test('every strategy stays in the menu; lowestsub, fastest, classic one after an
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     await page.goto('/local/catquizlab/results.php?experimentid=' + experiment + '&tab=overview', {waitUntil: 'networkidle'});
     const options = async() => (await page.locator('#catlabfilter_strategy option')

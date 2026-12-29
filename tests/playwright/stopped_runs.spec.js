@@ -32,6 +32,7 @@ const fs = require('fs');
 const os = require('os');
 const pathlib = require('path');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -75,8 +76,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 const region = (page, name) => page.locator(`[data-region="${name}"]`);

@@ -24,6 +24,7 @@
 const {test, expect} = require('@playwright/test');
 const {execFileSync} = require('child_process');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -36,8 +37,7 @@ test('the start stays confirmed when the page reloads itself, and only until the
         await page.goto('/login/index.php', {waitUntil: 'networkidle'});
         await page.fill('#username', ADMIN);
         await page.fill('#password', PASSWORD);
-        await page.click('#loginbtn');
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => page.click('#loginbtn'));
 
         let armed = false;
         let reloaded = 0;

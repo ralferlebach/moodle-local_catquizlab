@@ -24,6 +24,7 @@
 const fs = require('fs');
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -35,8 +36,7 @@ test('large request traces: open, filter, page, deep link, tail and download', a
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     // Open: the page renders, the newest page of lines, and what it read.
     const response = await page.goto('/local/catquizlab/logs.php?hours=24', {waitUntil: 'networkidle'});

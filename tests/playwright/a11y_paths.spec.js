@@ -25,6 +25,7 @@ const AxeBuilder = require('@axe-core/playwright').default;
 const {execFileSync} = require('child_process');
 const path = require('path');
 const {needs} = require('./support/needs');
+const {follows, resized, settled} = require('./support/page');
 
 const MAIN = '#region-main';
 const BASE = '/local/catquizlab/';
@@ -45,12 +46,11 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', process.env.MOODLE_ADMIN || 'admin');
     await page.fill('#password', process.env.MOODLE_ADMIN_PASSWORD || '');
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 /**
- * Serious and critical findings of axe, as "rule (count): elements".
+ * Serious and critical findings of axe, as "rule (count): elements", and what axe says of the first (the colours it saw).
  *
  * @param {import('@playwright/test').Page} page The page as it is now.
  * @returns {Promise<string[]>}
@@ -58,7 +58,8 @@ const login = async(page) => {
 const axe = async(page) => {
     const results = await new AxeBuilder({page}).include(MAIN).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
     return results.violations.filter((v) => ['serious', 'critical'].includes(v.impact))
-        .map((v) => `${v.id} (${v.nodes.length}): ` + v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(', '));
+        .map((v) => `${v.id} (${v.nodes.length}): ` + v.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(', ')
+            + ' — ' + ([...v.nodes[0].any, ...v.nodes[0].all, ...v.nodes[0].none][0] || {message: ''}).message);
 };
 
 /**
@@ -153,7 +154,7 @@ const walk = async(page) => {
  */
 const covered = async(page, what, open) => {
     await test.step(what, async() => {
-        await page.setViewportSize({width: 1280, height: 900});
+        await resized(page, 1280, 900);
         await open();
         await expect(page.locator(MAIN)).toBeVisible();
         expect(await axe(page), `${what}: axe`).toEqual([]);
@@ -161,8 +162,9 @@ const covered = async(page, what, open) => {
         expect(keys.unnamed, `${what}: controls without a name`).toEqual([]);
         expect(keys.unseen, `${what}: focus that cannot be seen`).toEqual([]);
         expect(keys.reached, `${what}: controls reached with Tab, of ${keys.all}`).toBe(keys.all);
-        await page.setViewportSize({width: 320, height: 640});
+        await resized(page, 320, 640);
         await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+        await settled(page);
         expect(await sticksOut(page), `${what}: at 320 pixels`).toEqual([]);
         expect(await wrongScrollers(page), `${what}: scrolls sideways and is no table or chart`).toEqual([]);
         expect(await axe(page), `${what}: axe at 320 pixels`).toEqual([]);
@@ -172,7 +174,7 @@ const covered = async(page, what, open) => {
             await open();
             await expect(page.locator('html[dir="rtl"]')).toHaveCount(1);
             expect(await sticksOut(page), `${what}: from the right, at 320 pixels`).toEqual([]);
-            await page.setViewportSize({width: 1280, height: 900});
+            await resized(page, 1280, 900);
             expect(await sticksOut(page), `${what}: from the right`).toEqual([]);
         } finally {
             await page.goto('/?lang=en', {waitUntil: 'networkidle'});

@@ -260,7 +260,7 @@ class native_telemetry {
                         $kept = $fresh;
                     } else {
                         $kept = self::take($now);
-                        set_config('nativetelemetry', json_encode($kept), 'local_catquizlab');
+                        kept_state::put('nativetelemetry', (string) json_encode($kept));
                         self::$measurements++;
                     }
                 } finally {

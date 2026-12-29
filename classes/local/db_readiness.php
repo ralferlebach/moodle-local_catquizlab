@@ -183,7 +183,7 @@ class db_readiness {
                     'family' => (string) ($previous['family'] ?? '')];
             }
         }
-        set_config(self::KEPT, json_encode($facts), 'local_catquizlab');
+        kept_state::put(self::KEPT, (string) json_encode($facts));
 
         return $facts;
     }

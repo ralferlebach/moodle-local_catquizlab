@@ -177,7 +177,7 @@ class worker_capacity {
                     ), true) ?: [];
                     if (($kept['checked'] ?? 0) <= $now - self::GUARD_EVERY || ($kept['checked'] ?? 0) > $now) {
                         $kept = self::evaluate($now, $kept);
-                        set_config('loadguard', json_encode($kept), 'local_catquizlab');
+                        kept_state::put('loadguard', (string) json_encode($kept));
                     }
                 } finally {
                     $lock->release();
@@ -334,7 +334,7 @@ class worker_capacity {
             $kept['released'] = ['at' => $now, 'reason' => $reason, 'probation' => $now + self::RELEASE_PROBATION,
                 'until' => (int) $before['guard']['until'], 'failures' => (int) $before['guard']['failures'],
                 'executions' => (int) $before['guard']['executions'], 'causes' => (array) $before['guard']['causes']];
-            set_config('loadguard', json_encode($kept), 'local_catquizlab');
+            kept_state::put('loadguard', (string) json_encode($kept));
             $after = self::effective($now);
 
             $detail = ['reason' => $reason, 'limitbefore' => $before['limit'], 'limitafter' => $after['limit'],
@@ -550,7 +550,7 @@ class worker_capacity {
         $now = self::configured() . '|' . self::safety_cap();
         if ($seen !== $now) {
             [$from, $fromcap] = array_map('intval', explode('|', $seen !== '' ? $seen : $now) + [1 => 0]);
-            set_config('capacity_seen', $now, 'local_catquizlab');
+            kept_state::put('capacity_seen', $now);
             if ($seen !== '') {
                 run_log::record(0, run_log::CAPACITY_CHANGED, ['from' => $from, 'to' => self::configured(),
                     'capfrom' => $fromcap, 'cap' => self::safety_cap()]);

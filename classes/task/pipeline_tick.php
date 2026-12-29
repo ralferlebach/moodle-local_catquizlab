@@ -25,6 +25,7 @@
 namespace local_catquizlab\task;
 
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\kept_state;
 use local_catquizlab\local\worker_launcher;
 
 /**
@@ -204,10 +205,10 @@ class pipeline_tick extends \core\task\scheduled_task {
         } catch (\Throwable $e) {
             // What was decided is kept where the interface reads it in a failure too (#196/#184 incident 09.12.2026): the
             // page does not go on showing the dispatch before. Moodle's own task failure follows (native retry).
-            set_config('lastdispatch', json_encode(['time' => time(), 'launched' => 0,
+            kept_state::put('lastdispatch', (string) json_encode(['time' => time(), 'launched' => 0,
                 'reason' => 'failed: ' . \core_text::substr($e->getMessage(), 0, 300), 'claimable' => 0, 'why' => [],
                 'queue' => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
-            ]), 'local_catquizlab');
+            ]));
             throw $e;
         }
         $breakdown = \local_catquizlab\local\attempt_scheduler::queue_breakdown();
@@ -217,7 +218,7 @@ class pipeline_tick extends \core\task\scheduled_task {
         // cron's own log, which the person looking at a page that says nothing
         // is happening cannot see — and "nothing is happening" is exactly when
         // they need to know what the tick decided and why.
-        set_config('lastdispatch', json_encode([
+        kept_state::put('lastdispatch', (string) json_encode([
             'time'     => time(),
             'launched' => $result['launched'],
             'reason'   => $result['reason'],
@@ -225,7 +226,7 @@ class pipeline_tick extends \core\task\scheduled_task {
             // Why nothing was started, as codes and counts (incident 2026-11-09).
             'why'      => $why,
             'queue'    => ['reason' => (string) ($advanced['reason'] ?? ''), 'holder' => (int) ($advanced['holder'] ?? 0)],
-        ]), 'local_catquizlab');
+        ]));
 
         if ($result['launched'] > 0) {
             mtrace("local_catquizlab: dispatched worker pool ({$result['launched']}).");

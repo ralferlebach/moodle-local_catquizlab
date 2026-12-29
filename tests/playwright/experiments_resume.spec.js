@@ -32,6 +32,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows, resized} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -44,8 +45,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 const progress = async(page, experimentid) => {
@@ -62,10 +62,8 @@ test.afterEach(async({page}) => {
         await progress(page, id);
         const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)$/});
         if (await stop.count() > 0) {
-            await stop.first().click();
-            await page.waitForLoadState('networkidle');
-            await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-            await page.waitForLoadState('networkidle');
+            await follows(page, () => stop.first().click());
+            await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
         }
     }
 });
@@ -110,8 +108,7 @@ test('#165 a stopped experiment is resumed from its progress page and finished b
     // By keyboard (AK-10).
     await resume.focus();
     await expect(resume).toBeFocused();
-    await page.keyboard.press('Enter');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.keyboard.press('Enter'));
 
     // The preview, run by run, before anything happens (AK-02): a table a screen reader reads cell by cell.
     const table = page.locator('[data-region="catquizlab-resume-preview"]');
@@ -131,19 +128,17 @@ test('#165 a stopped experiment is resumed from its progress page and finished b
     // Nothing done yet.
     await progress(page, RESUME);
     expect((await counts(page)).cancelled).toBe(before.cancelled);
-    await next.click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => next.click());
 
     // At 320 px the page does not scroll sideways; the table scrolls in its own box.
-    await page.setViewportSize({width: 320, height: 800});
+    await resized(page, 320, 800);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(1);
-    await page.setViewportSize({width: 1440, height: 900});
+    await resized(page, 1440, 900);
 
     // Confirmed: resumed, said so.
     going.push(RESUME);
-    await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body')).toContainText(/Resumed: \d+ run\(s\)|Fortgesetzt: \d+ Run\(s\)/);
 
     // Nothing collected is lost, what the stop closed is queued again, nothing is failed or cancelled.
@@ -193,17 +188,16 @@ test('#165 the destructive way only after its inventory and a ticked confirmatio
     const row = page.locator(`tr[data-experiment="${RESTART}"]`);
     await expect(row).toHaveAttribute('data-phase', 'stopped');
     await row.locator('[data-region="catquizlab-library-more"] > summary').click();
-    await row.getByRole('button', {name: /^(Resume experiment|Experiment fortsetzen)$/}).click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => row.getByRole('button', {name: /^(Resume experiment|Experiment fortsetzen)$/}).click());
     await expect(page.locator('[data-region="catquizlab-resume-preview"] caption'))
         .toHaveText(/What resuming does, run by run|Was das Fortsetzen tut, Run für Run/);
     // Not confirmed: nothing changed.
     await progress(page, RESTART);
     expect((await counts(page)).cancelled).toBe(before.cancelled);
 
-    await page.getByRole('button', {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))$/})
-        .click();
-    await page.waitForLoadState('networkidle');
+    const reset = page.getByRole('button',
+        {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))$/});
+    await follows(page, () => reset.click());
 
     // What is deleted, said as a warning and listed run by run (AK-06).
     await expect(page.getByRole('alert').filter({hasText: /deletes for good|endgültig/})).toBeVisible();
@@ -223,8 +217,7 @@ test('#165 the destructive way only after its inventory and a ticked confirmatio
     await page.keyboard.press('Space');
     await expect(understood).toBeChecked();
     going.push(RESTART);
-    await submit.click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => submit.click());
     await expect(page.locator('body')).toContainText(
         /\d+ of \d+ stopped run\(s\) reset and started again|\d+ von \d+ gestoppten Run\(s\) zurückgesetzt und neu gestartet/);
 

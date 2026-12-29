@@ -21,6 +21,7 @@
 const {test, expect} = require('@playwright/test');
 const {execFileSync} = require('child_process');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -45,8 +46,7 @@ test('#195: chosen in the library on a narrow screen, previewed and started toge
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/index.php?tab=experiments', {waitUntil: 'networkidle'});
 
     // Chosen by their labels (a screen reader hears "Select <name>"); one chosen and taken back again.

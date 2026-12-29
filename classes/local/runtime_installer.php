@@ -118,7 +118,7 @@ class runtime_installer {
         // The detail is the tail of a tool's output: bounded, and without the proxy's credentials.
         $detail = preg_replace('#//[^/@\s]+@#', '//***@', (string) ($state['detail'] ?? '')) ?? '';
         $state['detail'] = \core_text::substr($detail, 0, 2000);
-        set_config(self::STATE, json_encode($state), 'local_catquizlab');
+        kept_state::put(self::STATE, (string) json_encode($state));
     }
 
     /**
@@ -237,7 +237,7 @@ class runtime_installer {
             if ($found === null) {
                 return $fail('node', get_string('runtime:nodenotfound', 'local_catquizlab'));
             }
-            set_config('worker_node_path', $found, 'local_catquizlab');
+            kept_state::put('worker_node_path', $found);
             $node = $found;
         }
         $nodeversion = trim(self::run('node', escapeshellarg($node) . ' --version')['output']);

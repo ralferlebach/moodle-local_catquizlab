@@ -429,7 +429,7 @@ class worker_access {
             // The step most often forgotten in the manual sequence: a token
             // created correctly and never pasted back leaves everything looking
             // right and nothing working.
-            set_config('worker_token', $token, 'local_catquizlab');
+            kept_state::put('worker_token', $token);
             $changed[] = 'storedtoken';
         }
     }

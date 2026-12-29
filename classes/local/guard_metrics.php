@@ -112,7 +112,7 @@ class guard_metrics {
                     $kept = self::kept();
                     if (self::due($kept, $key, $now)) {
                         $kept = self::measure($kept, $key, $now);
-                        set_config('guardmetrics', json_encode($kept), 'local_catquizlab');
+                        kept_state::put('guardmetrics', (string) json_encode($kept));
                     }
                 } finally {
                     $lock->release();

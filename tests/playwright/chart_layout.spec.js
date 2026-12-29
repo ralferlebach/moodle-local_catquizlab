@@ -32,6 +32,7 @@ const {needs} = require('./support/needs');
 const {execFileSync} = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -68,8 +69,7 @@ test('every plot fits below the navigation bar at every width and zoom (#146)', 
         await page.goto('/login/index.php', {waitUntil: 'networkidle'});
         await page.fill('#username', ADMIN);
         await page.fill('#password', PASSWORD);
-        await page.click('#loginbtn');
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => page.click('#loginbtn'));
         for (const tab of ['deficits', 'overview']) {
             await page.goto('/local/catquizlab/results.php?experimentid=' + id + '&tab=' + tab, {waitUntil: 'networkidle'});
             const plots = page.locator('svg.local-catquizlab-chart');
@@ -164,8 +164,7 @@ test('the plugin\'s styles touch nothing of Moodle\'s own (#146)', async({page})
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     const bar = async() => page.evaluate(() => {
         const b = document.querySelector('nav.navbar');
         const s = getComputedStyle(b);

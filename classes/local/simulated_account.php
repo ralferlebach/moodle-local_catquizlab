@@ -137,9 +137,19 @@ class simulated_account {
     public static function sweep(int $limit = self::SWEEP): int {
         global $DB;
 
+        // One at a time: two ticks at once waited for each other at every single account. Whoever comes second leaves it to
+        // the first; what comes free meanwhile is the next tick's, a minute later.
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_accounts')->get_lock('sweep', 0);
+        if (!$lock) {
+            return 0;
+        }
         $closed = 0;
-        foreach (array_keys($DB->get_records_sql(self::idle_sql('id'), self::idle_params(), 0, $limit)) as $userid) {
-            $closed += self::close((int) $userid) ? 1 : 0;
+        try {
+            foreach (array_keys($DB->get_records_sql(self::idle_sql('id'), self::idle_params(), 0, $limit)) as $userid) {
+                $closed += self::close((int) $userid) ? 1 : 0;
+            }
+        } finally {
+            $lock->release();
         }
 
         return $closed;

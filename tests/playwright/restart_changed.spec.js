@@ -26,6 +26,7 @@ const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
 const {execFileSync} = require('child_process');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -51,8 +52,7 @@ test('discard and start again: a change after the page is refused, the confirmed
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     // The run page offers the way for this sitting.
     await page.goto('/local/catquizlab/runs.php?runid=' + runid, {waitUntil: 'networkidle'});
@@ -68,8 +68,7 @@ test('discard and start again: a change after the page is refused, the confirmed
     // Behind the page's back, a second engine attempt of the same account.
     const changed = (php('seed_restart.php', ['--change=' + sitting]).match(/^CHANGED=(\d+)/m) || [])[1] || '';
     expect(changed).not.toBe('');
-    await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body')).toContainText(`Sitting ${sitting} was not started again: its engine attempts changed`);
     // Nothing done: the sitting still offers the way, on hold.
     const again = page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restart"])`);
@@ -79,8 +78,7 @@ test('discard and start again: a change after the page is refused, the confirmed
     await again.locator('[data-action="catquizlab-restart"]').click();
     await page.waitForLoadState('networkidle');
     await expect(page.locator('[data-region="catquizlab-restart-inventory"] li')).toHaveCount(2);
-    await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body')).toContainText(`Sitting ${sitting} was discarded and queued again`);
     await expect(page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restart"])`))
         .toHaveCount(0);

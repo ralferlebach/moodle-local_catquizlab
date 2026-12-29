@@ -32,6 +32,7 @@ const pathlib = require('path');
 const {execFileSync} = require('child_process');
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -82,8 +83,7 @@ async function signin(page) {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 }
 
 /**
@@ -426,8 +426,7 @@ test('downloads refuse cleanly: no session key, an unknown experiment, a user wi
     await plain.goto('/login/index.php', {waitUntil: 'networkidle'});
     await plain.fill('#username', process.env.PLAIN_USER);
     await plain.fill('#password', process.env.PLAIN_PASSWORD);
-    await plain.click('#loginbtn');
-    await plain.waitForLoadState('networkidle');
+    await follows(plain, () => plain.click('#loginbtn'));
     const plainkey = await plain.evaluate(() => window.M.cfg.sesskey);
     for (const url of [
         '/local/catquizlab/results.php?experimentid=' + EXPERIMENT + '&tab=export&level=attempt&action=csv',

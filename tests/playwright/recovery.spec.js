@@ -23,6 +23,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -34,8 +35,7 @@ test('a failed sitting is diagnosed, retried, and its history kept', async({page
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     await page.goto('/local/catquizlab/runs.php?runid=' + RUNID, {waitUntil: 'networkidle'});
     const main = page.locator('#region-main');

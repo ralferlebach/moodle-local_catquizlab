@@ -10,7 +10,10 @@
 set -euo pipefail
 
 COPY=${1:?the plugin directory of the measured copy}
-[ ! -e "$COPY/.git" ] || { echo "This is a checkout, not a copy: $COPY" >&2; exit 2; }
+# The checkout is the tree this script lies in. A ".git" in the copy says nothing: moodle-plugin-ci copies it along, and the
+# coverage cell of the release CI stopped here (29.12.2026).
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+[ "$(cd "$COPY" && pwd -P)" != "$HERE" ] || { echo "This is the checkout, not a copy of it: $COPY" >&2; exit 2; }
 [ -d "$COPY/tests" ] || { echo "No tests in $COPY" >&2; exit 2; }
 TARGET='^\s*(\*\s*@covers\s|#\[.*\bCovers(Class|ClassesThat[A-Za-z]*|Function|Method|Namespace|Trait)\b)'
 before=$(grep -rE "$TARGET" "$COPY/tests" --include='*.php' | wc -l)

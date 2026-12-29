@@ -125,7 +125,7 @@ class runtime_generation {
      * @return void
      */
     public static function release(string $fingerprint): void {
-        set_config(self::RELEASED, $fingerprint, 'local_catquizlab');
+        kept_state::put(self::RELEASED, $fingerprint);
     }
 
     /**

@@ -21,6 +21,7 @@ const {needs} = require('./support/needs');
 const {execFileSync} = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -47,8 +48,7 @@ const start = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     const calls = [];
     page.on('request', (request) => {
         const body = request.postData() || '';

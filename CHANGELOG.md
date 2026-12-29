@@ -6,15 +6,30 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-29 — Version 2026122900. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-29 — Version 2026122901. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of nineteen builds, newest first: 2026122900 (this one), 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty builds, newest first: 2026122901 (this one), 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122901 — 2026-12-29 (follow-up of the CI of 2026122800)
+
+#### Fixed
+
+- Two pipeline ticks at once on a new site: one of them ended with a database error, because both wrote "last dispatch" for the first
+  time in the same moment. What the plugin keeps for itself in its configuration is now written through one place that expects
+  this (`kept_state`); what is decided once, such as the installation's own name, is decided under a lock.
+- Two ticks no longer close the accounts of simulated people side by side, waiting for each other at each one.
+
+#### Tests and CI
+
+- The coverage cell takes the installed copy for what it is, also when it carries a `.git`.
+- The identity race prints a failed task's own words.
+- Browser tests wait for the page an action opens and for the end of a change of width, before they measure or click.
 
 ### Build 2026122900 — 2026-12-29 (slow settings page)
 

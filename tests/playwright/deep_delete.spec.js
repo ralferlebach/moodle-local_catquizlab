@@ -36,6 +36,7 @@ const {execFileSync, spawnSync} = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -53,8 +54,7 @@ test('the played experiment, deleted deeply through the interface: nothing of it
         await page.goto('/login/index.php', {waitUntil: 'networkidle'});
         await page.fill('#username', ADMIN);
         await page.fill('#password', PASSWORD);
-        await page.click('#loginbtn');
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => page.click('#loginbtn'));
 
         let experimentid = /^\d+$/.test(WHICH) ? parseInt(WHICH, 10) : 0;
         if (!experimentid) {
@@ -126,8 +126,7 @@ test('an activity deleted through the course, then the experiment: nothing of it
         await page.goto('/login/index.php', {waitUntil: 'networkidle'});
         await page.fill('#username', ADMIN);
         await page.fill('#password', PASSWORD);
-        await page.click('#loginbtn');
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => page.click('#loginbtn'));
 
         fs.mkdirSync(OUT, {recursive: true});
         const before = path.join(OUT, 'regular-delete-before.json');
