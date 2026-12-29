@@ -603,8 +603,8 @@ class db_readiness {
     /**
      * The plan of an experiment or a run (#182 AK04): its worker slots, the sittings not ended, the answers each may
      * still give — the run's whole budget for each, less what its engine attempt has stored already (a resumed sitting
-     * goes on from there) — at most (maximum items, else the pool) and at least (minimum items). Bounded: one grouped
-     * read of the sittings with their stored answers, one of the pools; per run its design.
+     * goes on from there) — at most (maximum items, else the pool) and at least (minimum items). Bounded: what is stored
+     * is read in one go (reads()), however many sittings, runs or experiments; per run its design.
      *
      * @param int $experimentid The experiment (0: use $runid).
      * @param int $runid The run (with $experimentid 0).
@@ -612,50 +612,138 @@ class db_readiness {
      *     answersmin: int, runs: array<int, array<string, int>>, missingruns?: int, budgetunknown?: int}
      */
     public static function plan(int $experimentid, int $runid = 0): array {
+        $reads = $experimentid > 0 ? self::reads('r.experimentid = :id', ['id' => $experimentid])
+            : self::reads('r.id = :id', ['id' => $runid]);
+
+        return self::plan_from(
+            $experimentid,
+            $reads['runs'],
+            $reads['rows'],
+            $reads['stored'],
+            $reads['pools'],
+            $reads['live']
+        );
+    }
+
+    /**
+     * What the plan of some runs is made of, in one read each for all of them: the runs, their sittings (all and not
+     * ended), the answers stored already, the pools, and the workers alive.
+     *
+     * Until 2026122900 this was read once per experiment, and the answers stored in the same statement as the counts: for
+     * each open sitting with an engine attempt it searched the whole table of sittings for a second one bound to the same
+     * attempt, by a column without an index. The settings page reads the plan of every experiment in the line.
+     *
+     * @param string $where Which runs (alias r).
+     * @param mixed[] $params Its named parameters.
+     * @return array{runs: array<int, \stdClass>, rows: array<int, \stdClass>, stored: array<int, int>, pools: array<int, int>,
+     *     live: int}
+     */
+    protected static function reads(string $where, array $params): array {
         global $DB;
 
-        // Since 0.7.96 (re-audit 03.12.2026 §3.12, #182 AK04): every run of the plan, also those with no sitting yet (a
-        // run not set up still plans its sittings: they count as open); the answers already stored only of the engine
-        // attempt a sitting is bound to, of its own account on its run's activity (no foreign or doubled credit); the
-        // runs' designs read in one go, not once per run.
-        [$where, $params] = $experimentid > 0 ? ['r.experimentid = :id', ['id' => $experimentid]]
-            : ['r.id = :id', ['id' => $runid]];
+        // Every run of the plan, also those with no sitting yet (re-audit 03.12.2026 §3.12, #182 AK04): a run not set up
+        // still plans its sittings, they count as open.
         $runs = $DB->get_records_sql("SELECT r.* FROM {local_catquizlab_run} r WHERE {$where}", $params);
-        $open = $params + ['collected' => attempt_scheduler::STATUS_COLLECTED,
-            'validated' => attempt_scheduler::STATUS_VALIDATED, 'cancelled' => attempt_scheduler::STATUS_CANCELLED];
-        $hashost = $DB->get_manager()->table_exists('adaptivequiz_attempt');
-        // Credited once (#182 AK04, re-audit 05.12.2026): an engine attempt bound to two sittings — the defect of #178 —
-        // credits neither; its answers are not taken as the open work of both.
-        $credit = $hashost ? "SUM(CASE WHEN a.status NOT IN (:collected2, :validated2, :cancelled2) AND aa.id IS NOT NULL
-                                        AND aa.userid = p.moodleuserid AND aa.instance = cm.instance
-                                        AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_attempt} twin
-                                                         WHERE twin.engineattemptid = a.engineattemptid AND twin.id <> a.id)
-                                   THEN COALESCE(aa.questionsattempted, 0) ELSE 0 END)" : '0';
-        $rows = $runs === [] ? [] : $DB->get_records_sql(
-            "SELECT r.id, COUNT(a.id) AS total,
-                    SUM(CASE WHEN a.status NOT IN (:collected, :validated, :cancelled) THEN 1 ELSE 0 END) AS n,
-                    {$credit} AS stored
-               FROM {local_catquizlab_run} r
-          LEFT JOIN {local_catquizlab_attempt} a ON a.runid = r.id
-          LEFT JOIN {local_catquizlab_person} p ON p.id = a.personid
-          LEFT JOIN {course_modules} cm ON cm.id = r.testcmid
-               " . ($hashost ? 'LEFT JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid' : '') . "
-              WHERE {$where}
-           GROUP BY r.id",
-            $open + ['collected2' => attempt_scheduler::STATUS_COLLECTED,
-                'validated2' => attempt_scheduler::STATUS_VALIDATED, 'cancelled2' => attempt_scheduler::STATUS_CANCELLED]
-        );
-        $pools = $runs === [] ? [] : $DB->get_records_sql_menu(
-            "SELECT i.runid, COUNT(1) FROM {local_catquizlab_item} i JOIN {local_catquizlab_run} r ON r.id = i.runid
-              WHERE {$where} GROUP BY i.runid",
-            $params
-        );
+        $rows = [];
+        $stored = [];
+        $pools = [];
+        if ($runs !== []) {
+            $ended = ['collected' => attempt_scheduler::STATUS_COLLECTED, 'validated' => attempt_scheduler::STATUS_VALIDATED,
+                'cancelled' => attempt_scheduler::STATUS_CANCELLED];
+            // From the index over run and status alone: no row of a sitting (they carry the traces) is read for a count.
+            $rows = $DB->get_records_sql(
+                "SELECT a.runid, COUNT(1) AS total,
+                        SUM(CASE WHEN a.status NOT IN (:collected, :validated, :cancelled) THEN 1 ELSE 0 END) AS n
+                   FROM {local_catquizlab_attempt} a
+                  WHERE a.runid IN (SELECT r.id FROM {local_catquizlab_run} r WHERE {$where})
+               GROUP BY a.runid",
+                $params + $ended
+            );
+            $stored = self::stored_answers($where, $params + $ended);
+            $pools = array_map('intval', $DB->get_records_sql_menu(
+                "SELECT i.runid, COUNT(1) FROM {local_catquizlab_item} i JOIN {local_catquizlab_run} r ON r.id = i.runid
+                  WHERE {$where} GROUP BY i.runid",
+                $params
+            ));
+        }
         // Workers live now (a fresh heartbeat), for the connections' comparison: one count.
         $live = $DB->count_records_select('local_catquizlab_worker', 'status IN (:starting, :running) AND heartbeat > :since', [
             'starting' => worker_registry::STATUS_STARTING, 'running' => worker_registry::STATUS_RUNNING,
             'since' => time() - worker_registry::HEARTBEAT_TIMEOUT]);
-        $out = ['workers' => worker_capacity::configured(), 'live' => $live, 'sittings' => 0, 'budget' => 0, 'stored' => 0,
-            'answers' => 0, 'answersmin' => 0, 'unbuilt' => 0, 'runs' => []];
+
+        return ['runs' => $runs, 'rows' => $rows, 'stored' => $stored, 'pools' => $pools, 'live' => $live];
+    }
+
+    /**
+     * The answers stored already for the open sittings of some runs, per run: only of the engine attempt a sitting is
+     * bound to, of its own account on its run's activity (no foreign or doubled credit). An engine attempt bound to two
+     * sittings — the defect of #178 — credits neither (#182 AK04, re-audit 05.12.2026): its answers are not taken as the
+     * open work of both.
+     *
+     * @param string $where Which runs (alias r).
+     * @param mixed[] $params Its named parameters, and the states of an ended sitting.
+     * @return array<int, int> Answers by run; a run without any is not in it.
+     */
+    protected static function stored_answers(string $where, array $params): array {
+        global $DB;
+
+        if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
+            return [];
+        }
+        $bound = $DB->get_records_sql(
+            "SELECT a.id, a.runid, a.engineattemptid, COALESCE(aa.questionsattempted, 0) AS answers
+               FROM {local_catquizlab_run} r
+               JOIN {local_catquizlab_attempt} a ON a.runid = r.id
+               JOIN {local_catquizlab_person} p ON p.id = a.personid
+               JOIN {course_modules} cm ON cm.id = r.testcmid
+               JOIN {adaptivequiz_attempt} aa ON aa.id = a.engineattemptid AND aa.userid = p.moodleuserid
+                    AND aa.instance = cm.instance
+              WHERE {$where} AND a.status NOT IN (:collected, :validated, :cancelled)",
+            $params
+        );
+        // Bound twice, anywhere on the site and in any state: asked for these attempts only, by their index, in shares.
+        $twice = [];
+        foreach (array_chunk(array_unique(array_column($bound, 'engineattemptid')), 1000) as $share) {
+            [$insql, $inparams] = $DB->get_in_or_equal($share, SQL_PARAMS_NAMED, 'ea');
+            $twice += $DB->get_records_sql_menu(
+                "SELECT engineattemptid, COUNT(1) FROM {local_catquizlab_attempt}
+                  WHERE engineattemptid {$insql} GROUP BY engineattemptid HAVING COUNT(1) > 1",
+                $inparams
+            );
+        }
+        $out = [];
+        foreach ($bound as $sitting) {
+            if (!isset($twice[$sitting->engineattemptid])) {
+                $out[(int) $sitting->runid] = ($out[(int) $sitting->runid] ?? 0) + (int) $sitting->answers;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The plan of an experiment (or of one run) from what was read for it.
+     *
+     * @param int $experimentid The experiment, 0 for a single run.
+     * @param \stdClass[] $runs Its runs.
+     * @param \stdClass[] $rows The sittings of each run: total, and n not ended (reads()).
+     * @param int[] $credit The answers stored already, by run.
+     * @param int[] $pools The items, by run.
+     * @param int $live The workers alive.
+     * @return array{workers: int, live: int, sittings: int, unbuilt: int, budget: int, stored: int, answers: int,
+     *     answersmin: int, runs: array<int, array<string, int>>, missingruns?: int, budgetunknown?: int}
+     */
+    protected static function plan_from(
+        int $experimentid,
+        array $runs,
+        array $rows,
+        array $credit,
+        array $pools,
+        int $live
+    ): array {
+        $configs = [];
+        $out = ['workers' => worker_capacity::configured(), 'live' => $live, 'sittings' => 0, 'budget' => 0,
+            'stored' => 0, 'answers' => 0, 'answersmin' => 0, 'unbuilt' => 0, 'runs' => []];
         foreach ($runs as $run) {
             $id = (int) $run->id;
             $row = $rows[$id] ?? null;
@@ -669,14 +757,14 @@ class db_readiness {
             if ($n === 0) {
                 continue;
             }
-            $definition = run_registry::definition_for($run);
+            $definition = run_registry::definition_for($run, $configs);
             $options = $definition === [] ? [] : test_provisioner::options_from_definition($definition);
             $pool = (int) ($pools[$id] ?? 0);
             $max = (int) ($options['maxquestions'] ?? 0);
             $max = $max > 0 ? $max : $pool;
             $min = (int) ($options['minquestions'] ?? 0);
             $min = $min > 0 ? min($min, $max) : $max;
-            $stored = $row !== null ? (int) $row->stored : 0;
+            $stored = $credit[$id] ?? 0;
             $out['sittings'] += $n;
             $out['unbuilt'] += $unbuilt;
             $out['budget'] += $n * max(0, $max);
@@ -742,13 +830,33 @@ class db_readiness {
      * @return array<mixed> As plan().
      */
     public static function plan_for(array $experimentids): array {
-        $out = null;
-        foreach (array_values(array_unique(array_map('intval', $experimentids))) as $id) {
-            $plan = self::plan((int) $id);
-            if ($out === null) {
-                $out = $plan;
-                continue;
-            }
+        global $DB;
+
+        $ids = array_values(array_unique(array_map('intval', $experimentids)));
+        if ($ids === []) {
+            return self::plan(0, 0);
+        }
+        // Read once for all of them, not once per experiment (2026122900): forty in the line were forty times the site's
+        // sittings.
+        [$insql, $params] = $DB->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'exp');
+        $reads = self::reads('r.experimentid ' . $insql, $params);
+        $byexperiment = [];
+        foreach ($reads['runs'] as $runid => $run) {
+            $byexperiment[(int) $run->experimentid][$runid] = $run;
+        }
+        $plans = [];
+        foreach ($ids as $id) {
+            $plans[] = self::plan_from(
+                $id,
+                $byexperiment[$id] ?? [],
+                $reads['rows'],
+                $reads['stored'],
+                $reads['pools'],
+                $reads['live']
+            );
+        }
+        $out = array_shift($plans);
+        foreach ($plans as $plan) {
             foreach (['sittings', 'budget', 'stored', 'answers', 'answersmin', 'unbuilt', 'missingruns', 'budgetunknown'] as $key) {
                 $mine = $out[$key] ?? 0;
                 $theirs = $plan[$key] ?? 0;
@@ -757,7 +865,7 @@ class db_readiness {
             $out['runs'] += $plan['runs'];
         }
 
-        return $out ?? self::plan(0, 0);
+        return $out;
     }
 
     /**

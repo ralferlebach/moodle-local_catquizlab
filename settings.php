@@ -62,6 +62,13 @@ if ($hassiteconfig) {
     );
     $ADMIN->add('localplugins', $settings);
 
+    // The settings themselves only where Moodle shows, searches or saves them. Without this every page of the site
+    // administration, and each of the plugin's own, built all of them and checked the worker's whole access for a
+    // sentence nobody saw there.
+    if (!$ADMIN->fulltree) {
+        return;
+    }
+
     // Read-only environment status: is the engine here?
     $envlines = [];
     $envlines[] = environment::catquiz_available()

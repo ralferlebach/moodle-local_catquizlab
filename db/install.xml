@@ -213,6 +213,7 @@
         <INDEX NAME="personid-status" UNIQUE="false" FIELDS="personid, status"/>
         <INDEX NAME="status-leaseexpires" UNIQUE="false" FIELDS="status, leaseexpires"/>
         <INDEX NAME="status-runid" UNIQUE="false" FIELDS="status, runid"/>
+        <INDEX NAME="engineattemptid" UNIQUE="false" FIELDS="engineattemptid"/>
         <INDEX NAME="paramcleanup" UNIQUE="false" FIELDS="paramcleanup"/>
       </INDEXES>
     </TABLE>

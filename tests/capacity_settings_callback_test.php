@@ -63,6 +63,24 @@ final class capacity_settings_callback_test extends \advanced_testcase {
     }
 
     /**
+     * The settings are built where they are shown, searched or saved — not for the menu of every administration page.
+     *
+     * @return void
+     */
+    public function test_the_settings_are_built_only_where_they_are_shown(): void {
+        global $CFG;
+        require_once($CFG->libdir . '/adminlib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $section = \local_catquizlab\local\registry::SETTINGS_SECTION;
+        $menu = admin_get_root(true, false)->locate($section);
+        $this->assertInstanceOf(\admin_settingpage::class, $menu, 'still in the menu');
+        $this->assertCount(0, (array) $menu->settings);
+        $page = admin_get_root(true, true)->locate($section);
+        $this->assertGreaterThan(30, count((array) $page->settings));
+    }
+
+    /**
      * Saving a lower worker limit in the admin settings notes the change at once and logs it (#124).
      *
      * @return void

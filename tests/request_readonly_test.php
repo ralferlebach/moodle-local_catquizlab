@@ -32,8 +32,8 @@ use local_catquizlab\local\worker_runtime;
  * configuration").
  *
  * In a read-only request (a GET, or a view that declares itself so: the live poll), the load guard is evaluated for the
- * request only — not stored, no throttle entry logged —, a network preflight answer is not kept, and the live poll
- * itself performs no write at all. A request that may write (a heartbeat, the scheduled task, the CLI) stores them as
+ * request only — not stored, no throttle entry logged —, the network is not asked, and the live poll itself performs no
+ * write at all. A request that may write (a heartbeat, the scheduled task, the CLI) stores them as
  * before. RED with 2026122200: the poll and the guard wrote.
  *
  * @package    local_catquizlab
@@ -46,6 +46,7 @@ use local_catquizlab\local\worker_runtime;
 final class request_readonly_test extends \advanced_testcase {
     protected function tearDown(): void {
         request_mode::reset();
+        worker_runtime::ask_network(false);
         parent::tearDown();
     }
 
@@ -99,20 +100,67 @@ final class request_readonly_test extends \advanced_testcase {
     }
 
     /**
-     * A network preflight answer is kept by a writer only.
+     * A view does not wait for the network: only the preparation page asks, and what it learned is kept for the others —
+     * in the cache, not in the database.
+     *
+     * Behind a firewall that does not answer, the settings page took 17 and the preparation page 41 seconds, at every
+     * view (29.12.2026). RED with 2026122800.
      *
      * @return void
      */
-    public function test_a_preflight_answer_is_not_kept_in_a_view(): void {
+    public function test_only_the_preparation_page_asks_the_network(): void {
         $this->resetAfterTest();
+        // Nothing listens there: refused at once, and a request that was made leaves its answer.
         $url = 'http://127.0.0.1:9/';
         $key = 'preflight_' . md5($url);
+        $cache = \cache::make('local_catquizlab', 'preflight');
+
         request_mode::reset(true);
-        worker_runtime::reachable($url);
-        $this->assertFalse(get_config('local_catquizlab', $key));
+        $answer = worker_runtime::reachable($url);
+        $this->assertSame(['ok' => false, 'error' => '', 'asked' => false], $answer, 'not known, and said so');
+        $this->assertFalse($cache->get($key), 'no request was made');
+
+        worker_runtime::ask_network();
+        $asked = worker_runtime::reachable($url);
+        $this->assertFalse($asked['ok']);
+        $this->assertNotSame('', $asked['error']);
+        $this->assertArrayNotHasKey('asked', $asked);
+        $this->assertFalse(get_config('local_catquizlab', $key), 'a view stores nothing in the database');
+        $this->assertSame($asked['error'], $cache->get($key)['error']);
+
+        // The next page shows that answer, however old; the preparation page asks again once it is too old.
+        worker_runtime::ask_network(false);
+        $cache->set($key, ['ok' => true, 'error' => '', 'at' => time() - 10 * worker_runtime::NETWORK_TTL]);
+        $this->assertTrue(worker_runtime::reachable($url)['ok']);
+        worker_runtime::ask_network();
+        $this->assertFalse(worker_runtime::reachable($url)['ok']);
+
+        // A request that may write keeps its answer in the plugin's configuration, and the newer answer counts.
+        $cache->delete($key);
         request_mode::reset(false);
         worker_runtime::reachable($url);
         $this->assertNotFalse(get_config('local_catquizlab', $key));
+        request_mode::reset(true);
+        worker_runtime::ask_network(false);
+        $this->assertFalse(worker_runtime::reachable($url)['ok']);
+        $cache->set($key, ['ok' => true, 'error' => '', 'at' => time() + 5]);
+        $this->assertTrue(worker_runtime::reachable($url)['ok']);
+    }
+
+    /**
+     * The step says "not checked yet" where nobody asked, not that the host cannot be reached.
+     *
+     * @return void
+     */
+    public function test_an_unknown_answer_is_not_a_failure_of_the_network(): void {
+        $this->resetAfterTest();
+        worker_runtime::forget_network_checks();
+        request_mode::reset(true);
+        $steps = array_column(worker_runtime::preflight(true), null, 'id');
+        foreach (['npmregistry', 'browserdownload'] as $id) {
+            $this->assertFalse($steps[$id]['ok']);
+            $this->assertSame(get_string('preflight:notasked', 'local_catquizlab'), $steps[$id]['detail']);
+        }
     }
 
     /**

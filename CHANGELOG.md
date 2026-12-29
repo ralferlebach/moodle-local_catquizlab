@@ -6,15 +6,30 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-28 — Version 2026122800. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-29 — Version 2026122900. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of eighteen builds, newest first: 2026122800 (this one), 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of nineteen builds, newest first: 2026122900 (this one), 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026122900 — 2026-12-29 (slow settings page)
+
+#### Fixed
+
+- The page with the number of workers loaded for ten seconds on a site with forty experiments in the queue, now 0.4. Below the form
+  it checks whether the database can carry the workers; for that it read the sittings of each experiment by itself and searched
+  the whole table for each sitting begun. The preview before a start and the batch start gain too.
+- A server without a way to the internet waited for the worker's download hosts on every page while packages or browser were missing.
+  Only the "Preparation" page asks now, and it keeps the answer.
+- Every page of the plugin counts the queue faster, and Moodle's administration pages no longer build all settings of the plugin for
+  their menu.
+
+The upgrade adds an index on the engine attempt of a sitting. Causes, fix and measurement:
+[docs/dev/ladezeit-seiten.en.md](docs/dev/ladezeit-seiten.en.md)
 
 ### Build 2026122800 — 2026-12-28 (production readiness, closing order of 27.12.2026)
 

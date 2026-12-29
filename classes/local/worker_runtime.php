@@ -161,6 +161,19 @@ class worker_runtime {
     /** @var int Seconds a network check is trusted before it is repeated. */
     public const NETWORK_TTL = 600;
 
+    /** @var bool Whether this page view may ask the network: only the preparation page, where the answer is acted on. */
+    protected static bool $asking = false;
+
+    /**
+     * Let this page view ask the two download hosts, or stop it: every other page shows the last answer.
+     *
+     * @param bool $asking Whether to ask.
+     * @return void
+     */
+    public static function ask_network(bool $asking = true): void {
+        self::$asking = $asking;
+    }
+
     /**
      * What the server must allow before anything can be installed.
      *
@@ -220,19 +233,21 @@ class worker_runtime {
                     $id,
                     get_string($label, $component),
                     $reach['ok'],
-                    $reach['ok']
-                        ? get_string('preflight:reachable', $component, (object) [
+                    match (true) {
+                        $reach['ok'] => get_string('preflight:reachable', $component, (object) [
                             'host' => parse_url($url, PHP_URL_HOST),
                             'via'  => self::proxy_url() === '' ? get_string('preflight:direct', $component)
                                 : get_string('preflight:viaproxy', $component, self::proxy_display()),
-                        ])
-                        : get_string('preflight:unreachable', $component, (object) [
+                        ]),
+                        !($reach['asked'] ?? true) => get_string('preflight:notasked', $component),
+                        default => get_string('preflight:unreachable', $component, (object) [
                             'host'  => parse_url($url, PHP_URL_HOST),
                             'error' => $reach['error'],
                             'hint'  => self::proxy_url() === ''
                                 ? get_string('preflight:hintnoproxy', $component)
                                 : get_string('preflight:hintproxy', $component, self::proxy_display()),
-                        ])
+                        ]),
+                    }
                 );
             }
         }
@@ -249,21 +264,35 @@ class worker_runtime {
      * whether this particular path serves a page.
      *
      * @param string $url The URL.
-     * @return array{ok: bool, error: string}
+     * @return array{ok: bool, error: string, asked?: bool} With asked false: not known, and this page does not ask.
      */
     public static function reachable(string $url): array {
         global $CFG;
         require_once($CFG->libdir . '/filelib.php');
 
         $key = 'preflight_' . md5($url);
-        $cached = json_decode((string) get_config('local_catquizlab', $key), true);
-        if (is_array($cached) && (int) ($cached['at'] ?? 0) > time() - self::NETWORK_TTL) {
-            return ['ok' => (bool) $cached['ok'], 'error' => (string) $cached['error']];
+        $kept = json_decode((string) get_config('local_catquizlab', $key), true);
+        $view = request_mode::read_only();
+        $seen = $view ? \cache::make('local_catquizlab', 'preflight') : null;
+        // A view keeps what it learned in the cache, not in the database (#199: a GET stores nothing). Until 2026122900 it
+        // kept nothing at all: a server without a way out waited for both hosts on every page, twice.
+        $last = is_array($kept) ? $kept : null;
+        $cached = $seen !== null ? $seen->get($key) : null;
+        if (is_array($cached) && (int) ($cached['at'] ?? 0) > (int) ($last['at'] ?? 0)) {
+            $last = $cached;
+        }
+        if ($last !== null && ((int) ($last['at'] ?? 0) > time() - self::NETWORK_TTL || ($view && !self::$asking))) {
+            return ['ok' => (bool) $last['ok'], 'error' => (string) $last['error']];
+        }
+        if ($view && !self::$asking) {
+            // Not known yet, and this page is not the one that asks.
+            return ['ok' => false, 'error' => '', 'asked' => false];
         }
 
-        // Two fixed hosts of the open internet (NPM_PING, BROWSER_HOST), nothing sent with it.
+        // Two fixed hosts of the open internet (NPM_PING, BROWSER_HOST), nothing sent with it. A page somebody waits for
+        // does not wait long.
         $curl = new \curl();
-        $curl->head($url, ['CURLOPT_TIMEOUT' => 10, 'CURLOPT_CONNECTTIMEOUT' => 8]);
+        $curl->head($url, ['CURLOPT_TIMEOUT' => $view ? 3 : 10, 'CURLOPT_CONNECTTIMEOUT' => $view ? 2 : 8]);
         $info = $curl->get_info();
         $status = (int) ($info['http_code'] ?? 0);
         $errno = (int) $curl->get_errno();
@@ -271,9 +300,11 @@ class worker_runtime {
         $ok = $errno === 0 && $status > 0;
         $error = $ok ? '' : ($curl->error !== '' ? $curl->error : 'HTTP ' . $status);
 
-        if (!request_mode::read_only()) {
-            // Kept for its TTL by a request that may write; a view asks again next time (#199: a GET stores nothing).
-            self::remember($key, (string) json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]));
+        $answer = ['ok' => $ok, 'error' => $error, 'at' => time()];
+        if ($seen !== null) {
+            $seen->set($key, $answer);
+        } else {
+            self::remember($key, (string) json_encode($answer));
         }
 
         return ['ok' => $ok, 'error' => $error];
@@ -315,6 +346,7 @@ class worker_runtime {
     public static function forget_network_checks(): void {
         foreach ([self::NPM_PING, self::BROWSER_HOST] as $url) {
             unset_config('preflight_' . md5($url), 'local_catquizlab');
+            \cache::make('local_catquizlab', 'preflight')->delete('preflight_' . md5($url));
         }
     }
 

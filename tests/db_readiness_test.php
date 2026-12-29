@@ -789,4 +789,83 @@ final class db_readiness_test extends \advanced_testcase {
         $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $sittings[1]]);
         $this->assertSame(40, db_readiness::plan(0, $runid)['stored'], 'bound once: its own answers');
     }
+
+    /**
+     * The plan of the line is read once for all its experiments, and it does not cost more with every sitting begun.
+     *
+     * The settings page took ten seconds with forty experiments in the line (29.12.2026): each was read by itself, and each
+     * open sitting bound to an engine attempt searched the whole table of sittings. RED with 2026122800.
+     *
+     * @return void
+     */
+    public function test_the_plan_of_the_line_is_read_once(): void {
+        global $DB;
+        $this->resetAfterTest();
+        if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
+            $this->markTestSkipped('Needs mod_adaptivequiz.');
+        }
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $module = (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']);
+        $experiments = [];
+        for ($e = 0; $e < 6; $e++) {
+            $runid = $this->planned_run(
+                ['strategy' => 'fastest', 'minitems' => 5, 'maxitems' => 10],
+                12,
+                [attempt_scheduler::STATUS_QUEUED => 8, attempt_scheduler::STATUS_COLLECTED => 2]
+            );
+            $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => 1, 'module' => $module,
+                'instance' => 700 + $e, 'section' => 0, 'added' => time()]);
+            $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+            $experiments[(int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid])] = [$runid, 700 + $e];
+        }
+        $ids = array_keys($experiments);
+        $this->assertCount(6, $ids);
+        $cost = static function (array $chosen) use ($DB): int {
+            $before = $DB->perf_get_queries();
+            db_readiness::plan_for($chosen);
+
+            return $DB->perf_get_queries() - $before;
+        };
+        db_readiness::plan_for($ids);
+        $one = $cost([$ids[0]]);
+        $six = $cost($ids);
+        // An experiment more is at most its own design read from its row, not the line's sittings again.
+        $this->assertLessThanOrEqual($one + 5, $six, 'read once for all of them');
+
+        // Three sittings of each begun: own engine attempts with 4 answers. One of them is bound to an ended sitting too.
+        foreach ($experiments as [$runid, $instance]) {
+            $open = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $runid,
+                'status' => attempt_scheduler::STATUS_QUEUED], 'id', 'id', 0, 3));
+            foreach ($open as $n => $id) {
+                $person = $generator->create_person(['runid' => $runid, 'moodleuserid' => 8000 + $id]);
+                $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) ['instance' => $instance,
+                    'userid' => 8000 + $id, 'uniqueid' => 0, 'attemptstate' => 'inprogress', 'attemptstopcriteria' => '',
+                    'questionsattempted' => 4, 'timecreated' => time(), 'timemodified' => time()]);
+                $DB->update_record('local_catquizlab_attempt', (object) ['id' => $id, 'engineattemptid' => $engine,
+                    'personid' => $person->id]);
+                if ($n === 0) {
+                    $ended = (int) $DB->get_field('local_catquizlab_attempt', 'MIN(id)', ['runid' => $runid,
+                        'status' => attempt_scheduler::STATUS_COLLECTED]);
+                    $DB->set_field('local_catquizlab_attempt', 'engineattemptid', $engine, ['id' => $ended]);
+                }
+            }
+        }
+        $this->assertSame($six + 1, $cost($ids), 'one query more for all that are bound, however many');
+        $all = db_readiness::plan_for($ids);
+        $this->assertSame(6 * 2 * 4, $all['stored'], 'an attempt also bound to an ended sitting credits none');
+        $sum = ['sittings' => 0, 'budget' => 0, 'stored' => 0, 'answers' => 0, 'answersmin' => 0];
+        $runs = [];
+        foreach ($ids as $id) {
+            $plan = db_readiness::plan($id);
+            foreach (array_keys($sum) as $key) {
+                $sum[$key] += $plan[$key];
+            }
+            $runs += $plan['runs'];
+        }
+        $this->assertSame($sum, array_intersect_key($all, $sum), 'the same as each by itself');
+        $this->assertSame($runs, $all['runs']);
+        // Looked up by an index: without it each look-up reads every sitting of the site.
+        $this->assertContains(['engineattemptid'], array_column($DB->get_indexes('local_catquizlab_attempt'), 'columns'));
+    }
 }

@@ -95,8 +95,10 @@ Mindestwert. Unter PostgreSQL ist der Befund `na`.
 
 ### Plan und Bedarf (#182 AK04)
 
-`plan($experimentid | $runid)`: eine gruppierte Abfrage der offenen Bearbeitungen je Run mit den bereits gespeicherten
-Antworten (`adaptivequiz_attempt.questionsattempted`), eine der Pools; je Run das Design.
+`plan($experimentid | $runid)`: je eine Abfrage der Bearbeitungen je Run, der bereits gespeicherten Antworten
+(`adaptivequiz_attempt.questionsattempted`), doppelt gebundener Engine-Versuche und der Pools; je Run das Design.
+`plan_for()` liest dasselbe einmal für alle Experimente der Warteschlange
+([Ladezeit der Einstellungsseite](ladezeit-seiten.md)).
 
 - je Run: `max` = maximale Items des Designs, sonst die Poolgröße; `min` = minimale Items, höchstens `max`
 - `budget` = Σ offene Bearbeitungen × max

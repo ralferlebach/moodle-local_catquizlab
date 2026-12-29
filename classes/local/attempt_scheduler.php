@@ -313,14 +313,14 @@ class attempt_scheduler {
         // attempt: a queue of 1600 would otherwise be 1600 lookups to draw one
         // line of text.
         $rows = $DB->get_records_sql(
-            'SELECT a.runid, r.experimentid, r.status AS runstatus, r.manifestjson,
-                    SUM(CASE WHEN a.nextruntime <= :now THEN 1 ELSE 0 END) AS due,
-                    COUNT(1) AS total
-               FROM {local_catquizlab_attempt} a
-               JOIN {local_catquizlab_run} r ON r.id = a.runid
-              WHERE a.status = :queued'
-              . ($experimentid > 0 ? ' AND r.experimentid = :experimentid' : '')
-              . ' GROUP BY a.runid, r.experimentid, r.status, r.manifestjson',
+            // Counted first, the runs joined to the counts: grouping by the manifest compared it for every sitting, a
+            // quarter of a second on each page of a site with 66,000 queued ones (2026122900).
+            'SELECT q.runid, r.experimentid, r.status AS runstatus, r.manifestjson, q.due, q.total
+               FROM (SELECT runid, SUM(CASE WHEN nextruntime <= :now THEN 1 ELSE 0 END) AS due, COUNT(1) AS total
+                       FROM {local_catquizlab_attempt}
+                      WHERE status = :queued' . $scope . '
+                   GROUP BY runid) q
+               JOIN {local_catquizlab_run} r ON r.id = q.runid',
             ['now' => $now, 'queued' => self::STATUS_QUEUED] + $scopeparams
         );
 

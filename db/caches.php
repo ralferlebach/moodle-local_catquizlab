@@ -52,4 +52,13 @@ $definitions = [
         'staticacceleration' => true,
         'ttl' => DAYSECS,
     ],
+    // Whether the two download hosts answered, as a page view learned it: a view stores nothing in the database (#199),
+    // and a server without a way out must not wait for them on every page.
+    'preflight' => [
+        'mode' => cache_store::MODE_APPLICATION,
+        'simplekeys' => true,
+        'simpledata' => true,
+        'staticacceleration' => true,
+        'ttl' => DAYSECS,
+    ],
 ];

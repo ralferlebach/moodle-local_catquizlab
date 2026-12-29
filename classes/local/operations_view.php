@@ -59,6 +59,8 @@ class operations_view {
 
         $pageurl = new \moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']);
 
+        // This page is where somebody prepares the installation, so it asks the download hosts; the others show the answer.
+        worker_runtime::ask_network();
         $wizard = \local_catquizlab\local\setup_wizard::state();
         $runtime = \local_catquizlab\local\worker_runtime::verify();
         $health = system_health::health();
