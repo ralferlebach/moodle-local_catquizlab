@@ -471,17 +471,70 @@ class run_log {
         }
 
         if (isset($detail['reason']) && is_string($detail['reason'])) {
-            return $detail['reason'];
+            return reason_catalog::text($detail['reason']);
+        }
+        if (isset($detail['from'], $detail['to'], $detail['why'])) {
+            return get_string('runlog:statuschange', 'local_catquizlab', (object) [
+                'from' => self::words('status:', (string) $detail['from']),
+                'to' => self::words('status:', (string) $detail['to']),
+                'why' => self::why((string) $detail['why']),
+            ]);
         }
 
         $parts = [];
         foreach ($detail as $key => $value) {
             if (is_scalar($value)) {
-                $parts[] = $key . ': ' . $value;
+                $parts[] = self::words('runlog:key_', (string) $key) . ': '
+                    . (is_string($value) ? self::why($value) : (is_float($value) ? format_float($value, 2) : (int) $value));
             }
         }
 
         return implode(', ', $parts);
+    }
+
+    /**
+     * Why something happened to a run, in the reader's language.
+     *
+     * @param string $why The code, or what was written in words.
+     * @return string
+     */
+    protected static function why(string $why): string {
+        if (preg_match('/^failed: (.+)$/s', $why, $m)) {
+            return get_string('runwhy:failed', 'local_catquizlab', reason_catalog::text($m[1]));
+        }
+        if (preg_match('/^circuit_breaker:([a-z0-9_]+)$/', $why, $m)) {
+            return get_string('status:pausedbreaker', 'local_catquizlab', reason_catalog::label($m[1]));
+        }
+        $said = self::words('runwhy:', $why);
+
+        if ($said !== $why) {
+            return $said;
+        }
+        $said = reason_catalog::text($why);
+
+        return $said !== $why ? $said : stored_text::value($why);
+    }
+
+    /**
+     * A code in words, or the code where no words are known for it.
+     *
+     * @param string $kind What the string's name begins with.
+     * @param string $code The code.
+     * @return string
+     */
+    protected static function words(string $kind, string $code): string {
+        return preg_match('/^[a-z0-9_-]+$/', $code) && get_string_manager()->string_exists($kind . $code, 'local_catquizlab')
+            ? get_string($kind . $code, 'local_catquizlab') : $code;
+    }
+
+    /**
+     * A step of the setup in the reader's language.
+     *
+     * @param string $stage The step's code.
+     * @return string
+     */
+    public static function stage_label(string $stage): string {
+        return self::words('stage:', $stage);
     }
 
     /**
@@ -491,8 +544,6 @@ class run_log {
      * @return string
      */
     public static function event_label(string $event): string {
-        $key = 'runlog:event_' . $event;
-
-        return get_string_manager()->string_exists($key, 'local_catquizlab') ? get_string($key, 'local_catquizlab') : $event;
+        return self::words('runlog:event_', $event);
     }
 }

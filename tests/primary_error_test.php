@@ -663,4 +663,42 @@ final class primary_error_test extends \externallib_advanced_testcase {
         }
         unset($CFG->local_catquizlab_testfaults);
     }
+
+    /**
+     * "The course module is not there" stands only when the run's activity is gone; otherwise the server failed for now
+     * and the sitting is tried again (CLARA, 29.12.2026: two runs stopped at once although nothing was missing).
+     *
+     * @return void
+     */
+    public function test_a_missing_activity_is_checked_before_a_run_is_stopped_for_it(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $page = $this->getDataGenerator()->create_module('page', ['course' => $this->getDataGenerator()->create_course()->id]);
+        $run = $generator->create_run();
+        $DB->set_field('local_catquizlab_run', 'testcmid', $page->cmid, ['id' => $run->id]);
+
+        $this->assertSame('http_error', reason_catalog::confirmed('invalid_course_module', (int) $run->id));
+        $this->assertSame('permission_denied', reason_catalog::confirmed('permission_denied', (int) $run->id));
+
+        \local_catquizlab\local\core_compat::delete_module((int) $page->cmid);
+        $this->assertSame('invalid_course_module', reason_catalog::confirmed('invalid_course_module', (int) $run->id));
+    }
+
+    /**
+     * A failure names the page of the site, not "https:<path>", and stays the same for every sitting.
+     *
+     * @return void
+     */
+    public function test_a_failure_names_the_page_that_failed(): void {
+        global $CFG;
+
+        $this->assertSame(
+            '[nav:http-500] Opening mod/adaptivequiz/view.php answered HTTP 500. Nothing clicked.',
+            circuit_breaker::normalise(
+                "[nav:http-500] Opening {$CFG->wwwroot}/mod/adaptivequiz/view.php answered HTTP 500. Nothing clicked."
+            )
+        );
+        $this->assertSame('in <path> on line 3', circuit_breaker::normalise('in /var/www/moodle/lib/x.php on line 3'));
+    }
 }

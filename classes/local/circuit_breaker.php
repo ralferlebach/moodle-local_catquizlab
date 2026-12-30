@@ -330,6 +330,8 @@ class circuit_breaker {
      * @return string
      */
     public static function normalise(string $error): string {
+        global $CFG;
+
         $error = trim($error);
         if ($error === '') {
             return get_string('circuit:nomessage', 'local_catquizlab');
@@ -338,7 +340,9 @@ class circuit_breaker {
         $error = (string) preg_replace('/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*/', '<time>', $error);
         $error = (string) preg_replace('/\battempt\s*#?\d+/i', 'attempt <n>', $error);
         $error = (string) preg_replace('/\b(id|runid|questionid|userid|slot)\s*[=:]\s*\d+/i', '$1=<n>', $error);
-        $error = (string) preg_replace('#(/[\w./-]+){2,}#', '<path>', $error);
+        // A page of this site by its place in it, which is the same in every report; a file of the server without its path.
+        $error = str_replace($CFG->wwwroot . '/', '', $error);
+        $error = (string) preg_replace('#(?<![\w.:/])(/[\w./-]+){2,}#', '<path>', $error);
         $error = (string) preg_replace('/\b[0-9a-f]{16,}\b/i', '<hash>', $error);
         $error = (string) preg_replace('/\s+/', ' ', $error);
 

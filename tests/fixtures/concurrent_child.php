@@ -17,7 +17,8 @@
 /**
  * One of several processes doing the same thing at once (#186 AK02/AK03, finding of 09.12.2026), started by
  * concurrent_setup_test on the PHPUnit database: waits for the go marker, then plays its role and prints what it got as
- * one JSON line. Roles: create_sweep, create_missing_runs, provision, start.
+ * one JSON line. Roles: create_sweep, create_missing_runs, provision, start, keep, addactivity, holdcourse, addwhileheld (the last
+ * three with a course module to copy instead of an experiment).
  *
  * @package    local_catquizlab
  * @category   test
@@ -46,6 +47,7 @@ use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\kept_state;
+use local_catquizlab\local\test_provisioner;
 
 [, $role, $go, $experimentid] = $argv + [null, '', '', 0];
 $experimentid = (int) $experimentid;
@@ -72,6 +74,26 @@ try {
             break;
         case 'start':
             $out += experiment_runner::start($experimentid);
+            break;
+        case 'holdcourse':
+            // As another setup does while it adds its activity.
+            $courseid = (int) $DB->get_field('course_modules', 'course', ['id' => $experimentid]);
+            $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_section')->get_lock('course' . $courseid, 5);
+            sleep(4);
+            $lock->release();
+            break;
+        case 'addwhileheld':
+            sleep(1);
+            test_provisioner::$busywait = 0;
+            // Goes on as the next one.
+        case 'addactivity':
+            require_once($CFG->dirroot . '/course/lib.php');
+            require_once($CFG->dirroot . '/course/modlib.php');
+            [$course, $cm] = get_course_and_cm_from_cmid($experimentid);
+            [, , , $info] = get_moduleinfo_data($cm->get_course_module_record(true), $course);
+            unset($info->id, $info->instance, $info->coursemodule, $info->update);
+            $info->section = $cm->sectionnum;
+            $out['cmid'] = (int) test_provisioner::add_activity($info, $course)->coursemodule;
             break;
         case 'keep':
             // Many keys nobody has written yet, in the same order in every process: they meet at some of them.

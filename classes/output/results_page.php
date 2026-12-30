@@ -3077,7 +3077,9 @@ class results_page {
             if ($entry['outcome'] === \local_catquizlab\local\attempt_history::FAILED) {
                 $retries++;
             }
-            if ($entry['reasoncode'] !== '') {
+            // What the history notes with a code of its own, a cleanup for instance, is no end.
+            $note = in_array($entry['outcome'], \local_catquizlab\local\attempt_history::NOTES, true);
+            if ($entry['reasoncode'] !== '' && !$note) {
                 $end = $entry;
             }
         }

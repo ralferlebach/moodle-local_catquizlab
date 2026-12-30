@@ -151,7 +151,7 @@ class status_report {
                     ? get_string('report:waitingfortask', $component, (object) [
                         'task' => get_string('task:orchestraterun', $component),
                         'due'  => $task['due'],
-                    ]) . ' ' . $cron['detail']
+                    ]) . ($task['failed'] ? ' ' . self::last_setup_failure($runid) : '') . ' ' . $cron['detail']
                     : get_string('report:notaskqueued', $component) . ' ' . $cron['detail'],
                 [
                     'label'   => get_string('action:provision', $component),
@@ -550,6 +550,7 @@ class status_report {
 
             return [
                 'id'  => (int) $row->id,
+                'failed' => (int) $row->faildelay > 0,
                 'due' => $due <= time()
                     ? get_string('task:duenow', $component)
                     : get_string('task:duein', $component, duration::human($due - time())),
@@ -557,6 +558,22 @@ class status_report {
         }
 
         return null;
+    }
+
+    /**
+     * Why the last try to set a run up failed, as its log has it. The page said only that it would be tried again.
+     *
+     * @param int $runid The run.
+     * @return string The sentence, '' when the log has no reason.
+     */
+    protected static function last_setup_failure(int $runid): string {
+        global $DB;
+
+        $failed = ['runid' => $runid, 'event' => run_log::STAGE_FAILED];
+        $row = array_values($DB->get_records('local_catquizlab_runlog', $failed, 'id DESC', 'id, detail', 0, 1))[0] ?? null;
+        $reason = (string) ((json_decode((string) ($row->detail ?? ''), true) ?: [])['reason'] ?? '');
+
+        return $reason === '' ? '' : get_string('report:lastsetupfailed', 'local_catquizlab', shorten_text($reason, 200));
     }
 
     /**

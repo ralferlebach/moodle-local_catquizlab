@@ -714,7 +714,10 @@ class run_orchestrator {
         try {
             $result = self::dispatch_stage($stage, $context);
         } catch (\Throwable $e) {
-            run_log::finish_step($token, false, ['reason' => $e->getMessage()]);
+            // With what the database said, which Moodle's message leaves out unless debugging is on.
+            $said = $e instanceof \moodle_exception ? trim(explode("\n", (string) $e->debuginfo)[0]) : '';
+            $reason = $e->getMessage() . ($said !== '' && strpos($e->getMessage(), $said) === false ? ' (' . $said . ')' : '');
+            run_log::finish_step($token, false, ['reason' => $reason]);
             debug_trace::exception(debug_trace::LIFECYCLE, 'stage_exception', $e, (int) ($context['runid'] ?? 0));
             throw $e;
         }
@@ -943,7 +946,15 @@ class run_orchestrator {
             'section' => $container['sectionnum'],
         ]);
 
-        $testcmid = test_provisioner::create($runid, $root, self::subscale_ids($runid), $options);
+        try {
+            $testcmid = test_provisioner::create($runid, $root, self::subscale_ids($runid), $options);
+        } catch (\moodle_exception $e) {
+            if ($e->errorcode !== 'container:sectionbusy') {
+                throw $e;
+            }
+            // Another run's setup is adding its activity to the course: tried again within the setup's own bound.
+            return ['failed' => true, 'reason' => experiment_container::REASON_BUSY, 'testcmid' => 0];
+        }
 
         // A null here used to pass as success, which is how a run with no CAT
         // activity at all ended up scheduled.

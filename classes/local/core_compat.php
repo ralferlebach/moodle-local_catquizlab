@@ -138,4 +138,26 @@ final class core_compat {
         require_once($CFG->dirroot . '/course/lib.php');
         course_delete_module($cmid);
     }
+
+    /**
+     * Have the course structure read from the database again after a change that was rolled back.
+     *
+     * The structure in the cache that all processes share carries the course's revision, a time that is counted up. What
+     * was read inside the rolled back transaction has a revision ahead of the course's own, and Moodle takes the newer
+     * one for the better: counting up once does not always get past it. So it is counted up until it does.
+     *
+     * @param int $courseid The course.
+     */
+    public static function forget_course_structure(int $courseid): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/course/lib.php');
+        $cache = \cache::make('core', 'coursemodinfo');
+        for ($i = 0; $i < 100; $i++) {
+            rebuild_course_cache($courseid, true);
+            $kept = $cache->get_versioned($courseid, 1);
+            if (!$kept || (int) $kept->cacherev < (int) $DB->get_field('course', 'cacherev', ['id' => $courseid])) {
+                return;
+            }
+        }
+    }
 }

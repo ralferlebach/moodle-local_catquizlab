@@ -48,6 +48,9 @@ class test_provisioner {
      */
     public const DEFAULT_STRATEGY = 4;
 
+    /** @var int How long, in seconds, a setup waits for another one that is adding its activity to the same course. */
+    public static int $busywait = 60;
+
     /**
      * Translate a normalised experiment definition into provisioning options.
      *
@@ -352,13 +355,59 @@ class test_provisioner {
             $options
         );
 
-        $created = add_moduleinfo($moduleinfo, $course);
-        if (!$created instanceof \stdClass) {
-            throw new \coding_exception('add_moduleinfo() returned no module');
-        }
+        $created = self::add_activity($moduleinfo, $course);
         run_registry::bind_activity($runid, (int) $created->coursemodule);
 
         return (int) $created->coursemodule;
+    }
+
+    /**
+     * Add an activity to the lab's course while sittings of other runs are played in it.
+     *
+     * Moodle adds an activity in one transaction and, inside it, works out every final grade of the course again. That
+     * recalculation reads the course structure, which puts it into the cache all processes share — with an activity only
+     * this transaction can see. Until the commit every page of the course then ended with "Invalid course module ID" and
+     * HTTP 500, for everybody; after a rollback until something else in the course changed. With some ten thousand graded
+     * people in the course the recalculation took minutes (133 s for 5,000 people and 30 activities, MariaDB), and as
+     * long the course's row was locked, for which other setups waited 50 s and then failed. CLARA on 29.12.2026: each
+     * setup of the runs 110 to 113 took 400 to 575 s, runs 110 and 111 were stopped by it and 14 setups failed.
+     *
+     * So: the grades are not recalculated here but when somebody opens the gradebook, as Moodle does for its own form;
+     * one setup at a time adds an activity to a course; and a failed one leaves nothing of itself in the cache.
+     *
+     * @param \stdClass $moduleinfo The activity.
+     * @param \stdClass $course The course.
+     * @return \stdClass What add_moduleinfo() returned.
+     * @throws \moodle_exception 'container:sectionbusy' when another setup keeps the course for too long.
+     */
+    public static function add_activity(\stdClass $moduleinfo, \stdClass $course): \stdClass {
+        global $DB;
+
+        // The mark of Moodle's own form: a recalculation that takes long is put off.
+        $moduleinfo->frontend = true;
+        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_section')
+            ->get_lock('course' . $course->id, self::$busywait);
+        if (!$lock) {
+            throw new \moodle_exception('container:sectionbusy', 'local_catquizlab');
+        }
+        $within = $DB->is_transaction_started();
+        try {
+            $created = add_moduleinfo($moduleinfo, $course);
+            if (!$created instanceof \stdClass) {
+                throw new \coding_exception('add_moduleinfo() returned no module');
+            }
+
+            return $created;
+        } catch (\Throwable $e) {
+            if (!$within) {
+                // Undone here, not when the process ends: what is recorded about the failure must stay.
+                $DB->force_transaction_rollback();
+            }
+            core_compat::forget_course_structure((int) $course->id);
+            throw $e;
+        } finally {
+            $lock->release();
+        }
     }
 
     /**

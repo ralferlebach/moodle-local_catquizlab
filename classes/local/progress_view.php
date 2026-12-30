@@ -246,7 +246,7 @@ class progress_view {
                     // resume's can read again on request.
                     'dbreadiness' => self::readiness_before_start($experimentid, $status),
                     'experimentid' => $experimentid,
-                    'queued'       => execution_queue::state_of($experimentid),
+                    'queued'       => execution_queue::state_of($experimentid) === execution_queue::WAITING,
                     'formurl'      => (new \moodle_url('/local/catquizlab/runs.php'))->out(false),
                     'sesskey'      => sesskey(),
                 ]

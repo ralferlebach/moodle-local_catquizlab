@@ -266,11 +266,24 @@ class reason_catalog {
      * @return string
      */
     public static function label(string $code): string {
-        $key = 'reason:' . $code;
+        $manager = get_string_manager();
+        $component = 'local_catquizlab';
+        if ($manager->string_exists('reason:' . $code, $component)) {
+            return get_string('reason:' . $code, $component);
+        }
+        // What the history notes beside the ends (attempt_history::NOTES): the group in words, then the finding.
+        if (preg_match('/^hygiene_(?:kept_)?(.+)$/', $code, $m)) {
+            return get_string('reason:hygiene', $component, stored_text::value($m[1]));
+        }
+        if ($code === 'done' || preg_match('/^(deferred|blocked|nothing|artefact):/', $code)) {
+            return get_string('reason:paramcleanup', $component, stored_text::value($code));
+        }
+        if (preg_match('/^(reconcile-|late-report)/', $code)) {
+            return get_string('reason:hostreconciled', $component);
+        }
+        $said = stored_text::value($code);
 
-        return get_string_manager()->string_exists($key, 'local_catquizlab')
-            ? get_string($key, 'local_catquizlab')
-            : $code;
+        return $said !== $code ? get_string('reason:usagerefused', $component, $said) : $code;
     }
 
     /**
@@ -400,6 +413,35 @@ class reason_catalog {
         }
 
         return self::failure($message, $diagnosis);
+    }
+
+    /**
+     * A reported failure, held against the site where the site can tell.
+     *
+     * "The course module is not there" is permanent: the sitting is held at once and the run soon after. Moodle also says
+     * it about an activity that is there — for a page that came upon the course while another activity was being added to
+     * it (CLARA, runs 110 and 111), or about any other record it did not find. So it stands only when the run's activity
+     * is really gone. Otherwise the server failed, for now, and the sitting is tried again.
+     *
+     * @param string $code The code as reported().
+     * @param int $runid The sitting's run.
+     * @return string One of FAILURES.
+     */
+    public static function confirmed(string $code, int $runid): string {
+        global $DB;
+
+        if ($code !== 'invalid_course_module') {
+            return $code;
+        }
+        $there = $DB->record_exists_sql(
+            'SELECT 1
+               FROM {local_catquizlab_run} r
+               JOIN {course_modules} cm ON cm.id = r.testcmid
+              WHERE r.id = ?',
+            [$runid]
+        );
+
+        return $there ? 'http_error' : $code;
     }
 
     /**

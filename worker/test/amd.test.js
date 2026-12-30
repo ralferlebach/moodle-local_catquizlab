@@ -106,6 +106,33 @@ test('page_reload: without storage the page is reloaded all the same', async() =
     });
 });
 
+test('page_reload: a page that is being left is not reloaded; if nothing comes of the click, later', async() => {
+    await lab.open('', async(page) => {
+        const before = lab.served();
+        const wait = await page.evaluate(async() => {
+            const {reload} = await import('local_catquizlab/page_reload');
+            window.dispatchEvent(new Event('beforeunload', {cancelable: true}));
+            let asked = 0;
+            window.setTimeout = (callback, delay) => {
+                window.later = callback;
+                asked = delay;
+                return 1;
+            };
+            reload();
+            return asked;
+        });
+        assert.ok(wait > 25000 && wait <= 30000, `put off by ${wait} ms`);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.strictEqual(lab.served(), before, 'what was clicked goes first');
+        await Promise.all([page.waitForNavigation(), page.evaluate(() => {
+            const now = Date.now() + 31000;
+            Date.now = () => now;
+            window.later();
+        })]);
+        assert.strictEqual(lab.served(), before + 1, 'a download, for instance: the page is reloaded after all');
+    });
+});
+
 // --- The markers of a plot from the keyboard -----------------------------------------------------------------------
 
 const PLOT = '<button id="outside">x</button><div data-region="catquizlab-chart-points"><svg width="200" height="60">'

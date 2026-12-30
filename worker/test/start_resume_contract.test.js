@@ -36,6 +36,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
+// Pages that fail are opened again at once here.
+process.env.CATQUIZLAB_REOPEN_WAITS = '0,0';
 // CATQUIZLAB_WORKER_SCRIPT: another worker (the RED run against 0.7.96).
 const worker = require(process.env.CATQUIZLAB_WORKER_SCRIPT || '../run_attempt.js');
 const nav = require('../navigation.js');
@@ -73,11 +75,12 @@ const DASHBOARD = `<html><head><title>Dashboard</title></head><body id="page-my-
 /**
  * A stand-in for the host: the activity page as given, attempt.php recorded.
  *
- * @param {object} viewpage {status, html} of view.php.
+ * @param {object} viewpage {status, html, failures} of view.php; failures: how often it ends with HTTP 500 first.
  * @returns {Promise<{server: object, base: string, seen: string[]}>}
  */
 function hostServer(viewpage) {
     const seen = [];
+    let opened = 0;
     const server = http.createServer((request, response) => {
         const url = new URL(request.url, 'http://localhost');
         let body = '';
@@ -118,6 +121,12 @@ function hostServer(viewpage) {
             if (viewpage.redirect && url.searchParams.get('id') === '5') {
                 response.writeHead(303, {Location: viewpage.redirect});
                 response.end();
+                return;
+            }
+            opened++;
+            if (opened <= (viewpage.failures || 0)) {
+                response.writeHead(500, {'Content-Type': 'text/html; charset=utf-8'});
+                response.end(ERRORCODEPAGE('invalidcoursemodule', 'Invalid course module ID'));
                 return;
             }
             response.writeHead(viewpage.status || 200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -276,6 +285,24 @@ test('an activity page answered with HTTP 500 is a navigation failure, not a pag
     }
     assert.match(String(result.error && result.error.message), /\[nav:http-500\]/);
     assert.strictEqual(worker.reasonOf(result.error.message), '', 'the server classifies it, never identity');
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('an activity page that fails for a moment is opened again and the attempt continued', async(t) => {
+    const result = await play({failures: 2, html: ACTIVITY(resume(CONTINUE))}, false);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.strictEqual(result.error, null, String(result.error));
+    assert.deepStrictEqual(result.seen, ['GET resume='], 'continued once, nothing clicked before');
+});
+
+test('an activity page that goes on failing is reported, with how often it was opened', async(t) => {
+    const result = await play({failures: 9, html: ACTIVITY(resume(CONTINUE))}, false);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:http-500\].*Opened 3 times\.$/);
     assert.deepStrictEqual(result.seen, []);
 });
 

@@ -1613,14 +1613,42 @@ async function readEngineAttemptId(page) {
     return parseEngineAttemptId(page.url());
 }
 
+// How long to wait before a page that ended with a server error is opened again, in milliseconds. Opening a page changes
+// nothing, and what makes Moodle fail on one is often over a moment later — an activity being added to the course does
+// it (CLARA, 29.12.2026). Without this a passing error cost the sitting a try, and the run its streak.
+const REOPEN_WAITS = (process.env.CATQUIZLAB_REOPEN_WAITS || '2,5,10,20').split(',')
+    .map((seconds) => 1000 * Number(seconds)).filter((wait) => wait >= 0);
+
+/**
+ * Navigate to a URL, again after a server error (HTTP 5xx), and wait for the network to settle.
+ *
+ * @param {object} page The Puppeteer page.
+ * @param {string} url The destination URL.
+ * @param {number[]} waits The waits before each further try.
+ * @returns {Promise<{status: number, url: string}>}
+ */
+async function gotoSettle(page, url, waits = REOPEN_WAITS) {
+    for (let round = 0; ; round++) {
+        try {
+            return await openOnce(page, url);
+        } catch (error) {
+            if (round >= waits.length || !/^\[nav:http-5/.test(String(error.message))) {
+                throw round === 0 ? error : new Error(`${error.message} Opened ${round + 1} times.`);
+            }
+            console.error(`${error.message} Opened again in ${waits[round] / 1000} s.`);
+            await new Promise((resolve) => setTimeout(resolve, waits[round]));
+        }
+    }
+}
+
 /**
  * Navigate to a URL and wait for the network to settle, tolerating slow idles.
  *
  * @param {object} page The Puppeteer page.
  * @param {string} url The destination URL.
- * @returns {Promise<void>}
+ * @returns {Promise<{status: number, url: string}>}
  */
-async function gotoSettle(page, url) {
+async function openOnce(page, url) {
     let firstError = null;
     let response = null;
 

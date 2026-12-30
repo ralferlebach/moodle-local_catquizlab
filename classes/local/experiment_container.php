@@ -274,7 +274,11 @@ class experiment_container {
                 $transaction->allow_commit();
             } catch (\Throwable $e) {
                 // Neither the section nor its assignment stays; rollback() rethrows, said here for the reader.
-                $transaction->rollback($e);
+                try {
+                    $transaction->rollback($e);
+                } finally {
+                    core_compat::forget_course_structure($courseid);
+                }
                 throw $e;
             }
         } finally {

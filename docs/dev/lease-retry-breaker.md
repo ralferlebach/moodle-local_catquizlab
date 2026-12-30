@@ -84,7 +84,8 @@ Navigationsfehler entscheidet der Primärfehler (`reason_catalog::primary_cause(
 |---|---|---|---|
 | HTTP 5xx oder PHP-Fatal | `http_error` | `capacity` | Wiederholung mit Backoff |
 | 401/403, `nopermissions`, `requireloginerror` … | `permission_denied` | `permission` | sofort angehalten, Lauf nach drei in Folge |
-| `invalidcoursemodule`, HTTP 404 der Aktivität | `invalid_course_module` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| `invalidcoursemodule`, HTTP 404 der Aktivität, und die Aktivität des Laufs fehlt wirklich (`confirmed()`, seit 2026123000) | `invalid_course_module` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| dasselbe, die Aktivität ist aber da | `http_error` | `capacity` | Wiederholung mit Backoff ([Einrichtung im Betrieb](einrichtung-im-betrieb.md)) |
 | keiner | Code des Worker-Tags | wie bisher | wie bisher |
 
 Der Worker unterscheidet Moodles Fehlerseite nach ihrem Fehlercode (`[nav:invalid-cm]`, `[nav:no-permission]`,

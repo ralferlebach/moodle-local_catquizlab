@@ -925,7 +925,7 @@ class attempt_collector {
         }
         attempt_history::record($attemptid, self::CLEANUP_EVENT, [
             'reasoncode' => \core_text::substr($decision, 0, 40),
-            'detail' => 'engine person parameters after the stored trace: ' . $decision,
+            'detail' => stored_text::to_store('paramcleanup', $decision),
             'extra' => ['cleanup' => ['decision' => $decision] + $facts],
         ]);
     }

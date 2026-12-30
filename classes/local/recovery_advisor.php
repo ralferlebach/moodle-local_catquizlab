@@ -37,6 +37,30 @@ namespace local_catquizlab\local;
  */
 class recovery_advisor {
     /**
+     * What is known about why the runs are held, where the plugin itself was the cause.
+     *
+     * @param string $heldsql Which runs are held.
+     * @param mixed[] $heldparams Its parameters.
+     * @return string A sentence with a space before it, or ''.
+     */
+    protected static function known_cause(string $heldsql, array $heldparams): string {
+        global $DB;
+
+        $known = '';
+        foreach (
+            ['Division by zero' => 'recovery:causedivision', '[nav:http-500]' => 'recovery:causecourse'] as $error => $string
+        ) {
+            $like = $DB->sql_like('lasterror', ':lasterror');
+            $params = $heldparams + ['lasterror' => '%' . $DB->sql_like_escape($error) . '%'];
+            if ($DB->record_exists_select('local_catquizlab_run', "({$heldsql}) AND {$like}", $params)) {
+                $known .= ' ' . get_string($string, 'local_catquizlab');
+            }
+        }
+
+        return $known;
+    }
+
+    /**
      * The first thing standing in the way, if anything is.
      *
      * @param int $experimentid The experiment in view, or 0.
@@ -56,7 +80,7 @@ class recovery_advisor {
         $heldcount = $DB->count_records_select('local_catquizlab_run', $heldsql, $heldparams);
         if ($heldcount > 1) {
             return self::problem(
-                get_string('recovery:problemheldmany', $component, $heldcount),
+                get_string('recovery:problemheldmany', $component, $heldcount) . self::known_cause($heldsql, $heldparams),
                 get_string('recovery:actionheldmany', $component, $heldcount),
                 'resetallheld'
             );
@@ -79,7 +103,8 @@ class recovery_advisor {
                 $run = reset($held);
 
                 return self::problem(
-                    get_string('recovery:problemheld', $component, (int) $run->id),
+                    get_string('recovery:problemheld', $component, (int) $run->id)
+                        . self::known_cause('id = :one', ['one' => (int) $run->id]),
                     get_string('circuit:showdetail', $component),
                     null,
                     (new \moodle_url('/local/catquizlab/logs.php', ['runid' => (int) $run->id,

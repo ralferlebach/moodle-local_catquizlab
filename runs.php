@@ -1269,20 +1269,27 @@ if ($runid > 0) {
         $filterparams = ['runid' => $runid, 'reasonrunid' => $runid, 'reason' => $reason];
     }
     $codes = $DB->get_records_sql(
-        'SELECT reasoncode, COUNT(1) AS n FROM {local_catquizlab_attemptlog}
-          WHERE runid = :runid AND reasoncode IS NOT NULL GROUP BY reasoncode ORDER BY reasoncode',
+        'SELECT MIN(id) AS id, reasoncode, outcome, COUNT(1) AS n FROM {local_catquizlab_attemptlog}
+          WHERE runid = :runid AND reasoncode IS NOT NULL GROUP BY reasoncode, outcome ORDER BY reasoncode',
         ['runid' => $runid]
     );
-    $reasonchoices = [];
+    // Why executions ended, apart from what else the history notes with a code: a cleanup is no end.
+    $endedfor = [];
+    $recorded = [];
     foreach ($codes as $code) {
         $label = \local_catquizlab\local\reason_catalog::label((string) $code->reasoncode) . ' (' . (int) $code->n . ')';
-        $reasonchoices[] = $code->reasoncode === $reason
+        $link = $code->reasoncode === $reason
             ? html_writer::tag('strong', s($label))
             : html_writer::link(
                 new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid, 'reason' => $code->reasoncode]),
                 s($label),
                 ['data-reason' => $code->reasoncode]
             );
+        if (in_array($code->outcome, \local_catquizlab\local\attempt_history::NOTES, true)) {
+            $recorded[] = $link;
+        } else {
+            $endedfor[] = $link;
+        }
     }
 
     $troubled = $DB->get_records_select(
@@ -1301,12 +1308,15 @@ if ($runid > 0) {
     echo $OUTPUT->heading(get_string('attempt:diagnostics', $component), 4);
     echo html_writer::tag('p', get_string('attempt:diagnosticsexplain', $component), ['class' => 'text-muted']);
     echo html_writer::tag('p', implode(' · ', $choices), ['class' => 'small']);
-    if ($reasonchoices !== []) {
-        echo html_writer::tag(
-            'p',
-            get_string('reason:filter', $component) . ': ' . implode(' · ', $reasonchoices),
-            ['class' => 'small', 'data-region' => 'catquizlab-reasons']
-        );
+    $filterlines = [['reason:filter', $endedfor, 'reasons'], ['reason:recordedfilter', $recorded, 'recorded']];
+    foreach ($filterlines as [$heading, $links, $region]) {
+        if ($links !== []) {
+            echo html_writer::tag(
+                'p',
+                get_string($heading, $component) . ': ' . implode(' · ', $links),
+                ['class' => 'small', 'data-region' => 'catquizlab-' . $region]
+            );
+        }
     }
     $candebug = has_capability('local/catquizlab:debug', $context);
     if ($candebug) {
@@ -1431,7 +1441,7 @@ if ($runid > 0) {
                 }
                 $text = $facts !== []
                     ? implode(' · ', $facts)
-                    : s(\core_text::substr($entry['detail'], 0, 400));
+                    : s(\core_text::substr($entry['text'], 0, 400));
                 // A failed execution in its parts (#187 AK05): primary and follow-up error, engine attempt and question
                 // usage with the answers stored, the execution, and what to do next.
                 if ($entry['failed']) {
@@ -1689,7 +1699,8 @@ if ($runid > 0) {
                     '',
                     ['data-event' => (string) $entry['event']]
                 )
-                . ($entry['stage'] !== '' ? ' (' . s($entry['stage']) . ')' : ''),
+                . ($entry['stage'] !== ''
+                    ? ' (' . s(\local_catquizlab\local\run_log::stage_label((string) $entry['stage'])) . ')' : ''),
                 s($entry['summary']),
                 $cost,
             ];

@@ -27,6 +27,7 @@ use local_catquizlab\local\execution_queue;
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\experiment_container::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\execution_queue::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\kept_state::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\test_provisioner::class)]
 /**
  * No double objects when the same step runs in several processes at once (#186 AK02/AK03, finding of 09.12.2026):
  * the runs of a sweep, the experiment's section and the start order, each created once — by real processes on the
@@ -40,6 +41,7 @@ use local_catquizlab\local\execution_queue;
  * @covers     \local_catquizlab\local\experiment_container
  * @covers     \local_catquizlab\local\execution_queue
  * @covers     \local_catquizlab\local\kept_state
+ * @covers     \local_catquizlab\local\test_provisioner
  */
 final class concurrent_setup_test extends \advanced_testcase {
     /** @var string The go marker's path. */
@@ -209,5 +211,35 @@ final class concurrent_setup_test extends \advanced_testcase {
             'plugin = ? AND ' . $DB->sql_like('name', '?'),
             ['local_catquizlab', 'kept%']
         ));
+    }
+
+    /**
+     * Setups that add their activities to the lab's course at once: every activity is there and in its section, once.
+     *
+     * @return void
+     */
+    public function test_activities_added_at_once_all_stand_in_their_section(): void {
+        global $DB;
+
+        $page = $this->getDataGenerator()->create_module('page', ['course' => $this->getDataGenerator()->create_course()->id]);
+        $made = array_column($this->together(array_fill(0, 3, ['addactivity', (int) $page->cmid])), 'cmid');
+
+        $this->assertCount(3, array_unique($made));
+        $sectionid = $DB->get_field('course_modules', 'section', ['id' => $page->cmid]);
+        $sequence = array_map('intval', explode(',', $DB->get_field('course_sections', 'sequence', ['id' => $sectionid])));
+        $this->assertEqualsCanonicalizing([(int) $page->cmid, ...$made], $sequence);
+        $this->assertEqualsCanonicalizing($sequence, array_keys(get_fast_modinfo($page->course)->get_cms()));
+    }
+
+    /**
+     * While another setup adds its activity for too long, a setup says so instead of failing in the database.
+     *
+     * @return void
+     */
+    public function test_a_setup_says_that_the_course_is_busy(): void {
+        $page = $this->getDataGenerator()->create_module('page', ['course' => $this->getDataGenerator()->create_course()->id]);
+        $results = $this->together([['holdcourse', (int) $page->cmid], ['addwhileheld', (int) $page->cmid]]);
+
+        $this->assertSame('container:sectionbusy', $results[1]['exception'] ?? '');
     }
 }

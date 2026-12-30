@@ -129,6 +129,10 @@ class attempt_history {
      */
     public const BIND_REFUSED = 'bindrefused';
 
+    /** @var string[] Outcomes that note something about a sitting: their code says no reason why an execution ended. */
+    public const NOTES = [self::RECOVERED, self::STALE, self::BOUND, self::AUDITED, self::DECIDED, self::HYGIENE_KEPT,
+        self::HYGIENE_HANDED, self::BIND_REFUSED, attempt_collector::CLEANUP_EVENT];
+
     /**
      * Ends found before their collected row was written: sitting id => reason code (#134).
      *
@@ -423,7 +427,7 @@ class attempt_history {
      * Everything that happened to one sitting, oldest first.
      *
      * @param int $attemptid The sitting.
-     * @return array<array<mixed>> Rows with tryno, outcome, workerid, detail, when.
+     * @return array<array<mixed>> Rows with tryno, outcome, workerid, detail (as stored), text (for the reader), when.
      */
     public static function of_attempt(int $attemptid): array {
         global $DB;
@@ -444,6 +448,7 @@ class attempt_history {
                 'engineattemptid' => (int) ($row->engineattemptid ?? 0),
                 'runtimems'       => (int) ($row->runtimems ?? 0),
                 'detail'          => (string) ($row->detail ?? ''),
+                'text'            => stored_text::say((string) ($row->detail ?? '')),
                 'diagnosis'       => json_decode((string) ($row->diagnosis ?? ''), true) ?: [],
                 'correlationid'   => (string) ($row->correlationid ?? ''),
                 'reasoncode'      => (string) ($row->reasoncode ?? ''),
@@ -649,7 +654,7 @@ class attempt_history {
             $servertext = get_string('failure:servervalue', $component, (object) [
                 'engineattemptid' => (int) ($server['engineattemptid'] ?? 0),
                 'qubaid' => (int) ($server['qubaid'] ?? 0),
-                'state' => (string) ($server['state'] ?? '') !== '' ? (string) $server['state'] : '–',
+                'state' => (string) ($server['state'] ?? '') !== '' ? stored_text::value((string) $server['state']) : '–',
                 'answered' => (int) ($server['questionsattempted'] ?? 0),
             ]);
         }

@@ -1212,7 +1212,8 @@ class eta {
                 'basis' => in_array($run['reliability'], [self::FINAL, self::STOPPED, self::RECOVERABLE], true)
                     || $own['basis'] === 'none' ? ''
                     : get_string('eta:basis' . $own['basis'], $component, (object) [
-                        'n' => (int) ($run['sample'] ?? 0), 'status' => get_string('eta:' . $run['reliability'], $component)]),
+                        'n' => (int) ($run['sample'] ?? 0), 'status' => get_string($run['remaining'] === null ? 'eta:owntime'
+                            : 'eta:' . $run['reliability'], $component)]),
                 // A finished run's recorded end, said as such; a forecast's end, said as one (#181 AK05).
                 'finish' => $run['finish'] === null ? $na : ($run['reliability'] === self::FINAL
                     ? get_string('eta:finishedat', $component, self::when((int) $run['finish']))

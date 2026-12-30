@@ -235,14 +235,10 @@ class job_complete extends external_api {
                 'executionid' => $execution,
                 // The execution's own end, reported (#194 AK01: global_control::ENDING_STALE).
                 'reasoncode' => 'report_fenced',
-                'detail' => sprintf(
-                    'report of %s, execution #%d (%s), fenced (%s), not applied: %s',
-                    $reporter !== '' ? $reporter : '?',
-                    $execution,
-                    $status,
-                    $fence,
-                    (string) $params['message']
-                ),
+                'detail' => \local_catquizlab\local\stored_text::to_store('reportfenced', (object) [
+                    'worker' => $reporter !== '' ? $reporter : '?', 'execution' => $execution, 'status' => $status,
+                    'fence' => $fence, 'message' => (string) $params['message'],
+                ]),
                 'extra' => (array) (json_decode((string) $params['diagnostics'], true) ?: []) + ['fence' => $fence,
                     'reported' => ['status' => $status, 'engineattemptid' => $engineattemptid, 'runtimems' => $runtimems],
                     'server' => \local_catquizlab\local\engine_identity::snapshot($attemptid, 'job_complete:fenced')],
@@ -301,7 +297,10 @@ class job_complete extends external_api {
         // follow-up error the worker saw.
         $failures = $finished ? [] : self::failed_requests($attempt, $execution);
         $extra = $failures + $reported;
-        $code = $finished ? '' : \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra);
+        $code = $finished ? '' : \local_catquizlab\local\reason_catalog::confirmed(
+            \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra),
+            (int) $attempt->runid
+        );
 
         // Collected means: with a trace (#138). Set where the collector has one.
         $collected = false;

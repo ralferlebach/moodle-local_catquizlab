@@ -195,8 +195,8 @@ class engine_hygiene {
                 $written += attempt_history::record($sittingid, attempt_history::HYGIENE_KEPT, [
                     'engineattemptid' => $row['attemptid'],
                     'reasoncode' => 'hygiene_kept_' . $row['state'],
-                    'detail' => "engine attempt {$row['attemptid']} without a question usage, {$row['ageseconds']} s old: "
-                        . 'kept (a start in progress has this shape)',
+                    'detail' => stored_text::to_store('hygienekept', (object) ['engine' => $row['attemptid'],
+                        'age' => $row['ageseconds']]),
                     'extra' => ['hygiene' => ['engineattemptid' => $row['attemptid'], 'state' => $row['state'],
                         'ageseconds' => $row['ageseconds'], 'decision' => $row['decision']]],
                 ]) > 0 ? 1 : 0;
@@ -513,9 +513,8 @@ class engine_hygiene {
             attempt_history::record($sittingid, attempt_history::HYGIENE_HANDED, [
                 'engineattemptid' => $decision['engineattemptid'],
                 'reasoncode' => 'hygiene_' . $verdict,
-                'detail' => "engine attempt {$decision['engineattemptid']} without a question usage, of no sitting being "
-                    . "played: " . ($decision['handedover'] ? "handed to the host, its verdict: {$verdict}"
-                    : "not handed to the host ({$verdict})"),
+                'detail' => stored_text::to_store($decision['handedover'] ? 'hygienehanded' : 'hygienenothanded', (object) [
+                    'engine' => $decision['engineattemptid'], 'verdict' => $verdict]),
                 'extra' => ['hygiene' => $decision],
             ]);
         }

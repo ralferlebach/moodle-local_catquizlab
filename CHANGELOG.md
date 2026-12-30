@@ -6,15 +6,33 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-29 — Version 2026122901. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-30 — Version 2026123000. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty builds, newest first: 2026122901 (this one), 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-one builds, newest first: 2026123000 (this one), 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026123000 — 2026-12-30 (runs stopped while others were set up, untranslated texts)
+
+#### Fixed
+
+- Setting a run up no longer stops the runs being played. Moodle worked out every grade of the lab's course again for each new activity;
+  with many simulated people that took minutes, in which every page of the course answered with HTTP 500 and other setups failed
+  waiting for the course. Causes, fix and measurement: [docs/dev/einrichtung-im-betrieb.en.md](docs/dev/einrichtung-im-betrieb.en.md)
+- "The course module of the activity is not there" is said, and a run stopped for it, only when the activity is really gone.
+- The worker opens a page again, up to four times, when the server answers with an error.
+- A run waiting for its setup says why the last try failed.
+- The history of a sitting and the log of a run are shown in the reader's language, also what was stored before in another one; every
+  code in them has words in English and German.
+- "Ended because" on a run's page lists only reasons why executions ended. Notes such as a cleanup stand on a line of their own, and
+  a sitting's end reason is no longer taken from them.
+- A page that refreshes itself no longer does so over a click: the start of an experiment could lose its confirmation, and a form could be
+  dropped.
+- The advice for stopped runs names only a cause that was found; the badge "Queued" is shown only while an experiment waits.
 
 ### Build 2026122901 — 2026-12-29 (follow-up of the CI of 2026122800)
 

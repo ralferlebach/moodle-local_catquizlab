@@ -123,13 +123,12 @@ class sitting_bind extends external_api {
                 'executionid' => (int) $params['executionid'],
                 // Not an end of the execution (#194 AK01): it was starting something.
                 'reasoncode' => 'bind_fenced',
-                'detail' => sprintf(
-                    'bind of usage %d by %s, execution #%d, fenced (%s): nothing bound',
-                    (int) $params['qubaid'],
-                    (string) $params['workerid'] !== '' ? (string) $params['workerid'] : '?',
-                    (int) $params['executionid'],
-                    (string) $answer['fence']
-                ),
+                'detail' => \local_catquizlab\local\stored_text::to_store('bindfenced', (object) [
+                    'usage' => (int) $params['qubaid'],
+                    'worker' => (string) $params['workerid'] !== '' ? (string) $params['workerid'] : '?',
+                    'execution' => (int) $params['executionid'],
+                    'fence' => (string) $answer['fence'],
+                ]),
             ]);
         }
         // A refusal about the identity (R2-P0-1): kept in the history with its reason, once per execution and reason.
@@ -139,7 +138,8 @@ class sitting_bind extends external_api {
         $refused = empty($answer['found']) && (string) $answer['fence'] === '';
         if ($refused && !in_array((string) $answer['reason'], $transient, true)) {
             $history = \local_catquizlab\local\attempt_history::class;
-            $note = sprintf('bind of usage %d refused: %s', (int) $params['qubaid'], (string) $answer['reason']);
+            $note = \local_catquizlab\local\stored_text::to_store('bindrefused', (object) [
+                'usage' => (int) $params['qubaid'], 'why' => (string) $answer['reason']]);
             $already = $DB->record_exists_select(
                 'local_catquizlab_attemptlog',
                 'attemptid = :attemptid AND executionid = :executionid AND outcome = :outcome AND '
@@ -169,8 +169,11 @@ class sitting_bind extends external_api {
                 $history::record((int) $params['attemptid'], $history::BOUND, [
                     'workerid' => (string) $params['workerid'],
                     'engineattemptid' => (int) $answer['engineattemptid'],
-                    'detail' => (!empty($answer['newly']) ? 'bound' : 'confirmed') . ': usage ' . (int) $answer['qubaid']
-                        . ', ' . (int) $answer['questionsattempted'] . ' answered, ' . (int) $answer['slots'] . ' presented',
+                    'detail' => \local_catquizlab\local\stored_text::to_store(
+                        !empty($answer['newly']) ? 'bound' : 'confirmed',
+                        (object) ['usage' => (int) $answer['qubaid'], 'answered' => (int) $answer['questionsattempted'],
+                            'presented' => (int) $answer['slots']]
+                    ),
                     'extra' => ['server' => \local_catquizlab\local\engine_identity::snapshot(
                         (int) $params['attemptid'],
                         'sitting_bind'

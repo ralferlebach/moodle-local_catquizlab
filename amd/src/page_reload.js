@@ -32,6 +32,16 @@ const KEY = 'local_catquizlab/notices';
 /** @type {number} Older than this, in milliseconds, they are of another page view. */
 const FRESH = 60000;
 
+/** @type {number} How long, in milliseconds, a click has to bring its page before the page may reload itself again. */
+const PATIENCE = 30000;
+
+/** @type {number} When somebody last sent a form or followed a link here; 0 for never. */
+let left = 0;
+
+window.addEventListener('beforeunload', () => {
+    left = Date.now();
+});
+
 /** @type {string[]} Moodle's kinds of message. */
 const KINDS = ['success', 'info', 'warning', 'danger'];
 
@@ -51,8 +61,17 @@ const standing = () => Array.from(document.querySelectorAll('#user-notifications
 
 /**
  * Reload the page and keep its messages.
+ *
+ * Not while the page is being left: a reload takes the place of what somebody just clicked. The start of an experiment
+ * then lost its confirmation, and a form could be dropped altogether. A click that brings no page, a download for
+ * instance, puts the reload off, no more.
  */
 export const reload = () => {
+    const wait = left + PATIENCE - Date.now();
+    if (wait > 0) {
+        window.setTimeout(reload, wait);
+        return;
+    }
     try {
         window.sessionStorage.setItem(KEY, JSON.stringify({
             at: Date.now(),
