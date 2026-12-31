@@ -763,7 +763,9 @@ class attempt_scheduler {
         }
         $now = $now ?? time();
         $until = $now + worker_registry::HEARTBEAT_TIMEOUT;
-        $where = 'id = :id AND status = :running AND leaseowner = :owner AND executionid = :execution';
+        // Found by its id, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
+        // Every worker does this with every heartbeat, and the time it writes stands in the index on the status.
+        $where = 'id = :id AND COALESCE(status, 0) = :running AND leaseowner = :owner AND executionid = :execution';
         $params = ['id' => $attemptid, 'running' => self::STATUS_RUNNING, 'owner' => $workerid, 'execution' => $execution];
         $DB->execute(
             "UPDATE {local_catquizlab_attempt} SET leaseexpires = :until WHERE {$where} AND leaseexpires >= :now",

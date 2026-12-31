@@ -120,6 +120,8 @@ trait other_processes {
      * @return void
      */
     protected function until(callable $is, string $what): void {
+        global $DB;
+
         for ($i = 0; $i < 3000; $i++) {
             clearstatcache();
             if ($is()) {
@@ -127,6 +129,18 @@ trait other_processes {
             }
             usleep(10000);
         }
-        $this->fail('never happened: ' . $what);
+        // What the processes say that have ended before their time.
+        $said = [];
+        foreach ($this->processes as $which => [$process, $pipes]) {
+            if (!proc_get_status($process)['running']) {
+                $said[$which] = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+            }
+        }
+        // And what the database does for those that are still there: a wait for a lock is seen only here.
+        $connections = $DB->get_records_sql($DB->get_dbfamily() === 'postgres'
+            ? 'SELECT pid AS id, state, wait_event AS waits, query FROM pg_stat_activity WHERE datname = current_database()'
+            : 'SELECT id, time, state AS waits, info AS query FROM information_schema.processlist');
+        $this->fail('never happened: ' . $what . '; ended: ' . json_encode($said) . '; at work: '
+            . json_encode(array_values($connections)));
     }
 }

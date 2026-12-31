@@ -372,6 +372,7 @@ class engine_identity {
             (self::$faults['beforebind'])($sittingid);
         }
         // The write, on the sitting as it was checked: unbound, this execution, this lease holder, running.
+        // Found by its id, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
         $writing = true;
         if (isset(self::$faults['bindwrite'])) {
             (self::$faults['bindwrite'])($sittingid);
@@ -380,7 +381,7 @@ class engine_identity {
             'UPDATE {local_catquizlab_attempt}
                 SET engineattemptid = :shown
               WHERE id = :id AND (engineattemptid IS NULL OR engineattemptid = 0)
-                AND executionid = :execution AND leaseowner = :owner AND status = :running',
+                AND executionid = :execution AND leaseowner = :owner AND COALESCE(status, 0) = :running',
             ['shown' => (int) $shown->id, 'id' => $sittingid, 'execution' => $execution, 'owner' => $workerid,
                 'running' => attempt_scheduler::STATUS_RUNNING]
         );

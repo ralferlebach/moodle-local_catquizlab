@@ -45,7 +45,8 @@ const key = () => {
  * How to find the element with the focus again.
  *
  * @param {Element} node It.
- * @returns {object|null} The closest part there is one of, and its place among the elements that take the focus there.
+ * @returns {object|null} The closest part there is one of, its place among the elements that take the focus there, and how
+ *     far below the window's upper edge it stood.
  */
 const placeOf = (node) => {
     let level = node && node !== document.body ? node.closest(PARTS) : null;
@@ -58,7 +59,8 @@ const placeOf = (node) => {
         }
         // Every row has its bar of actions: only what is there once says where.
         if (document.querySelectorAll(name).length === 1) {
-            return {level: name, index: [...level.querySelectorAll('a[href], button, input, select, summary')].indexOf(node)};
+            return {level: name, index: [...level.querySelectorAll('a[href], button, input, select, summary')].indexOf(node),
+                top: node.getBoundingClientRect().top};
         }
         level = level.parentElement && level.parentElement.closest(PARTS);
     }
@@ -122,13 +124,21 @@ const apply = (view) => {
     });
 };
 
+/**
+ * Put the reader where they were: the element they left by where it stood in the window. What stands above it may have grown
+ * or shrunk meanwhile - another experiment started or ended - and the page's own distance led to other rows then (CI of
+ * 31.12.2026). Without such an element it is the distance.
+ *
+ * @param {object} view What was kept.
+ */
 const putBack = (view) => {
     const level = view.focus && document.querySelector(view.focus.level);
     const target = level && level.querySelectorAll('a[href], button, input, select, summary')[view.focus.index];
     if (target) {
         target.focus({preventScroll: true});
     }
-    window.scrollTo(window.scrollX, view.y);
+    window.scrollTo(window.scrollX, target && view.focus.top !== undefined
+        ? window.scrollY + target.getBoundingClientRect().top - view.focus.top : view.y);
 };
 
 /**
@@ -162,11 +172,16 @@ export const init = () => {
         }
     });
     opened();
+    window.history.scrollRestoration = 'auto';
     window.addEventListener('pagehide', keep);
     if (!view || Date.now() - view.at > FRESH || !returning()) {
         return;
     }
     apply(view);
+    if (window.location.hash === '') {
+        // Not by the browser as well: it knows the distance only, and would go there after the page has loaded.
+        window.history.scrollRestoration = 'manual';
+    }
     // The reader moved meanwhile: they are not pulled back.
     let moved = false;
     ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {

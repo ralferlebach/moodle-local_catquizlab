@@ -772,7 +772,7 @@ class worker_registry {
             $DB->execute(
                 "UPDATE {local_catquizlab_worker}
                     SET workerstate = :state, timemodified = :now
-                  WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started
+                  WHERE id = :id AND COALESCE(heartbeat, 0) = :heartbeat AND timestarted = :started
                         AND COALESCE(generation, '') = :generation AND status = :crashed AND workerstate = :lost",
                 ['state' => self::STATE_HOST_REBOOTED, 'now' => time(), 'id' => $row->id,
                     'heartbeat' => (int) $row->heartbeat, 'started' => (int) $row->timestarted,
@@ -1270,7 +1270,7 @@ class worker_registry {
                     "UPDATE {local_catquizlab_worker}
                         SET status = :crashed, workerstate = :lost, lasterror = :error, currentattempt = 0,
                         timemodified = :now
-                      WHERE id = :id AND heartbeat = :heartbeat AND timestarted = :started
+                      WHERE id = :id AND COALESCE(heartbeat, 0) = :heartbeat AND timestarted = :started
                             AND COALESCE(generation, '') = :generation AND status IN (:starting, :running)",
                     ['crashed' => self::STATUS_CRASHED, 'lost' => self::STATE_LOST,
                         'error' => get_string('worker:heartbeatlost', 'local_catquizlab', self::HEARTBEAT_TIMEOUT),

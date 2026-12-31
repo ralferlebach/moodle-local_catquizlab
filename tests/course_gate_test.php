@@ -119,6 +119,35 @@ final class course_gate_test extends \advanced_testcase {
     }
 
     /**
+     * Setups that close the gate of one course at the same moment: one of them has it, none ends in a database error.
+     *
+     * Each compares the gate's state while it changes it. MariaDB found the row by the index on that state and locked it
+     * there first; of two at once one ended in a deadlock (CI of 31.12.2026: two of three setups made their section).
+     *
+     * @return void
+     */
+    public function test_closing_at_the_same_moment_is_no_deadlock(): void {
+        $courseid = $this->courses[1];
+        course_gate::of($courseid);
+        $setups = [];
+        for ($n = 0; $n < 4; $n++) {
+            $setups[] = $this->begin('closegate', $courseid);
+        }
+        usleep(2500000);
+        file_put_contents($this->go . '.new', (string) (microtime(true) + 0.2));
+        rename($this->go . '.new', $this->go);
+        $closed = 0;
+        foreach ($setups as $which) {
+            $answer = $this->answer($which);
+            $this->assertArrayNotHasKey('exception', $answer, json_encode($answer));
+            $closed += $answer['closed'];
+        }
+        $gate = course_gate::of($courseid);
+        $this->assertSame(course_gate::OPEN, (string) $gate->state);
+        $this->assertSame((int) $gate->generation, $closed, 'every closing was one setup\'s');
+    }
+
+    /**
      * Two sittings of two runs are played in the course and one in another, while the course is changed: before the commit
      * nobody of the course opens a page, afterwards everybody goes on; the other course never notices. Then the same with a
      * change that is undone.

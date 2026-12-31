@@ -1074,7 +1074,8 @@ if ($runid === 0) {
     // The interrupted-updating message, so the module can show it without a
     // second round trip at the moment the round trips are failing.
     $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect', 'live:showall', 'live:showfew', 'eta:asof',
-        'eta:stale'], $component);
+        'eta:stale', 'progress:nowworkers', 'progress:nowinflight', 'progress:nowqueued', 'progress:nowcollected',
+        'progress:nowfailed', 'progress:nowheldsittings', 'progress:nowcancelled'], $component);
     $PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
     $live = \local_catquizlab\local\live_revision::of(optional_param('experimentid', 0, PARAM_INT));
     $PAGE->requires->js_call_amd('local_catquizlab/livestatus', 'init', [

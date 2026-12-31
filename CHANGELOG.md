@@ -6,15 +6,33 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-31 — Version 2026123100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-31 — Version 2026123101. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty-two builds, newest first: 2026123100 (this one), 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-three builds, newest first: 2026123101 (this one), 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026123101 — 2026-12-31 (follow-up of the CI of 2026123100)
+
+#### Fixed
+
+- Several setups that wanted the same course at the same moment: on MariaDB one of them ended with a database error (deadlock), and
+  its run was not set up. The course gate is now found by its number and no longer by the index on its state. The same comparison is
+  written that way for leases, stopped sittings, bindings, workers and global operations. (#217)
+- The lines under "Right now" on an experiment's page move with the figures beside them. After a stop "cancelled by an operator" stayed
+  at the first 500 until the page was loaded again. (#219, #220)
+- Whoever comes back to a page finds the element they left by at the same place in the window, also when something has begun or
+  ended above it meanwhile. Before, the page went to its old distance from the top, which could be other rows.
+
+#### Tests and CI
+
+- Closing the gate of one course from four processes at the same moment has a test of its own. A test that waits for other processes
+  says what those answered that ended early.
+- The matrix of all actions no longer depends on which test played last: after a stop every seeded worker reports its end. (#205)
 
 ### Build 2026123100 — 2026-12-31 (levels and previews, course gate, packets, measuring again)
 

@@ -923,9 +923,10 @@ class global_control {
         global $DB;
 
         $before = json_decode((string) $op->result, true) ?: [];
+        // Found by its id, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
         $DB->execute(
-            'UPDATE {local_catquizlab_globalop} SET state = :done, result = :result, error = NULL, timefinished = :now
-              WHERE id = :id AND state = :open',
+            "UPDATE {local_catquizlab_globalop} SET state = :done, result = :result, error = NULL, timefinished = :now
+              WHERE id = :id AND COALESCE(state, '') = :open",
             ['done' => 'done', 'result' => json_encode($before + $result), 'now' => time(), 'id' => $op->id, 'open' => 'open']
         );
         $edge = $DB->get_records('local_catquizlab_globalop', null, 'id DESC', 'id', self::HISTORY - 1, 1);

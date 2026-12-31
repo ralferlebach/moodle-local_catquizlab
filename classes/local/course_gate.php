@@ -483,10 +483,13 @@ class course_gate {
         $next->timechanged = time();
         // Compared and set in one statement: of two that close it at once one finds it open. It waits for the claims that
         // hold the row (admits()).
+        // The state is compared through COALESCE, so that the row is found by its id and not by the index on the state: two
+        // that found it there and moved it in that index at once ended in a deadlock on MariaDB, and one setup failed with a
+        // database error (CI of 31.12.2026).
         $DB->execute(
-            'UPDATE {local_catquizlab_coursegate}
+            "UPDATE {local_catquizlab_coursegate}
                 SET state = :state, generation = :generation, owner = :owner, what = :what, runid = :runid, timechanged = :now
-              WHERE id = :id AND state = :open AND generation = :before',
+              WHERE id = :id AND COALESCE(state, '') = :open AND generation = :before",
             ['state' => $next->state, 'generation' => $next->generation, 'owner' => $next->owner, 'what' => $what,
                 'runid' => $runid, 'now' => $next->timechanged, 'id' => $gate->id, 'open' => self::OPEN,
                 'before' => $gate->generation]

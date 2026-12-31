@@ -236,17 +236,21 @@ test('who comes back finds the level open, the selection, the place and the focu
     const log = line.locator('[data-action="catquizlab-log"]');
     await log.focus();
     await settled(page);
-    const y = await page.evaluate(() => window.scrollY);
+    const top = () => page.locator(`tr[data-sitting="${sitting}"] [data-action="catquizlab-log"]`)
+        .evaluate((link) => link.getBoundingClientRect().top);
+    const stood = await top();
     await follows(page, () => page.keyboard.press('Enter'));
     expect(page.url()).toContain('/logs.php');
     expect(page.url(), 'the log of exactly this sitting').toContain('attemptid=' + sitting);
 
+    // Another experiment begins meanwhile: the page is longer above what the reader looked at.
+    cli('seed_progress.php', '--state=running');
     await page.goBack({waitUntil: 'networkidle'});
     await expect(part).toHaveJSProperty('open', true);
     await expect(view.locator('select[name="show"]')).toHaveValue('all');
     await expect(view.locator(`tr[data-sitting="${sitting}"]`)).toBeVisible();
     await expect(view.locator(`tr[data-sitting="${sitting}"] [data-action="catquizlab-log"]`)).toBeFocused();
-    expect(Math.abs(await page.evaluate(() => window.scrollY) - y), 'where it stood').toBeLessThan(150);
+    expect(Math.abs(await top() - stood), 'where it stood in the window').toBeLessThan(150);
 
     // A new visit is not a way back: the page opens as it is made.
     await page.goto('/my/', {waitUntil: 'networkidle'});

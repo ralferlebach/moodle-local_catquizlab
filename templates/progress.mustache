@@ -272,14 +272,15 @@
 
             <h4 class="h6">{{#str}}progress:nowheading, local_catquizlab{{/str}}</h4>
             <ul class="list-unstyled small mb-0" data-region="catquizlab-progress-now">
-                <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}
+                {{! Every line is kept current by livestatus.js; the last two are hidden where they count nothing. }}
+                <li><span data-region="catquizlab-progress-workers">{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}</span>
                     <span class="small text-muted" data-region="catquizlab-progress-workerstates">{{now.workerstates}}</span></li>
-                <li>{{#str}}progress:nowinflight, local_catquizlab, {{now.inflight}}{{/str}}</li>
-                <li>{{#str}}progress:nowqueued, local_catquizlab, {{now.queued}}{{/str}}</li>
-                <li>{{#str}}progress:nowcollected, local_catquizlab, {{now.collected}}{{/str}}</li>
-                <li>{{#str}}progress:nowfailed, local_catquizlab, {{now.failed}}{{/str}}</li>
-                {{#now.heldsittings}}<li data-region="catquizlab-progress-heldsittings">{{#str}}progress:nowheldsittings, local_catquizlab, {{now.heldsittings}}{{/str}}</li>{{/now.heldsittings}}
-                {{#now.cancelled}}<li data-region="catquizlab-progress-cancelled">{{#str}}progress:nowcancelled, local_catquizlab, {{now.cancelled}}{{/str}}</li>{{/now.cancelled}}
+                <li data-region="catquizlab-progress-inflight">{{#str}}progress:nowinflight, local_catquizlab, {{now.inflight}}{{/str}}</li>
+                <li data-region="catquizlab-progress-queued">{{#str}}progress:nowqueued, local_catquizlab, {{now.queued}}{{/str}}</li>
+                <li data-region="catquizlab-progress-collected">{{#str}}progress:nowcollected, local_catquizlab, {{now.collected}}{{/str}}</li>
+                <li data-region="catquizlab-progress-failed">{{#str}}progress:nowfailed, local_catquizlab, {{now.failed}}{{/str}}</li>
+                <li data-region="catquizlab-progress-heldsittings" style="{{^now.heldsittings}}display: none;{{/now.heldsittings}}">{{#now.heldsittings}}{{#str}}progress:nowheldsittings, local_catquizlab, {{now.heldsittings}}{{/str}}{{/now.heldsittings}}</li>
+                <li data-region="catquizlab-progress-cancelled" style="{{^now.cancelled}}display: none;{{/now.cancelled}}">{{#now.cancelled}}{{#str}}progress:nowcancelled, local_catquizlab, {{now.cancelled}}{{/str}}{{/now.cancelled}}</li>
             </ul>
         </div>
     </div>

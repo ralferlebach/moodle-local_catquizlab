@@ -248,10 +248,11 @@ class experiment_stop {
         $closedrunning = 0;
         foreach ($running as $attempt) {
             $owner = $attempt->leaseowner === null ? 'leaseowner IS NULL' : 'leaseowner = :owner';
+            // Found by its id, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
             $DB->execute(
                 'UPDATE {local_catquizlab_attempt}
                     SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0, timemodified = :now
-                  WHERE id = :id AND status = :running AND executionid = :execution AND ' . $owner,
+                  WHERE id = :id AND COALESCE(status, 0) = :running AND executionid = :execution AND ' . $owner,
                 ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'reason' => $reason, 'now' => time(),
                     'id' => $attempt->id, 'running' => attempt_scheduler::STATUS_RUNNING,
                     'execution' => (int) $attempt->executionid] + ($attempt->leaseowner === null ? []

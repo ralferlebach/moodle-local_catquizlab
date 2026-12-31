@@ -19,6 +19,10 @@ A sitting holds where its worker has no page open: when it asks for the answer (
 noted per sitting and execution in `local_catquizlab_gatehold`; the change begins only when every sitting being played in the
 course holds or has ended. If one does not within 45 s, nothing is changed and the setup is tried again later.
 
+The gate's row is found by its number everywhere, also where its state is compared at the same time (`COALESCE(state, '')`).
+Otherwise MariaDB took the index on the state and locked there first; of two setups at the same moment one ended in a deadlock. The
+same holds for every other compare-and-set by a number and a column that stands in an index.
+
 ### What may run at the same time
 
 | | Setup in the same course | Change of the same course | Sittings in the same course | Collecting, aggregating | Anything in other courses |

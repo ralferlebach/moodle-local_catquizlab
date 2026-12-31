@@ -17,7 +17,7 @@
 /**
  * The workers of seeded sittings report that they have ended, after everything was stopped.
  *
- * For actions_matrix.spec.js: cli/seed_progress.php names a worker that has no process. After a stop its own report, late and
+ * For actions_matrix.spec.js: the seeds in cli/ name workers that have no process. After a stop its own report, late and
  * therefore fenced, is what a resume waits for (global_control::confirmed()); this writes that row as such a report does.
  *
  * @package    local_catquizlab
@@ -34,11 +34,15 @@ use local_catquizlab\local\global_control;
 
 global $DB;
 
-$rows = $DB->get_records('local_catquizlab_attemptlog', ['workerid' => 'seed-worker', 'outcome' => attempt_history::INTERRUPTED,
-    'reasoncode' => global_control::REASON], 'id', 'id, attemptid, executionid');
+// Every worker a seed has named, not one of them by name: the last spec before may have left a sitting with another
+// (CI of 31.12.2026, seed_question_progress.php). A real worker is registered from this host and reports itself.
+$real = $DB->get_records_menu('local_catquizlab_worker', ['hostname' => gethostname()], '', 'workerid, id');
+$rows = $DB->get_records('local_catquizlab_attemptlog', ['outcome' => attempt_history::INTERRUPTED,
+    'reasoncode' => global_control::REASON], 'id', 'id, attemptid, executionid, workerid');
+$rows = array_filter($rows, static fn(\stdClass $row): bool => !isset($real[$row->workerid]));
 foreach ($rows as $row) {
     attempt_history::record((int) $row->attemptid, attempt_history::STALE, ['executionid' => (int) $row->executionid,
-        'workerid' => 'seed-worker', 'reasoncode' => 'report_fenced']);
+        'workerid' => $row->workerid, 'reasoncode' => 'report_fenced']);
 }
 
 echo 'ENDED=' . count($rows) . PHP_EOL;

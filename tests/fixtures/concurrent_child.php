@@ -237,6 +237,29 @@ try {
                 }
             })[0];
             break;
+        case 'closegate':
+            // Setups that close the gate of a course at the same moment, again and again: one of them has it, and opens it.
+            $gate = new class extends course_gate {
+                /**
+                 * Close it as change() does, and open it again.
+                 *
+                 * @param int $courseid The course.
+                 * @return int 1 where it was this process that closed it.
+                 */
+                public static function turn(int $courseid): int {
+                    $gate = self::of($courseid);
+                    $closed = $gate->state === self::OPEN ? self::closed_by_us($gate, 'addsection', 0) : null;
+
+                    return $closed !== null && self::open($closed, self::CLOSING, []) ? 1 : 0;
+                }
+            };
+            $out['closed'] = 0;
+            $begun = (float) file_get_contents($go);
+            for ($i = 1; $i <= 80; $i++) {
+                time_sleep_until(max($begun + $i * 0.05, microtime(true) + 0.001));
+                $out['closed'] += $gate::turn($experimentid);
+            }
+            break;
         case 'keep':
             // Many keys nobody has written yet, in the same order in every process: they meet at some of them.
             for ($i = 0; $i < 150; $i++) {

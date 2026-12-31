@@ -20,6 +20,11 @@ Halten wird je Versuch und Ausführung in `local_catquizlab_gatehold` vermerkt; 
 hält oder beendet ist, beginnt der Umbau. Hält einer binnen 45 s nicht, wird nichts geändert und die Einrichtung später
 wiederholt.
 
+Die Zeile der Kurssperre wird überall über ihre Nummer gefunden, auch dort, wo zugleich ihr Zustand verglichen wird
+(`COALESCE(state, '')`). MariaDB nahm sonst den Index auf dem Zustand und sperrte dort zuerst; von zwei Einrichtungen im selben
+Moment endete eine mit einem Deadlock. Dasselbe gilt für jedes andere „vergleichen und setzen“ über eine Nummer und eine Spalte,
+die in einem Index steht.
+
 ### Was gleichzeitig laufen darf
 
 | | Einrichtung im selben Kurs | Umbau im selben Kurs | Versuche im selben Kurs | Einsammeln, Auswerten | Alles in anderen Kursen |

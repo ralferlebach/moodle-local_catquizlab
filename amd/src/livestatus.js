@@ -341,6 +341,25 @@ const rememberSections = () => {
 };
 
 /**
+ * What happens right now, in the words the page was drawn with: a stop closes its sittings in packets, and the line of the
+ * cancelled ones stayed at the first packet beside a figure that counted on (CI of 31.12.2026).
+ *
+ * @param {Object} now The counts of this moment.
+ */
+const applyNow = (now) => {
+    ['workers', 'inflight', 'queued', 'collected', 'failed', 'heldsittings', 'cancelled'].forEach((what) => {
+        if (now[what] === undefined) {
+            return;
+        }
+        // Nothing on hold and nothing cancelled is not worth a line.
+        const silent = now[what] === 0 && (what === 'heldsittings' || what === 'cancelled');
+        setRegion(`catquizlab-progress-${what}`, silent ? ''
+            : M.util.get_string(`progress:now${what}`, 'local_catquizlab', now[what]));
+    });
+    setRegion('catquizlab-progress-workerstates', now.workerstates || '');
+};
+
+/**
  * The progress snapshot: the same numbers the page was rendered with, recomputed server-side.
  *
  * There is no arithmetic on this side, so the header and the rows cannot drift apart.
@@ -352,7 +371,7 @@ const applyProgress = (progress) => {
     setRegion('catquizlab-progress-count', `${progress.done} / ${progress.total}`);
     setRegion('catquizlab-progress-reason', progress.reason || '');
     setRegion('catquizlab-progress-results', progress.resultstext || '');
-    setRegion('catquizlab-progress-workerstates', (progress.now && progress.now.workerstates) || '');
+    applyNow(progress.now || {});
 
     const overall = document.querySelector('[data-region="catquizlab-progress-bar"]');
     if (overall) {

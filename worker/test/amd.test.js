@@ -318,12 +318,13 @@ const LIVE = '<div data-region="catquizlab-status" data-next="start"></div>'
     + ['liveworkers', 'queued', 'running', 'collected', 'failed', 'heldsittings', 'cancelled', 'status-label', 'status-runs',
         'status-sittings', 'status-problems', 'status-reason', 'status-asof', 'status-technical', 'questions-text', 'questions-kind',
         'questions-apart', 'questions-bar', 'progress-label', 'progress-count', 'progress-reason', 'progress-results',
-        'progress-workerstates', 'progress-bar', 'experiment-state', 'experiment-progress', 'free', 'overview-population',
+        'progress-workerstates', 'progress-workers', 'progress-inflight', 'progress-queued', 'progress-bar', 'experiment-state', 'experiment-progress', 'free', 'overview-population',
         'overview-count', 'overview-bar', 'overview-questions', 'overview-questions-bar', 'overview-state-running',
         'overview-finish', 'overview-remaining', 'overview-status', 'overview-reason', 'exp-7-label', 'exp-7-count', 'exp-7-bar',
         'exp-7-questions', 'exp-7-questions-bar', 'exp-7-finish', ...TIMES.map((t) => 'eta-' + t),
         ...['card', 'bar', 'bartext', 'progress', 'questions', 'apart', 'status', 'started', 'elapsed', 'finish', 'remaining', 'own',
             'owntime', 'ahead', 'basis'].map((t) => 'run-3-' + t)].map((r) => region(r)).join('')
+    + region('progress-heldsittings', 'style="display: none;"') + region('progress-cancelled', 'style=""')
     + '<details data-experimentid="7" data-region="catquizlab-exp-7" open><summary>E</summary>'
     + '<div data-section="experimentruns" data-section-id="7"></div></details>';
 const words = Object.fromEntries(TIMES.map((t) => [t, t + '!']));
@@ -334,7 +335,8 @@ const snapshot = (more = {}) => ({shape: 's1', revision: 'r1', settled: false, l
     status: {next: 'start', phase: 'running', label: 'Running', runs: '1 of 2', sittings: '3', problemtext: '', reason: 'why',
         computedtext: 'now', technical: 't'},
     experiment: {label: 'Running', done: 9, total: 30}, ...more});
-const PROGRESS = {label: 'P', done: 9, total: 30, percent: 30, reason: '', resultstext: 'r', now: {workerstates: '2 playing'},
+const PROGRESS = {label: 'P', done: 9, total: 30, percent: 30, reason: '', resultstext: 'r', now: {workers: 3, inflight: 0, queued: 5,
+    heldsittings: 0, cancelled: 4982, workerstates: '2 playing'},
     sittingstext: '9 of 30', questions: {text: '12 of 40', kindlabel: 'known', kind: 'known', percent: 30, done: 12},
     time: {reliability: 'good', text: {...words, computed: '12:00'}, runs: runtimes},
     runs: [{runid: 3, done: 1, total: 4, percent: 25, held: true, statuslabel: 'Held', questions: {text: 'q', done: 5},
@@ -360,9 +362,14 @@ test('livestatus: one snapshot fills every figure of an experiment\'s page', asy
         for (const [name, value] of Object.entries({liveworkers: '2', queued: '5', free: 'x', 'status-label': 'Running',
             'progress-count': '9 / 30', 'questions-text': '12 of 40', 'eta-finish': 'finish!', 'eta-asof': 'eta:asof(12:00)',
             'run-3-card': 'card', 'run-3-progress': '1 / 4', 'run-3-questions': 'q', 'run-3-status': 'Held', 'run-3-ahead': 'areason!',
-            'run-3-basis': 'b', 'experiment-progress': '9 / 30', 'progress-workerstates': '2 playing'})) {
+            'run-3-basis': 'b', 'experiment-progress': '9 / 30', 'progress-workerstates': '2 playing',
+            'progress-workers': 'progress:nowworkers(3)', 'progress-inflight': 'progress:nowinflight(0)',
+            'progress-cancelled': 'progress:nowcancelled(4982)', 'progress-heldsittings': ''})) {
             assert.strictEqual(await text(page, 'catquizlab-' + name), value, name);
         }
+        // What counts nothing has no line; the page was drawn before the sittings were cancelled.
+        assert.deepStrictEqual(await page.$$eval('[data-region$="progress-heldsittings"], [data-region$="progress-cancelled"]',
+            (lines) => lines.map((line) => line.style.display)), ['none', '']);
         assert.deepStrictEqual(await page.$eval('[data-region="catquizlab-run-3-bar"]', (b) => [b.style.width,
             b.getAttribute('aria-valuenow'), b.getAttribute('aria-valuetext'), b.classList.contains('bg-danger')]),
         ['25%', '25', '1 of 4', true]);
@@ -566,7 +573,9 @@ test('viewstate: what stood open, what was searched for, the focus and the place
         // Away by the keyboard, further down the page, and back.
         const here = page.url();
         await page.focus('#away');
+        const top = () => page.$eval('#away', (link) => Math.round(link.getBoundingClientRect().top));
         await page.evaluate(() => window.scrollTo(0, 500));
+        const stood = await top();
         await lab.leave(page, async() => {
             await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
             await page.keyboard.press('Enter');
@@ -575,13 +584,18 @@ test('viewstate: what stood open, what was searched for, the focus and the place
         await page.goto(here);
         await page.evaluate(() => {
             window.performance.getEntriesByType = () => [{type: 'back_forward'}];
+            // Something has begun meanwhile and stands above what the reader looked at.
+            const more = document.createElement('div');
+            more.style.height = '300px';
+            document.body.prepend(more);
         });
         await load(page, 'section');
         assert.deepStrictEqual(await page.$$eval('details', (n) => n.map((d) => d.open)), [true, false]);
         const at = (await calls(page)).length - 1;
         assert.deepStrictEqual((await calls(page))[at][1].filter, [{name: 'page', value: '2'}], 'the part as it was selected');
         await answer(page, at, PART);
-        assert.deepStrictEqual(await page.evaluate(() => [document.activeElement.id, Math.round(window.scrollY)]), ['away', 500]);
+        assert.deepStrictEqual(await page.evaluate(() => [document.activeElement.id, Math.round(window.scrollY)]), ['away', 800]);
+        assert.strictEqual(await top(), stood, 'the same place in the window');
     });
 });
 

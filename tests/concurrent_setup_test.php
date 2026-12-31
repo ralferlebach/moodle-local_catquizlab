@@ -160,7 +160,7 @@ final class concurrent_setup_test extends \advanced_testcase {
         $results = $this->together([['provision', $a], ['provision', $a], ['provision', $a], ['provision', $b]]);
 
         foreach ($results as $result) {
-            $this->assertTrue($result['ok'], json_encode($result));
+            $this->assertTrue($result['ok'] ?? false, json_encode($result));
         }
         $this->assertSame($before + 2, $DB->count_records('course_sections', ['course' => $course->id]), 'two sections');
         $sectionsofa = array_unique(array_map(static fn($r) => $r['sectionid'], array_slice($results, 0, 3)));
@@ -222,9 +222,10 @@ final class concurrent_setup_test extends \advanced_testcase {
         global $DB;
 
         $page = $this->getDataGenerator()->create_module('page', ['course' => $this->getDataGenerator()->create_course()->id]);
-        $made = array_column($this->together(array_fill(0, 3, ['addactivity', (int) $page->cmid])), 'cmid');
+        $results = $this->together(array_fill(0, 3, ['addactivity', (int) $page->cmid]));
+        $made = array_column($results, 'cmid');
 
-        $this->assertCount(3, array_unique($made));
+        $this->assertCount(3, array_unique($made), json_encode($results));
         $sectionid = $DB->get_field('course_modules', 'section', ['id' => $page->cmid]);
         $sequence = array_map('intval', explode(',', $DB->get_field('course_sections', 'sequence', ['id' => $sectionid])));
         $this->assertEqualsCanonicalizing([(int) $page->cmid, ...$made], $sequence);
