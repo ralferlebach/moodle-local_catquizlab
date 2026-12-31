@@ -54,6 +54,21 @@ class hub_compute extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        // A share of the site's capacity for it (#218); without one the task asks again later.
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            0,
+            fn() => $this->work()
+        );
+    }
+
+    /**
+     * Do the work, with its share taken.
+     *
+     * @return void
+     */
+    protected function work(): void {
         $id = (int) ($this->get_custom_data()->id ?? 0);
         mtrace('local_catquizlab: received run ' . $id . ': '
             . (\local_catquizlab\local\hub::compute($id) ? 'figures computed.' : 'nothing to compute.'));

@@ -21,6 +21,14 @@ Daten oder laufende Versuche hängen, steht das hier. Beide Ausgänge haben eine
 | Passt ein gespeichertes Ergebnis noch? | `result_snapshots_test` | `result_snapshots_test`: jede Änderung macht es ungültig, auch während des Aufbaus |
 | Nimmt die zentrale Installation einen Lauf an? | `hub_test`: vollständig, gleiche Zahlen | `hub_test`: falsche Rolle, beschädigt, widersprüchlich, unterbrochen |
 | Auskunft und Löschung nach DSGVO | `privacy/provider_test` | dieselben: fremde Daten bleiben unverändert |
+| Darf eine Reparatur ausgeführt werden? | `repair_plan_test`, `actions_matrix.spec.js`: das Formular der Vorschau | `repair_plan_test`: veralteter Stand; `actions_matrix.spec.js`: jede der 74 Aktionen ohne Schlüssel, als Link, ohne Bestätigung und ohne Recht; danach ist nichts verändert |
+| Darf ein einzelner Versuch gestoppt werden? | `sitting_control_test`: wartend und in Bearbeitung, danach erneut angestellt | `sitting_control_test`: schon beendet, inzwischen andere Ausführung, späte Meldung |
+| Darf neu gemessen werden? | `remeasure_test`, echter Worker | `remeasure_test`: jedes Hindernis einzeln; `remeasure_race_test`: vier gleichzeitige Bestätigungen, Abbruch, Stopp dazwischen |
+| Darf der Kurs jetzt geändert werden? | `course_gate_test`: wenn kein Versuch eine Seite öffnet; danach geht es weiter | `course_gate_test`: ein Versuch hält nicht an, dann ändert sich nichts; abgestürzte Änderung wird zurückgenommen; verspäteter Halter ändert nichts |
+| Wie viel Hintergrundarbeit gleichzeitig? | `work_budget_test`: bis zur Grenze | `work_budget_test`: keine Arbeit darüber, Anteile abgestürzter Prozesse werden frei |
+| Geht Arbeit in Paketen weiter? | `mass_chain_test`, `setup_packets_test`: jedes Stück genau einmal | `mass_chain_test`: Abbruch im Paket, Stopp, abgelöste Kette |
+| Welche Log-Einträge werden gelöscht? | `log_cleanup_test`: nur die der Simulation, vor dem Zeitpunkt | `log_cleanup_test`: echte Personen, spätere Einträge und fremde Komponenten bleiben |
+| Löschung, während ein Worker meldet | `privacy_race_test`: erst die Meldung, dann die Löschung | `privacy_race_test`: die späte Meldung legt nichts wieder an |
 | Installation, Upgrade, Deinstallation | Site und `tools/artifact_drill.sh` auf PostgreSQL und MariaDB | `simulated_account_test`, `runtime_installer_test`: Fehler unterwegs |
 
 **Gemessene Zweige:** Nur Node misst Zweige; die Zahl des Workers steht im Bericht der CI. PHPs Treiber pcov kennt keine

@@ -23,12 +23,24 @@
  */
 
 /**
- * Do something that opens another page, and wait until that page is there and quiet.
+ * Wait until Moodle's own scripts of the page have started and have nothing under way, as Moodle's Behat steps do.
+ *
+ * On a busy machine they start after the network was quiet for half a second. A login page left just then still sends its
+ * first request with the session the login has ended, and the answer brings a new, empty one: logged in, and out again.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ */
+const ready = (page) => page.waitForFunction(() => typeof M === 'undefined' || !M.util || !M.util.pending_js
+    || document.readyState === 'complete' && M.util.pending_js.length === 0);
+
+/**
+ * Do something that opens another page, once this one is ready, and wait until that page is there and quiet.
  *
  * @param {import('@playwright/test').Page} page The page.
  * @param {function(): Promise<*>} act What opens it.
  */
 const follows = async(page, act) => {
+    await ready(page);
     await Promise.all([page.waitForNavigation({waitUntil: 'networkidle'}), act()]);
 };
 
@@ -60,4 +72,28 @@ const resized = async(page, width, height) => {
     await settled(page);
 };
 
-module.exports = {follows, settled, resized};
+/**
+ * Open an address although the page may be reloading itself at this moment (#212).
+ *
+ * The progress page reloads itself when its shape changes. A goto() that meets such a reload is "interrupted by another
+ * navigation" to the same address: the browser went, only not on our call. That one case is waited out and asked again,
+ * once; every other failure, and a second interruption, stays the failure it is.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ * @param {string} address Where to.
+ * @returns {Promise<?import('@playwright/test').Response>}
+ */
+const open = async(page, address) => {
+    try {
+        return await page.goto(address, {waitUntil: 'networkidle'});
+    } catch (error) {
+        const other = /interrupted by another navigation to "([^"]+)"/.exec(String(error.message));
+        if (!other || new URL(other[1]).pathname !== new URL(page.url()).pathname) {
+            throw error;
+        }
+        await page.waitForLoadState('networkidle');
+        return page.goto(address, {waitUntil: 'networkidle'});
+    }
+};
+
+module.exports = {follows, open, settled, resized};

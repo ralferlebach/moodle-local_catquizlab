@@ -1,33 +1,38 @@
 {{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
     @template local_catquizlab/progress
 
-    Step 3: what is happening, why, or why it is not.
+    Step 3: what is happening, why, or why it is not, and what can be done, at the object it is done to (Entwurf 01).
 
-    Five sections ordered by what blocks what — runs, tasks, workers, queue,
-    recovery — each row using the same state, reason and action contract, so a
-    run and a worker and the queue say their piece the same way.
+    The levels from the whole to the part: all experiments (the system bar above), one experiment, its runs, their sittings.
+    What carries the work — tasks, workers, queue, recording, maintenance — is one folded part at the end.
 
-    Classes required for JS: none.
     Data attributes required for JS:
-    * data-region="catquizlab-queued|running|collected|failed" - counters the
-      livestatus module keeps current.
+    * data-region="catquizlab-queued|running|collected|failed" - counters the livestatus module keeps current.
+    * data-keep - parts that stay open over a reload and a way back (viewstate).
 
     Context variables required for this template:
-    * situation - the overall verdict
-    * runs - hasany and rows of id, cellkey, status, progress, url
-    * tasks - scheduled, adhoc, hasadhoc, cron
+    * overview - all experiments, or null for one
+    * progress - the experiment's snapshot with run_levels' cards, or null
+    * runner - its state, its bar of actions, the readiness before a start
+    * recovery - the one problem worth saying, or null
     * population - text, problems, consistent (null without an experiment)
-    * workers - hasany and rows of workerid, logurl, status, log
-    * loadspreading - text, off: how worker starts and retries are spread
-    * retrywindow - when the sittings waiting for a retry are due, or empty
-    * queuestatus - the queue as a status card
-    * queue - claimable, notdue, blocked, paused, waitingturn, running, collected, failed
-    * pipelinestatus - the pipeline as a status card
-    * formurl, sesskey - where recovery actions post
-    * logsurl - the execution log, filtered to what is shown here
-    * canexecute - whether to offer them at all
-    * canoperateglobal - whether to offer the global stop (#194)
-    * maintenanceallowed - whether the destructive maintenance may run now (only while all execution is stopped and quiet)
+    * and what operations_level takes
 
     Example context (json):
 {
@@ -48,10 +53,6 @@
                 "state": "Nothing queued",
                 "reason": "",
                 "action": null
-        },
-        "runs": {
-                "hasany": false,
-                "rows": []
         },
         "tasks": {
                 "scheduled": [],
@@ -104,6 +105,7 @@
                 "reason": "ran 20 secs ago",
                 "action": null
         },
+        "setupurl": "/local/catquizlab/index.php?tab=setup",
         "formurl": "/local/catquizlab/operations.php",
         "sesskey": "abc123",
         "logsurl": "/local/catquizlab/logs.php?hours=24",
@@ -130,17 +132,30 @@
 {{/ambiguous.hasany}}
 
 {{!
-    The one action that matters, above everything the plugin does to carry it
-    out. The per-run buttons below are still there and are still needed when
-    something goes wrong — but they are recovery, and offering them as peers of
-    this one is what made operating an experiment feel like operating machinery.
-}}
-{{!
     Where an interrupted live update says so. Empty until it has something to
     report, because a page that carries a permanent warning box teaches people
     to stop seeing it.
 }}
 <div data-region="catquizlab-liveerror" class="alert alert-warning" role="status" style="display: none;"></div>
+
+{{#recovery}}
+    {{! One problem, in the words of the thing that is not working, and one thing to do about it. }}
+    <div class="alert alert-warning" role="status" data-region="catquizlab-advice">
+        <p class="mb-2">{{problem}}</p>
+        {{#command}}
+            <form method="post" action="{{url}}" class="d-inline">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="{{command}}">
+                <input type="hidden" name="returnurl" value="{{returnurl}}">
+                <button type="submit" class="btn btn-sm btn-primary">{{label}}</button>
+            </form>
+        {{/command}}
+        {{^command}}
+            <a href="{{url}}" class="btn btn-sm btn-primary">{{label}}</a>
+        {{/command}}
+        <a href="{{diagnosisurl}}" class="btn btn-sm btn-outline-secondary">{{#str}}actions:diagnosis, local_catquizlab{{/str}}</a>
+    </div>
+{{/recovery}}
 
 {{!
     What is happening, above everything about how it is arranged. Somebody who
@@ -160,6 +175,25 @@
             {{#reason}}
                 <p class="small text-muted" data-region="catquizlab-progress-reason">{{.}}</p>
             {{/reason}}
+
+            {{#runner}}
+                <div class="mb-3" data-region="catquizlab-experiment-level">
+                    <p class="small text-muted mb-1">
+                        <strong data-region="catquizlab-experiment-state">{{label}}</strong>
+                        · {{runs.finished}} / {{runs.total}} ·
+                        <span data-region="catquizlab-experiment-progress">{{attempts.collected}} / {{attempts.planned}}</span>
+                        {{#queued}}<span class="badge bg-info text-white">{{#str}}runner:queued, local_catquizlab{{/str}}</span>{{/queued}}
+                    </p>
+                    {{{actionshtml}}}
+                    {{#hint}}<p class="small text-muted mb-0 mt-1">{{.}}</p>{{/hint}}
+                    {{#dbreadiness}}
+                        <details class="mt-2" data-region="catquizlab-dbreadiness">
+                            <summary>{{#str}}dbready:beforestart, local_catquizlab{{/str}}</summary>
+                            {{{dbreadiness}}}
+                        </details>
+                    {{/dbreadiness}}
+                </div>
+            {{/runner}}
 
             <div class="progress mb-3" style="height: 0.6rem;">
                 <div class="progress-bar" role="progressbar"
@@ -236,8 +270,6 @@
             </div>
             {{/time}}
 
-            {{> local_catquizlab/progress_runs }}
-
             <h4 class="h6">{{#str}}progress:nowheading, local_catquizlab{{/str}}</h4>
             <ul class="list-unstyled small mb-0" data-region="catquizlab-progress-now">
                 <li>{{#str}}progress:nowworkers, local_catquizlab, {{now.workers}}{{/str}}
@@ -251,6 +283,8 @@
             </ul>
         </div>
     </div>
+    <h3 class="h5">{{#str}}progress:runs, local_catquizlab{{/str}}</h3>
+    {{> local_catquizlab/progress_runs }}
 {{/progress}}
 
 {{#population}}
@@ -264,527 +298,5 @@
     {{/consistent}}
 </div>
 {{/population}}
-{{#runner}}
-    <div class="card mb-3">
-        <div class="card-body d-flex flex-wrap align-items-center justify-content-between">
-            <div class="me-3 text-nowrap">
-                <strong data-region="catquizlab-experiment-state">{{label}}</strong>
-                <div class="small text-muted">
-                    {{runs.finished}} / {{runs.total}} &middot;
-                    <span data-region="catquizlab-experiment-progress">{{attempts.collected}} / {{attempts.planned}}</span>
-                </div>
-            </div>
-            <div>
-                {{#canprepare}}
-                    <form method="post" action="{{formurl}}" class="d-inline">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="prepareexperiment">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-primary">
-                            {{#str}}runner:prepare, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                {{/canprepare}}
-                {{#canstartruns}}
-                    <form method="post" action="{{formurl}}" class="d-inline">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="startruns">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-primary" data-action="catquizlab-startruns">
-                            {{#str}}runner:startruns, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                {{/canstartruns}}
-                {{#canstart}}
-                    <form method="post" action="{{formurl}}" class="d-inline">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="startexperiment">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-primary">
-                            {{#str}}runner:start, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                {{/canstart}}
-                {{#canstop}}
-                    <form method="post" action="{{formurl}}" class="d-inline">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="stopexperiment">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-outline-danger" data-action="catquizlab-stopexperiment">
-                            {{#str}}runner:stop, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                {{/canstop}}
-                {{#cancontinue}}
-                    <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-continue">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="continueexperiment">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-primary" data-action="catquizlab-continueexperiment">
-                            {{#str}}runner:continue, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                    <p class="small text-muted mb-0 mt-1">{{#str}}runner:continuehint, local_catquizlab{{/str}}</p>
-                {{/cancontinue}}
-                {{#canresume}}
-                    <form method="post" action="{{formurl}}" class="d-inline" data-region="catquizlab-resume">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="resumeexperiment">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-primary" data-action="catquizlab-resumeexperiment">
-                            {{#str}}runner:resume, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                    <form method="post" action="{{formurl}}" class="d-inline">
-                        <input type="hidden" name="sesskey" value="{{sesskey}}">
-                        <input type="hidden" name="action" value="restartstopped">
-                        <input type="hidden" name="experimentid" value="{{experimentid}}">
-                        <button type="submit" class="btn btn-outline-danger" data-action="catquizlab-restartstopped">
-                            {{#str}}runner:restartstopped, local_catquizlab{{/str}}
-                        </button>
-                    </form>
-                    <p class="small text-muted mb-0 mt-1">{{#str}}runner:resumehint, local_catquizlab{{/str}}</p>
-                {{/canresume}}
-                {{#queued}}
-                    <span class="badge bg-info text-white">{{#str}}runner:queued, local_catquizlab{{/str}}</span>
-                {{/queued}}
-            </div>
-        </div>
-        {{#dbreadiness}}
-            <details class="card-footer" data-region="catquizlab-dbreadiness">
-                <summary>{{#str}}dbready:beforestart, local_catquizlab{{/str}}</summary>
-                {{{dbreadiness}}}
-            </details>
-        {{/dbreadiness}}
-    </div>
-{{/runner}}
 
-{{#execqueue.hasany}}
-    <div class="card mb-3">
-        <div class="card-body">
-            <h3 class="h6">{{#str}}runner:queueheading, local_catquizlab{{/str}}</h3>
-            <ol class="small mb-0">
-                {{#execqueue.rows}}
-                    <li>
-                        {{name}}
-                        {{#running}}<span class="badge bg-success text-white">{{#str}}runner:staterunning, local_catquizlab{{/str}}</span>{{/running}}
-                        {{#waiting}}<span class="text-muted">{{queuedago}}</span>{{/waiting}}
-                        {{#note}}<span class="text-muted">— {{note}}</span>{{/note}}
-                    </li>
-                {{/execqueue.rows}}
-            </ol>
-        </div>
-    </div>
-{{/execqueue.hasany}}
-
-<div class="card mb-3">
-    <div class="card-body">
-        <h3 class="h5">{{#str}}progress:runs, local_catquizlab{{/str}}</h3>
-        <p class="small mb-2">
-            {{#str}}progress:eventlogelsewhere, local_catquizlab{{/str}}
-            <a href="{{logsurl}}">{{#str}}progress:openeventlog, local_catquizlab{{/str}}</a>
-        </p>
-        {{#runs.hasany}}
-            {{! Scrolls inside its box on a phone, the page does not (#150 AK7). }}
-            <div class="table-responsive" tabindex="0" role="region" aria-label="{{#str}}progress:runs, local_catquizlab{{/str}}">
-            <table class="table table-sm">
-                <tbody>
-                    {{#runs.rows}}
-                        <tr>
-                            <td style="width: 14rem;">
-                                <a href="{{url}}">#{{id}}</a>
-                                {{#label}}
-                                    {{! Experiment, run and strategy together (#150). }}
-                                    <div class="small"><a href="{{experimenturl}}" title="{{experimentfull}}"
-                                        data-region="catquizlab-runlist-{{runid}}-experiment">{{experimentname}}</a>{{#shortened}}<span class="visually-hidden">{{experimentfull}}</span>{{/shortened}}</div>
-                                    <div class="small">{{strategylabel}}</div>
-                                {{/label}}
-                                <div class="small text-muted">{{cellkey}}</div>
-                            </td>
-                            {{!
-                                Named so a poll can update this row in place.
-                                The head and the table used to be refreshed by
-                                two different mechanisms a few seconds apart,
-                                and disagreed for as long as that took.
-                            }}
-                            <td data-region="catquizlab-run-{{id}}-card">
-                                {{#status}}{{> local_catquizlab/statuscard }}{{/status}}
-                            </td>
-                        </tr>
-                    {{/runs.rows}}
-                </tbody>
-            </table>
-            </div>
-        {{/runs.hasany}}
-        {{^runs.hasany}}
-            <p class="text-muted">{{#str}}progress:noruns, local_catquizlab{{/str}}</p>
-        {{/runs.hasany}}
-    </div>
-</div>
-
-<div class="card mb-3">
-    <div class="card-body">
-        <h3 class="h5">{{#str}}task:heading, local_catquizlab{{/str}}</h3>
-        {{#pipelinestatus}}
-            <div class="mb-3" data-card="pipeline">{{> local_catquizlab/statuscard }}</div>
-        {{/pipelinestatus}}
-
-        <div class="table-responsive" tabindex="0" role="region" aria-label="{{#str}}task:heading, local_catquizlab{{/str}}">
-        <table class="table table-sm mb-2">
-            {{!
-                Two times side by side with no headings: a reader had to guess
-                which was the last run and which the next, and the two say
-                opposite things about whether anything is wrong.
-            }}
-            <thead>
-                <tr>
-                    <th>{{#str}}task:name, local_catquizlab{{/str}}</th>
-                    <th>{{#str}}task:lastrun, local_catquizlab{{/str}}</th>
-                    <th>{{#str}}task:nextrun, local_catquizlab{{/str}}</th>
-                    <th></th>
-                </tr>
-            </thead>
-            <tbody>
-                {{#tasks.scheduled}}
-                    <tr>
-                        <td>{{name}}</td>
-                        <td class="small text-muted">{{lastrun}}</td>
-                        <td class="small {{#overdue}}text-danger{{/overdue}}">{{nextrun}}</td>
-                        <td>
-                            <form method="post" action="{{runurl}}" class="d-inline">
-                                <input type="hidden" name="sesskey" value="{{sesskey}}">
-                                <input type="hidden" name="action" value="runscheduled">
-                                <input type="hidden" name="classname" value="{{classname}}">
-                                <button type="submit" class="btn btn-sm btn-outline-secondary">
-                                    {{#str}}task:runnow, local_catquizlab{{/str}}
-                                </button>
-                            </form>
-                        </td>
-                    </tr>
-                {{/tasks.scheduled}}
-                {{#tasks.adhoc}}
-                    <tr>
-                        <td>{{name}}</td>
-                        <td>{{subject}}</td>
-                        <td class="small text-muted">
-                            {{#running}}{{#str}}task:isrunning, local_catquizlab{{/str}}{{/running}}
-                        {{#canrequeue}}
-                            <form method="post" action="{{formurl}}" class="d-inline">
-                                <input type="hidden" name="sesskey" value="{{sesskey}}">
-                                <input type="hidden" name="action" value="requeuetask">
-                                <input type="hidden" name="taskid" value="{{id}}">
-                                <button type="submit" class="btn btn-sm btn-outline-secondary">
-                                    {{#str}}task:requeuenow, local_catquizlab{{/str}}
-                                </button>
-                            </form>
-                        {{/canrequeue}}
-                            {{^running}}{{due}}{{/running}}
-                        </td>
-                        <td class="small text-muted">{{failures}}</td>
-                    </tr>
-                {{/tasks.adhoc}}
-            </tbody>
-        </table>
-        </div>
-        {{^tasks.hasadhoc}}
-            <p class="text-muted small mb-0">{{#str}}task:noadhoc, local_catquizlab{{/str}}</p>
-        {{/tasks.hasadhoc}}
-    </div>
-</div>
-
-<div class="card mb-3">
-    <div class="card-body">
-        <h3 class="h5">{{#str}}worker:heading, local_catquizlab{{/str}}</h3>
-        <p class="small text-muted mb-2">{{#str}}worker:environmentheading, local_catquizlab{{/str}}</p>
-        {{! What may play, what does, and why less than configured (#124). }}
-        {{#capacity}}
-            <p class="mb-1" data-region="catquizlab-capacity" data-limit="{{limit}}" data-live="{{live}}" data-draining="{{draining}}">{{text.line}}</p>
-            {{#text.slots}}
-                <details class="small mb-1" data-region="catquizlab-capacity-slots">
-                    <summary>{{#str}}capacity:slotsheading, local_catquizlab{{/str}}</summary>
-                    <p class="mb-1">{{.}}</p>
-                </details>
-            {{/text.slots}}
-            {{#text.why}}
-                <p class="small text-warning mb-2" data-region="catquizlab-capacity-why" role="status">{{.}}</p>
-            {{/text.why}}
-            {{! The load guard as a person deciding about it needs to see it, and the one way to release it (#162). }}
-            {{#guardview}}
-                <details class="small mb-2" data-region="catquizlab-loadguard" {{#throttled}}open{{/throttled}}>
-                    <summary>{{#str}}loadguard:heading, local_catquizlab{{/str}} <span class="text-muted">({{asof}})</span></summary>
-                    <ul class="mb-1">
-                        <li>{{limits}}</li>
-                        <li>{{counted}}{{#causes}} · {{cause}}: {{n}}{{/causes}}</li>
-                        <li>{{thresholds}}</li>
-                        {{#throttled}}<li>{{#str}}loadguard:until, local_catquizlab, {{until}}{{/str}}</li>{{/throttled}}
-                        {{^enabled}}<li>{{#str}}loadguard:off, local_catquizlab{{/str}}</li>{{/enabled}}
-                        {{#released}}<li>{{.}}</li>{{/released}}
-                    </ul>
-                    <p class="text-muted mb-1">{{denominator}}</p>
-                    {{#native}}
-                        <section class="border-top pt-1 mb-1" data-region="catquizlab-native-load" aria-labelledby="catquizlab-native-heading">
-                            <h4 class="h6 mb-1" id="catquizlab-native-heading">{{#str}}native:heading, local_catquizlab{{/str}}</h4>
-                            <dl class="mb-1">
-                                <dt>{{#str}}native:guardcount, local_catquizlab{{/str}}</dt>
-                                <dd>{{events}}<br>{{executions}}{{#open}}<br>{{.}}{{/open}}{{#small}}<br>{{.}}{{/small}}<br>{{answers}}<br><span class="text-muted">{{counted}}</span></dd>
-                                <dt>{{#str}}native:loadheading, local_catquizlab{{/str}}</dt>
-                                <dd>{{load}}</dd>
-                                <dt>{{#str}}native:dbheading, local_catquizlab{{/str}}</dt>
-                                <dd>{{db}}</dd>
-                                <dt>{{#str}}native:costheading, local_catquizlab{{/str}}</dt>
-                                <dd>{{cost}}</dd>
-                            </dl>
-                            <p class="text-muted mb-0">{{age}} {{#str}}native:diagnostic, local_catquizlab{{/str}}</p>
-                        </section>
-                    {{/native}}
-                    {{#refusal}}<p class="text-warning mb-1" role="status">{{.}}</p>{{/refusal}}
-                    {{#canrelease}}
-                        <form method="post" action="{{url}}" class="border rounded p-2 mb-1" data-region="catquizlab-loadguard-release">
-                            <input type="hidden" name="sesskey" value="{{sesskey}}">
-                            <input type="hidden" name="action" value="releaseguard">
-                            <p class="mb-1">{{#str}}loadguard:releaseexplain, local_catquizlab{{/str}}</p>
-                            <p class="mb-1">{{#str}}loadguard:alternative, local_catquizlab, {{settingsurl}}{{/str}}</p>
-                            <label class="d-block mb-1" for="catquizlab-loadguard-reason">{{#str}}loadguard:reason, local_catquizlab{{/str}}</label>
-                            <input type="text" class="form-control form-control-sm mb-1" id="catquizlab-loadguard-reason" name="reason" required maxlength="500">
-                            <div class="form-check mb-1">
-                                <input class="form-check-input" type="checkbox" id="catquizlab-loadguard-checked" name="checked" value="1" required>
-                                <label class="form-check-label" for="catquizlab-loadguard-checked">{{#str}}loadguard:checkedlabel, local_catquizlab{{/str}}</label>
-                            </div>
-                            <button type="submit" class="btn btn-sm btn-warning">{{#str}}loadguard:release, local_catquizlab{{/str}}</button>
-                        </form>
-                    {{/canrelease}}
-                </details>
-            {{/guardview}}
-        {{/capacity}}
-        {{#loadspreading}}
-            <p class="small mb-2 {{#off}}text-danger{{/off}}{{^off}}text-muted{{/off}}" data-region="catquizlab-load-spreading">{{text}}</p>
-        {{/loadspreading}}
-        {{#workers.hasany}}
-            {{! Technical detail, on request: the experiment's progress is above (#125, #128). }}
-            <details data-region="catquizlab-worker-details">
-            <summary class="small">{{#str}}worker:details, local_catquizlab, {{workers.count}}{{/str}}</summary>
-            {{#workers.rows}}
-                <div class="mb-2">
-                    <div class="small text-muted">{{workerid}} — {{statename}}
-                        <a href="{{logurl}}" class="ms-2" data-region="catquizlab-worker-log">{{#str}}worker:openlog, local_catquizlab{{/str}}</a></div>
-                    {{#status}}{{> local_catquizlab/statuscard }}{{/status}}
-                    <ul class="list-inline small text-muted mb-1 mt-1">
-                        <li class="list-inline-item">{{#str}}worker:slot, local_catquizlab{{/str}}: {{slot}}</li>
-                        <li class="list-inline-item">{{#str}}worker:playing, local_catquizlab{{/str}}:
-                            {{#attemptid}}#{{attemptid}}{{#runlabel}} (<a href="{{runurl}}">{{#str}}run:label, local_catquizlab{{/str}} {{runid}}</a>, <a href="{{experimenturl}}" title="{{experimentfull}}">{{experimentname}}</a>, {{strategylabel}}){{/runlabel}}{{/attemptid}}{{^attemptid}}{{#str}}worker:nothingplaying, local_catquizlab{{/str}}{{/attemptid}}</li>
-                        <li class="list-inline-item">{{#str}}worker:jobsdone, local_catquizlab{{/str}}: {{jobsdone}}</li>
-                        <li class="list-inline-item">{{#str}}worker:lastheartbeat, local_catquizlab{{/str}}: {{heartbeatago}}</li>
-                        <li class="list-inline-item">{{#str}}worker:uptime, local_catquizlab{{/str}}: {{uptime}}</li>
-                    </ul>
-                    {{#haserror}}
-                        <p class="small text-danger mb-1">{{lasterror}}</p>
-                    {{/haserror}}
-                    <details class="ms-4" data-region="catquizlab-worker-tail">
-                        <summary class="small">{{#str}}ops:workerlog, local_catquizlab{{/str}}</summary>
-                        <div data-section="workerlog" data-section-id="{{id}}" aria-live="polite">
-                            <noscript><a href="{{logurl}}">{{#str}}worker:openlog, local_catquizlab{{/str}}</a></noscript>
-                        </div>
-                    </details>
-                </div>
-            {{/workers.rows}}
-            </details>
-        {{/workers.hasany}}
-        {{^workers.hasany}}
-            <p class="text-muted mb-0">{{#str}}progress:noworkers, local_catquizlab{{/str}}</p>
-        {{/workers.hasany}}
-    </div>
-</div>
-
-<div class="card mb-3">
-    <div class="card-body">
-        <h3 class="h5">{{#experimentid}}{{#str}}queue:ofexperiment, local_catquizlab{{/str}}{{/experimentid}}{{^experimentid}}{{#str}}ops:queue, local_catquizlab{{/str}}{{/experimentid}}</h3>
-        {{#queuestatus}}
-            <div class="mb-2" data-card="queue">{{> local_catquizlab/statuscard }}</div>
-        {{/queuestatus}}
-        <ul class="list-unstyled small mb-0">
-            <li>{{#str}}queue:claimable, local_catquizlab{{/str}}
-                <span data-region="catquizlab-queued">{{queue.claimable}}</span></li>
-            <li>{{#str}}queue:inprogress, local_catquizlab{{/str}}
-                <span data-region="catquizlab-running">{{queue.running}}</span></li>
-            <li>{{#str}}queue:collected, local_catquizlab{{/str}}
-                <span data-region="catquizlab-collected">{{queue.collected}}</span></li>
-            <li>{{#str}}queue:failedlabel, local_catquizlab{{/str}}
-                <span data-region="catquizlab-failed">{{queue.failed}}</span></li>
-            <li>{{#str}}queue:heldsittingslabel, local_catquizlab{{/str}}
-                <span data-region="catquizlab-heldsittings">{{queue.heldsittings}}</span></li>
-            <li>{{#str}}queue:cancelledlabel, local_catquizlab{{/str}}
-                <span data-region="catquizlab-cancelled">{{queue.cancelled}}</span></li>
-            {{#queue.hasblocked}}
-                <li class="text-danger">{{#str}}queue:blocked, local_catquizlab{{/str}} {{queue.blocked}}
-                    <ul class="small mb-0" data-region="catquizlab-blockcauses">
-                        {{#queue.blockcauses}}<li>{{line}}</li>{{/queue.blockcauses}}
-                    </ul>
-                </li>
-            {{/queue.hasblocked}}
-            {{#queue.hasnotdue}}
-                <li>{{#str}}queue:notdue, local_catquizlab{{/str}} {{queue.notdue}}</li>
-            {{/queue.hasnotdue}}
-            {{#queue.haswaitingturn}}
-                <li data-region="catquizlab-waitingturn">{{#str}}queue:waitingturn, local_catquizlab{{/str}} {{queue.waitingturn}}</li>
-            {{/queue.haswaitingturn}}
-            {{#retrywindow}}
-                <li data-region="catquizlab-retry-window">{{retrywindow}}</li>
-            {{/retrywindow}}
-            {{#queue.haspaused}}
-                <li>{{#str}}queue:paused, local_catquizlab{{/str}} {{queue.paused}}
-                    <ul class="small mb-0" data-region="catquizlab-pausecauses">
-                        {{#queue.pausecauses}}<li>{{line}}</li>{{/queue.pausecauses}}
-                    </ul>
-                </li>
-            {{/queue.haspaused}}
-        </ul>
-    </div>
-</div>
-
-{{#debug.enabled}}
-    <div class="card mb-3">
-        <div class="card-body">
-            <h3 class="h5">{{#str}}debug:heading, local_catquizlab{{/str}}</h3>
-            {{#debug.hasany}}
-                <div style="max-height: 24rem; overflow-y: auto;" tabindex="0" role="region"
-                     aria-label="{{#str}}debug:heading, local_catquizlab{{/str}}">
-                    <table class="table table-sm small">
-                        <thead>
-                            <tr>
-                                <th>{{#str}}runlog:time, local_catquizlab{{/str}}</th>
-                                <th>{{#str}}debug:channel, local_catquizlab{{/str}}</th>
-                                <th>{{#str}}debug:action, local_catquizlab{{/str}}</th>
-                                <th>{{#str}}debug:params, local_catquizlab{{/str}}</th>
-                                <th>{{#str}}debug:outcome, local_catquizlab{{/str}}</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {{#debug.rows}}
-                                <tr class="{{#failed}}table-danger{{/failed}}{{#refused}}table-warning{{/refused}}">
-                                    <td>{{time}}</td>
-                                    <td>{{channel}}</td>
-                                    <td>{{action}}{{#runlabel}} <span class="text-muted" data-region="catquizlab-debug-run-{{runid}}">(<a href="{{runurl}}">{{#str}}run:label, local_catquizlab{{/str}} {{runid}}</a>, <a href="{{experimenturl}}" title="{{experimentfull}}">{{experimentname}}</a>{{#shortened}}<span class="visually-hidden">{{experimentfull}}</span>{{/shortened}}{{#strategylabel}}, {{.}}{{/strategylabel}})</span>{{/runlabel}}{{^runlabel}}{{#runid}} <span class="text-muted">#{{.}}</span>{{/runid}}{{/runlabel}}</td>
-                                    <td><code>{{params}}</code></td>
-                                    <td>{{outcome}} {{#detail}}<code>{{.}}</code>{{/detail}}</td>
-                                </tr>
-                            {{/debug.rows}}
-                        </tbody>
-                    </table>
-                </div>
-                <p class="small text-muted mb-2">{{debug.retention}}</p>
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="exportdebug">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">
-                        {{#str}}debug:export, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="cleardebug">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">
-                        {{#str}}debug:clear, local_catquizlab{{/str}}
-                    </button>
-                </form>
-            {{/debug.hasany}}
-            {{^debug.hasany}}
-                <p class="text-muted mb-0">{{#str}}debug:empty, local_catquizlab{{/str}}</p>
-            {{/debug.hasany}}
-        </div>
-    </div>
-{{/debug.enabled}}
-
-{{#canexecute}}
-    {{!
-        Folded by default, and opened by the page only when something is
-        actually wrong. Five recovery buttons side by side ask a person to
-        diagnose the problem before they can act on it — to know that a lease is
-        not a claim and which of the five applies today. Running an experiment
-        should not require learning the plumbing.
-    }}
-    <details class="card mb-3" id="catquizlab-recovery" {{#recovery}}open{{/recovery}}>
-        <summary class="card-body pb-0" style="cursor: pointer;">
-            <span class="h5">{{#str}}recovery:heading, local_catquizlab{{/str}}</span>
-        </summary>
-        <div class="card-body">
-            {{#recovery}}
-                {{!
-                    One problem, in the words of the thing that is not working,
-                    and one thing to do about it.
-                }}
-                <div class="alert alert-warning" role="status">
-                    <p class="mb-2">{{problem}}</p>
-                    {{#command}}
-                        <form method="post" action="{{url}}" class="d-inline">
-                            <input type="hidden" name="sesskey" value="{{sesskey}}">
-                            <input type="hidden" name="action" value="{{command}}">
-                            <input type="hidden" name="returnurl" value="{{returnurl}}">
-                            <button type="submit" class="btn btn-sm btn-primary">{{label}}</button>
-                        </form>
-                    {{/command}}
-                    {{^command}}
-                        <a href="{{url}}" class="btn btn-sm btn-primary">{{label}}</a>
-                    {{/command}}
-                </div>
-            {{/recovery}}
-            {{^recovery}}
-                <p class="small text-muted">{{#str}}recovery:allwell, local_catquizlab{{/str}}</p>
-            {{/recovery}}
-
-            <details class="mt-2">
-                <summary class="small text-muted" style="cursor: pointer;">
-                    {{#str}}recovery:moreoptions, local_catquizlab{{/str}}
-                </summary>
-                <p class="small text-muted mt-2">{{#str}}progress:recoveryhint, local_catquizlab{{/str}}</p>
-                {{#str}}purge:explain, local_catquizlab{{/str}}
-            <div class="mt-2">
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="startworkers">
-                    <input type="hidden" name="returnurl" value="{{returnurl}}">
-                    <button type="submit" class="btn btn-sm btn-primary">
-                        {{#str}}ops:startworkers, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="reap">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">
-                        {{#str}}ops:reap, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="releaseorphans">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">
-                        {{#str}}ops:releaseorphans, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                {{#canoperateglobal}}
-                {{#maintenanceallowed}}
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="killtasks">
-                    <button type="submit" class="btn btn-sm btn-outline-danger">
-                        {{#str}}purge:killtasks, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                {{/maintenanceallowed}}
-                <form method="post" action="{{formurl}}" class="d-inline">
-                    <input type="hidden" name="sesskey" value="{{sesskey}}">
-                    <input type="hidden" name="action" value="killpipeline">
-                    <button type="submit" class="btn btn-sm btn-danger">
-                        {{#str}}purge:killpipeline, local_catquizlab{{/str}}
-                    </button>
-                </form>
-                {{/canoperateglobal}}
-            </div>
-            {{#canoperateglobal}}
-            {{^maintenanceallowed}}
-            <p class="small text-muted mt-1 mb-0" data-region="catquizlab-maintenance-note">{{#str}}purge:maintenanceonlystopped, local_catquizlab{{/str}}</p>
-            {{/maintenanceallowed}}
-            {{/canoperateglobal}}
-            </details>
-        </div>
-    </details>
-{{/canexecute}}
+{{> local_catquizlab/operations_level }}

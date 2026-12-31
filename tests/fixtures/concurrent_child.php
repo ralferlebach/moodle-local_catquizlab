@@ -43,10 +43,15 @@ if (!is_readable($cqlautoload)) {
 require_once($cqlautoload);
 require(dirname(__DIR__, 4) . '/lib/phpunit/bootstrap.php');
 
+use local_catquizlab\local\course_gate;
 use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\kept_state;
+use local_catquizlab\local\mass_chain;
+use local_catquizlab\local\remeasure;
+use local_catquizlab\local\sitting_lock;
+use local_catquizlab\local\work_budget;
 use local_catquizlab\local\test_provisioner;
 
 [, $role, $go, $experimentid] = $argv + [null, '', '', 0];
@@ -94,6 +99,143 @@ try {
             unset($info->id, $info->instance, $info->coursemodule, $info->update);
             $info->section = $cm->sectionnum;
             $out['cmid'] = (int) test_provisioner::add_activity($info, $course)->coursemodule;
+            break;
+        case 'gatechange':
+            // A change of a course as a setup makes it: a section and a page in one transaction, held before its commit until
+            // the marker says how it ends. The course's id is given instead of an experiment's.
+            require_once($CFG->dirroot . '/course/lib.php');
+            course_gate::$wait = 20;
+            while (!file_exists($go . '.change')) {
+                usleep(5000);
+                clearstatcache();
+            }
+            course_gate::$step = static function (string $name, \stdClass $gate) use ($go): void {
+                $line = json_encode([$name, microtime(true), (int) $gate->generation]) . "\n";
+                file_put_contents($go . '.steps', $line, FILE_APPEND);
+            };
+            $transaction = null;
+            $out['section'] = course_gate::change($experimentid, 'addsection', static function () use ($experimentid, $go): int {
+                global $DB;
+                $transaction = $DB->start_delegated_transaction();
+                $section = course_create_section($experimentid);
+                // As Moodle's grade recalculation does: the structure is read while the change is uncommitted.
+                get_fast_modinfo($experimentid);
+                touch($go . '.inside');
+                for ($i = 0; !file_exists($go . '.end') && $i < 3000; $i++) {
+                    usleep(10000);
+                    clearstatcache();
+                }
+                if (trim((string) file_get_contents($go . '.end')) === 'rollback') {
+                    throw new \moodle_exception('error');
+                }
+                $transaction->allow_commit();
+
+                return (int) $section->id;
+            });
+            break;
+        case 'gateplay':
+            // A worker playing a sitting: it asks before every page, and opens the course's structure as a page does.
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
+            $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $sitting->runid]);
+            $out += ['pages' => [], 'held' => 0, 'errors' => 0];
+            for ($i = 0; !file_exists($go . '.stop') && $i < 3000; $i++) {
+                clearstatcache();
+                if (course_gate::holds((int) $sitting->runid, (int) $sitting->id, (int) $sitting->executionid)) {
+                    $out['held']++;
+                    usleep(20000);
+                    continue;
+                }
+                $from = microtime(true);
+                \course_modinfo::clear_instance_cache($courseid);
+                $modinfo = get_fast_modinfo($courseid);
+                usleep(30000);
+                $stored = $DB->count_records('course_sections', ['course' => $courseid]);
+                $out['errors'] += (int) (count($modinfo->get_section_info_all()) > $stored);
+                $out['pages'][] = [$from, microtime(true)];
+                touch($go . '.playing' . $experimentid);
+                usleep(20000);
+            }
+            break;
+        case 'share':
+            // Heavy work with a share of the site's capacity (#218), as a task does it: asked for until there is one, held for
+            // a while, given back. Who holds one when is written down.
+            work_budget::$figures = ['processes' => (int) getenv('CQL_PROCESSES'), 'connections' => null, 'throttled' => false];
+            $kind = getenv('CQL_KIND') ?: work_budget::BULK;
+            $asked = microtime(true);
+            while (!work_budget::take($kind, 'probe:' . $experimentid)['ok']) {
+                $out['waits'] = ($out['waits'] ?? 0) + 1;
+                usleep(20000);
+            }
+            $from = microtime(true);
+            touch($go . '.held' . $experimentid);
+            for ($i = 0; getenv('CQL_HOLD') && !file_exists($go . '.end') && $i < 3000; $i++) {
+                usleep(10000);
+                clearstatcache();
+            }
+            $DB->execute($DB->get_dbfamily() === 'postgres' ? 'SELECT pg_sleep(0.15)' : 'DO SLEEP(0.15)');
+            $out['held'] = [$asked, $from, microtime(true)];
+            work_budget::give($kind, 'probe:' . $experimentid);
+            break;
+        case 'packet':
+            // The packet of a chain its task was queued for, and nothing after a step where the process is killed (#219).
+            $die = (string) getenv('CQL_DIE');
+            mass_chain::$limit = 3;
+            mass_chain::$step = static function (string $name) use ($die, $go): void {
+                if ($name === $die) {
+                    touch($go . '.dead');
+                    posix_kill(getmypid(), 9);
+                }
+            };
+            $out['result'] = mass_chain::work($experimentid, (int) getenv('CQL_PACKET'));
+            break;
+        case 'remeasure':
+            // Confirms a new measurement as the page does, with what was shown before the start (#215).
+            $out += remeasure::accept(
+                remeasure::choice($experimentid),
+                (string) getenv('CQL_SHOWN'),
+                (string) (getenv('CQL_BATCH') ?: random_string(20)),
+                'at the same time',
+                2
+            );
+            break;
+        case 'report':
+            // A worker's report that its execution failed: it would be tried again (#206).
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
+            $out += \local_catquizlab\external\job_complete::execute(
+                $experimentid,
+                'failed',
+                1000,
+                0,
+                'net::ERR_TIMED_OUT',
+                '',
+                (string) $sitting->leaseowner,
+                '',
+                (int) $sitting->executionid
+            );
+            break;
+        case 'forget':
+            // A data request about an account (#206).
+            $context = \context_system::instance();
+            \local_catquizlab\privacy\provider::delete_data_for_user(new \core_privacy\local\request\approved_contextlist(
+                \core_user::get_user($experimentid, '*', MUST_EXIST),
+                'local_catquizlab',
+                [$context->id]
+            ));
+            $out['forgotten'] = true;
+            break;
+        case 'stopsitting':
+            // A person stops this one sitting.
+            $out += \local_catquizlab\local\sitting_control::stop($experimentid, 2, 'at the same time');
+            break;
+        case 'holdsitting':
+            // Another report of the sitting is being taken in: its lock is held until the marker says so.
+            $out['had'] = sitting_lock::run($experimentid, 5, static function () use ($go): void {
+                touch($go . '.holding');
+                for ($i = 0; !file_exists($go . '.end') && $i < 3000; $i++) {
+                    usleep(10000);
+                    clearstatcache();
+                }
+            })[0];
             break;
         case 'keep':
             // Many keys nobody has written yet, in the same order in every process: they meet at some of them.

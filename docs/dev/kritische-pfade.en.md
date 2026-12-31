@@ -21,6 +21,14 @@ running experiments depend on. Both outcomes have a test. Tests without a note a
 | Is a stored result still right? | `result_snapshots_test` | `result_snapshots_test`: every change ends it, also during its building |
 | Does the central installation take a run? | `hub_test`: whole, the same figures | `hub_test`: wrong role, damaged, contradictory, interrupted |
 | Data requests under the GDPR | `privacy/provider_test` | the same: other people's data stay as they are |
+| May a repair be carried out? | `repair_plan_test`, `actions_matrix.spec.js`: the form of the preview | `repair_plan_test`: a state that is out of date; `actions_matrix.spec.js`: each of the 74 actions without a key, as a link, without the confirmation and without the right; nothing is changed afterwards |
+| May one sitting be stopped? | `sitting_control_test`: waiting and being played, put back afterwards | `sitting_control_test`: over already, another execution meanwhile, a late report |
+| May something be measured again? | `remeasure_test`, real worker | `remeasure_test`: each obstacle by itself; `remeasure_race_test`: four confirmations at once, a crash, a stop in between |
+| May the course be changed now? | `course_gate_test`: when no sitting opens a page; then they go on | `course_gate_test`: a sitting does not hold, then nothing changes; a crashed change is undone; a late holder changes nothing |
+| How much background work at once? | `work_budget_test`: up to the limit | `work_budget_test`: no work beyond it, shares of crashed processes become free |
+| Does work in packets go on? | `mass_chain_test`, `setup_packets_test`: each piece exactly once | `mass_chain_test`: a crash within a packet, a stop, a chain that was replaced |
+| Which log entries are deleted? | `log_cleanup_test`: only those of the simulation, before the moment | `log_cleanup_test`: real people, later entries and other components stay |
+| Deletion while a worker reports | `privacy_race_test`: the report first, then the deletion | `privacy_race_test`: the late report brings nothing back |
 | Installation, upgrade, uninstallation | site and `tools/artifact_drill.sh` on PostgreSQL and MariaDB | `simulated_account_test`, `runtime_installer_test`: errors on the way |
 
 **Branches as a figure:** only Node measures branches; the worker's figure is in the CI's report. PHP's driver pcov knows none.

@@ -59,6 +59,21 @@ class build_snapshots extends \core\task\adhoc_task {
      * @return void
      */
     public function execute() {
+        // A share of the site's capacity for it (#218); without one the task asks again later.
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            0,
+            fn() => $this->work()
+        );
+    }
+
+    /**
+     * Do the work, with its share taken.
+     *
+     * @return void
+     */
+    protected function work(): void {
         $data = (object) $this->get_custom_data();
         $experimentid = (int) ($data->experimentid ?? 0);
         if ($experimentid <= 0) {
@@ -67,7 +82,14 @@ class build_snapshots extends \core\task\adhoc_task {
         $lang = clean_param((string) ($data->lang ?? ''), PARAM_LANG);
         $before = $lang !== '' ? force_current_language($lang) : null;
         try {
-            $done = self::build($experimentid, (array) ($data->filter ?? []));
+            $done = self::build($experimentid, (array) ($data->filter ?? []), self::PACKET_SECONDS);
+            if (self::$partial) {
+                // Enough for one packet (#219). What is stored is kept whole, run by run; the next task goes on with the
+                // first run that has nothing yet, and nothing is shown of the experiment before all of it is there.
+                $next = new self();
+                $next->set_custom_data(['packet' => (int) ($data->packet ?? 0) + 1] + (array) $data);
+                \core\task\manager::queue_adhoc_task($next);
+            }
             mtrace(sprintf('Experiment %d: %d snapshot(s) stored.', $experimentid, $done));
         } finally {
             if ($lang !== '') {
@@ -76,15 +98,25 @@ class build_snapshots extends \core\task\adhoc_task {
         }
     }
 
+    /** @var int Seconds after which a task leaves the next run to the next packet. */
+    protected const PACKET_SECONDS = 60;
+
+    /** @var bool Whether the last build stopped before its end. */
+    protected static bool $partial = false;
+
     /**
      * Build an experiment's snapshots now.
      *
      * @param int $experimentid The experiment.
      * @param string[] $filter The selection, or none for the page's own.
+     * @param int $seconds Stop after a run when this time is over, 0 for all in one go; $partial says whether it did.
      * @return int How many entries were stored.
      */
-    public static function build(int $experimentid, array $filter = []): int {
+    public static function build(int $experimentid, array $filter = [], int $seconds = 0): int {
         global $DB;
+
+        self::$partial = false;
+        $until = $seconds > 0 ? microtime(true) + $seconds : INF;
 
         raise_memory_limit(MEMORY_EXTRA);
         $before = request_mode::declared();
@@ -94,10 +126,15 @@ class build_snapshots extends \core\task\adhoc_task {
         $stored = result_snapshots::$figures['stored'];
         result_snapshots::afresh();
         try {
-            result_snapshots::building(static function () use ($experimentid, $filter, $DB): void {
+            result_snapshots::building(static function () use ($experimentid, $filter, $DB, $until): void {
                 $rule = (string) ($filter['validityrule'] ?? engine_validity::RULE_UNIFORM);
                 $maps = (new results_query(['experimentid' => $experimentid]))->scale_maps();
                 foreach ($DB->get_fieldset_select('local_catquizlab_run', 'id', 'experimentid = ?', [$experimentid]) as $runid) {
+                    if (microtime(true) > $until) {
+                        self::$partial = true;
+
+                        return;
+                    }
                     if (!result_snapshots::has_blocks((int) $runid, $rule, true)) {
                         result_snapshots::store_blocks(
                             (int) $runid,
@@ -111,8 +148,15 @@ class build_snapshots extends \core\task\adhoc_task {
                         continue;
                     }
                     // What the run's own page shows of all its sittings, and what the robustness tab compares of them.
-                    \local_catquizlab\local\run_contract::observed_of((int) $runid, $experimentid);
-                    \local_catquizlab\local\kept_scale_rows::keep((int) $runid, $experimentid, $maps[(int) $runid] ?? [], $rule);
+                    self::unless_elsewhere(static function () use ($runid, $experimentid, $maps, $rule): void {
+                        \local_catquizlab\local\run_contract::observed_of((int) $runid, $experimentid);
+                        \local_catquizlab\local\kept_scale_rows::keep(
+                            (int) $runid,
+                            $experimentid,
+                            $maps[(int) $runid] ?? [],
+                            $rule
+                        );
+                    });
                 }
                 $selections = $filter !== [] ? [$filter] : [['validity' => result_validity::VALID]];
                 foreach ($selections as $selection) {
@@ -124,6 +168,21 @@ class build_snapshots extends \core\task\adhoc_task {
         }
 
         return result_snapshots::$figures['stored'] - $stored;
+    }
+
+    /**
+     * Build one entry, or leave it to the process that is building it at this moment (#199 AK04): what that one stores is
+     * the same, and the other entries need not wait for it.
+     *
+     * @param callable $build Builds it.
+     * @return void
+     */
+    protected static function unless_elsewhere(callable $build): void {
+        try {
+            $build();
+        } catch (\local_catquizlab\local\snapshot_pending $e) {
+            mtrace('An entry is being built by another process and left to it.');
+        }
     }
 
     /**
@@ -162,7 +221,7 @@ class build_snapshots extends \core\task\adhoc_task {
         );
         foreach ($asks as $ask) {
             // Each from a query of its own: a page that opens on one tab has made none of the other passes.
-            $ask(new results_query($filter));
+            self::unless_elsewhere(static fn(): mixed => $ask(new results_query($filter)));
         }
         \local_catquizlab\local\population_plan::describe((int) $filter['experimentid']);
         \local_catquizlab\local\progress_overview::store((int) $filter['experimentid']);

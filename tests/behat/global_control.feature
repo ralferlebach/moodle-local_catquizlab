@@ -11,7 +11,7 @@ Feature: Pausing, stopping and resuming all execution (#194)
 
   Scenario: A pause keeps new start orders and starts nothing; a resume hands them back
     When I visit "/local/catquizlab/runs.php"
-    Then I should see "Execution control (all experiments)"
+    Then I should see "All experiments" in the "[data-region='catquizlab-globalcontrol']" "css_element"
     When I set the field "Reason (optional, recorded in the audit log)" to "Behat maintenance"
     And I press "Pause all"
     Then I should see "All execution is paused. Sittings being played run to their end."
@@ -56,6 +56,6 @@ Feature: Pausing, stopping and resuming all execution (#194)
     And I log out
     And I log in as "operator"
     When I visit "/local/catquizlab/runs.php"
-    Then I should see "Execution control (all experiments)"
+    Then I should see "All experiments" in the "[data-region='catquizlab-globalcontrol']" "css_element"
     And "Resume all …" "button" should not exist
     And "Stop all …" "button" should not exist

@@ -166,7 +166,7 @@ class live_revision {
 
     /** @var string[] The settings the live view shows or its figures depend on, beside those. */
     public const LIVE_SETTINGS = ['enabled', 'globalcontrol', 'worker_exec_enabled', 'worker_concurrency', 'worker_safety_cap',
-        'worker_start_stagger', 'worker_max_jobs', 'loadguard_window', 'loadguard_minfailures', 'loadguard_share',
+        'setup_slots', 'worker_start_stagger', 'worker_max_jobs', 'loadguard_window', 'loadguard_minfailures', 'loadguard_share',
         'loadguard_cooldown', 'retry_spread'];
 
     /**

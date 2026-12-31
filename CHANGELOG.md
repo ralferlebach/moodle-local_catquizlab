@@ -6,15 +6,83 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-30 — Version 2026123000. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2026-12-31 — Version 2026123100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty-one builds, newest first: 2026123000 (this one), 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-two builds, newest first: 2026123100 (this one), 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2026123100 — 2026-12-31 (levels and previews, course gate, packets, measuring again)
+
+#### Changed: the page "Execution & progress"
+
+- Four levels, each with its own line and its own actions: all experiments, one experiment, a run, a sitting. An action never reaches
+  further than its line. Rare actions stand behind "More", maintenance under "Operation & settings".
+  [Levels, actions and diagnosis](docs/dev/bedienebenen.en.md)
+- "Continue" for all experiments only releases the queue. It no longer starts planned experiments; several are started together by
+  choosing them under "Plan".
+- "Diagnosis & repair" is a preview that changes nothing: whom a repair concerns, why, what happens and what stays. It is carried
+  out only for the state that was shown. Earlier repair addresses lead to the same preview.
+- After runs are created or started, the page of the experiment opens instead of the library.
+- Somebody who may only look no longer sees buttons that would be refused.
+
+#### Added
+
+- Stop one sitting without holding its run; put back, it goes on where it was.
+- Sittings that ended without a result can be chosen and measured again from the first question, with the same person, seeds and answer
+  rule. What was there before stays in the history and the exports ([Measuring again](docs/dev/nachmessung.en.md)). (#215)
+- "At work now" below the selection: phase, amount, last sign, reason and next check of everything that is running. (#220)
+- Delete log entries of the simulation before a chosen date and time, by kind, after counting them
+  ([Deleting log entries](docs/dev/log-loeschen.en.md)). Nothing is deleted by itself.
+- Experiments can be marked as archived from the library.
+- The package for a central installation names sittings that were measured again. (#203)
+
+#### Changed
+
+- New tests are always created without a grade; the engine no longer needs one.
+- While a course is changed, no worker opens a page in it. The sitting waits before its next question, keeps its lease and uses no
+  try. (#217)
+- Setting up, evaluating, deleting and mass actions share a limited number of places in the background, given in order and taken back
+  from processes that ended. (#218)
+- Mass actions are done in packets that go on after a crash at the same point, each piece once. (#219)
+  [Course gate, capacity and packets](docs/dev/kurssperre-kapazitaet-pakete.en.md)
+- Buttons change their colours at once instead of fading through unreadable ones. (#208)
+
+#### Fixed
+
+- A page that failed once on the server and opened at the next try is recorded as such and not as a failed execution. (#216)
+- A stored state that is not valid is no longer handed out as if it were, and an installation name that is damaged is neither used nor
+  replaced in silence. (#213)
+- A research package asked for before its experiment was deleted ends with a line in the task log instead of failing again and again.
+- A deletion under the GDPR waits for a report that is being taken in; a late report brings nothing back. (#206)
+- The history names an interrupted execution in the reader's language. (#214)
+- Times that a page shows stay those of its data when the minute changes. (#199)
+
+#### Security
+
+- The worker's lock file takes `ws` 8.23.4 instead of 8.23.2. The older one let a peer stop the process with crafted WebSocket
+  frames (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525). The worker only speaks to its own browser over it. The runtime is
+  installed again with the worker of this build, as after each change of the worker.
+
+#### Tests and CI
+
+- Every action is tried the wrong way and the right way in the browser, for four roles; one that is not in the list fails the
+  test (`actions_matrix.spec.js`).
+- A pushed state is compared with the one that was checked: files, contents and executable bits
+  ([Handover](docs/dev/uebergabe.en.md)). (#210)
+- The coverage publisher checks which source its report belongs to. (#190)
+- The release archive is built from the checked commit and tried on both databases: installed, backed up, restored, removed, and as an
+  upgrade from 0.7.60 and from the last build. Packages, licences and known vulnerabilities are listed in
+  [Dependencies](docs/dev/abhaengigkeiten.en.md). (#204)
+- The new ways have tests for both outcomes of their decisions; the critical paths are listed in
+  [Critical paths](docs/dev/kritische-pfade.en.md). (#205)
+- Tests of the interface no longer compete with a page that is being left. (#212)
+- The check of several task runners at once finds its own lines in Moodle's task log by process. A failure of its own counts even
+  with exit code 0; somebody else's line does not. (#211)
 
 ### Build 2026123000 — 2026-12-30 (runs stopped while others were set up, untranslated texts)
 

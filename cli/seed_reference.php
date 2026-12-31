@@ -86,12 +86,12 @@ function seedreference_play(\stdClass $run, int $persons, int $peritems, string 
     $now = time();
     $root = (int) $run->id * 100;
     $scales = [(object) ['runid' => $run->id, 'level' => scale_provisioner::LEVEL_ROOT, 'catscaleid' => $root,
-        'parentcatscaleid' => 0, 'contextid' => 1, 'nodekey' => 'root', 'generation' => 1, 'categoryindex' => null,
+        'parentcatscaleid' => 0, 'contextid' => 0, 'nodekey' => 'root', 'generation' => 1, 'categoryindex' => null,
         'subscaleindex' => null, 'timecreated' => $now]];
     $items = [];
     foreach ([1, 2, 3, 4] as $subscale) {
         $scales[] = (object) ['runid' => $run->id, 'level' => scale_provisioner::LEVEL_SUBSCALE, 'catscaleid' => $root + $subscale,
-            'parentcatscaleid' => $root, 'contextid' => 1, 'nodekey' => "c1s$subscale", 'generation' => 1,
+            'parentcatscaleid' => $root, 'contextid' => 0, 'nodekey' => "c1s$subscale", 'generation' => 1,
             'categoryindex' => 1, 'subscaleindex' => $subscale, 'timecreated' => $now];
         for ($n = 1; $n <= $peritems; $n++) {
             $key = item_identity::key($replication, (string) $described['model'], 1, $subscale, $n);

@@ -146,6 +146,28 @@ class attempt_history {
     protected static array $pendingcodes = [];
 
     /**
+     * An outcome in words (#214).
+     *
+     * An outcome of an older or a newer version that has no text of its own is named by its code and said to be unknown: the
+     * entry is history and stays visible, but no missing string of Moodle takes its place.
+     *
+     * @param string $outcome The outcome as stored.
+     * @return string Plain text: the page that prints it escapes it.
+     */
+    public static function outcome_label(string $outcome): string {
+        $key = 'attemptlog:' . $outcome;
+        // The part after the colon is stored data: only what may be a string's name is looked up.
+        if (
+            preg_match('/^[a-z]+$/D', $outcome) && !in_array($outcome, ['heading', 'none', 'unknown'], true)
+                && get_string_manager()->string_exists($key, 'local_catquizlab')
+        ) {
+            return get_string($key, 'local_catquizlab');
+        }
+
+        return get_string('attemptlog:unknown', 'local_catquizlab', $outcome !== '' ? $outcome : '–');
+    }
+
+    /**
      * Record one execution.
      *
      * @param int $attemptid The sitting.
@@ -223,25 +245,44 @@ class attempt_history {
             return 0;
         }
         $written = 0;
-        $correlation = \core_text::substr(debug_trace::correlation_id(), 0, 64);
         foreach (array_chunk($attemptids, 500) as $chunk) {
             [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'a');
-            $rows = [];
-            foreach ($DB->get_records_select('local_catquizlab_attempt', 'id ' . $insql, $params, 'id', 'id, runid, tries') as $a) {
-                $rows[] = (object) [
-                    'attemptid' => (int) $a->id, 'runid' => (int) $a->runid, 'tryno' => (int) $a->tries,
-                    'outcome' => $outcome, 'workerid' => null, 'engineattemptid' => null, 'runtimems' => null,
-                    'detail' => $detail !== '' ? $detail : null, 'diagnosis' => null, 'correlationid' => $correlation,
-                    'reasoncode' => \core_text::substr($reasoncode, 0, 40), 'timecreated' => time(),
-                ];
-            }
-            if ($rows !== []) {
-                $DB->insert_records('local_catquizlab_attemptlog', $rows);
-                $written += count($rows);
-            }
+            $rows = $DB->get_records_select('local_catquizlab_attempt', 'id ' . $insql, $params, 'id', 'id, runid, tries');
+            $written += self::record_rows($rows, $outcome, $reasoncode, $detail);
         }
 
         return $written;
+    }
+
+    /**
+     * One history row for each of the sittings read already: one insert, no further query (#219).
+     *
+     * @param \stdClass[] $sittings id, runid, tries; with $detail null also lasterror, and executionid where it is known.
+     * @param string $outcome What happened to them.
+     * @param string|null $reasoncode Why, as a code.
+     * @param string|null $detail The note in words, or null for each sitting's own last error.
+     * @return int Rows written.
+     */
+    public static function record_rows(array $sittings, string $outcome, ?string $reasoncode, ?string $detail): int {
+        global $DB;
+
+        $correlation = \core_text::substr(debug_trace::correlation_id(), 0, 64);
+        $rows = [];
+        foreach ($sittings as $a) {
+            $text = $detail ?? self::redact((string) ($a->lasterror ?? ''));
+            $rows[] = (object) [
+                'attemptid' => (int) $a->id, 'runid' => (int) $a->runid, 'tryno' => (int) $a->tries,
+                'executionid' => (int) ($a->executionid ?? 0) > 0 ? (int) $a->executionid : null,
+                'outcome' => $outcome, 'workerid' => null, 'engineattemptid' => null, 'runtimems' => null,
+                'detail' => $text !== '' ? $text : null, 'diagnosis' => null, 'correlationid' => $correlation,
+                'reasoncode' => $reasoncode !== null ? \core_text::substr($reasoncode, 0, 40) : null, 'timecreated' => time(),
+            ];
+        }
+        if ($rows !== []) {
+            $DB->insert_records('local_catquizlab_attemptlog', $rows);
+        }
+
+        return count($rows);
     }
 
     /**
@@ -279,6 +320,48 @@ class attempt_history {
         return $written;
     }
 
+    /** @var string The code of a page that failed on the server and was opened again in the same execution (#216). */
+    public const PAGE_REOPENED = 'page_reopened';
+
+    /**
+     * One history row per page that failed on the server and opened when the worker tried again (#216).
+     *
+     * The sitting went on in the same execution: no try was used, nothing is held. The server's error stays on record
+     * with its status, how often the page was opened and how long that took; the request itself is found by the row's
+     * correlation id. A page that never opened ended the execution and is that failure, not a row here.
+     *
+     * @param int $attemptid The sitting.
+     * @param mixed[] $reopenings From the worker: verdict, path, statuses, opened, waitedms, firstat.
+     * @param mixed[] $detail workerid, tryno of the execution.
+     * @return int Rows written.
+     */
+    public static function record_reopenings(int $attemptid, array $reopenings, array $detail = []): int {
+        $written = 0;
+        foreach (array_slice($reopenings, 0, 10) as $entry) {
+            if (!is_array($entry) || ($entry['verdict'] ?? '') !== 'reopened') {
+                continue;
+            }
+            $statuses = array_slice(array_map('intval', (array) ($entry['statuses'] ?? [])), 0, 10);
+            $path = clean_param((string) ($entry['path'] ?? ''), PARAM_PATH);
+            $written += self::record($attemptid, self::RECOVERED, [
+                'workerid' => $detail['workerid'] ?? null,
+                'tryno' => $detail['tryno'] ?? null,
+                'reasoncode' => self::PAGE_REOPENED,
+                'detail' => get_string('history:pagereopened', 'local_catquizlab', (object) [
+                    'path' => $path, 'statuses' => implode(', ', $statuses), 'opened' => (int) ($entry['opened'] ?? 0),
+                    'seconds' => format_float((int) ($entry['waitedms'] ?? 0) / 1000, 1),
+                ]),
+                'extra' => ['reopening' => [
+                    'path' => $path, 'statuses' => $statuses, 'opened' => (int) ($entry['opened'] ?? 0),
+                    'waitedms' => (int) ($entry['waitedms'] ?? 0),
+                    'firstat' => clean_param((string) ($entry['firstat'] ?? ''), PARAM_TEXT),
+                ]],
+            ]) > 0 ? 1 : 0;
+        }
+
+        return $written;
+    }
+
     /**
      * The diagnosis to store: the reported text taken apart, plus what the
      * browser recorded (events, statuses, transport, artefacts), secrets removed.
@@ -297,6 +380,8 @@ class attempt_history {
         // 'server': the engine attempt as the server itself read it when it decided (#176 AK02); 'fence' and
         // 'reported': why a report was not applied, and what it said (#173).
         $keys = ['browser', 'transport', 'artefacts', 'truncated', 'reconciliations', 'reconciliation', 'lease', 'trace',
+            // Pages opened again after a server error, all of an execution and the one of a row (#216).
+            'reopenings', 'reopening',
             'progress', 'server', 'fence', 'reported', 'hostend', 'hygiene',
             // R2: a cleanup decision with what it expected and found; how a collection was finished; a bind refusal.
             'cleanup', 'finalisation', 'refusal', 'qubaid',
@@ -442,7 +527,7 @@ class attempt_history {
                 'tryno'           => (int) $row->tryno,
                 'executionid'     => (int) ($row->executionid ?? 0),
                 'outcome'         => (string) $row->outcome,
-                'outcomelabel'    => get_string('attemptlog:' . $row->outcome, 'local_catquizlab'),
+                'outcomelabel'    => self::outcome_label((string) $row->outcome),
                 'failed'          => $row->outcome === self::FAILED,
                 'workerid'        => (string) ($row->workerid ?? ''),
                 'engineattemptid' => (int) ($row->engineattemptid ?? 0),

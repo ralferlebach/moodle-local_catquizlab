@@ -134,7 +134,39 @@ const start = async() => {
         }
     };
 
+    const record = (page) => page.coverage.startJSCoverage({resetOnNavigation: false, includeRawScriptCoverage: true});
+
     return {
+        /**
+         * Do what brings another page, and note what this one executed: the browser forgets that with the page. So the way
+         * there is held up first, this page is asked, and then the way is gone.
+         *
+         * @param {import('puppeteer').Page} page The page.
+         * @param {function(): Promise<*>} act What leaves it.
+         */
+        leave: async(page, act) => {
+            let hold;
+            const to = new Promise((resolve) => {
+                hold = (request) => {
+                    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+                        resolve(request.url());
+                        request.abort('aborted');
+                    } else {
+                        request.continue();
+                    }
+                };
+            });
+            await page.setRequestInterception(true);
+            page.on('request', hold);
+            await act();
+            const url = await to;
+            await collect(page);
+            await record(page);
+            page.off('request', hold);
+            await page.setRequestInterception(false);
+            await page.goto(url);
+        },
+
         /** @returns {number} Pages handed out so far: a reload counts. */
         served: () => served,
 
@@ -149,7 +181,7 @@ const start = async() => {
             body = html;
             head = inhead;
             const page = await browser.newPage();
-            await page.coverage.startJSCoverage({resetOnNavigation: false, includeRawScriptCoverage: true});
+            await record(page);
             try {
                 await page.goto(base + '/page');
                 await work(page);

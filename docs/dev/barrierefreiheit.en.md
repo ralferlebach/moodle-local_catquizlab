@@ -9,6 +9,7 @@ This is a list of the checks, not a certification of WCAG conformance.
 | Library, editor, progress, every results tab, logs, operations, comparison | `index.php`, `experiment.php`, `runs.php`, `results.php`, `logs.php`, `operations.php`, `compare.php` | `a11y.spec.js` |
 | Import, building blocks, batch start, CLASSIC references, the editor with an error | `import.php`, `presets.php`, `batch.php`, `classicref.php`, `experiment.php` | `a11y_paths.spec.js` |
 | Every question before something irreversible: deleting an experiment or a run, resuming, continuing, starting again | `experiment.php`, `runs.php` | `a11y_paths.spec.js` |
+| One experiment, one sitting, the diagnosis of the site, of a run and of a sitting, measuring again, deleting log entries | `runs.php`, `diagnosis.php`, `remeasure.php`, `logcleanup.php` | `a11y_paths.spec.js`, `object_levels.spec.js` |
 | Report, setup, settings with a refused value, a part that is loaded only when it is opened | `report.php`, `index.php`, `results.php` | `a11y_paths.spec.js` |
 
 `a11y_paths.spec.js` checks on each path:
@@ -18,6 +19,14 @@ This is a list of the checks, not a certification of WCAG conformance.
 3. 320 × 640 pixels (1280 at 400 % zoom, and a phone as well): nothing sticks out of the page.
 4. From right to left, with Moodle's mirrored style sheet, at both widths.
 5. Errors: the field names its message with `aria-describedby`.
+6. Colours: nothing fades from one colour into another (see below).
+
+## Contrast at every moment
+
+Bootstrap fades buttons when they are pointed at, focused or enabled. In between, text and ground have almost the same colour for a
+moment: the worst pictures measured 1.84:1, 1.24:1 and 3.83:1 instead of the 4.5:1 needed, although the first and the last one are
+right. On the plugin's pages these transitions are therefore switched off. The colours themselves are Moodle's. The test measures the
+contrast during the change, not only before and after it.
 
 ## Exception
 

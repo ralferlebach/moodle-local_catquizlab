@@ -1,0 +1,48 @@
+{{!
+    @template local_catquizlab/liveoverview
+
+    What is at work now, directly under the choice of the experiment (#220): the experiment in view and, marked as such,
+    other experiments and the installation. One named group per process; the poll replaces an item only when it changed and
+    nobody is using it.
+
+    Classes required for JS: none.
+    Data attributes required for JS:
+    * data-region="catquizlab-live" with data-revision, -live-list, -live-more, -live-summary, -live-asof, -live-none, -live-say
+    * data-process - the key of an item
+
+    Context variables required for this template:
+    * revision - of what is shown
+    * summary - workers and background shares in use
+    * rows - the items (local_catquizlab/liveprocess)
+    * hasrows - whether there is one
+    * asof - when it was read
+    * more - how many are not shown, in words, or empty
+
+    Example context (json):
+    {
+        "revision": "abc",
+        "summary": "Workers 2 of 4 · Background shares 1 of 2, 0 waiting",
+        "hasrows": false,
+        "rows": [],
+        "asof": "As of 12:04:33",
+        "more": ""
+    }
+}}
+<section class="card mb-2" data-region="catquizlab-live" data-revision="{{revision}}" aria-labelledby="catquizlab-live-heading">
+    <div class="card-body py-2">
+        <div class="d-flex flex-wrap justify-content-between align-items-baseline">
+            <h3 class="h6 mb-1 me-2" id="catquizlab-live-heading">{{#str}}live:heading, local_catquizlab{{/str}}</h3>
+            <span class="small text-muted" data-region="catquizlab-live-summary">{{summary}}</span>
+            <span class="small text-muted" data-region="catquizlab-live-asof">{{asof}}</span>
+        </div>
+        <div data-region="catquizlab-live-list">
+            {{#rows}}{{> local_catquizlab/liveprocess }}{{/rows}}
+        </div>
+        <button type="button" class="btn btn-link btn-sm p-0" data-region="catquizlab-live-all" aria-expanded="false" hidden></button>
+        <p class="small text-muted mb-0" data-region="catquizlab-live-none" {{#hasrows}}hidden{{/hasrows}}>
+            {{#str}}live:none, local_catquizlab{{/str}}
+        </p>
+        <p class="small text-muted mb-0" data-region="catquizlab-live-more">{{more}}</p>
+        <div class="visually-hidden" role="status" data-region="catquizlab-live-say"></div>
+    </div>
+</section>

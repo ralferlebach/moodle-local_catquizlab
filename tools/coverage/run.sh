@@ -88,6 +88,7 @@ if part http || part runs || part cli; then
     CLI seed_results.php 2>&1 | grep -E '^[A-Za-z_]+=' | sed 's/^/RESULTS__/' >> "$WORK/data.env" || true
     CLI seed_modes.php 2>&1 | grep -E '^[A-Za-z_]+=' | sed 's/^/MODES__/' >> "$WORK/data.env" || true
     CLI seed_reference.php 2>&1 | grep -E '^[A-Za-z_]+=' | sed 's/^/REFERENCE__/' >> "$WORK/data.env" || true
+    CLI seed_remeasure.php 2>&1 | grep -E '^[A-Za-z_]+=' | sed 's/^/REMEASURE__/' >> "$WORK/data.env" || true
     cat "$WORK/data.env"
 fi
 if part http; then

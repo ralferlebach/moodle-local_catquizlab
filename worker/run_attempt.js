@@ -117,10 +117,13 @@ const watchModule = require('./sitting_watch.js');
  * claim handed out (executionid: unique, never reused); the server applies it only for the execution that holds the
  * lease. Contract 3 (order of 01.12.2026, 0.7.93): the server holds this worker's planned start and answers a claim
  * before it with "admission" (seconds); every answer without a sitting carries its reason as a code ("refusal").
+ * Contract 6 (#217): told to hold when it asks for an answer, it stays on its question with no request under way until
+ * the server answers: the course is changed meanwhile.
+ *
  * Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names this process's generation
  * (processGeneration); the server applies them only for the process registered under the worker id now.
  */
-const WORKER_CONTRACT = 5;
+const WORKER_CONTRACT = 6;
 
 /** The web service functions that name this process's generation (#184). */
 const GENERATION_FUNCTIONS = ['local_catquizlab_job_claim', 'local_catquizlab_worker_heartbeat',
@@ -556,6 +559,7 @@ async function playAttempt(browser, job) {
     let artefacts = null;
     // Every uncertain submission and what the server said about it (#134).
     const reconciliations = [];
+    reopenings = [];
     currentAttemptId = job.attemptid;
     leaseLost = 0;
     leaseFate = '';
@@ -702,7 +706,9 @@ async function playAttempt(browser, job) {
                 // Only the lease holder is answered (#183): this worker, this execution.
                 workerid: WORKER_ID,
                 executionid: Number(job.executionid) || 0,
-            }), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+            }), (ms) => new Promise((resolve) => setTimeout(resolve, ms)), 4,
+            // The lease lost while it holds: the refusal is taken as it is, and the loop ends as for any lost lease.
+            () => leaseLost === job.attemptid);
             if (!decision.ready) {
                 throw new Error(oracleRefusal(decision, qubaid, slot));
             }
@@ -956,7 +962,8 @@ async function playAttempt(browser, job) {
     } finally {
         await page.close();
         await context.close();
-        const diagnosis = {browser: recorder.summary(), transport, artefacts, reconciliations, progress: watch.summary()};
+        const diagnosis = {browser: recorder.summary(), transport, artefacts, reconciliations, progress: watch.summary(),
+            reopenings: reopenings.slice(-10)};
         const fullpath = writeFullDiagnosis(diagnosis, job);
         // A report that fails must not hide what it was reporting (#111): an
         // exception thrown here replaced the attempt's own failure, and only
@@ -1618,6 +1625,9 @@ async function readEngineAttemptId(page) {
 // it (CLARA, 29.12.2026). Without this a passing error cost the sitting a try, and the run its streak.
 const REOPEN_WAITS = (process.env.CATQUIZLAB_REOPEN_WAITS || '2,5,10,20').split(',')
     .map((seconds) => 1000 * Number(seconds)).filter((wait) => wait >= 0);
+// The pages of this execution that failed on the server and were opened again (#216): one entry a page, reported with the
+// diagnosis. An error the worker got over is still one the server sent; it was only a line on standard error before.
+let reopenings = [];
 
 /**
  * Navigate to a URL, again after a server error (HTTP 5xx), and wait for the network to settle.
@@ -1628,13 +1638,29 @@ const REOPEN_WAITS = (process.env.CATQUIZLAB_REOPEN_WAITS || '2,5,10,20').split(
  * @returns {Promise<{status: number, url: string}>}
  */
 async function gotoSettle(page, url, waits = REOPEN_WAITS) {
+    let entry = null;
     for (let round = 0; ; round++) {
         try {
-            return await openOnce(page, url);
+            const opened = await openOnce(page, url);
+            if (entry) {
+                Object.assign(entry, {verdict: 'reopened', opened: round + 1});
+            }
+            return opened;
         } catch (error) {
-            if (round >= waits.length || !/^\[nav:http-5/.test(String(error.message))) {
+            const status = Number((/^\[nav:http-(5\d\d)\]/.exec(String(error.message)) || [])[1] || 0);
+            if (status > 0) {
+                if (!entry) {
+                    entry = {verdict: 'failed', path: new URL(url).pathname, statuses: [], waitedms: 0, opened: 0,
+                        firstat: new Date().toISOString()};
+                    reopenings.push(entry);
+                }
+                entry.statuses.push(status);
+                entry.opened = round + 1;
+            }
+            if (round >= waits.length || status === 0) {
                 throw round === 0 ? error : new Error(`${error.message} Opened ${round + 1} times.`);
             }
+            entry.waitedms += waits[round];
             console.error(`${error.message} Opened again in ${waits[round] / 1000} s.`);
             await new Promise((resolve) => setTimeout(resolve, waits[round]));
         }
@@ -1968,6 +1994,10 @@ function fitDiagnostics(diagnosis, limit = DIAGNOSTICS_LIMIT, fullpath = null) {
     if (reconciliations.length > 0 && Buffer.byteLength(JSON.stringify({...kept, reconciliations})) <= limit) {
         kept.reconciliations = reconciliations;
     }
+    const pages = Array.isArray(diagnosis.reopenings) ? diagnosis.reopenings.slice(-10) : [];
+    if (pages.length > 0 && Buffer.byteLength(JSON.stringify({...kept, reopenings: pages})) <= limit) {
+        kept.reopenings = pages;
+    }
     return JSON.stringify(kept);
 }
 
@@ -2172,6 +2202,12 @@ function startHeartbeat(attemptId, state, execution = 0) {
     };
 }
 
+/** @type {number} Milliseconds between two questions whether a held sitting may go on. */
+const HOLD_STEP = 1000;
+
+/** @type {number} Milliseconds a sitting is held at most: far beyond any change; the server opens a course by itself. */
+const HOLD_LIMIT = 1800000;
+
 /**
  * Ask the oracle, again after a pause while it refuses for a passing reason (contract 3, order of 01.12.2026 §2.3):
  * its lock held by another call, the server not reachable. At most ORACLE_TRIES times.
@@ -2179,12 +2215,27 @@ function startHeartbeat(attemptId, state, execution = 0) {
  * @param {Function} ask Calls the oracle; resolves to its answer.
  * @param {Function} sleep Waits the given milliseconds.
  * @param {number} tries How often in all.
+ * @param {Function} ended Whether to stop holding: the sitting is no longer this worker's.
  * @returns {Promise<object>} The last answer.
  */
-async function askOracle(ask, sleep, tries = 4) {
+async function askOracle(ask, sleep, tries = 4, ended = () => false) {
     let decision = await ask();
-    for (let round = 1; round < tries && decision && !decision.ready && decision.retryable; round++) {
-        await sleep(250 * round);
+    let held = 0;
+    for (let round = 1; decision && !decision.ready; round++) {
+        if (decision.kind === 'hold') {
+            // The course is being changed (contract 6, #217): this worker stays on its question, with nothing under way,
+            // until the server answers. Its heartbeat goes on, and with it the lease. Not counted as a try.
+            if (ended() || held >= HOLD_LIMIT) {
+                return decision;
+            }
+            held += HOLD_STEP;
+            await sleep(HOLD_STEP);
+            round--;
+        } else if (round < tries && decision.retryable) {
+            await sleep(250 * round);
+        } else {
+            return decision;
+        }
         decision = await ask();
     }
     return decision;
@@ -2206,6 +2257,7 @@ function oracleRefusal(decision, qubaid, slot) {
         case 'lease':
             return `[lease:lost] ${what}`;
         case 'transient':
+        case 'hold':
             return `[state:unavailable] ${what}`;
         case 'identity':
             return `[identity:${decision.refusal}] ${what}`;
@@ -2819,6 +2871,9 @@ module.exports = {
     serverEnd,
     reenter,
     gotoActivity,
+    gotoSettle,
+    pageReopenings: () => reopenings,
+    injectFaults,
     activityOffer,
     NO_CONTINUE,
     FENCE_REASONS,

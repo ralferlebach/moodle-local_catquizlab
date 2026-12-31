@@ -43,7 +43,7 @@ namespace local_catquizlab\local;
  */
 class result_snapshots {
     /** @var int The format: raised when what is stored, or how it is computed, changes without a new plugin version. */
-    public const FORMAT = 3;
+    public const FORMAT = 4;
 
     /** @var int Sittings per block. */
     public const BLOCK = 200;
@@ -63,6 +63,9 @@ class result_snapshots {
     /** @var bool Whether this process may store (the background build); a page view never does. */
     protected static bool $building = false;
 
+    /** @var int|null When the running build began. */
+    protected static ?int $since = null;
+
     /** @var callable|null Tests only: runs between the computation of facts and the lock they are stored under. */
     public static $beforepublishing = null;
 
@@ -81,6 +84,7 @@ class result_snapshots {
         self::$states = [];
         self::$figures = ['hit' => 0, 'miss' => 0, 'stored' => 0, 'kept' => 0, 'read' => 0];
         self::$block = null;
+        self::$wait = null;
         self::$beforepublishing = null;
     }
 
@@ -116,14 +120,27 @@ class result_snapshots {
      */
     public static function building(callable $build): mixed {
         $before = self::$building;
+        $since = self::$since;
         self::$building = true;
+        self::$since ??= time();
         self::$states = [];
         try {
             return $build();
         } finally {
             self::$building = $before;
+            self::$since = $since;
             self::$states = [];
         }
+    }
+
+    /**
+     * The time figures computed now are said to be of: in a build its start, one time for all that it stores (#199 AK04).
+     * A clock read for each view made two tabs of the same build say two times.
+     *
+     * @return int
+     */
+    public static function computed_at(): int {
+        return self::$since ?? time();
     }
 
     /**
@@ -434,6 +451,34 @@ class result_snapshots {
                 $keys[hash('sha256', "facts|$name|$runid")] = $runid;
             }
         }
+        $there = self::facts_there($keys, $now);
+        // Counted apart from the entries a page shows: facts found, and facts read now.
+        self::$figures['kept'] += count($there);
+        self::$figures['read'] += count($runids) - count($there);
+        $missing = array_values(array_diff($runids, array_keys($there)));
+        if ($missing !== []) {
+            // One that plays is read live by every view; the others are a build's.
+            self::demanded(array_values(array_filter($missing, static fn(int $id): bool => $now[$id] !== null)));
+            $there += self::$building
+                ? self::facts_built($name, $tokens, $compute, $experiments, $keys, $now, $missing)
+                : $compute($missing);
+        }
+        $out = [];
+        foreach ($runids as $runid) {
+            $out[$runid] = $there[$runid];
+        }
+
+        return $out;
+    }
+
+    /**
+     * The stored facts of these runs that are of the revision of now.
+     *
+     * @param mixed[] $keys Entry key => run.
+     * @param mixed[] $now Run => its token now.
+     * @return array<int, mixed> Run => its fact.
+     */
+    protected static function facts_there(array $keys, array $now): array {
         $there = [];
         foreach (array_chunk($keys, 500, true) as $chunk) {
             $rows = self::read_raw(array_keys($chunk));
@@ -446,27 +491,53 @@ class result_snapshots {
                 }
             }
         }
-        // Counted apart from the entries a page shows: facts found, and facts read now.
-        self::$figures['kept'] += count($there);
-        self::$figures['read'] += count($runids) - count($there);
-        $missing = array_values(array_diff($runids, array_keys($there)));
-        if ($missing !== []) {
-            // One that plays is read live by every view; the others are a build's.
-            self::demanded(array_values(array_filter($missing, static fn(int $id): bool => $now[$id] !== null)));
-            $start = microtime(true);
-            $made = $compute($missing);
-            $took = (int) round((microtime(true) - $start) * 1000 / count($missing));
-            $there += $made;
-            if (self::$building) {
-                self::publish_facts($name, $tokens, array_intersect_key($now, $made), $made, $experiments, $took);
-            }
-        }
-        $out = [];
-        foreach ($runids as $runid) {
-            $out[$runid] = $there[$runid];
-        }
 
-        return $out;
+        return $there;
+    }
+
+    /**
+     * Compute the missing facts in a build and store them: one build at a time (#199 AK04). Who waited takes what the
+     * other stored; only what is missing even then is computed.
+     *
+     * @param string $name What they are.
+     * @param callable $tokens The runs' tokens now.
+     * @param callable $compute Computes the facts of some of the runs.
+     * @param int[] $experiments Run => its experiment.
+     * @param mixed[] $keys Entry key => run, of those that may be stored.
+     * @param mixed[] $now Run => the token it is computed under.
+     * @param int[] $missing The runs whose fact is missing.
+     * @return array<int, mixed> Run => its fact.
+     * @throws snapshot_pending Where another build is still at it.
+     */
+    protected static function facts_built(
+        string $name,
+        callable $tokens,
+        callable $compute,
+        array $experiments,
+        array $keys,
+        array $now,
+        array $missing
+    ): array {
+        $lock = self::lock('compute-facts|' . hash('sha256', $name), self::$wait ?? self::WAIT);
+        if ($lock === null) {
+            throw new snapshot_pending(count($missing), true);
+        }
+        try {
+            // Under the revisions the caller asked for: one that has changed since is not stored (publish_facts()).
+            $there = self::facts_there(array_intersect($keys, $missing), $now);
+            $left = array_values(array_diff($missing, array_keys($there)));
+            if ($left === []) {
+                return $there;
+            }
+            $start = microtime(true);
+            $made = $compute($left);
+            $took = (int) round((microtime(true) - $start) * 1000 / count($left));
+            self::publish_facts($name, $tokens, array_intersect_key($now, $made), $made, $experiments, $took);
+
+            return $there + $made;
+        } finally {
+            $lock->release();
+        }
     }
 
     /**
@@ -811,6 +882,9 @@ class result_snapshots {
     /** @var int Seconds a build waits for another one of the same entry. */
     protected const WAIT = 60;
 
+    /** @var int|null Another waiting time, for tests; null in production. */
+    public static ?int $wait = null;
+
     /** @var int Bytes of stored blocks read ahead in one query. */
     protected const AHEAD = 4194304;
 
@@ -1064,9 +1138,15 @@ class result_snapshots {
             return $build();
         }
         // Somebody else building the same is waited for, and what that one stored is taken (one computation for all).
-        $lock = self::lock($key, self::WAIT);
+        $lock = self::lock($key, self::$wait ?? self::WAIT);
         if ($lock === null) {
-            return $build();
+            // Still at it after all that time: not computed a second time beside it (#199 AK04). Who asked is told that the
+            // figures are on their way, and asks again.
+            $stored = self::read([$key], $token)[$key] ?? null;
+            if ($stored !== null) {
+                return $stored[0];
+            }
+            throw new snapshot_pending(0, true);
         }
         try {
             // Built while this one waited.

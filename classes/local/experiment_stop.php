@@ -273,33 +273,29 @@ class experiment_stop {
             $closedrunning++;
         }
 
-        // The waiting ones too, each with its line (AK1: auditable): who decided is the stop, not a worker.
-        $queuedids = array_map('intval', $DB->get_fieldset_select(
+        // The waiting ones too, each with its line (AK1: auditable): who decided is the stop, not a worker. Nothing of them
+        // is handed out from the moment their runs are cancelled, so the first packet is closed here and the rest in the
+        // background (#219).
+        $queued = $DB->count_records_select(
             'local_catquizlab_attempt',
-            'id',
             'runid ' . $insql . ' AND status = :queued',
             $params + ['queued' => attempt_scheduler::STATUS_QUEUED]
-        ));
-        foreach (array_chunk($queuedids, 500) as $chunk) {
-            [$idsql, $idparams] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'q');
-            $DB->execute(
-                'UPDATE {local_catquizlab_attempt}
-                    SET status = :cancelled, lasterror = :reason, leaseowner = NULL, leaseexpires = 0, timemodified = :now
-                  WHERE id ' . $idsql . ' AND status = :queued',
-                $idparams + ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'reason' => $reason, 'now' => time(),
-                    'queued' => attempt_scheduler::STATUS_QUEUED]
+        );
+        if ($queued > 0) {
+            sort($runids);
+            $object = count($runids) === 1 ? 'run:' . (int) $runids[0]
+                : 'runs:' . substr(hash('sha256', implode(',', $runids)), 0, 40);
+            mass_chain::begin(
+                sitting_packets::CLOSE,
+                $object,
+                '',
+                ['runids' => array_map('intval', $runids), 'reason' => $reason],
+                count($runids) === 1 ? (int) $runids[0] : 0,
+                $queued
             );
-            run_revision::bump_attempts($chunk);
         }
 
-        attempt_history::record_many(
-            $queuedids,
-            attempt_history::CANCELLED,
-            $reason,
-            get_string('history:experimentstopped', 'local_catquizlab')
-        );
-
-        return ['queued' => count($queuedids), 'running' => $closedrunning];
+        return ['queued' => $queued, 'running' => $closedrunning];
     }
 
     /**

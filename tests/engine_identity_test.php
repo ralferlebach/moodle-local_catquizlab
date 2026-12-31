@@ -984,14 +984,17 @@ final class engine_identity_test extends \advanced_testcase {
         $this->setAdminUser();
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 1);
         $this->assertFalse($answer['hasjob']);
-        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 5), $answer['message']);
+        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 6), $answer['message']);
         $this->assertSame('contract', $answer['refusal']);
-        $this->assertSame(5, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
+        $this->assertSame(6, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
         // A worker of contract 2 (0.7.92, without the planned start of the server) drains: nothing new.
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 2);
         $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
         // Nor does one of contract 3 (before 0.7.98, without its process generation, #184).
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 3);
+        $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
+        // Nor one of contract 5, which does not hold when the course is changed (#217).
+        $answer = \local_catquizlab\external\job_claim::execute('w-old', 5);
         $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);
     }
 

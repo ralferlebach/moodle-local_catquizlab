@@ -89,13 +89,15 @@ test('running: all four values, a range, the method, and a start that does not m
     await expect(value(page, 'started')).toHaveText(started);
 
     // Per run: the finished run says so; the other has its own estimate.
-    const runs = page.locator('[data-region="catquizlab-run-times"] tbody tr');
+    const runs = page.locator('[data-region="catquizlab-run-times"] [data-region$="-level"]');
     await expect(runs).toHaveCount(2);
     await expect(runs.nth(0)).toContainText('Nothing left');
     await expect(runs.nth(1)).toContainText('≈');
-    // Own work and completion are two columns (#160).
-    await expect(page.locator('[data-region="catquizlab-run-times"] thead')).toContainText('Own remaining work');
-    await expect(page.locator('[data-region="catquizlab-run-times"] thead')).toContainText('Done by (incl. waiting)');
+    // Own work and completion are two things, each with its name, at every run (#160).
+    for (const run of await runs.all()) {
+        await expect(run.locator('dt', {hasText: 'Own remaining work'})).toBeVisible();
+        await expect(run.locator('dt', {hasText: 'Done by (incl. waiting)'})).toBeVisible();
+    }
 
     // Keyboard: the method and the run table open from the keyboard.
     await page.locator('[data-region="catquizlab-eta"] details:not([data-region="catquizlab-eta-terms"]) summary').focus();
@@ -187,12 +189,12 @@ test('#160: a nearly finished run shows its own small work apart from when it wi
     needs(!id, 'No experiment in state parallel: set PROGRESS_PARALLEL_EXPERIMENTID or allow php here.');
     await login(page);
     await page.goto('/local/catquizlab/runs.php?experimentid=' + id, {waitUntil: 'networkidle'});
-    const rows = page.locator('[data-region="catquizlab-run-times"] tbody tr');
+    const rows = page.locator('[data-region="catquizlab-run-times"] [data-region$="-level"]');
     await expect(rows).toHaveCount(2);
 
     // The first run: 17 of 20, its own work is its three sittings, from its own durations.
     const first = rows.nth(0);
-    const runid = (await first.locator('th').textContent()).replace('#', '').trim();
+    const runid = await first.getAttribute('data-runid');
     const own = page.locator(`[data-region="catquizlab-run-${runid}-own"]`);
     await expect(own).toContainText('3 sittings');
     await expect(own).toContainText('worker time');

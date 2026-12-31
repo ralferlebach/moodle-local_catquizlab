@@ -65,6 +65,12 @@ class purger {
         }
     }
 
+    /** @var int Accounts deleted per packet: Moodle takes some 125 queries for each. */
+    public const PACKET_PEOPLE = 200;
+
+    /** @var int|null Tests: accounts per packet. */
+    public static ?int $people = null;
+
     /**
      * The lab's own tables that hold rows of a run, with the name each count goes by.
      *
@@ -76,6 +82,7 @@ class purger {
         'local_catquizlab_attempt'    => 'attempts',
         'local_catquizlab_attemptlog' => 'history',
         'local_catquizlab_person'     => 'people',
+        'local_catquizlab_remeasure'  => 'remeasured',
         'local_catquizlab_twinclaim'  => 'twinclaims',
         'local_catquizlab_item'       => 'items',
         'local_catquizlab_scalemap'   => 'scales',
@@ -329,9 +336,10 @@ class purger {
      * @param int $runid The run.
      * @param bool $deep Also remove the engine-side objects it created.
      * @param bool $force Delete even while an attempt is being played.
-     * @return array{ok: bool, removed: array<mixed>, reason: string}
+     * @param int $people Accounts deleted in this packet at most; 0 = all of them.
+     * @return array{ok: bool, removed: array<mixed>, reason: string, partial?: bool}
      */
-    public static function delete_run(int $runid, bool $deep = false, bool $force = false): array {
+    public static function delete_run(int $runid, bool $deep = false, bool $force = false, int $people = 0): array {
         global $DB;
 
         page_guard::require_purge();
@@ -367,8 +375,18 @@ class purger {
             // The accounts and enrolments this run created. Deep deletion is the
             // one that promises to leave nothing, and leaving a hundred
             // simulated students in the user list is leaving something.
-            $removed += self::delete_simulated_people($runid);
+            $removed += self::delete_simulated_people($runid, $people);
             $check = engine_footprint::check($before);
+            if (!empty($removed['more'])) {
+                // A packet of accounts (#219): the run stays, with all that leads to the rest. What was somebody else's is
+                // looked at after every packet, what is left of the run after the last one.
+                unset($removed['more']);
+                if ($check['lost'] !== []) {
+                    throw new purge_incomplete($runid, $check);
+                }
+
+                return ['ok' => true, 'removed' => array_filter($removed), 'reason' => '', 'partial' => true];
+            }
             deletion_log::event((int) $run->experimentid, 'engine-after', ['runid' => $runid, 'ok' => $check['ok'],
                 'left' => engine_footprint::counts($check['left']), 'lost' => engine_footprint::counts($check['lost'])]);
             if (!$check['ok']) {
@@ -410,9 +428,15 @@ class purger {
      * @param int $experimentid The experiment.
      * @param bool $deep Also remove the engine-side objects.
      * @param bool $force Kept for callers; an experiment is always stopped before it is deleted now.
-     * @return array{ok: bool, removed: array<mixed>, reason: string, stopped?: array<mixed>}
+     * @param bool $packet Do one packet (#219): one run, or a part of its accounts; 'partial' where more is left.
+     * @return array{ok: bool, removed: array<mixed>, reason: string, stopped?: array<mixed>, partial?: bool, left?: int}
      */
-    public static function delete_experiment(int $experimentid, bool $deep = false, bool $force = false): array {
+    public static function delete_experiment(
+        int $experimentid,
+        bool $deep = false,
+        bool $force = false,
+        bool $packet = false
+    ): array {
         global $DB;
 
         page_guard::require_purge();
@@ -442,7 +466,7 @@ class purger {
             'id'
         )));
         foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC', 'id') as $run) {
-            $result = self::delete_run((int) $run->id, $deep, true);
+            $result = self::delete_run((int) $run->id, $deep, true, $packet ? (self::$people ?? self::PACKET_PEOPLE) : 0);
             if (!$result['ok']) {
                 // Stopping rather than leaving half an experiment: a partial
                 // delete is harder to reason about than none.
@@ -453,7 +477,12 @@ class purger {
             foreach ($result['removed'] as $key => $count) {
                 $totals[$key] = ($totals[$key] ?? 0) + $count;
             }
-            $totals['runs']++;
+            $totals['runs'] += (int) empty($result['partial']);
+            $left = $DB->count_records('local_catquizlab_run', ['experimentid' => $experimentid]);
+            if ($packet && $left > 0) {
+                return ['ok' => true, 'removed' => array_filter($totals), 'reason' => '', 'stopped' => $stopped,
+                    'partial' => true, 'left' => $left];
+            }
         }
 
         // What belongs to the experiment as a whole (0.7.50): its pool definitions, its export records and its
@@ -704,9 +733,10 @@ class purger {
      * to be enrolled in an experiment course would be unforgivable.
      *
      * @param int $runid The run.
+     * @param int $limit At most this many accounts of the run, 0 for all; 'more' in the answer where there are more.
      * @return array<mixed> What went.
      */
-    public static function delete_simulated_people(int $runid): array {
+    public static function delete_simulated_people(int $runid, int $limit = 0): array {
         global $DB, $CFG;
         require_once($CFG->dirroot . '/user/lib.php');
         require_once($CFG->libdir . '/enrollib.php');
@@ -717,8 +747,41 @@ class purger {
             'runid = ? AND moodleuserid > 0',
             [$runid]
         ))));
+        // With the accounts a new generation of a sitting took the place of (#215).
+        $earlier = simulated_account::earlier($runid);
+        $userids = array_values(array_unique(array_merge($userids, $earlier)));
         if ($userids === []) {
             return [];
+        }
+        if ($limit > 0) {
+            // The run's own accounts that are still there; those of others are only looked at with the last packet.
+            $ours = $DB->get_records_sql(
+                'SELECT u.*
+                   FROM {user} u
+                  WHERE u.deleted = 0 AND ' . $DB->sql_like('u.username', ':ours') . '
+                        AND EXISTS (SELECT 1 FROM {local_catquizlab_person} p WHERE p.runid = :runid AND p.moodleuserid = u.id)
+               ORDER BY u.id',
+                ['ours' => '%' . $DB->sql_like_escape('_r' . $runid . '_') . '%', 'runid' => $runid],
+                0,
+                $limit + 1
+            );
+            if (count($ours) <= $limit && $earlier !== [] && count($ours) + count($earlier) > $limit) {
+                // Those first: afterwards only the persons' are left, and the last packet takes what remains of them.
+                [$insql, $params] = $DB->get_in_or_equal(array_slice($earlier, 0, $limit), SQL_PARAMS_NAMED, 'e');
+                $ours = $DB->get_records_select('user', "id {$insql}", $params);
+                foreach ($ours as $user) {
+                    delete_user($user);
+                }
+
+                return ['users' => count($ours), 'more' => 1];
+            }
+            if (count($ours) > $limit) {
+                foreach (array_slice($ours, 0, $limit) as $user) {
+                    delete_user($user);
+                }
+
+                return ['users' => $limit, 'more' => 1];
+            }
         }
 
         $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $runid]);
@@ -1175,6 +1238,9 @@ class purger {
                 $removed++;
             }
         }
+        // Its mass work and its place among those that wait for capacity (#218, #219): not counted, nobody made them.
+        $DB->delete_records('local_catquizlab_chain', ['runid' => $runid]);
+        $DB->delete_records('local_catquizlab_budget', ['runid' => $runid, 'state' => 'waiting']);
 
         return $removed;
     }

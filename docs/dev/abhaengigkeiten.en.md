@@ -23,11 +23,11 @@ build.
 Playwright, axe-core and the analysis tools (PHPStan, Psalm, Semgrep) are not delivered. Their versions are fixed: GitHub Actions
 by commit, npm packages by their lock files, analysis tools in `static-analysis-tools.sh`.
 
-## Known vulnerabilities, 27 December 2026
+## Known vulnerabilities, 31 December 2026
 
 | Scope | Tool | Result |
 |---|---|---|
-| Worker (27 packages) | `npm audit` | none known |
+| Worker (27 packages) | `npm audit` | none known; `ws` raised to 8.23.4 for it (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525) |
 | Playwright tests (5 packages) | `npm audit` | none known |
 
 Puppeteer 26.3.0 exists by now. 26.1.0 stays: a change also exchanges the browser and needs the worker runs of both engine lines.

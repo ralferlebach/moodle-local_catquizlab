@@ -131,6 +131,14 @@ neuestem Zeitpunkt und Komponente:
 wird nichts zugeschrieben. `--runid=N` zeigt den Fußabdruck eines Laufs, `--runs` den aller Läufe in Zahlen. Ob und
 wie Altlasten entfernt werden, entscheidet der Betrieb, nicht das Lab.
 
+## Frühere Konten und Log-Einträge (2026123100)
+
+- Eine neu gemessene Bearbeitung hat ein neues simuliertes Konto ([nachmessung.md](nachmessung.md)). Das frühere bleibt gesperrt
+  bestehen, solange der Lauf besteht, und wird mit ihm gelöscht.
+- Große Läufe werden in Paketen gelöscht. Bricht ein Paket ab, setzt das nächste an derselben Stelle fort.
+- Einträge der Simulation in Moodles Logs bleiben beim Löschen eines Laufs stehen. Sie werden getrennt gelöscht:
+  [log-loeschen.md](log-loeschen.md).
+
 ## Tests
 
 - **`engine_footprint_test`** (PHPUnit, echte Engine-Tabellen und Aktivität): Lauf A und Aktivität B mit über Kreuz

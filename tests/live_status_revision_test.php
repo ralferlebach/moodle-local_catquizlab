@@ -106,8 +106,9 @@ final class live_status_revision_test extends \advanced_testcase {
         $this->assertTrue($again['unchanged']);
         $this->assertSame($full['revision'], $again['revision']);
         $this->assertArrayNotHasKey('runs', $again, 'the view is not computed');
-        $this->assertLessThanOrEqual(12, $againreads, 'a few counts: what a request of its own takes, at any time');
-        $this->assertGreaterThan($againreads * 2, $fullreads, 'against the full view');
+        // Twelve for the scope, and nine at most for what the installation does beside it (#220): neither grows.
+        $this->assertLessThanOrEqual(12 + 9, $againreads, 'a few counts: what a request of its own takes, at any time');
+        $this->assertGreaterThan($againreads * 1.5, $fullreads, 'against the full view');
 
         // Without its revision (a first load, a reload): the full answer.
         [$plain] = $this->poll($e);

@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
             parts.append(f'<file name="{path}">')
             written, claimed = claims.get(rel, ((statements, covered), (statements, covered)))
             for i in range(written[0]):
-                parts.append(f'<line num="{i + 1}" type="stmt" count="{1 if i < written[1] else 0}"/>')
+                parts.append(f'<line num="{i + 2}" type="stmt" count="{1 if i < written[1] else 0}"/>')
             parts.append(f'<metrics statements="{claimed[0]}" coveredstatements="{claimed[1]}"/></file>')
         every = list(counts.values()) + [c for _, c in extra]
         total = project or (len(every), sum(c[0] for c in every), sum(c[1] for c in every))
@@ -305,6 +305,80 @@ class PublishReady(Base):
         with open(os.path.join(self.repo, 'classes/new.php'), 'w') as f:
             f.write('<?php\n$x = 1;\n')
         self.assertEqual(self.ready('php'), 1)
+
+    def made_to_fit(self, directory, old, new):
+        """The report changed, and everything derived from it made to agree again: hashes, sums, the delivered part."""
+        path = os.path.join(directory, 'clover.xml')
+        text = open(path).read()
+        self.assertIn(old, text)
+        with open(path, 'w') as f:
+            f.write(text.replace(old, new, 1))
+        sent = os.path.join(directory, 'clover-delivered.xml')
+        cc.write_delivered(path, sent, cc.development_files(self.repo))
+        self.change(directory, clover_sha256=cc.digest(path), delivered_sha256=cc.digest(sent))
+
+    def test_a_line_the_source_does_not_have_is_not_published(self):
+        # Audit of 2026122900: line 29 of index.php made 1000000, every sum and hash agreeing, was published.
+        d = self.artifact('php')
+        self.assertEqual(self.ready('php'), 0)
+        self.made_to_fit(d, '<line num="3" type="stmt"', '<line num="1000000" type="stmt"')
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_a_line_that_is_no_statement_is_not_published(self):
+        self.commented()
+        d = self.artifact('php')
+        self.assertEqual(self.ready('php'), 0)
+        # Line 5 of the file is a comment between two statements.
+        self.made_to_fit(d, '<line num="3" type="stmt"', '<line num="5" type="stmt"')
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_a_statement_left_out_is_not_published(self):
+        self.commented()
+        d = self.artifact('php')
+        path = os.path.join(d, 'clover.xml')
+        self.made_to_fit(d, '<line num="3" type="stmt" count="0" />', '')
+        text = open(path).read()
+        first = text.index('<metrics ')
+        text = text[:first] + text[first:].replace('statements="2"', 'statements="1"', 1)
+        text = text.replace('statements="12"', 'statements="11"')
+        with open(path, 'w') as f:
+            f.write(text)
+        self.made_to_fit(d, '', '')
+        self.change(d, statements=11)
+        # The figures agree with each other. The source has a return on line 3 that nobody counted.
+        with self.assertRaisesRegex(cc.CoverageError, 'classes/a.php: 1 statements of the source are not counted'):
+            cc.publish_ready(os.path.join(self.tmp, 'dl'), 'abc123', ['php'], self.repo, '77')
+        self.assertEqual(self.ready('php'), 1)
+
+    def commented(self):
+        """classes/a.php, first in the report: a function whose second statement is a return, then a comment."""
+        for root in (self.repo, self.installed):
+            with open(os.path.join(root, 'classes/a.php'), 'w') as f:
+                f.write("<?php\n$a = function () {\n    return 'a; // {';\n};\n// return 1;\n$b = <<<X\nreturn 2;\nX;\n")
+        self.counts = {'classes/a.php': (2, 1), **{rel: (2, 1) for rel in FILES if rel != 'classes/a.php'}}
+
+
+class Source(unittest.TestCase):
+    """What the check reads from a source before it believes a line of a report."""
+
+    def test_comments_and_texts_are_told_from_code(self):
+        source = ('<?php\n/* return 1; */ $a = 1; // return 2;\n# return 3;\n#[Attribute]\n$b = "return 4; // no";\n'
+                  "$c = 'it\\'s';\n$d = <<<'EOT'\n  return 5;\n  EOT;\n?>\n<p>text</p>\n<?php\nreturn $a;\n")
+        lines = cc.code_of(source)
+        self.assertEqual(len(lines), source.count('\n') + 1)
+        self.assertNotIn('return', ''.join(lines[:12]))
+        self.assertEqual(lines[2].strip(), '')
+        self.assertEqual(lines[3], '#[Attribute]')
+        self.assertEqual(lines[12], 'return $a;')
+
+    def test_a_comment_inside_an_expression_may_be_counted(self):
+        # PHPUnit does so. Between two statements nobody does.
+        with tempfile.NamedTemporaryFile('w', suffix='.php') as f:
+            f.write('<?php\n$a = 1\n    // More.\n    + 2;\n// Next.\n$b = 1;\n')
+            f.flush()
+            self.assertEqual(cc.check_lines('a.php', f.name, {2, 3, 4, 6}), '')
+            self.assertIn('line 5, which holds no code', cc.check_lines('a.php', f.name, {2, 5, 6}))
+            self.assertIn('line 7 of 6', cc.check_lines('a.php', f.name, {2, 7}))
 
 
 class CommandLine(Base):

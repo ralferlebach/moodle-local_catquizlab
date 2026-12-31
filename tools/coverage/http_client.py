@@ -206,6 +206,14 @@ class Person:
     def act(self, page, action, follow=True, **params):
         return self.post(page, {'action': action, 'sesskey': self.key, **params}, follow)
 
+    def carry(self, page, action, **params):
+        """A repair as a person does it: asked for, shown on the diagnosis, and confirmed there with what was shown."""
+        r = self.act(page, action, **params)
+        asked = lambda f: ('action', action) in f['fields'] and ('confirm', '1') in f['fields']  # noqa: E731
+        if '/diagnosis.php' in r.url and any(asked(f) for f in Forms(r.text).forms):
+            r = self.send(r, which=asked)
+        return r
+
     def upload(self, repository, name, content):
         """Put a file into a new draft area as the file picker does. Returns the draft's number, which the form then sends."""
         draft = random.randrange(10 ** 8, 10 ** 9)

@@ -1,0 +1,76 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template local_catquizlab/run_level
+
+    One run under its experiment: where it stands, what can be done with it, its sittings when they are opened (Entwurf 01).
+    Stacked, so that it reads the same on a narrow screen. The regions are those the poll writes to.
+
+    Context variables required for this template:
+    * a row of live_progress::snapshot()'s runs with time, and cardhtml of run_levels.
+
+    Example context (json):
+    {
+        "runid": 86, "cellkey": "fastest", "strategylabel": "Fastest", "statuslabel": "Running", "url": "#",
+        "barpercent": 99, "barkind": "estimate", "held": false, "sittingsshort": "997 / 1000 sittings",
+        "bartext": "Questions: 24910 of about 24985 (estimated from the sittings collected so far)",
+        "questions": {"text": "24910 of about 24985", "aparttext": "", "done": 24910}, "cardhtml": "",
+        "time": {"started": "14/11/26, 10:00", "elapsed": "1 hour 25 mins", "own": "≈ 75 questions · 3 sittings",
+            "owntime": "No worker on it right now", "remaining": "≈ 2 mins", "finish": "14/11/26, 11:27", "ahead": "",
+            "reason": "", "basis": ""}
+    }
+}}
+<section class="local-catquizlab-level border rounded p-2 mb-2" data-region="catquizlab-run-{{runid}}-level" data-runid="{{runid}}"
+         aria-labelledby="catquizlab-run-{{runid}}-heading">
+    <div class="d-flex flex-wrap justify-content-between align-items-baseline">
+        <h4 class="h6 mb-1" id="catquizlab-run-{{runid}}-heading"><a href="{{url}}">{{#str}}levels:run, local_catquizlab{{/str}} #{{runid}}</a></h4>
+        <span class="small">{{#strategylabel}}{{.}} · {{/strategylabel}}<span class="text-muted">{{cellkey}}</span> · <span data-region="catquizlab-run-{{runid}}-status">{{statuslabel}}</span></span>
+    </div>
+    <div class="progress" style="height: 0.4rem;">
+        <div class="progress-bar{{#held}} bg-danger{{/held}}" role="progressbar"
+             data-region="catquizlab-run-{{runid}}-bar" data-kind="{{barkind}}" style="width: {{barpercent}}%;"
+             aria-valuenow="{{barpercent}}" aria-valuemin="0" aria-valuemax="100" aria-valuetext="{{bartext}}"
+             aria-label="{{#str}}progress:runbarlabel, local_catquizlab, {{runid}}{{/str}}"></div>
+    </div>
+    <div class="small text-muted" data-region="catquizlab-run-{{runid}}-bartext">{{bartext}}</div>
+    <div class="small mb-1">
+        <span data-region="catquizlab-run-{{runid}}-progress">{{sittingsshort}}</span>
+        <span class="text-muted" data-region="catquizlab-run-{{runid}}-questions" data-done="{{questions.done}}">{{questions.text}}</span>
+        <span class="text-muted" data-region="catquizlab-run-{{runid}}-apart">{{questions.aparttext}}</span>
+    </div>
+    <dl class="row mx-0 small mb-1">
+        <div class="col-6 col-lg-2 px-0"><dt class="mb-0">{{#str}}eta:started, local_catquizlab{{/str}}</dt>
+            <dd class="mb-1" data-region="catquizlab-run-{{runid}}-started">{{time.started}}</dd></div>
+        <div class="col-6 col-lg-2 px-0"><dt class="mb-0">{{#str}}eta:elapsed, local_catquizlab{{/str}}</dt>
+            <dd class="mb-1" data-region="catquizlab-run-{{runid}}-elapsed">{{time.elapsed}}</dd></div>
+        <div class="col-12 col-lg-4 px-0"><dt class="mb-0">{{#str}}eta:own, local_catquizlab{{/str}}</dt>
+            <dd class="mb-1"><span data-region="catquizlab-run-{{runid}}-own">{{time.own}}</span>
+                <span class="text-muted" data-region="catquizlab-run-{{runid}}-owntime">{{time.owntime}}</span></dd></div>
+        <div class="col-12 col-lg-4 px-0"><dt class="mb-0">{{#str}}eta:doneby, local_catquizlab{{/str}}</dt>
+            <dd class="mb-1"><span data-region="catquizlab-run-{{runid}}-remaining">{{time.remaining}}</span>
+                <span class="text-muted" data-region="catquizlab-run-{{runid}}-finish">{{time.finish}}</span>
+                <span class="text-muted" data-region="catquizlab-run-{{runid}}-ahead">{{time.ahead}}{{time.reason}}</span>
+                <span class="text-muted" data-region="catquizlab-run-{{runid}}-basis">{{time.basis}}</span></dd></div>
+    </dl>
+    <div data-region="catquizlab-run-{{runid}}-card">{{{cardhtml}}}</div>
+    <details class="mt-2" data-keep="sittings-{{runid}}" data-region="catquizlab-run-{{runid}}-sittings">
+        <summary class="small">{{#str}}sittings:ofrun, local_catquizlab, {{runid}}{{/str}}</summary>
+        <div class="mt-2" data-section="runsittings" data-section-id="{{runid}}" aria-live="polite">
+            <noscript><a href="{{url}}">{{#str}}sittings:ofrun, local_catquizlab, {{runid}}{{/str}}</a></noscript>
+        </div>
+    </details>
+</section>

@@ -56,9 +56,9 @@ test('discard and start again: a change after the page is refused, the confirmed
 
     // The run page offers the way for this sitting.
     await page.goto('/local/catquizlab/runs.php?runid=' + runid, {waitUntil: 'networkidle'});
-    const form = page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restart"])`);
+    const form = page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restartattempt"])`);
     await expect(form).toHaveCount(1);
-    await form.locator('[data-action="catquizlab-restart"]').click();
+    await form.locator('[data-action="catquizlab-restartattempt"]').click();
     await page.waitForLoadState('networkidle');
     // What goes is shown: one engine attempt.
     const inventory = page.locator('[data-region="catquizlab-restart-inventory"] li');
@@ -71,15 +71,15 @@ test('discard and start again: a change after the page is refused, the confirmed
     await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body')).toContainText(`Sitting ${sitting} was not started again: its engine attempts changed`);
     // Nothing done: the sitting still offers the way, on hold.
-    const again = page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restart"])`);
+    const again = page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restartattempt"])`);
     await expect(again).toHaveCount(1);
 
     // Shown again — now with both — and confirmed: discarded and queued.
-    await again.locator('[data-action="catquizlab-restart"]').click();
+    await again.locator('[data-action="catquizlab-restartattempt"]').click();
     await page.waitForLoadState('networkidle');
     await expect(page.locator('[data-region="catquizlab-restart-inventory"] li')).toHaveCount(2);
     await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
     await expect(page.locator('body')).toContainText(`Sitting ${sitting} was discarded and queued again`);
-    await expect(page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restart"])`))
+    await expect(page.locator(`form:has(input[name="attemptid"][value="${sitting}"]):has([data-action="catquizlab-restartattempt"])`))
         .toHaveCount(0);
 });

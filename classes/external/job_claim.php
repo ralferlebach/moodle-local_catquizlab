@@ -57,7 +57,7 @@ class job_claim extends external_api {
      *     generation, and the server applies it only for the process registered under the worker id now; the claim
      *     answers with it. A worker of contract 3 names none: it is given nothing and drains.
      */
-    public const WORKER_CONTRACT = 5;
+    public const WORKER_CONTRACT = 6;
 
     /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
     public const REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'notyet', 'guard', 'busy', 'empty'];
@@ -422,6 +422,10 @@ class job_claim extends external_api {
             // Not before the interrupted execution's end is confirmed (re-audit 11.12.2026): a request it began may still
             // commit; the host's state read now says nothing about it. The sitting waits, with its reason.
             if (!\local_catquizlab\local\global_control::settled((int) $attempt->id)) {
+                if (\local_catquizlab\local\sitting_control::postpone((int) $attempt->id)) {
+                    // Stopped on its own and put back at once: it waits, the others do not wait for it.
+                    return ['nextdue' => 1, 'refusal' => 'unsettled', 'retry' => true] + $none;
+                }
                 return ['nextdue' => 15, 'refusal' => 'unsettled', 'retry' => true] + $none;
             }
             [$had, $settled] = \local_catquizlab\local\sitting_lock::run(
@@ -434,6 +438,14 @@ class job_claim extends external_api {
             );
             if (!$had || $settled !== \local_catquizlab\local\host_reconciliation::GO_ON) {
                 return ['nextdue' => 5, 'refusal' => $had ? 'reconciled' : 'busy', 'retry' => true] + $none;
+            }
+        }
+
+        if ($attempt !== null) {
+            // The course's gate exists before it is locked below (#217): a row that is not there locks nothing.
+            $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $attempt->runid]);
+            if ($courseid > 0) {
+                \local_catquizlab\local\course_gate::of($courseid);
             }
         }
 
@@ -481,6 +493,15 @@ class job_claim extends external_api {
             $transaction->allow_commit();
 
             return ['nextdue' => 5, 'refusal' => 'activity'] + $none;
+        }
+
+        // The course is not being changed (#217): read under the claim's own transaction, so that a change closing the
+        // course either waits for this commit and then counts the sitting as being played, or is seen here.
+        if (!\local_catquizlab\local\course_gate::admits($binding['courseid'])) {
+            $transaction->allow_commit();
+
+            return ['message' => get_string('job:coursechanging', 'local_catquizlab'), 'nextdue' => 2,
+                'refusal' => \local_catquizlab\local\course_gate::REFUSAL, 'retry' => true] + $none;
         }
 
         $DB->update_record('local_catquizlab_attempt', (object) [
@@ -586,8 +607,12 @@ class job_claim extends external_api {
         $runids = array_map('intval', $DB->get_fieldset_select(
             'local_catquizlab_run',
             'id',
-            'experimentid = :experimentid AND status IN (:ready, :running)',
-            ['experimentid' => $experimentid, 'ready' => \local_catquizlab\local\registry::STATUS_READY,
+            // Not those whose course is being changed (#217): sittings of the experiment in another course go on meanwhile.
+            'experimentid = :experimentid AND status IN (:ready, :running) AND NOT EXISTS (
+                SELECT 1 FROM {local_catquizlab_coursegate} g
+                 WHERE g.courseid = {local_catquizlab_run}.courseid AND g.state <> :open)',
+            ['open' => \local_catquizlab\local\course_gate::OPEN, 'experimentid' => $experimentid,
+                'ready' => \local_catquizlab\local\registry::STATUS_READY,
                 'running' => \local_catquizlab\local\registry::STATUS_RUNNING]
         ));
         $usable = [];

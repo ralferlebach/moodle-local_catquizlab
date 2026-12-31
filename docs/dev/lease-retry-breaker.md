@@ -127,3 +127,10 @@ Eine globale Pause oder ein globaler Stopp ist ein eigener Haltegrund (`reason_c
   geplanter Wiederholungen bleiben, wie sie waren.
 - Eine unterbrochene Bearbeitung wird erst nach der Host-Abstimmung (`host_reconciliation::before_retry()`) wieder
   ausgegeben; eine vollständige Engine-Ausführung wird eingesammelt statt erneut gespielt.
+
+## Kurssperre und Seitenaufrufe (2026123100, #217, #218)
+
+Während ein Kurs geändert wird, öffnet kein Worker eine Seite darin. Der Versuch hält vor seiner nächsten Frage, behält die
+Lease und verbraucht keine Wiederholung. Wie lange höchstens gewartet wird und was bei einem Absturz geschieht, steht in
+[kurssperre-kapazitaet-pakete.md](kurssperre-kapazitaet-pakete.md). Eine Seite, die mit einem Serverfehler antwortet, öffnet
+der Worker bis zu viermal erneut; das steht als `page_reopened` im Verlauf und zählt nicht als Fehlversuch (#216).

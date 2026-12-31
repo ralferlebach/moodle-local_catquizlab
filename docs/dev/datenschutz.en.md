@@ -22,6 +22,21 @@ Two kinds of accounts occur in the plugin. The privacy provider (`classes/privac
 
 Each account is handled in one transaction. The deletion record follows after the commit, so that a request that is rolled back changes no file. Seeds, answers, estimates and frozen results do not change.
 
+## A deletion while tests are being played
+
+Where a real account is linked to sittings that are being played, the request waits for the lock of each of these sittings and
+for the claim lock. What a worker is reporting at that moment is recorded first.
+
+| Situation | Result |
+|---|---|
+| The report came first | The sitting stands as the report left it. If it was queued again, it is cancelled. |
+| The report comes afterwards | Refused. Status, trace and binding stay as they are, also with a finished engine attempt. |
+| A lock does not come free (15 s per sitting) | The request ends and has changed nothing. It can be made again. |
+| A stopped experiment is resumed later | Sittings without an account (`account_unlinked`) stay cancelled. |
+
+The person record, the claim on the twin and the results collected stay. Checked in `tests/privacy_race_test.php` with competing
+processes on both databases.
+
 ## What leaves the site
 
 - **Central installation (hub):** only when its address and key are set and somebody sends a run. Design, seed, simulated people and results are transferred, and no account, name or address of an operator.

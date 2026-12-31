@@ -29,7 +29,7 @@ Format `catquizlab-run`, version 2, at most 64 MiB. Hand larger runs on as a res
 |---|---|
 | Design | name, tier and configuration of the experiment, cell, replication |
 | Seeds | master seed and seed of the run |
-| Manifest | as stored: versions of the plugin and the engine, environment |
+| Manifest | as stored: versions of the plugin and the engine, environment. Where sittings were [measured again](nachmessung.en.md), it names which, how often and how the measurement before ended |
 | People | twin key and index, severity, stratum, true ability and profile |
 | Sittings | status, runtime, the whole trace with the answers, byte for byte |
 | Decisions | for each result: how it ended, whether it counts, estimated ability, standard error |

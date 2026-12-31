@@ -23,11 +23,11 @@ Bau ab.
 Playwright, axe-core und die Analysewerkzeuge (PHPStan, Psalm, Semgrep) werden nicht ausgeliefert. Ihre Fassungen sind festgelegt:
 GitHub-Actions auf den Commit, npm-Pakete über die Lockfiles, Analysewerkzeuge in `static-analysis-tools.sh`.
 
-## Prüfung auf bekannte Lücken, 27.12.2026
+## Prüfung auf bekannte Lücken, 31.12.2026
 
 | Bestand | Werkzeug | Ergebnis |
 |---|---|---|
-| Worker (27 Pakete) | `npm audit` | keine bekannte Lücke |
+| Worker (27 Pakete) | `npm audit` | keine bekannte Lücke; `ws` dafür auf 8.23.4 angehoben (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525) |
 | Playwright-Tests (5 Pakete) | `npm audit` | keine bekannte Lücke |
 
 Puppeteer gibt es inzwischen in 26.3.0. Die Fassung 26.1.0 bleibt: Ein Wechsel tauscht auch den Browser und braucht die

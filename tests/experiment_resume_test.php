@@ -16,6 +16,10 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/fixtures/mass_packets.php');
+
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\execution_queue;
@@ -44,6 +48,8 @@ use local_catquizlab\local\setup_wizard;
  * @covers     \local_catquizlab\output\resume_view
  */
 final class experiment_resume_test extends \advanced_testcase {
+    use mass_packets;
+
     /** @var \local_catquizlab_generator */
     protected $generator;
 
@@ -75,7 +81,7 @@ final class experiment_resume_test extends \advanced_testcase {
      *
      * @param int $experimentid The experiment.
      * @param int $status The run's status.
-     * @param array $sittings Sitting status => how many.
+     * @param mixed[] $sittings Sitting status => how many.
      * @param bool $bytask Prepared by the provisioning task ("provisioning_ready"), or in one go (e2e_prepare, the setup
      *      assistant), which only logs its status changing to ready.
      * @return int The run.
@@ -127,6 +133,7 @@ final class experiment_resume_test extends \advanced_testcase {
             $runs[$label] = $this->provisioned($e, registry::STATUS_READY, [attempt_scheduler::STATUS_QUEUED => 1000]);
         }
         experiment_stop::stop($e);
+        $this->do_packets();
         $this->assertSame('stopped', experiment_status::snapshot($e, true)['phase']);
         $this->assertTrue(experiment_runner::state($e)['canresume']);
         $next = experiment_status::snapshot($e, true)['next'];
@@ -155,6 +162,7 @@ final class experiment_resume_test extends \advanced_testcase {
         $this->assertStringContainsString('scope="row"', $html);
 
         $result = experiment_resume::resume($e);
+        $this->do_packets();
         $this->assertTrue($result['ok']);
         $this->assertSame([6, 4982, 0, 0], [$result['runs'], $result['requeued'], $result['collecting'],
             $result['blocked']]);
@@ -215,6 +223,7 @@ final class experiment_resume_test extends \advanced_testcase {
         $this->generator->create_person(['runid' => $partial]);
         $draft = (int) $this->generator->create_run(['experimentid' => $e, 'status' => registry::STATUS_DRAFT])->id;
         experiment_stop::stop($e);
+        $this->do_packets();
 
         $byrun = array_column(experiment_resume::preview($e)['runs'], null, 'runid');
         $this->assertSame(
@@ -224,6 +233,7 @@ final class experiment_resume_test extends \advanced_testcase {
                 $draft])
         );
         $result = experiment_resume::resume($e);
+        $this->do_packets();
         $this->assertSame([2, 1, 2], [$result['runs'], $result['prepared'], $result['blocked']]);
         $status = static fn(int $r): int => (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $r]);
         $this->assertSame([registry::STATUS_READY, registry::STATUS_CANCELLED, registry::STATUS_CANCELLED,
@@ -268,6 +278,7 @@ final class experiment_resume_test extends \advanced_testcase {
                 'questionsattempted' => 7, 'timecreated' => time() - 900, 'timemodified' => time() - 60]);
         }
         experiment_stop::stop($e);
+        $this->do_packets();
         // The worker of the first finishes its engine attempt after the stop; its report is not applied (#133).
         $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $engine['complete']]);
 
@@ -275,6 +286,7 @@ final class experiment_resume_test extends \advanced_testcase {
         $this->assertSame([1, 1, 1], [$preview['totals']['finishedafter'], $preview['totals']['inprogress'],
             $preview['totals']['requeue']]);
         $result = experiment_resume::resume($e);
+        $this->do_packets();
         $this->assertSame([1, 1], [$result['collecting'], $result['requeued']]);
         $row = $DB->get_record('local_catquizlab_attempt', ['id' => $sittings['complete']]);
         $this->assertSame(
@@ -350,8 +362,10 @@ final class experiment_resume_test extends \advanced_testcase {
                 attempt_scheduler::STATUS_QUEUED => 2]);
         }
         experiment_stop::stop($e);
+        $this->do_packets();
         $queries = $DB->perf_get_queries();
         $result = experiment_resume::resume($e);
+        $this->do_packets();
         $this->assertSame([true, 100, 200], [$result['ok'], $result['runs'], $result['requeued']]);
         $this->assertSame(100, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_COLLECTED]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $e,
@@ -378,8 +392,10 @@ final class experiment_resume_test extends \advanced_testcase {
         $e = (int) $this->generator->create_experiment()->id;
         $runid = $this->provisioned($e, registry::STATUS_RUNNING, [attempt_scheduler::STATUS_QUEUED => 5]);
         experiment_stop::stop($e);
+        $this->do_packets();
 
         $this->assertTrue(experiment_resume::resume($e)['ok']);
+        $this->do_packets();
         // Carried out by the request: the order's intent is done (#186); its task is not deleted, it ends without
         // doing anything when it runs (#194: no task row is taken back).
         $done = $intents();
@@ -394,6 +410,7 @@ final class experiment_resume_test extends \advanced_testcase {
 
         // Stopped again; this time the process dies after the intent and before the runs: only the intent is there.
         experiment_stop::stop($e);
+        $this->do_packets();
         $DB->delete_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\prepare_experiment']);
         execution_queue::enqueue($e, true, static function (int $entryid) use ($e): void {
             \local_catquizlab\task\prepare_experiment::queue(
@@ -417,6 +434,7 @@ final class experiment_resume_test extends \advanced_testcase {
 
         // The same task again, after the stop that followed: a stop is not undone by an earlier intent.
         experiment_stop::stop($e);
+        $this->do_packets();
         ob_start();
         $task->execute();
         $this->assertStringContainsString('no longer in the line', ob_get_clean());

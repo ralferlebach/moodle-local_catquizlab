@@ -46,7 +46,7 @@
     * experiments object - hasany, none, nomatch, library (q, hassearch, sorts, actionurl, reseturl, total, shown),
       rows of id, name, editurl, state, statebadge, phase, progress, hasprogress, percent, tierlabel,
       modellabel, strategylabel, cells, runs, modified, main (label, url), more (label, url, link|post, id, action,
-      sesskey), candelete, deleteurl (#129), deletelabel, statedetail (0.7.50)
+      sesskey), candelete, deleteurl (#129), deletelabel, statedetail (0.7.50), archived
     * runs object - has hasany bool, hassummary bool, summary string, rows array
     * canbatch bool - whether several experiments may be chosen and started together (#195)
     * batchurl string - the batch start preview
@@ -214,6 +214,9 @@
                             <th scope="row"><a href="{{editurl}}">{{name}}</a></th>
                             <td>
                                 <span class="badge {{statebadge}}">{{state}}</span>
+                                {{#archived}}
+                                    <span class="badge bg-secondary text-dark" data-region="catquizlab-library-archived">{{#str}}status:archived, local_catquizlab{{/str}}</span>
+                                {{/archived}}
                                 {{#hasprogress}}
                                     <div class="small text-muted" data-region="catquizlab-library-progress">{{progress}}</div>
                                 {{/hasprogress}}

@@ -64,7 +64,7 @@ const seeded = () => {
 
 /**
  * What a row says that must not change between polls and reloads: per run its card and the stable parts of its line in
- * the table of times.
+ * its level.
  *
  * @param {import('@playwright/test').Page} page The page.
  * @param {Object<string, string>} runs Kind => run id.
@@ -72,7 +72,7 @@ const seeded = () => {
  */
 const read = async(page, runs) => {
     const out = {};
-    const rows = page.locator('[data-region="catquizlab-run-times"] tbody tr');
+    const rows = page.locator('[data-region="catquizlab-run-times"] [data-region$="-level"]');
     const count = await rows.count();
     const lines = [];
     for (let i = 0; i < count; i++) {

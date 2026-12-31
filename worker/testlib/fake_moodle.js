@@ -147,10 +147,10 @@ async function start(options = {}) {
             case 'local_catquizlab_job_claim': {
                 state.contracts.push(params.contract);
                 state.generations.claim.push(String(params.generation || ''));
-                if (options.strictcontract && Number(params.contract || 0) < 5) {
+                if (options.strictcontract && Number(params.contract || 0) < 6) {
                     return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
                 }
-                if (Number(options.contract || 5) >= 4 && staleGeneration(params)) {
+                if (Number(options.contract || 6) >= 4 && staleGeneration(params)) {
                     return {hasjob: false, message: 'stale', nextdue: 0, refusal: 'stale', generation: ''};
                 }
                 if (plannedStart === null && options.startsafterfirstclaim !== undefined) {
@@ -177,7 +177,7 @@ async function start(options = {}) {
                 return {hasjob: true, runid: 1, attemptid: 77, quizcmid: 5, userid: 2, username: 'catlab_u2',
                     password: 'of-this-execution', experimentid: 1, execution, executionid, correlationid: 'c0ffee',
                     budget: options.budget || 0, budgetkind: options.budget ? (options.budgetkind || 'pool') : 'unknown',
-                    expectedlength: length, contract: options.contract || 5, generation: serverGeneration,
+                    expectedlength: length, contract: options.contract || 6, generation: serverGeneration,
                     message: 'claimed'};
             }
             case 'local_catquizlab_worker_heartbeat':
@@ -186,7 +186,7 @@ async function start(options = {}) {
                     return {acknowledged: true, stop: false, known: true, leaselost: false, leasefate: '',
                         generation: serverGeneration};
                 }
-                if (Number(options.contract || 5) >= 4 && staleGeneration(params)) {
+                if (Number(options.contract || 6) >= 4 && staleGeneration(params)) {
                     return {acknowledged: true, stop: true, known: false, leaselost: Number(params.attemptid || 0) > 0,
                         leasefate: 'taken', generation: ''};
                 }
@@ -248,7 +248,7 @@ async function start(options = {}) {
                 state.reports.push(params);
                 state.executions.report.push(Number(params.executionid || 0));
                 state.generations.complete.push(String(params.generation || ''));
-                if (Number(options.contract || 5) >= 4 && String(params.generation || '') !== ''
+                if (Number(options.contract || 6) >= 4 && String(params.generation || '') !== ''
                         && staleGeneration(params)) {
                     return {acknowledged: false, message: 'stale worker', fence: '', recovered: ''};
                 }

@@ -920,14 +920,15 @@ class attempt_scheduler {
     public static function stopped_executions(int $attemptid): int {
         global $DB;
 
-        // An operator's stop of the experiment, and a global stop's interruption (#194, #175): neither is a failure of
-        // the execution, neither uses one of its tries.
+        // An operator's stop of the experiment or of this one sitting, and a global stop's interruption (#194, #175): neither is a
+        // failure of the execution, neither uses one of its tries.
         return $DB->count_records_select(
             'local_catquizlab_attemptlog',
             "attemptid = :id AND workerid IS NOT NULL AND workerid <> '' AND ((outcome = :cancelled AND reasoncode = :reason)
-                OR (outcome = :interrupted AND reasoncode = :global))",
+                OR (outcome = :interrupted AND reasoncode IN (:global, :alone)))",
             ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON,
-                'interrupted' => attempt_history::INTERRUPTED, 'global' => global_control::REASON]
+                'interrupted' => attempt_history::INTERRUPTED, 'global' => global_control::REASON,
+                'alone' => sitting_control::REASON]
         );
     }
 
@@ -1032,41 +1033,21 @@ class attempt_scheduler {
                 'run' => $runid, 'n' => count($integrity['duplicates']),
             ]);
         }
-        $persons = $DB->get_records_select(
-            'local_catquizlab_person',
-            'runid = :runid AND moodleuserid IS NOT NULL',
-            ['runid' => $runid],
-            'id ASC'
-        );
-
-        // One read of the sittings that exist and one batched write of the missing ones: two queries per person
-        // made 4000 of a 2000-person run's setup (incident 2026-11-09).
-        $existing = array_flip(array_map('intval', $DB->get_fieldset_select(
-            'local_catquizlab_attempt',
-            'personid',
-            'runid = :runid',
+        // One statement, whatever the number of people (#219): no list of them, and a sitting for each who has none.
+        $before = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]);
+        $DB->execute(
+            'INSERT INTO {local_catquizlab_attempt}
+                    (runid, personid, status, tries, leaseexpires, executionid, paramcleanup, nextruntime,
+                     timecreated, timemodified)
+             SELECT p.runid, p.id, ' . self::STATUS_QUEUED . ', 0, 0, 0, 0, 0, ' . $now . ', ' . $now . '
+               FROM {local_catquizlab_person} p
+              WHERE p.runid = :runid AND p.moodleuserid IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_attempt} a WHERE a.runid = p.runid AND a.personid = p.id)
+           ORDER BY p.id',
             ['runid' => $runid]
-        )));
-        $rows = [];
-        foreach ($persons as $person) {
-            if (isset($existing[(int) $person->id])) {
-                continue;
-            }
-            $rows[] = (object) [
-                'runid'           => $runid,
-                'personid'        => $person->id,
-                'engineattemptid' => null,
-                'status'          => self::STATUS_QUEUED,
-                'tracejson'       => null,
-                'tracebytes'      => null,
-                'runtimems'       => null,
-                'timecreated'     => $now,
-                'timemodified'    => $now,
-            ];
-        }
-        $DB->insert_records('local_catquizlab_attempt', $rows);
+        );
         run_revision::bump($runid);
-        $created = count($rows);
+        $created = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]) - $before;
 
         if ($created > 0) {
             run_lifecycle::set_status($runid, registry::STATUS_SCHEDULED, 'sittings_scheduled');

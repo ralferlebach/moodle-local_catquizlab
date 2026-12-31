@@ -34,7 +34,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
-const {follows, resized} = require('./support/page');
+const {follows, open, resized} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -47,14 +47,18 @@ const SETUP_MINUTES = Number(process.env.CONTINUE_SETUP_MINUTES ?? 8);
 const MINUTES = Number(process.env.CONTINUE_WAIT_MINUTES ?? 0);
 
 const login = async(page, user = ADMIN, password = PASSWORD) => {
-    await page.goto('/login/index.php', {waitUntil: 'networkidle'});
+    await open(page, '/login/index.php');
+    // Somebody signed in is sent on or asked whether to sign out: no form to fill, and none needed (#212).
+    if (await page.locator('#username').count() === 0) {
+        return;
+    }
     await page.fill('#username', user);
     await page.fill('#password', password);
     await follows(page, () => page.click('#loginbtn'));
 };
 
 const progress = async(page) => {
-    await page.goto('/local/catquizlab/runs.php?experimentid=' + EXPERIMENT, {waitUntil: 'networkidle'});
+    await open(page, '/local/catquizlab/runs.php?experimentid=' + EXPERIMENT);
 };
 
 // "3 of 18 sittings (16 %)" / "3 von 18 Testbearbeitungen …": done and total.
@@ -66,18 +70,32 @@ const sittings = async(page) => {
 
 let going = false;
 
-// Stopped through the interface if still under way: nothing set going here may hold the line for the next spec.
-test.afterEach(async({page}) => {
+// Stopped through the interface if still under way: nothing set going here may hold the line for the next spec. In a
+// browser context of its own (#212): the test's page may stand in the middle of a navigation or be signed in, and what
+// failed there must stay the reported error. Only this experiment's page is opened, so no other one is touched.
+test.afterEach(async({browser}, testInfo) => {
     if (!going) {
         return;
     }
     going = false;
-    await login(page);
-    await progress(page);
-    const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)$/});
-    if (await stop.count() > 0) {
-        await follows(page, () => stop.first().click());
-        await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
+    const context = await browser.newContext({baseURL: testInfo.project.use.baseURL});
+    try {
+        const page = await context.newPage();
+        await login(page);
+        await progress(page);
+        const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)/});
+        if (await stop.count() > 0) {
+            await follows(page, () => stop.first().click());
+            await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
+        }
+        testInfo.annotations.push({type: 'cleanup', description: `experiment ${EXPERIMENT} stopped`});
+    } catch (error) {
+        if (testInfo.status === testInfo.expectedStatus) {
+            throw error;
+        }
+        testInfo.annotations.push({type: 'cleanup', description: `failed after the test's own error: ${error.message}`});
+    } finally {
+        await context.close();
     }
 });
 
@@ -99,12 +117,11 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     expect(before.done).toBeGreaterThan(0);
     await expect(page.locator('[data-region="catquizlab-status-reason"]'))
         .toContainText(/setup of 5 run\(s\) failed or never happened|Einrichtung von 5 Run\(s\) ist fehlgeschlagen/);
-    // One way on: the same action on the status bar and on the runner card; no "Prepare again" beside it.
+    // One way on, as the status bar's next step; no "Prepare again" beside it.
     const next = page.locator('form[data-region="catquizlab-status-next"] button');
-    const card = page.locator('button[data-action="catquizlab-continueexperiment"]');
+    await expect(page.getByRole('button', {name: /^(Continue experiment|Experiment weiterführen)/})).toHaveCount(1);
     await expect(next).toHaveAccessibleName(/^(Continue experiment|Experiment weiterführen)$/);
-    await expect(card).toHaveAccessibleName(/^(Continue experiment|Experiment weiterführen)$/);
-    await expect(page.getByRole('button', {name: /^(Prepare again|Erneut vorbereiten)$/})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^(Prepare again|Erneut vorbereiten)/})).toHaveCount(0);
 
     // The library says the same.
     const name = (await page.locator('#catquizlab-status-name').innerText()).trim();
@@ -121,8 +138,8 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     await expect(bar).toHaveAttribute('data-phase', 'blocked');
 
     // The preview, run by run, by keyboard.
-    await card.focus();
-    await expect(card).toBeFocused();
+    await next.focus();
+    await expect(next).toBeFocused();
     await follows(page, () => page.keyboard.press('Enter'));
     const table = page.locator('[data-region="catquizlab-continue-preview"]');
     await expect(table.locator('caption')).toHaveText(/What continuing does, run by run|Was das Weiterführen tut, Run für Run/);
@@ -169,7 +186,7 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     expect(phase).not.toBe('complete');
     await expect(page.locator('#region-main')).not.toContainText(/planned, not created|geplant, (noch )?nicht angelegt/);
     // No second Continue is offered: nothing is left to continue.
-    await expect(page.locator('button[data-action="catquizlab-continueexperiment"]')).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^(Continue experiment|Experiment weiterführen)/})).toHaveCount(0);
 
     if (MINUTES <= 0) {
         return;
@@ -198,5 +215,5 @@ test('#186 Continue needs the capability', async({page}) => {
     await login(page, PLAIN, PLAINPASSWORD);
     const response = await page.goto('/local/catquizlab/runs.php?experimentid=' + EXPERIMENT, {waitUntil: 'networkidle'});
     expect(response.status()).toBeLessThan(500);
-    await expect(page.locator('button[data-action="catquizlab-continueexperiment"]')).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^(Continue experiment|Experiment weiterführen)/})).toHaveCount(0);
 });

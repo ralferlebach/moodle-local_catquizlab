@@ -22,6 +22,21 @@ Im Plugin kommen zwei Arten von Konten vor. Der Privacy-Provider (`classes/priva
 
 Jedes Konto wird in einer Transaktion bearbeitet. Das Löschprotokoll folgt nach dem Commit, damit eine abgebrochene Anfrage keine Datei ändert. Seeds, Antworten, Schätzungen und eingefrorene Ergebnisse ändern sich nicht.
 
+## Löschung während der Ausführung
+
+Hängt ein echtes Konto an Testbearbeitungen, die gerade gespielt werden, wartet die Anfrage auf die Sperre jeder dieser
+Testbearbeitungen und auf die Vergabesperre. Was ein Worker gerade meldet, wird erst fertig gespeichert.
+
+| Lage | Ergebnis |
+|---|---|
+| Meldung kam zuvor | Die Testbearbeitung steht, wie die Meldung sie hinterließ. War sie wieder eingereiht, wird sie abgebrochen. |
+| Meldung kommt danach | Abgewiesen. Status, Trace und Zuordnung bleiben, wie sie sind, auch bei einem fertigen Engine-Versuch. |
+| Eine Sperre wird nicht frei (15 s je Testbearbeitung) | Die Anfrage bricht ab und hat nichts geändert. Sie kann wiederholt werden. |
+| Ein gestopptes Experiment wird später fortgesetzt | Testbearbeitungen ohne Konto (`account_unlinked`) bleiben abgebrochen. |
+
+Personendatensatz, Zwillingszuordnung und erhobene Ergebnisse bleiben. Geprüft in `tests/privacy_race_test.php` mit konkurrierenden
+Prozessen auf beiden Datenbanken.
+
 ## Was die Website verlässt
 
 - **Zentrale Installation (Hub):** nur wenn Adresse und Schlüssel eingetragen sind und jemand einen Lauf sendet. Übertragen werden Versuchsplan, Seed, simulierte Personen und Ergebnisse, keine Konten, Namen oder Adressen bedienender Personen.

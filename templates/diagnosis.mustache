@@ -1,0 +1,103 @@
+{{!
+    This file is part of Moodle - https://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+}}
+{{!
+    @template local_catquizlab/diagnosis
+
+    What is wrong at one place, what could be done and what it would reach (output\diagnosis_page). Reads only; each button
+    posts to the page that carries the action out, with what was shown.
+
+    Example context (json):
+    {
+        "place": "run", "object": "Run 67 of Short 3 × 3", "state": "Finished", "problem": "", "may": true,
+        "levels": [{"name": "All experiments", "url": "#"}], "backurl": "#", "logurl": "#", "asof": "14:32",
+        "hasfindings": true,
+        "findings": [{"action": "requeuefailed", "name": "Put failed sittings back", "current": true, "none": false,
+            "affected": "3 sittings", "objects": "#12, #15, #24", "cause": "3 × net::ERR_TIMED_OUT",
+            "effect": "They are played again, with three tries each.", "kept": "Answers, engine attempts and history.",
+            "hasleft": true, "left": [{"text": "997 × collected already"}], "refused": "", "can": true, "own": false, "link": false,
+            "note": false, "button": "Put failed sittings back: 3 sittings", "url": "#",
+            "params": [{"name": "action", "value": "requeuefailed"}], "destructive": false}],
+        "hasquiet": true, "quiet": [{"name": "Repair access", "why": "Everybody reaches the test."}]
+    }
+}}
+<div data-region="catquizlab-diagnosis" data-place="{{place}}">
+    {{#levels.0}}
+        <nav aria-label="{{#str}}repair:levels, local_catquizlab{{/str}}">
+            <ol class="list-inline small mb-1">
+                {{#levels}}<li class="list-inline-item"><a href="{{url}}">{{name}}</a> <span aria-hidden="true">›</span></li>{{/levels}}
+            </ol>
+        </nav>
+    {{/levels.0}}
+    <h2 class="h4">{{heading}}</h2>
+    <p class="mb-2">
+        {{#state}}<span class="badge bg-light text-dark" data-region="catquizlab-diagnosis-state">{{.}}</span>{{/state}}
+        {{#str}}repair:readonly, local_catquizlab, {{asof}}{{/str}}
+    </p>
+    {{#problem}}<div class="alert alert-warning text-break" role="status">{{.}}</div>{{/problem}}
+    {{^hasfindings}}
+        <div class="alert alert-success" role="status" data-region="catquizlab-diagnosis-none">{{#str}}repair:nothing, local_catquizlab{{/str}}</div>
+    {{/hasfindings}}
+    {{#findings}}
+        <section class="card mb-3{{#current}} border-primary{{/current}}" data-finding="{{action}}" aria-labelledby="catquizlab-finding-{{action}}">
+            <div class="card-body">
+                <h3 class="h5" id="catquizlab-finding-{{action}}">{{name}}</h3>
+                <dl class="row mx-0 mb-2">
+                    <dt class="col-sm-3">{{#str}}repair:affected, local_catquizlab{{/str}}</dt>
+                    <dd class="col-sm-9 text-break" data-region="affected">{{affected}}{{#objects}} <span class="text-muted">{{.}}</span>{{/objects}}</dd>
+                    <dt class="col-sm-3">{{#str}}repair:cause, local_catquizlab{{/str}}</dt>
+                    <dd class="col-sm-9 text-break" data-region="cause">{{cause}}</dd>
+                    {{^none}}
+                        <dt class="col-sm-3">{{#str}}repair:effect, local_catquizlab{{/str}}</dt>
+                        <dd class="col-sm-9 text-break">{{effect}}</dd>
+                        <dt class="col-sm-3">{{#str}}repair:kept, local_catquizlab{{/str}}</dt>
+                        <dd class="col-sm-9 text-break">{{kept}}</dd>
+                    {{/none}}
+                    {{#hasleft}}
+                        <dt class="col-sm-3">{{#str}}repair:left, local_catquizlab{{/str}}</dt>
+                        <dd class="col-sm-9 text-break" data-region="left">{{#left}}<div>{{text}}</div>{{/left}}</dd>
+                    {{/hasleft}}
+                </dl>
+                {{#none}}<p class="mb-0">{{#str}}repair:nothinghere, local_catquizlab{{/str}}</p>{{/none}}
+                {{^none}}{{#refused}}<p class="mb-0 text-warning" role="status" data-region="refused">{{.}}</p>{{/refused}}{{/none}}
+                {{#can}}
+                    {{#link}}<a href="{{url}}" class="btn btn-outline-primary">{{button}}</a>{{/link}}
+                    {{^link}}
+                        <form method="post" action="{{url}}" data-action="catquizlab-{{action}}">
+                            {{#params}}<input type="hidden" name="{{name}}" value="{{value}}">{{/params}}
+                            {{#note}}
+                                <label for="catquizlab-note-{{action}}">{{#str}}repair:note, local_catquizlab{{/str}}</label>
+                                <input type="text" class="form-control mb-2" id="catquizlab-note-{{action}}" name="note" maxlength="255">
+                            {{/note}}
+                            <button type="submit" class="btn {{#own}}btn-outline-primary{{/own}}{{^own}}{{#destructive}}btn-danger{{/destructive}}{{^destructive}}btn-primary{{/destructive}}{{/own}}">{{button}}</button>
+                        </form>
+                    {{/link}}
+                {{/can}}
+            </div>
+        </section>
+    {{/findings}}
+    {{^may}}<p>{{#str}}repair:mayonlylook, local_catquizlab{{/str}}</p>{{/may}}
+    {{#hasquiet}}
+        <details class="mb-3" data-region="catquizlab-diagnosis-quiet">
+            <summary>{{#str}}repair:looked, local_catquizlab{{/str}}</summary>
+            <ul class="mb-0 text-break">{{#quiet}}<li>{{name}}{{#why}}: {{.}}{{/why}}</li>{{/quiet}}</ul>
+        </details>
+    {{/hasquiet}}
+    <p>
+        <a href="{{backurl}}" class="btn btn-secondary">{{#str}}repair:back, local_catquizlab, {{object}}{{/str}}</a>
+        <a href="{{logurl}}" class="btn btn-outline-secondary">{{#str}}repair:log, local_catquizlab{{/str}}</a>
+    </p>
+</div>

@@ -35,6 +35,8 @@ Revision wird nie ausgeliefert.
 - **Tatsachen je Lauf** gelten unter dem Zähler ihres eigenen Laufs. Ändert sich ein Lauf der Quelle, wird nur er neu
   gelesen. Die Kennzeichen von Pool, Skalen und Personen gelten, solange Anzahl, höchste ID und Summen der Zeilen gleich
   sind; sie gelten auch, während der Lauf noch spielt.
+- **Zeitpunkt der Zahlen:** Alles, was ein Aufbau speichert, trägt dessen Beginn als Zeitpunkt. Alle Reiter nennen denselben,
+  auch wenn der Aufbau länger dauert.
 - **Zeiten im Fortschritt:** Gespeichert sind Zeitpunkte. Texte wie „Stand“, „Ende“ und „noch“ entstehen beim Lesen, zur Uhr
   des Aufrufs und in der Zeitzone der lesenden Person.
 - **Eine Revision je Ausgabe:** Ändert sich ein beendeter Lauf, während eine Seite oder ein Export ihn liest, endet das

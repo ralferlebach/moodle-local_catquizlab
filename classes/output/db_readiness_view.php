@@ -50,6 +50,13 @@ class db_readiness_view {
         $intro = get_string('dbready:intro', $component, (object) ['family' => s($facts['family'] ?? ''),
             'version' => s($facts['version'] ?? ''), 'time' => userdate((int) ($facts['time'] ?? time()))]);
 
+        $stale = !empty($facts['stale']);
+        $intro .= ' ' . html_writer::span(
+            get_string($stale ? 'dbready:stale' : 'dbready:current', $component),
+            'badge ' . self::BADGES[$stale ? 'warn' : 'ok'],
+            ['data-region' => 'catquizlab-dbreadiness-age', 'data-stale' => (int) $stale]
+        );
+
         return html_writer::div(
             html_writer::tag('h4', get_string('dbready:heading', $component), ['class' => 'h6'])
                 . html_writer::tag('p', $intro, ['class' => 'small text-muted'])
@@ -61,6 +68,64 @@ class db_readiness_view {
                     'role' => 'region', 'aria-label' => get_string('dbready:heading', $component)]),
             'catquizlab-dbreadiness',
             ['data-region' => 'catquizlab-dbreadiness', 'data-overall' => \local_catquizlab\local\db_readiness::overall($findings)]
+        );
+    }
+
+    /**
+     * The button that reads the database again: a form of its own, sent by POST, because what it reads is kept (#199).
+     *
+     * @param \moodle_url $back The page to come back to.
+     * @return string
+     */
+    public static function refresh_button(\moodle_url $back): string {
+        $hidden = '';
+        $fields = ['action' => 'dbrefresh', 'sesskey' => sesskey(), 'returnurl' => $back->out_as_local_url(false)];
+        foreach ($fields as $name => $value) {
+            $hidden .= html_writer::empty_tag('input', ['type' => 'hidden', 'name' => $name, 'value' => $value]);
+        }
+
+        return html_writer::tag(
+            'form',
+            $hidden . html_writer::tag('button', get_string('dbready:refresh', 'local_catquizlab'), ['type' => 'submit',
+                'class' => 'btn btn-link p-0', 'data-action' => 'catquizlab-dbrefresh']),
+            ['method' => 'post', 'action' => (new \moodle_url('/local/catquizlab/operations.php'))->out(false), 'class' => 'mb-3']
+        );
+    }
+
+    /**
+     * The findings for the configured workers and the line, folded (#199 AK04): the settings stand there at once, and what
+     * the planning costs is paid by whoever opens it. Without JavaScript a link opens it.
+     *
+     * @param int $workers The configured workers.
+     * @param bool $open Whether to make it now.
+     * @return string
+     */
+    public static function folded(int $workers, bool $open): string {
+        $settings = new \moodle_url('/local/catquizlab/index.php', ['tab' => 'settings']);
+        $summary = get_string('dbready:forconcurrency', 'local_catquizlab', $workers);
+        $content = $open ? self::site() : html_writer::div(
+            html_writer::tag('noscript', html_writer::link(new \moodle_url($settings, ['show' => 'dbready']), $summary)),
+            '',
+            ['data-section' => 'dbready', 'data-section-id' => 0, 'aria-live' => 'polite']
+        );
+
+        return html_writer::tag(
+            'details',
+            html_writer::tag('summary', $summary) . html_writer::div($content, 'mt-2')
+                . self::refresh_button(new \moodle_url($settings, ['show' => 'dbready'])),
+            ['class' => 'mt-4', 'data-region' => 'catquizlab-dbreadiness-fold'] + ($open ? ['open' => 'open'] : [])
+        );
+    }
+
+    /**
+     * The findings for the site's plan.
+     *
+     * @return string
+     */
+    public static function site(): string {
+        return self::render(
+            \local_catquizlab\local\db_readiness::facts(),
+            \local_catquizlab\local\db_readiness::site_findings()
         );
     }
 }

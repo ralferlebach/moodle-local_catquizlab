@@ -135,6 +135,9 @@
         <a href="{{.}}" class="btn btn-sm btn-primary mb-2" data-region="catquizlab-new-experiment">{{#str}}shell:newexperiment, local_catquizlab{{/str}}</a>
     {{/newurl}}
 
+    {{! What is at work now (#220): only where the page keeps it current. }}
+    {{{live}}}
+
     {{! The installation, where no experiment is chosen. The template read
         fields the verdict never had (state, reason, good/watch/bad): the bar
         showed the internal word "working" or "failing" and nothing else (#128). }}
@@ -164,13 +167,14 @@
         <section class="card mb-2 border-{{badge}}" data-region="catquizlab-status" data-phase="{{phase}}"
                  data-next="{{next.kind}}" aria-labelledby="catquizlab-status-name">
             <div class="card-body py-2 d-flex flex-wrap align-items-center justify-content-between">
-                <div class="me-2">
+                <div class="me-2 mw-100">
                     <h3 class="h6 d-inline mb-0" id="catquizlab-status-name">{{name}}</h3>
                     <span class="badge {{badgeclass}} ms-1" data-region="catquizlab-status-label" role="status">{{label}}</span>
                     <span class="ms-2" data-region="catquizlab-status-runs">{{runstext}}</span>
                     <span class="ms-2" data-region="catquizlab-status-sittings">{{sittings}}</span>
                     <span class="ms-2 {{#hasproblems}}text-danger{{/hasproblems}}{{^hasproblems}}text-muted{{/hasproblems}}"
                           data-region="catquizlab-status-problems">{{problemtext}}</span>
+                    <div class="small" data-region="catquizlab-status-accepted">{{accepted}}</div>
                     <div class="small text-muted">
                         <span data-region="catquizlab-status-reason">{{reason}}</span>
                         <span data-region="catquizlab-status-asof">{{computedtext}}</span>

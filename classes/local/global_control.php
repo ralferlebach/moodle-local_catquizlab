@@ -412,6 +412,7 @@ class global_control {
         '\\local_catquizlab\\task\\prepare_experiment',
         '\\local_catquizlab\\task\\orchestrate_run',
         '\\local_catquizlab\\task\\schedule_attempts',
+        '\\local_catquizlab\\task\\work_packet',
     ];
 
     /**
@@ -776,8 +777,8 @@ class global_control {
 
         $rows = $DB->get_records_select(
             'local_catquizlab_attemptlog',
-            'workerid = :w AND outcome = :i AND reasoncode = :r',
-            ['w' => $workerid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON],
+            'workerid = :w AND outcome = :i AND reasoncode IN (:r, :s)',
+            ['w' => $workerid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON, 's' => sitting_control::REASON],
             'id',
             'id, attemptid, executionid, workerid, diagnosis, timecreated'
         );
@@ -825,10 +826,11 @@ class global_control {
     public static function settled(int $attemptid): bool {
         global $DB;
 
-        $params = ['a' => $attemptid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON];
+        // Interrupted by the stop of everything, or by a person who stopped this one sitting: the same fence.
+        $params = ['a' => $attemptid, 'i' => attempt_history::INTERRUPTED, 'r' => self::REASON, 's' => sitting_control::REASON];
         $rows = $DB->get_records_select(
             'local_catquizlab_attemptlog',
-            'attemptid = :a AND outcome = :i AND reasoncode = :r',
+            'attemptid = :a AND outcome = :i AND reasoncode IN (:r, :s)',
             $params,
             'id DESC',
             'id, attemptid, executionid, workerid, diagnosis, timecreated',

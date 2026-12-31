@@ -939,7 +939,9 @@ class results_query {
         // A whole pass, read to its end: what it yielded is the provenance, and
         // a caller that has just read it need not read everything again.
         if ($this->onlyattempts === null) {
-            $this->lastpass = $pass;
+            // When it was read is kept with it (#199): a page made of stored figures says when they were computed, not when
+            // the page was opened.
+            $this->lastpass = ['computed' => result_snapshots::computed_at()] + $pass;
         }
     }
 
@@ -2460,7 +2462,7 @@ class results_query {
                 'people'       => count($this->lastpass['people']),
                 'cells'        => count($this->lastpass['cells']),
                 'dispersion'   => self::DISPERSION_CI95,
-                'computed'     => time(),
+                'computed'     => (int) ($this->lastpass['computed'] ?? result_snapshots::computed_at()),
             ];
         }
         // Streamed: provenance is two counts and a set of replications, and
@@ -2473,12 +2475,13 @@ class results_query {
             $pass = $this->lastpass ?? ['attempts' => 0, 'replications' => [], 'people' => [], 'cells' => []];
 
             return ['attempts' => $pass['attempts'], 'replications' => count($pass['replications']),
-                'people' => count($pass['people']), 'cells' => count($pass['cells'])];
+                'people' => count($pass['people']), 'cells' => count($pass['cells']),
+                'computed' => (int) ($pass['computed'] ?? result_snapshots::computed_at())];
         });
 
         return ['runs' => count($this->runs()), 'attempts' => (int) $figures['attempts'],
             'replications' => (int) $figures['replications'], 'people' => (int) $figures['people'],
-            'cells' => (int) $figures['cells'], 'dispersion' => self::DISPERSION_CI95, 'computed' => time()];
+            'cells' => (int) $figures['cells'], 'dispersion' => self::DISPERSION_CI95, 'computed' => (int) $figures['computed']];
     }
 
     /**

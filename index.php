@@ -198,6 +198,15 @@ if ($tab === 'experiments') {
             $more[] = ['label' => get_string('manage:duplicate', $component), 'post' => true,
                 'url' => (new moodle_url('/local/catquizlab/experiment.php'))->out(false),
                 'id' => $row['id'], 'action' => 'duplicate', 'sesskey' => sesskey()];
+            // A mark beside the state: nothing is moved, hidden or stopped by it, so not while something is at work.
+            if (
+                (int) $row['status'] !== experiment_service::STATUS_ARCHIVED && $deletestate === null
+                && !in_array($state['phase'], ['collecting', 'starting', 'preparing', 'queued'], true)
+            ) {
+                $more[] = ['label' => get_string('manage:archive', $component), 'post' => true,
+                    'url' => (new moodle_url('/local/catquizlab/experiment.php'))->out(false),
+                    'id' => $row['id'], 'action' => 'archive', 'sesskey' => sesskey()];
+            }
         }
         if ($canexport) {
             $more[] = ['label' => get_string('manage:exportjson', $component), 'link' => true,
@@ -210,6 +219,7 @@ if ($tab === 'experiments') {
         $experimentrows[] = array_merge($row, [
             'state'        => $state['label'],
             'phase'        => $state['phase'],
+            'archived'     => (int) $row['status'] === experiment_service::STATUS_ARCHIVED,
             'statebadge'   => ['ok' => 'bg-success text-white', 'active' => 'bg-info text-white', 'warn' => 'bg-warning text-dark',
                 'problem' => 'bg-danger text-white'][$state['tone']],
             // Running ones show how far, not how many workers (#129 AK 2).
@@ -501,6 +511,8 @@ foreach (['setup', 'experiments', 'results', 'settings'] as $name) {
 }
 
 echo $OUTPUT->header();
+// Before anything that can be clicked: a click must never lose against the page's own reload (#212).
+echo \local_catquizlab\output\page_leaving::script();
 
 // The same frame as every other page. The old tabtree was cut by object —
 // "experiments and runs", "settings" — so there was no place that meant "what is
@@ -540,18 +552,11 @@ if ($tab === 'experiments') {
     // The database's readiness for the workers configured and the experiments in the line (#182 AK06): kept and
     // shown again on every visit; infrastructure details only for those who may run experiments.
     if ($canexecute) {
-        $configured = \local_catquizlab\local\worker_capacity::configured();
-        echo html_writer::tag('h3', get_string('dbready:forconcurrency', $component, $configured));
-        // Read again on request (#182 AK06): it writes the kept snapshot, so only with the session key. Without the
-        // key the parameter is ignored and the kept findings are shown (confirm_sesskey() without one would throw).
-        $sesskey = optional_param('sesskey', '', PARAM_RAW);
-        $refresh = optional_param('dbrefresh', 0, PARAM_BOOL) && $sesskey !== '' && confirm_sesskey($sesskey);
-        $facts = \local_catquizlab\local\db_readiness::facts($refresh);
-        echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::site_findings());
-        echo html_writer::link(
-            new moodle_url('/local/catquizlab/index.php', ['tab' => 'settings', 'dbrefresh' => 1, 'sesskey' => sesskey()]),
-            get_string('dbready:refresh', $component),
-            ['data-action' => 'catquizlab-dbrefresh']
+        // Folded and made when opened; "read again" is an action of its own (#199 AK04, DoD03).
+        $PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
+        echo \local_catquizlab\output\db_readiness_view::folded(
+            \local_catquizlab\local\worker_capacity::configured(),
+            optional_param('show', '', PARAM_ALPHA) === 'dbready'
         );
     }
 }

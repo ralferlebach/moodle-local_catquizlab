@@ -9,6 +9,7 @@ Dies ist eine Liste der Prüfungen, keine Zertifizierung nach WCAG.
 | Bibliothek, Editor, Fortschritt, alle Ergebnis-Reiter, Logs, Betrieb, Vergleich | `index.php`, `experiment.php`, `runs.php`, `results.php`, `logs.php`, `operations.php`, `compare.php` | `a11y.spec.js` |
 | Import, Bausteine, Sammelstart, CLASSIC-Referenzen, Editor mit Fehler | `import.php`, `presets.php`, `batch.php`, `classicref.php`, `experiment.php` | `a11y_paths.spec.js` |
 | Jede Rückfrage vor etwas Unumkehrbarem: Experiment oder Versuchsdurchlauf löschen, fortsetzen, weiterführen, neu beginnen | `experiment.php`, `runs.php` | `a11y_paths.spec.js` |
+| Ein Experiment, ein Versuch, Diagnose der Installation, eines Laufs und eines Versuchs, neu messen, Log-Einträge löschen | `runs.php`, `diagnosis.php`, `remeasure.php`, `logcleanup.php` | `a11y_paths.spec.js`, `object_levels.spec.js` |
 | Bericht, Vorbereitung, Einstellungen mit abgelehntem Wert, ein Teil, der erst beim Öffnen geladen wird | `report.php`, `index.php`, `results.php` | `a11y_paths.spec.js` |
 
 `a11y_paths.spec.js` prüft auf jedem Weg:
@@ -18,6 +19,14 @@ Dies ist eine Liste der Prüfungen, keine Zertifizierung nach WCAG.
 3. 320 × 640 Pixel (1280 bei 400 % Vergrößerung, zugleich ein Telefon): nichts ragt aus der Seite.
 4. Von rechts nach links, mit Moodles gespiegeltem Stylesheet, bei beiden Breiten.
 5. Fehler: Das Feld nennt seine Meldung mit `aria-describedby`.
+6. Farben: Nichts blendet von einer Farbe in eine andere über (siehe unten).
+
+## Kontrast in jedem Augenblick
+
+Bootstrap blendet Schaltflächen beim Zeigen, Fokussieren und Freigeben über. Dazwischen stehen Schrift und Fläche kurz in fast
+derselben Farbe: Gemessen wurden im schlechtesten Bild 1,84:1, 1,24:1 und 3,83:1 statt der nötigen 4,5:1, obwohl Anfang und Ende stimmen.
+Auf den Seiten des Plugins sind diese Übergänge deshalb abgeschaltet. Die Farben selbst sind die von Moodle. Der Test misst den
+Kontrast während des Wechsels, nicht nur davor und danach.
 
 ## Ausnahme
 

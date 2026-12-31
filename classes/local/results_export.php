@@ -187,6 +187,9 @@ class results_export {
     /** @var string Export level: one row per execution of a sitting, failed ones included, with its cause (#134). */
     public const LEVEL_EXECUTION = 'execution';
 
+    /** @var string Export level: one row per new measurement of a sitting, beside the one it replaced (#215). */
+    public const LEVEL_REMEASUREMENT = 'remeasurement';
+
     /** @var string[] The columns of the execution level. */
     public const EXECUTION_COLUMNS = [
         'attemptid', 'runid', 'tryno', 'outcome', 'reasoncode', 'reasonlabel', 'workerid', 'correlationid',
@@ -228,6 +231,7 @@ class results_export {
             self::LEVEL_DETECTIONSUMMARY => 'export:leveldetectionsummary',
             self::LEVEL_DETECTIONPOINTS => 'export:leveldetectionpoints',
             self::LEVEL_EXECUTION => 'export:levelexecution',
+            self::LEVEL_REMEASUREMENT => 'export:levelremeasurement',
         ];
     }
 
@@ -307,6 +311,10 @@ class results_export {
             case self::LEVEL_EXECUTION:
                 [$where, $params] = self::execution_select($query);
                 return $where === '' ? 0 : $DB->count_records_select('local_catquizlab_attemptlog', $where, $params);
+
+            case self::LEVEL_REMEASUREMENT:
+                [$where, $params] = self::execution_select($query);
+                return $where === '' ? 0 : $DB->count_records_select('local_catquizlab_remeasure', $where, $params);
 
             default:
                 return 0;
@@ -445,6 +453,10 @@ class results_export {
         // the value the sitting stored, unchanged, sesource the provenance (se_source), serule its version.
         // Appended: no column moves.
         'sestored', 'sesource', 'serule',
+        // Measured again (#215): how often, how the sitting ended the first time, and whether the items came in the same
+        // order as in the measurement before ('same', 'prefix', 'different'). 0 and empty for every other sitting.
+        // Appended: no column moves.
+        'remeasurements', 'originalend', 'itemsequence',
     ];
 
     /** @var string[] One row per subscale of a sitting. */
@@ -520,6 +532,9 @@ class results_export {
     /** @var array<int, array{0: int, 1: int}> By run read ahead: its newest root scale and that scale's context. */
     protected static array $roots = [];
 
+    /** @var array<int, array{remeasurements: int, originalend: string, itemsequence: string}> Sittings measured again. */
+    protected static array $remeasured = [];
+
     /** @var int Runs whose settings are read together: their items are in memory at once. */
     protected const AHEAD = 20;
 
@@ -558,6 +573,7 @@ class results_export {
             $found[(int) $scale->runid] = [(int) $scale->catscaleid, (int) $scale->contextid];
         }
         self::$roots = $found + self::$roots;
+        self::$remeasured += remeasure::of_sittings($chunk);
         foreach ($records as $id => $record) {
             self::run_ability((int) $id, $record);
             run_contract::remember((int) $id, $record, (int) ($counts[$id] ?? 0));
@@ -607,6 +623,7 @@ class results_export {
     public static function reset_caches(): void {
         self::$abilities = [];
         self::$roots = [];
+        self::$remeasured = [];
         self::$finalpools = [];
         self::$pairing = [];
         test_flow::reset_caches();
@@ -883,6 +900,8 @@ class results_export {
             $row['transportevents'] = (string) ($observation['transportevents'] ?? '');
             $row['recoveredevents'] = (string) ($observation['recoveredevents'] ?? '');
             $row['executions'] = (int) ($observation['executions'] ?? 0);
+            $row = array_replace($row, self::$remeasured[(int) $observation['attemptid']] ?? ['remeasurements' => 0,
+                'originalend' => '', 'itemsequence' => '']);
             yield $row;
         }
     }
@@ -916,6 +935,8 @@ class results_export {
                 return mode_detection::point_rows(mode_detection::analysis_of($query));
             case self::LEVEL_EXECUTION:
                 return ['columns' => self::EXECUTION_COLUMNS, 'rows' => iterator_to_array(self::execution_rows($query), false)];
+            case self::LEVEL_REMEASUREMENT:
+                return ['columns' => remeasure::COLUMNS, 'rows' => remeasure::rows(array_keys($query->runs()))];
             default:
                 throw new \coding_exception('Unknown export level: ' . $level);
         }

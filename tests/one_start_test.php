@@ -58,7 +58,7 @@ final class one_start_test extends \advanced_testcase {
     /**
      * A saved experiment, valid, nothing built from it.
      *
-     * @param array $record Generator overrides.
+     * @param mixed[] $record Generator overrides.
      * @return int Its id.
      */
     protected function saved(array $record = []): int {
@@ -201,14 +201,30 @@ final class one_start_test extends \advanced_testcase {
         $this->assertTrue(experiment_runner::start($id)['ok']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]));
         execution_queue::advance();
-        $this->expectOutputRegex('/120 run\(s\) created, 120 started, 0 not started/');
+        $this->expectOutputRegex('/120 run\(s\) created, 25 started, 0 not started, 95 follow in packets/');
         $this->runAdhocTasks(self::TASK);
+        // The setups are asked for packet by packet (#219), the rest by the chain's own tasks, each run once.
+        for ($packet = 0; $packet < 10 && $this->packets() > 0; $packet++) {
+            $this->runAdhocTasks('\\local_catquizlab\\task\\work_packet');
+        }
+        $this->assertSame(0, $this->packets());
         $this->assertSame(120, $DB->count_records('local_catquizlab_run', ['experimentid' => $id]));
         $this->assertSame(120, $DB->count_records('local_catquizlab_run', ['experimentid' => $id,
             'status' => registry::STATUS_SCHEDULED]));
         $this->assertSame(120, $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\orchestrate_run']));
         // Nothing of the definition changed by preparing it either (#151 AK11).
         $this->assertSame($definition, $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $id]));
+    }
+
+    /**
+     * The packets of work still waiting.
+     *
+     * @return int
+     */
+    private function packets(): int {
+        global $DB;
+
+        return $DB->count_records('task_adhoc', ['classname' => '\\local_catquizlab\\task\\work_packet']);
     }
 
     /**

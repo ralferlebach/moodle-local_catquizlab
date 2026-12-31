@@ -92,6 +92,23 @@ class deletion_log {
     }
 
     /**
+     * Whether an experiment's deletion was asked for with its engine objects.
+     *
+     * @param int $experimentid The experiment.
+     * @return bool|null Null where the record does not say.
+     */
+    public static function asked_deep(int $experimentid): ?bool {
+        $deep = null;
+        foreach (self::events($experimentid) as $event) {
+            if (in_array($event['event'], ['queued', 'started'], true) && isset($event['deep'])) {
+                $deep = (bool) $event['deep'];
+            }
+        }
+
+        return $deep;
+    }
+
+    /**
      * Where an experiment's deletion stands, from its record: deleted (finished, nothing left), failed (the last
      * attempt failed), running (started, not ended), queued, or none.
      *

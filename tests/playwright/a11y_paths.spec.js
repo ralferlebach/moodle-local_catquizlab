@@ -80,7 +80,8 @@ const sticksOut = (page) => page.evaluate((main) => {
     };
     return [...document.querySelectorAll(`${main} *`)].filter((el) => {
         const box = el.getBoundingClientRect();
-        const seen = box.width > 1 && box.height > 1 && getComputedStyle(el).visibility !== 'hidden';
+        // Boxes of a folded part have a place although nobody sees them.
+        const seen = box.width > 1 && box.height > 1 && el.checkVisibility({checkVisibilityCSS: true});
         return seen && (box.right > width + 1 || box.left < -1) && !scrolls(el) && !el.closest('.sr-only, .visually-hidden');
     }).slice(0, 5).map((el) => `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)} "`
         + (el.textContent || '').trim().slice(0, 40) + '"');
@@ -104,11 +105,29 @@ const wrongScrollers = (page) => page.evaluate((main) => [...document.querySelec
  * @returns {Promise<{reached: number, all: number, unnamed: string[], unseen: string[]}>}
  */
 const walk = async(page) => {
+    // A row that changes its state on the way is a new element: then what was counted is no longer the page, again.
+    for (let round = 0; ; round++) {
+        const {whole, ...result} = await walkOnce(page);
+        if (whole || round === 3) {
+            return result;
+        }
+    }
+};
+
+/**
+ * One walk through the main region.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ * @returns {Promise<{whole: boolean, reached: number, all: number, unnamed: string[], unseen: string[]}>} whole: every
+ *     control that was counted is still there.
+ */
+const walkOnce = async(page) => {
     const all = await page.evaluate((main) => {
         const usable = [...document.querySelectorAll(`${main} a[href], ${main} button, ${main} input:not([type=hidden]), `
             + `${main} select, ${main} textarea, ${main} summary, ${main} [tabindex="0"]`)].filter((el) =>
             !el.disabled && el.tabIndex >= 0 && el.checkVisibility({checkOpacity: false, checkVisibilityCSS: true})
             && (el.type !== 'radio' || el.checked || !document.querySelector(`input[name="${CSS.escape(el.name)}"]:checked`)));
+        document.querySelectorAll('[data-walk]').forEach((el) => el.removeAttribute('data-walk'));
         usable.forEach((el, i) => el.setAttribute('data-walk', i));
         const first = document.createElement('span');
         first.tabIndex = -1;
@@ -141,9 +160,23 @@ const walk = async(page) => {
         }
     }
     const values = [...seen.values()];
-    return {reached: values.length, all, unnamed: values.filter((v) => v.name === '').map((v) => v.text),
+    const whole = await page.locator(`${MAIN} [data-walk]`).count() === all;
+    return {whole, reached: values.length, all, unnamed: values.filter((v) => v.name === '').map((v) => v.text),
         unseen: values.filter((v) => !v.marked).map((v) => v.text)};
 };
+
+/**
+ * What fades from one colour into another. In between, text and background can be nearly the same colour (#208).
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ * @returns {Promise<string[]>}
+ */
+const fades = (page) => page.evaluate((main) => [...document.querySelectorAll(`${main} *`)].filter((el) => {
+    const style = getComputedStyle(el);
+    const lasts = style.transitionDuration.split(',').map((t) => parseFloat(t) > 0);
+    return (el.textContent || el.value || '').trim() !== '' && style.transitionProperty.split(',').some((property, i) =>
+        lasts[i % lasts.length] && ['all', 'color', 'background-color', 'background', 'opacity'].includes(property.trim()));
+}).slice(0, 5).map((el) => `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}`), MAIN);
 
 /**
  * One page, three ways.
@@ -158,6 +191,7 @@ const covered = async(page, what, open) => {
         await open();
         await expect(page.locator(MAIN)).toBeVisible();
         expect(await axe(page), `${what}: axe`).toEqual([]);
+        expect(await fades(page), `${what}: fades from one colour into another`).toEqual([]);
         const keys = await walk(page);
         expect(keys.unnamed, `${what}: controls without a name`).toEqual([]);
         expect(keys.unseen, `${what}: focus that cannot be seen`).toEqual([]);
@@ -203,7 +237,8 @@ test.beforeAll(() => {
         // A language of its own rather than a changed one: nobody else's pages turn round.
         execFileSync('php', [path.resolve(__dirname, 'support/rtl_language.php')], {encoding: 'utf8'});
         ids = {...seed('seed_progress.php', ['--state=finished']), ...seed('seed_progress.php', ['--state=batch']),
-            ...seed('seed_progress.php', ['--state=stopped'])};
+            ...seed('seed_progress.php', ['--state=stopped']), ...seed('seed_progress.php', ['--state=running']),
+            ...seed('seed_failed_attempt.php', []), ...seed('seed_remeasure.php', [])};
     } catch (e) {
         ids = {};
     }
@@ -244,6 +279,25 @@ test('acting: every question before something irreversible', async({page}) => {
     await covered(page, 'one run', go('runs.php?runid=' + run));
 });
 
+test('repairing: the levels, the diagnosis of each, measuring again, deleting log entries', async({page}) => {
+    test.setTimeout(600000);
+    needs(!ids.RECOVERY_RUNID, 'No failed sitting could be seeded.');
+    const go = (url) => () => page.goto(BASE + url, {waitUntil: 'networkidle'});
+    await login(page);
+    await covered(page, 'one experiment', go('runs.php?experimentid=' + ids.PROGRESS_RUNNING_EXPERIMENTID));
+    await covered(page, 'diagnosis of the site', go('diagnosis.php'));
+    await covered(page, 'diagnosis of a run', go('diagnosis.php?runid=' + ids.RECOVERY_RUNID));
+    await page.goto(`${BASE}runs.php?runid=${ids.RECOVERY_RUNID}&show=failed`, {waitUntil: 'networkidle'});
+    const sitting = await page.locator('[data-sitting]').first().getAttribute('data-sitting');
+    await covered(page, 'one sitting, the rare actions of its run unfolded', async() => {
+        await go(`runs.php?runid=${ids.RECOVERY_RUNID}&attemptid=${sitting}`)();
+        await page.locator('[data-region="catquizlab-run-actions"] [data-action="catquizlab-more"]').press('Enter');
+    });
+    await covered(page, 'diagnosis of a sitting', go('diagnosis.php?attemptid=' + sitting));
+    await covered(page, 'measuring again', go('remeasure.php?experimentid=' + ids.REMEASURE_EXPERIMENTID));
+    await covered(page, 'deleting log entries', go('logcleanup.php'));
+});
+
 test('reading and setting up: report, setup, settings, a part loaded when it is opened', async({page}) => {
     test.setTimeout(400000);
     needs(!ids.PROGRESS_FINISHED_EXPERIMENTID, 'No experiment could be seeded.');
@@ -268,4 +322,40 @@ test('reading and setting up: report, setup, settings, a part loaded when it is 
         await page.keyboard.press('Enter');
         await expect(basis.locator('[data-region="catquizlab-stoprules"]')).toBeVisible();
     });
+});
+
+test('a control can be read at every moment while its colours change', async({page}) => {
+    // Seen in the audit of 2026122901: 1.84, 1.24 and 3.83 at 75, 90 and 120 ms after a click, 4.5 and more at the end.
+    needs(ids.EXPERIMENTID, 'cli/seed_progress.php');
+    await login(page);
+    await page.goto(`${BASE}batch.php`, {waitUntil: 'networkidle'});
+    const lowest = await page.evaluate(async(main) => {
+        const channel = (v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+        const light = (rgb) => 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+        const parse = (text) => (text.match(/[\d.]+/g) || []).map(Number);
+        const button = document.createElement('button');
+        button.className = 'btn btn-outline-primary';
+        button.textContent = 'Read me';
+        document.querySelector(main).prepend(button);
+        const contrast = () => {
+            const style = getComputedStyle(button);
+            const [ink, paper] = [parse(style.color), parse(style.backgroundColor)];
+            // On the white page where the button lets it through.
+            const through = paper.length > 3 ? paper[3] : 1;
+            const [a, b] = [light(ink), light(paper.slice(0, 3).map((v) => v * through + 255 * (1 - through)))];
+            return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        };
+        let least = contrast();
+        for (const look of ['btn btn-primary', 'btn btn-outline-primary', 'btn btn-secondary', 'btn btn-primary']) {
+            button.className = look;
+            const from = performance.now();
+            while (performance.now() - from < 250) {
+                await new Promise((done) => requestAnimationFrame(done));
+                least = Math.min(least, contrast());
+            }
+        }
+        button.remove();
+        return least;
+    }, MAIN);
+    expect(lowest).toBeGreaterThanOrEqual(4.5);
 });

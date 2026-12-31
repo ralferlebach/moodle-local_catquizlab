@@ -80,43 +80,6 @@ class progress_view {
 
         $component = 'local_catquizlab';
 
-        // Only what is not finished: this section answers "what is happening",
-        // and a finished run is not. The filterable list below the view covers
-        // everything, including these.
-        $params = [];
-        $where = 'status <> :finished';
-        $params['finished'] = registry::STATUS_FINISHED;
-        if ($experimentid > 0) {
-            $where .= ' AND experimentid = :experimentid';
-            $params['experimentid'] = $experimentid;
-        }
-
-        $runs = [];
-        $records = $DB->get_records_select('local_catquizlab_run', $where, $params, 'id DESC', '*', 0, 25);
-        $runids = array_map('intval', array_keys($records));
-        $figures = run_figures::read($runids, time());
-        // Experiment, run and strategy together on every row (#150): runs of two experiments look alike otherwise.
-        $labels = run_labels::for_runs($runids);
-        // The site's queue once for every card, not once per run (#160 AK12).
-        $sitequeue = attempt_scheduler::queue_breakdown();
-        foreach ($records as $run) {
-            $f = $figures['runs'][(int) $run->id];
-            $counts = ['collected' => (int) $f['collected'], 'total' => (int) $f['total']];
-            $runs[] = [
-                'id'       => (int) $run->id,
-                'cellkey'  => $run->cellkey,
-                'label'    => $labels[(int) $run->id] ?? null,
-                'status'   => status_report::run($run, $f, $figures['workers'], $sitequeue),
-                'progress' => get_string('report:progress', $component, (object) [
-                    'done'  => $counts['collected'],
-                    'total' => $counts['total'],
-                ]),
-                'url'      => (new \moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => (int) $run->id,
-                ]))->out(false),
-            ];
-        }
-
         // Every worker, not only the live ones, with what the operations view
         // needs to answer "what happened to the one that was running this":
         // its slot, what it is playing, when it last reported, how much it has
@@ -208,47 +171,37 @@ class progress_view {
         // The population, as the results report it (#117): the same numbers.
         $population = $experimentid > 0 ? population_plan::describe($experimentid) : null;
 
+        // Null when nothing is wrong, which keeps it out of a normal day's way.
+        $advice = recovery_advisor::advise($experimentid);
         $canoperateglobal = has_capability('local/catquizlab:operateglobal', \context_system::instance());
 
         return [
             // All experiments at once (#158): the population, each experiment, each run.
-            'overview'    => $experimentid === 0 ? progress_overview::build(optional_param('xpage', 0, PARAM_INT)) : null,
+            'overview'    => $experimentid === 0
+                ? experiment_levels::add(progress_overview::build(optional_param('xpage', 0, PARAM_INT))) : null,
             'population'  => $population,
-            // The two actions the whole interface reduces to, and the line of
-            // experiments waiting their turn.
             'runner'      => $status !== null
                 ? [
-                    // The label of the one status; no "start" for an experiment
-                    // already queued or running (#128).
+                    // The label of the one status (#128).
                     'label'      => $status['label'],
-                    // Create and start are the status bar's one primary action
-                    // above; here only preparing again, for a blocked experiment.
-                    'canstart'   => false,
-                    // Not beside a Continue (#186 AK05): one button for going on, not two that do different things.
-                    'canprepare' => $status['phase'] === 'blocked' && !empty($status['runner']['canprepare'])
-                        && empty($status['runner']['cancontinue']),
-                    // Runs created and never started (incident 2026-11-09): since #151 the one start above takes
-                    // them on, so no second button here — technical single steps are not the normal path.
-                    'canstartruns' => false,
-                    // Stopping takes work away from running workers: the same authority as starting it (0.7.49).
-                    'canstop' => !empty($status['runner']['canstop'])
-                        && has_capability('local/catquizlab:execute', \context_system::instance()),
-                    // A stopped experiment goes on, keeping what it collected; or, apart and destructive, all over
-                    // again (#165). The same authority as starting it.
-                    'canresume' => !empty($status['runner']['canresume'])
-                        && has_capability('local/catquizlab:execute', \context_system::instance()),
-                    // Every run that is not done goes on, from one button (#186 AK01). The same authority.
-                    'cancontinue' => !empty($status['runner']['cancontinue'])
-                        && has_capability('local/catquizlab:execute', \context_system::instance()),
                 ] + $status['runner'] + [
                     // The database's readiness before a start or a Continue (#182 AK06, re-audit 03.12.2026 §3.12): the
                     // facts as kept (read again only once their time to live ran out), folded; the Continue's page and the
                     // resume's can read again on request.
                     'dbreadiness' => self::readiness_before_start($experimentid, $status),
                     'experimentid' => $experimentid,
+                    // What can be done with it, at it; the next step itself is the status bar's above.
+                    'actionshtml' => object_actions::render(object_actions::experiment(
+                        $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, name', MUST_EXIST),
+                        $status['runner'],
+                        $status['next'],
+                        remeasure::candidates($experimentid),
+                        (int) $status['progress']['done'],
+                        true
+                    )),
+                    'hint' => !empty($status['runner']['cancontinue']) ? get_string('runner:continuehint', $component)
+                        : (!empty($status['runner']['canresume']) ? get_string('runner:resumehint', $component) : ''),
                     'queued'       => execution_queue::state_of($experimentid) === execution_queue::WAITING,
-                    'formurl'      => (new \moodle_url('/local/catquizlab/runs.php'))->out(false),
-                    'sesskey'      => sesskey(),
                 ]
                 : null,
             // The same snapshot the poll serves, so the first paint and every
@@ -256,11 +209,16 @@ class progress_view {
             // With the experiment's own status label (#128): the header, this
             // card and the run summary say the same word.
             'progress'    => $status !== null
-                ? ['label' => $status['label'], 'reason' => $status['reason']] + $status['progress']
+                ? ['label' => $status['label'], 'reason' => $status['reason']] + run_levels::add([$status['progress']])[0]
                 : null,
-            // Null when nothing is wrong, which is what keeps the recovery
-            // section folded and out of a normal day's way.
-            'recovery'    => recovery_advisor::advise($experimentid),
+            'recovery'    => $advice === null ? null : $advice + ['diagnosisurl' => \local_catquizlab\output\diagnosis_page::url(
+                $experimentid > 0 ? repair_plan::EXPERIMENT : repair_plan::SITE,
+                $experimentid
+            )->out(false)],
+            'operationsopen' => optional_param('operation', 0, PARAM_BOOL),
+            'setupurl' => (new \moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']))->out(false),
+            'adminurl' => has_capability('moodle/site:config', \context_system::instance())
+                ? (new \moodle_url('/admin/settings.php', ['section' => 'local_catquizlab']))->out(false) : '',
             'execqueue'   => ['hasany' => execution_queue::entries() !== [], 'rows' => execution_queue::entries()],
             'debug'       => [
                 'enabled' => $candebug && debug_trace::enabled(),
@@ -272,10 +230,6 @@ class progress_view {
                 'rows'    => $debug,
             ],
             'ambiguous'   => ['hasany' => $ambiguous !== [], 'rows' => $ambiguous],
-            // The same scope and the same count as the first live poll, so the
-            // page does not change its mind two seconds after it is drawn.
-            'situation'   => situation::assess($experimentid, $breakdown),
-            'runs'        => ['hasany' => $runs !== [], 'rows' => $runs],
             'tasks'       => task_overview::state(),
             'workers'     => ['hasany' => $workers !== [], 'rows' => $workers, 'count' => count($workers)],
             // Configured, in force, live, starting, waiting, draining, free (#124).
@@ -288,13 +242,6 @@ class progress_view {
             // rows change.
             // The same counts the list below the card shows, taken once.
             'queuestatus' => status_report::queue($breakdown) + ['region' => 'catquizlab-queue'],
-            // The event log lives on step 5, on purpose: one log surface, not
-            // two. This is the way into it for whatever is being looked at
-            // here, already filtered.
-            'logsurl'     => (new \moodle_url('/local/catquizlab/logs.php', array_filter([
-                'experimentid' => $experimentid ?: null,
-                'hours'        => 24,
-            ])))->out(false),
             'queue'       => $breakdown + [
                 // Shown individually because each needs a different response,
                 // and one "queued" number conflated all four.

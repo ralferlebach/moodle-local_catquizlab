@@ -115,7 +115,8 @@ test('six stopped runs: 1018 of 6000 collected, 4982 cancelled, none failed, on 
             }
         }
         // The way on: resuming, not starting from scratch.
-        await expect(region(page, 'catquizlab-resume')).toBeVisible();
+        await expect(page.locator('form[data-region="catquizlab-status-next"]:has([value="resumeexperiment"]) button'))
+            .toBeVisible();
     });
 
 test('six stopped runs: every run page, All experiments and the research data package say the same', async({page}) => {

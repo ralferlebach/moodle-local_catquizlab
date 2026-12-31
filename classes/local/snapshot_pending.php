@@ -30,11 +30,14 @@ final class snapshot_pending extends \RuntimeException {
     /**
      * Of how many sittings.
      *
-     * @param int $sittings The sittings of the selection's experiment.
+     * @param int $sittings The sittings of the selection's experiment, or 0 where they were not counted.
+     * @param bool $elsewhere Whether another process computes them at this moment: to be asked for again, not computed here.
      */
     public function __construct(
         /** @var int The sittings. */
-        public int $sittings
+        public int $sittings,
+        /** @var bool Whether another process computes them now. */
+        public bool $elsewhere = false
     ) {
         parent::__construct('The figures of ' . $sittings . ' sittings are not there yet.');
     }

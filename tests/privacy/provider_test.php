@@ -44,7 +44,7 @@ final class provider_test extends \core_privacy\tests\provider_testcase {
 
     /** @var string[] The tables an operator's export has one entry of each in. */
     protected const TABLES = ['experiment', 'run', 'preset', 'exportlog', 'runlog', 'debug', 'execqueue', 'provenance', 'retired',
-        'globalop', 'importlog', 'classicref', 'transfer', 'attemptlog'];
+        'globalop', 'importlog', 'classicref', 'transfer', 'attemptlog', 'remeasure', 'chain'];
 
     /** @var \stdClass[] The two operators. */
     protected array $operators = [];
@@ -118,6 +118,11 @@ final class provider_test extends \core_privacy\tests\provider_testcase {
             'execqueue' => ['experimentid' => $experimentid, 'state' => 'done', 'userid' => $userid],
             'provenance' => ['attemptid' => $attemptid, 'decision' => 'keep', 'note' => $note, 'userid' => $userid],
             'retired' => ['attemptid' => $attemptid, 'reason' => 'replaced', 'note' => $note, 'userid' => $userid],
+            'remeasure' => ['attemptid' => $attemptid + $userid, 'runid' => $runid, 'experimentid' => $experimentid,
+                'generation' => 1, 'batch' => str_pad((string) $userid, 20, 'x'), 'kind' => 'technical',
+                'reasoncode' => 'host_timeout', 'state' => 'requeued', 'oldstatus' => 20, 'note' => $note,
+                'userid' => $userid],
+            'chain' => ['object' => 'run:' . $userid, 'phase' => 'requeue', 'state' => 'done', 'userid' => $userid],
             'globalop' => ['kind' => 'pause', 'state' => 'done', 'reason' => $note, 'userid' => $userid],
             'importlog' => ['token' => 't' . $userid, 'entryhash' => sha1($name), 'path' => "$name.json",
                 'experimentid' => $experimentid, 'userid' => $userid],

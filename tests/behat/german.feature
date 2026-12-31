@@ -22,7 +22,7 @@ Feature: The global control, the batch start and the population warning in Germa
   Scenario: Pausieren, Warnung und Sammelstart auf Deutsch
     When I log in as "leiterin"
     And I visit "/local/catquizlab/runs.php"
-    Then I should see "Ausführungssteuerung (alle Experimente)"
+    Then I should see "Alle Experimente" in the "[data-region='catquizlab-globalcontrol']" "css_element"
     And I should see "Prior-Population ab 50" in the "[data-region='catquizlab-population-notice']" "css_element"
     When I press "Alles pausieren"
     Then I should see "Die gesamte Ausführung ist pausiert."

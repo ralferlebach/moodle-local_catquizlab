@@ -101,7 +101,7 @@ foreach ($runs as $runindex => $run) {
     for ($s = 1; $s <= $scales; $s++) {
         $DB->insert_record('local_catquizlab_scalemap', (object) ['runid' => $run->id,
             'level' => scale_provisioner::LEVEL_SUBSCALE, 'catscaleid' => $base + $s, 'parentcatscaleid' => $base,
-            'contextid' => 1, 'nodekey' => 'c1s' . $s, 'generation' => 1, 'categoryindex' => 1, 'subscaleindex' => $s,
+            'contextid' => 0, 'nodekey' => 'c1s' . $s, 'generation' => 1, 'categoryindex' => 1, 'subscaleindex' => $s,
             'name' => 'S' . $s, 'timecreated' => time()]);
     }
     for ($q = 0; $q < $questions; $q++) {

@@ -295,7 +295,14 @@ class job_complete extends external_api {
         // The request of this execution that failed on the server before what the worker reports (#187 AK02/AK05): its
         // status and the exception behind it, kept with the worker's own report — the primary error beside the
         // follow-up error the worker saw.
-        $failures = $finished ? [] : self::failed_requests($attempt, $execution);
+        // A sitting that finished got over whatever failed: kept as such, deciding nothing (#216 AK01).
+        $failures = self::failed_requests($attempt, $execution);
+        if ($finished) {
+            $failures = array_intersect_key($failures, ['earlierfailure' => true]) ?: array_map(
+                static fn(array $first): array => $first + ['recovered' => true],
+                isset($failures['primary']) ? ['earlierfailure' => $failures['primary']] : []
+            );
+        }
         $extra = $failures + $reported;
         $code = $finished ? '' : \local_catquizlab\local\reason_catalog::confirmed(
             \local_catquizlab\local\reason_catalog::reported((string) $params['reason'], $message, $extra),
@@ -368,6 +375,14 @@ class job_complete extends external_api {
         // server keeps a row of its own, with its cause (#134).
         if (!empty($extra['reconciliations']) && is_array($extra['reconciliations'])) {
             \local_catquizlab\local\attempt_history::record_reconciliations($attemptid, $extra['reconciliations'], [
+                'workerid' => (string) ($attempt->leaseowner ?? ''),
+                'tryno' => (int) $attempt->tries,
+            ]);
+        }
+
+        // Likewise every page the server failed and then served (#216).
+        if (!empty($extra['reopenings']) && is_array($extra['reopenings'])) {
+            \local_catquizlab\local\attempt_history::record_reopenings($attemptid, $extra['reopenings'], [
                 'workerid' => (string) ($attempt->leaseowner ?? ''),
                 'tryno' => (int) $attempt->tries,
             ]);

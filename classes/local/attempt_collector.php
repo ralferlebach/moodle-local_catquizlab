@@ -99,13 +99,32 @@ class attempt_collector {
     }
 
     /**
+     * How many sittings of a run collect_run() looks at.
+     *
+     * @param int $runid The run.
+     * @return int
+     */
+    public static function collectable(int $runid): int {
+        global $DB;
+
+        return $DB->count_records_select(
+            'local_catquizlab_attempt',
+            'runid = ? AND engineattemptid > 0 AND status IN (?, ?, ?)',
+            [$runid, attempt_scheduler::STATUS_COLLECTED, attempt_scheduler::STATUS_VALIDATED,
+                attempt_scheduler::STATUS_TRACEPENDING]
+        );
+    }
+
+    /**
      * Collect every attempt of a run that carries an engine attempt id.
      *
      * @param int $runid The run to collect.
-     * @return array{candidates: int, collected: int, runtimems: int, dbreads: int, dbwrites: int} What was collected,
+     * @param int $after Only sittings after this one: the cursor of a packet (#219).
+     * @param int $limit At most this many, or 0 for all.
+     * @return array{candidates: int, collected: int, lastid: int, runtimems: int, dbreads: int, dbwrites: int} What was collected,
      *     how long it took, and the database reads and writes it made.
      */
-    public static function collect_run(int $runid): array {
+    public static function collect_run(int $runid, int $after = 0, int $limit = 0): array {
         global $DB;
 
         $started = microtime(true);
@@ -117,10 +136,12 @@ class attempt_collector {
             attempt_scheduler::STATUS_TRACEPENDING], SQL_PARAMS_NAMED, 'st');
         $attempts = $DB->get_records_select(
             'local_catquizlab_attempt',
-            'runid = :runid AND engineattemptid IS NOT NULL AND engineattemptid > 0 AND status ' . $insql,
-            ['runid' => $runid] + $params,
+            'runid = :runid AND id > :after AND engineattemptid IS NOT NULL AND engineattemptid > 0 AND status ' . $insql,
+            ['runid' => $runid, 'after' => $after] + $params,
             'id ASC',
-            'id'
+            'id',
+            0,
+            $limit
         );
 
         $collected = 0;
@@ -161,6 +182,7 @@ class attempt_collector {
         return [
             'candidates' => count($attempts),
             'collected'  => $collected,
+            'lastid'     => $attempts === [] ? $after : (int) array_key_last($attempts),
             'runtimems'  => (int) round((microtime(true) - $started) * 1000),
             'dbreads'    => $DB->perf_get_reads() - $readsbefore,
             'dbwrites'   => $DB->perf_get_writes() - $writesbefore,

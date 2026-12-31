@@ -258,6 +258,7 @@ class engine_footprint {
                 $ids[] = (int) $row->id;
             }
         }
+        $ids = array_values(array_unique(array_merge($ids, simulated_account::earlier($runid))));
         sort($ids);
 
         return $ids;

@@ -61,6 +61,10 @@ Ablauf-Seite (`runs.php`), Karte „Ausführungssteuerung (alle Experimente)“.
 einer Vorschau (Experimente, Läufe, gespielte und wartende Bearbeitungen, Worker, gehaltene Tasks) mit einem zweiten
 POST. Wiederholtes Absenden ändert nichts. Recht: `local/catquizlab:operateglobal`.
 
+Seit 2026123100 gibt „Fortsetzen“ nur die Warteschlange frei. Geplante Experimente startet es nicht; das geschieht nur für
+ausgewählte unter „Planen“. Ein einzelner Versuch lässt sich für sich stoppen, ohne die übrigen anzuhalten:
+[bedienebenen.md](bedienebenen.md).
+
 ## Nachweise
 
 `tests/global_control_test.php`, `tests/fence_race_test.php` (zwei Prozesse, PostgreSQL und MariaDB),

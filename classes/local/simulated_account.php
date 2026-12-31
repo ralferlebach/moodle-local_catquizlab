@@ -56,6 +56,29 @@ class simulated_account {
     }
 
     /**
+     * The accounts of a run that no person of it has any more: a new generation of a sitting got a new one (renew()).
+     *
+     * Told by what the plugin alone gives an account: the run's stamp at the front of its name and the reserved address.
+     *
+     * @param int $runid The run.
+     * @return int[]
+     */
+    public static function earlier(int $runid): array {
+        global $DB;
+
+        return array_map('intval', $DB->get_fieldset_sql(
+            'SELECT u.id
+               FROM {user} u
+              WHERE u.deleted = 0 AND ' . $DB->sql_like('u.username', ':stamp') . '
+                    AND ' . $DB->sql_like('u.email', ':address') . '
+                    AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_person} p WHERE p.moodleuserid = u.id)
+           ORDER BY u.id',
+            ['stamp' => $DB->sql_like_escape('catlab_r' . $runid . '_') . '%',
+                'address' => '%@' . $DB->sql_like_escape(self::DOMAIN)]
+        ));
+    }
+
+    /**
      * Open the account for one execution.
      *
      * The row is written directly: core's own function would write a "password updated" event for every sitting and

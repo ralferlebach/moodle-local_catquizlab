@@ -35,6 +35,7 @@ use local_catquizlab\event\run_aborted;
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\experiment_metadata_updated::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\global_control_changed::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\loadguard_released::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\sitting_controlled::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\run_deleted::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\event\setup_changed::class)]
 /**
@@ -47,6 +48,7 @@ use local_catquizlab\event\run_aborted;
  * @covers \local_catquizlab\event\experiment_metadata_updated
  * @covers \local_catquizlab\event\global_control_changed
  * @covers \local_catquizlab\event\loadguard_released
+ * @covers \local_catquizlab\event\sitting_controlled
  * @covers \local_catquizlab\event\run_deleted
  * @covers \local_catquizlab\event\setup_changed
  */
@@ -95,6 +97,8 @@ final class events_test extends \advanced_testcase {
             'load guard' => [event\loadguard_released::class, null, ['reason' => 'x', 'limitbefore' => 1, 'limitafter' => 4,
                 'failures' => 2, 'executions' => 9, 'configured' => 4, 'cap' => 6],
                 ['reason', 'limitbefore', 'limitafter', 'failures', 'executions'], ['from 1 to 4', 'configured 4', 'cap 6']],
+            'one sitting' => [event\sitting_controlled::class, 12, ['decision' => 'stopped', 'was' => 'running', 'runid' => 8],
+                ['decision', 'was', 'runid'], ["id '12'", "run '8'", 'stopped', 'running']],
             'setup' => [event\setup_changed::class, null, ['changed' => ['role', '<b>token</b>']], [],
                 ['role, &lt;b&gt;token&lt;/b&gt;.']],
         ];
@@ -106,7 +110,7 @@ final class events_test extends \advanced_testcase {
      * @dataProvider audited
      * @param string $class The event.
      * @param int|null $objectid What it is about.
-     * @param array $other What it carries.
+     * @param mixed[] $other What it carries.
      * @param string[] $needed Without any of these it is refused.
      * @param string[] $says What its description names.
      */

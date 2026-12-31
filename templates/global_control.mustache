@@ -17,7 +17,8 @@
 {{!
     @template local_catquizlab/global_control
 
-    The global execution control (#194): the mode over all experiments and the actions pause, stop, resume.
+    The system bar (#194, Entwurf 01): what holds for all experiments, whatever is selected: the mode, the workers, and the
+    actions resume, pause, stop, diagnosis, log, operation.
 
     Every action is a POST form with the session key; a stop and a resume show what they would do first.
 
@@ -42,60 +43,73 @@
         "canpause": false,
         "canstop": true,
         "canresume": true,
+        "workers": "Workers: 5 at work, 125 configured",
+        "resumewhy": "",
+        "diagnosisurl": "#",
+        "logurl": "#",
+        "operationurl": "#",
         "actionurl": "https://example.com/local/catquizlab/runs.php",
         "sesskey": "abc123"
     }
 }}
-<section class="local-catquizlab-globalcontrol card mb-3{{#alert}} border-warning{{/alert}}" data-region="catquizlab-globalcontrol"
+<section class="local-catquizlab-globalcontrol local-catquizlab-system rounded p-3 mb-3" data-region="catquizlab-globalcontrol"
          data-phase="{{phase}}" aria-labelledby="catquizlab-globalcontrol-heading">
-    <div class="card-body">
-        <h3 class="h5 card-title" id="catquizlab-globalcontrol-heading">{{#str}} global:heading, local_catquizlab {{/str}}</h3>
-        <p class="mb-2" role="status" aria-live="polite" data-region="catquizlab-globalcontrol-state">
-            <span class="badge {{#alert}}bg-warning text-dark{{/alert}}{{^alert}}bg-success text-white{{/alert}}" data-region="catquizlab-globalcontrol-phase">{{phaselabel}}</span>
-            <span data-region="catquizlab-globalcontrol-help">{{phasehelp}}</span>
-        </p>
-        <ul class="list-inline small mb-2" data-region="catquizlab-globalcontrol-figures">
-            <li class="list-inline-item">{{#str}} global:playing, local_catquizlab, {{playing}} {{/str}}</li>
-            <li class="list-inline-item">{{#str}} global:queued, local_catquizlab, {{queued}} {{/str}}</li>
-            {{#hasinterrupted}}
-            <li class="list-inline-item" data-region="catquizlab-globalcontrol-quiet">{{#str}} global:quiet, local_catquizlab, {"interrupted": {{interrupted}}, "requested": {{requested}}, "confirmed": {{confirmed}}, "unsettled": {{unsettled}} } {{/str}}</li>
-            {{/hasinterrupted}}
-            {{#operror}}<li class="list-inline-item text-danger">{{#str}} global:operror, local_catquizlab, {{operror}} {{/str}}</li>{{/operror}}
-        </ul>
-        {{#since}}
-        <p class="small text-muted mb-2">{{#str}} global:since, local_catquizlab, {"since": {{#quote}}{{since}}{{/quote}}, "by": {{#quote}}{{by}}{{/quote}} } {{/str}}{{#reason}} — {{#str}} global:reason, local_catquizlab {{/str}}: {{reason}}{{/reason}}</p>
-        {{/since}}
+    <h3 class="h5" id="catquizlab-globalcontrol-heading">{{#str}} system:heading, local_catquizlab {{/str}}</h3>
+    <p class="small mb-2">{{#str}} system:scope, local_catquizlab {{/str}}</p>
+    <p class="mb-2" role="status" aria-live="polite" data-region="catquizlab-globalcontrol-state">
+        <span class="badge {{#alert}}bg-warning text-dark{{/alert}}{{^alert}}bg-success text-white{{/alert}}" data-region="catquizlab-globalcontrol-phase">{{phaselabel}}</span>
+        <span data-region="catquizlab-globalcontrol-help">{{phasehelp}}</span>
+    </p>
+    <ul class="list-inline small mb-2" data-region="catquizlab-globalcontrol-figures">
+        <li class="list-inline-item">{{#str}} global:playing, local_catquizlab, {{playing}} {{/str}}</li>
+        <li class="list-inline-item">{{#str}} global:queued, local_catquizlab, {{queued}} {{/str}}</li>
+        <li class="list-inline-item" data-region="catquizlab-system-workers">{{workers}}</li>
+        {{#hasinterrupted}}
+        <li class="list-inline-item" data-region="catquizlab-globalcontrol-quiet">{{#str}} global:quiet, local_catquizlab, {"interrupted": {{interrupted}}, "requested": {{requested}}, "confirmed": {{confirmed}}, "unsettled": {{unsettled}} } {{/str}}</li>
+        {{/hasinterrupted}}
+        {{#operror}}<li class="list-inline-item">{{#str}} global:operror, local_catquizlab, {{operror}} {{/str}}</li>{{/operror}}
+    </ul>
+    {{#since}}
+    <p class="small mb-2">{{#str}} global:since, local_catquizlab, {"since": {{#quote}}{{since}}{{/quote}}, "by": {{#quote}}{{by}}{{/quote}} } {{/str}}{{#reason}} — {{#str}} global:reason, local_catquizlab {{/str}}: {{reason}}{{/reason}}</p>
+    {{/since}}
+    <div class="d-flex flex-wrap align-items-end local-catquizlab-actions" role="group" aria-labelledby="catquizlab-globalcontrol-heading">
         {{#canoperate}}
-        <div class="d-flex flex-wrap gap-2 align-items-end">
-            {{#canpause}}
-            <form method="post" action="{{actionurl}}" class="d-flex flex-wrap gap-2 align-items-end" data-action="catquizlab-globalpause">
-                <input type="hidden" name="sesskey" value="{{sesskey}}">
-                <input type="hidden" name="action" value="globalpause">
-                <div>
-                    <label for="catquizlab-globalpause-reason" class="form-label small mb-0">{{#str}} global:reasonlabel, local_catquizlab {{/str}}</label>
-                    <input type="text" class="form-control form-control-sm" id="catquizlab-globalpause-reason" name="reason" maxlength="255">
-                </div>
-                <button type="submit" class="btn btn-warning btn-sm">{{#str}} global:pause, local_catquizlab {{/str}}</button>
-            </form>
-            {{/canpause}}
-            {{#canstop}}
-            <form method="post" action="{{actionurl}}" data-action="catquizlab-globalstop">
-                <input type="hidden" name="sesskey" value="{{sesskey}}">
-                <input type="hidden" name="action" value="globalstop">
-                <button type="submit" class="btn btn-danger btn-sm">{{#str}} global:stop, local_catquizlab {{/str}}</button>
-            </form>
-            {{/canstop}}
-            {{#canresume}}
-            <form method="post" action="{{actionurl}}" data-action="catquizlab-globalresume">
-                <input type="hidden" name="sesskey" value="{{sesskey}}">
-                <input type="hidden" name="action" value="globalresume">
-                <button type="submit" class="btn btn-primary btn-sm">{{#str}} global:resume, local_catquizlab {{/str}}</button>
-            </form>
-            {{/canresume}}
-        </div>
+        {{#canresume}}
+        <form method="post" action="{{actionurl}}" data-action="catquizlab-globalresume">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="globalresume">
+            <button type="submit" class="btn btn-light btn-sm" aria-describedby="catquizlab-system-resumewhy">{{#str}} global:resume, local_catquizlab {{/str}}</button>
+        </form>
+        {{/canresume}}
+        {{^canresume}}
+        <button type="button" class="btn btn-light btn-sm" aria-disabled="true" disabled data-region="catquizlab-globalresume-off"
+                aria-describedby="catquizlab-system-resumewhy">{{#str}} global:resume, local_catquizlab {{/str}}</button>
+        {{/canresume}}
+        {{#canpause}}
+        <form method="post" action="{{actionurl}}" class="d-flex flex-wrap align-items-end" data-action="catquizlab-globalpause">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="globalpause">
+            <div class="me-1">
+                <label for="catquizlab-globalpause-reason" class="small mb-0">{{#str}} global:reasonlabel, local_catquizlab {{/str}}</label>
+                <input type="text" class="form-control form-control-sm" id="catquizlab-globalpause-reason" name="reason" maxlength="255">
+            </div>
+            <button type="submit" class="btn btn-warning btn-sm">{{#str}} global:pause, local_catquizlab {{/str}}</button>
+        </form>
+        {{/canpause}}
+        {{#canstop}}
+        <form method="post" action="{{actionurl}}" data-action="catquizlab-globalstop">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="globalstop">
+            <button type="submit" class="btn btn-danger btn-sm">{{#str}} global:stop, local_catquizlab {{/str}}</button>
+        </form>
+        {{/canstop}}
         {{/canoperate}}
-        {{^canoperate}}
-        <p class="small mb-0">{{#str}} global:askadmin, local_catquizlab {{/str}}</p>
-        {{/canoperate}}
+        <a href="{{diagnosisurl}}" class="btn btn-light btn-sm" data-action="catquizlab-system-diagnosis">{{#str}} actions:diagnosis, local_catquizlab {{/str}}</a>
+        <a href="{{logurl}}" class="btn btn-light btn-sm" data-action="catquizlab-system-log">{{#str}} actions:log, local_catquizlab {{/str}}</a>
+        <a href="{{operationurl}}" class="btn btn-light btn-sm" data-action="catquizlab-system-operation">{{#str}} system:operation, local_catquizlab {{/str}}</a>
     </div>
+    <p class="small mb-0 mt-2" id="catquizlab-system-resumewhy">{{^canresume}}{{resumewhy}} {{/canresume}}{{#str}} system:resumeexplain, local_catquizlab {{/str}}</p>
+    {{^canoperate}}
+    <p class="small mb-0">{{#str}} global:askadmin, local_catquizlab {{/str}}</p>
+    {{/canoperate}}
 </section>

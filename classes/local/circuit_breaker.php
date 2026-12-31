@@ -211,10 +211,13 @@ class circuit_breaker {
     public static function failure_streak(int $runid): array {
         global $DB;
 
+        // One a person stopped neither counts towards the streak nor ends it.
         $recent = $DB->get_records_select(
             'local_catquizlab_attempt',
-            'runid = :runid AND status IN (:failed, :collected)',
+            'runid = :runid AND status IN (:failed, :collected) AND (lasterror IS NULL OR '
+                . $DB->sql_like('lasterror', ':stopped', true, true, true) . ')',
             [
+                'stopped'   => $DB->sql_like_escape(sitting_control::MARK) . '%',
                 'runid'     => $runid,
                 'failed'    => attempt_scheduler::STATUS_FAILED,
                 'collected' => attempt_scheduler::STATUS_COLLECTED,
@@ -413,22 +416,10 @@ class circuit_breaker {
         // The failed sittings go back in the queue with their counters cleared;
         // the ones that were held were never touched and need nothing. Each
         // gets a history row: what was cleared is said where it happened.
-        $released = 0;
-        foreach (
-            $DB->get_records('local_catquizlab_attempt', [
-                'runid' => $runid, 'status' => attempt_scheduler::STATUS_FAILED,
-            ], 'id ASC', 'id, tries') as $attempt
-        ) {
-            $DB->update_record('local_catquizlab_attempt', (object) [
-                'id' => $attempt->id, 'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'lasterror' => null,
-                'nextruntime' => 0, 'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
-            ]);
-            run_revision::bump($runid);
-            attempt_history::record((int) $attempt->id, attempt_history::REQUEUED, [
-                'tryno' => (int) $attempt->tries,
-                'detail' => get_string('history:breakerreleased', 'local_catquizlab'),
-            ]);
-            $released++;
+        $released = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
+            'status' => attempt_scheduler::STATUS_FAILED]);
+        if ($released > 0) {
+            mass_chain::begin(sitting_packets::RELEASE, 'run:' . $runid, '', ['runids' => [$runid]], $runid, $released);
         }
 
         run_lifecycle::set_paused($runid, false, '', ['released' => $released, 'by' => 'operator']);
@@ -440,6 +431,8 @@ class circuit_breaker {
         } else {
             $DB->set_field('local_catquizlab_run', 'lasterror', null, ['id' => $runid]);
         }
+
+        run_revision::bump($runid);
 
         return ['ok' => true, 'released' => $released];
     }

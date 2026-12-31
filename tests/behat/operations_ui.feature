@@ -39,7 +39,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
     And I log out
     When I log in as "viewer"
     And I visit "/local/catquizlab/runs.php"
-    Then I should see "Execution control (all experiments)"
+    Then I should see "All experiments" in the "[data-region='catquizlab-globalcontrol']" "css_element"
     And "Resume all …" "button" should not exist
     And "Stop all …" "button" should not exist
     When I send the global control action "resume" with the sesskey
@@ -55,7 +55,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
     Given I change viewport size to "mobile"
     And I log in as "leiterin"
     When I visit "/local/catquizlab/runs.php"
-    Then I should see "Ausführungssteuerung (alle Experimente)"
+    Then I should see "Alle Experimente" in the "[data-region='catquizlab-globalcontrol']" "css_element"
     And the page should meet accessibility standards
     When I press "Alles stoppen …"
     Then I should see "Gesamte Ausführung stoppen"
@@ -82,6 +82,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
   Scenario: The load guard is explained to an operator and kept from a viewer
     Given I log in as "admin"
     When I visit "/local/catquizlab/runs.php"
+    And I click on "Operation & settings" "text" in the "#catquizlab-operations" "css_element"
     And I click on "Load guard" "text" in the "[data-region='catquizlab-loadguard']" "css_element"
     Then I should see "Native load indicators" in the "[data-region='catquizlab-native-load']" "css_element"
     And I should see "Database" in the "[data-region='catquizlab-native-load']" "css_element"
@@ -97,6 +98,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
   Scenario: The load guard in German
     Given I log in as "leiterin"
     When I visit "/local/catquizlab/runs.php"
+    And I click on "Betrieb & Einstellungen" "text" in the "#catquizlab-operations" "css_element"
     And I click on "Lastschutz" "text" in the "[data-region='catquizlab-loadguard']" "css_element"
     Then I should see "Native Lastindikatoren" in the "[data-region='catquizlab-native-load']" "css_element"
     And I should see "Nur zur Diagnose" in the "[data-region='catquizlab-native-load']" "css_element"
@@ -113,7 +115,7 @@ Feature: Operating the lab safely in the browser: global control, load guard, re
     And I should see "Database readiness" in the "[data-region='catquizlab-dbreadiness']" "css_element"
     And "[data-region='catquizlab-dbreadiness'] tr[data-status] .badge" "css_element" should exist
     And the page should meet accessibility standards
-    When I click on "Read again" "link" in the "#region-main" "css_element"
+    When I click on "Read again" "button" in the "#region-main" "css_element"
     Then I should see "Start several experiments"
     And "[data-region='catquizlab-dbreadiness']" "css_element" should exist
 

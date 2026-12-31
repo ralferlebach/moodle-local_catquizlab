@@ -48,6 +48,9 @@ class test_provisioner {
      */
     public const DEFAULT_STRATEGY = 4;
 
+    /** @var int The host activity's grading mode for "no grade" (result_service::GRADING_OFF of mod_adaptivequiz). */
+    public const GRADING_OFF = 0;
+
     /** @var int How long, in seconds, a setup waits for another one that is adding its activity to the same course. */
     public static int $busywait = 60;
 
@@ -355,10 +358,44 @@ class test_provisioner {
             $options
         );
 
-        $created = self::add_activity($moduleinfo, $course);
-        run_registry::bind_activity($runid, (int) $created->coursemodule);
+        $moduleinfo->cmidnumber = self::mark($runid);
+        $created = self::add_activity($moduleinfo, $course, $runid, static function (\stdClass $created) use ($runid): void {
+            run_registry::bind_activity($runid, (int) $created->coursemodule);
+        });
 
         return (int) $created->coursemodule;
+    }
+
+    /**
+     * What names a run's activity in the course (#219): the ID number of its course module.
+     *
+     * @param int $runid The run.
+     * @return string
+     */
+    public static function mark(int $runid): string {
+        return 'catquizlab-run-' . $runid;
+    }
+
+    /**
+     * The activity a setup added to the course before it was cut off, and which the run does not know of (#219).
+     *
+     * @param int $runid The run.
+     * @param int $courseid Its course.
+     * @return int The course module, or 0 where there is none or more than one.
+     */
+    public static function unbound(int $runid, int $courseid): int {
+        global $DB;
+
+        $found = $DB->get_fieldset_sql(
+            'SELECT cm.id
+               FROM {course_modules} cm
+               JOIN {modules} m ON m.id = cm.module AND m.name = :name
+          LEFT JOIN {local_catquizlab_run} r ON r.testcmid = cm.id
+              WHERE cm.course = :courseid AND cm.idnumber = :mark AND cm.deletioninprogress = 0 AND r.id IS NULL',
+            ['name' => 'adaptivequiz', 'courseid' => $courseid, 'mark' => self::mark($runid)]
+        );
+
+        return count($found) === 1 ? (int) reset($found) : 0;
     }
 
     /**
@@ -373,41 +410,42 @@ class test_provisioner {
      * setup of the runs 110 to 113 took 400 to 575 s, runs 110 and 111 were stopped by it and 14 setups failed.
      *
      * So: the grades are not recalculated here but when somebody opens the gradebook, as Moodle does for its own form;
-     * one setup at a time adds an activity to a course; and a failed one leaves nothing of itself in the cache.
+     * one setup at a time adds an activity to a course, while no sitting of the lab has a request under way in it
+     * (course_gate, #217); and a failed one leaves nothing of itself in the cache.
      *
      * @param \stdClass $moduleinfo The activity.
      * @param \stdClass $course The course.
+     * @param int $runid The run it is for, or 0.
+     * @param callable|null $after Called with the created module before the course is opened again.
      * @return \stdClass What add_moduleinfo() returned.
      * @throws \moodle_exception 'container:sectionbusy' when another setup keeps the course for too long.
      */
-    public static function add_activity(\stdClass $moduleinfo, \stdClass $course): \stdClass {
-        global $DB;
-
+    public static function add_activity(
+        \stdClass $moduleinfo,
+        \stdClass $course,
+        int $runid = 0,
+        ?callable $after = null
+    ): \stdClass {
         // The mark of Moodle's own form: a recalculation that takes long is put off.
         $moduleinfo->frontend = true;
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_section')
-            ->get_lock('course' . $course->id, self::$busywait);
-        if (!$lock) {
-            throw new \moodle_exception('container:sectionbusy', 'local_catquizlab');
-        }
-        $within = $DB->is_transaction_started();
-        try {
-            $created = add_moduleinfo($moduleinfo, $course);
-            if (!$created instanceof \stdClass) {
-                throw new \coding_exception('add_moduleinfo() returned no module');
-            }
 
-            return $created;
-        } catch (\Throwable $e) {
-            if (!$within) {
-                // Undone here, not when the process ends: what is recorded about the failure must stay.
-                $DB->force_transaction_rollback();
-            }
-            core_compat::forget_course_structure((int) $course->id);
-            throw $e;
-        } finally {
-            $lock->release();
-        }
+        return course_gate::change(
+            (int) $course->id,
+            'addactivity',
+            static function () use ($moduleinfo, $course, $after): \stdClass {
+                $created = add_moduleinfo($moduleinfo, $course);
+                if (!$created instanceof \stdClass) {
+                    throw new \coding_exception('add_moduleinfo() returned no module');
+                }
+                if ($after !== null) {
+                    $after($created);
+                }
+
+                return $created;
+            },
+            $runid,
+            static fn(\stdClass $created): array => [(int) $created->coursemodule]
+        );
     }
 
     /**
@@ -456,6 +494,9 @@ class test_provisioner {
             'maximumquestions' => $quizsettings['maxquestionsgroup']['catquiz_maxquestions'],
             'standarderror'   => 0,
             'grademethod'     => 1,
+            // A simulated test gives no grade: the gradebook would keep an entry and its history for every synthetic
+            // person, and nothing of the lab reads one. An engine that does not know the field ignores it.
+            'gradingmode'     => self::GRADING_OFF,
         ];
 
         foreach ($quizsettings as $key => $value) {

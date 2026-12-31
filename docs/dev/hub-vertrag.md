@@ -29,7 +29,7 @@ Format `catquizlab-run`, Version 2, höchstens 64 MiB. Größere Läufe gibst du
 |---|---|
 | Versuchsplan | Name, Stufe und Konfiguration des Experiments, Zelle, Replikation |
 | Startwerte | Master-Seed und Seed des Laufs |
-| Manifest | wie gespeichert: Versionen des Plugins und der Engine, Umgebung |
+| Manifest | wie gespeichert: Versionen des Plugins und der Engine, Umgebung. Wurden Bearbeitungen [neu gemessen](nachmessung.md), nennt es welche, wie oft und wie die Messung davor endete |
 | Personen | Zwillingskennung und -index, Ausprägung, Stratum, wahre Fähigkeit und Profil |
 | Testbearbeitungen | Status, Laufzeit, vollständiger Trace mit den Antworten, Byte für Byte |
 | Entscheidungen | je Ergebnis: Ende, Gültigkeit, geschätzte Fähigkeit, Standardfehler |

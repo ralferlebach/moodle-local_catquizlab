@@ -88,12 +88,64 @@ class provisioning_check {
     public static function compare(int $runid): array {
         global $DB;
 
-        // The run's own definition, from where the run keeps it: the manifest's
-        // config block, not the manifest itself.
         $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $definition = $record ? run_registry::definition_for($record) : null;
-        $settings = self::engine_settings($runid);
 
+        return $record ? self::compare_runs([$runid => $record])[$runid] : self::judge(null, null, null);
+    }
+
+    /**
+     * The same for several runs, in as many queries as for one.
+     *
+     * @param mixed[] $runs Run id => its row (id, experimentid, manifestjson).
+     * @return array<int, array{ok: bool, differences: string[], checked: array<string, array{expected: mixed, actual: mixed}>}>
+     */
+    public static function compare_runs(array $runs): array {
+        global $DB;
+
+        if ($runs === []) {
+            return [];
+        }
+        $settings = self::engine_settings_of(array_keys($runs));
+        // Each run's root scale as the engine holds it, of its newest generation.
+        $roots = [];
+        if ($DB->get_manager()->table_exists('local_catquiz_catscales')) {
+            [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_recordset_sql(
+                "SELECT sm.runid, cs.minscalevalue, cs.maxscalevalue
+                   FROM {local_catquizlab_scalemap} sm
+              LEFT JOIN {local_catquiz_catscales} cs ON cs.id = sm.catscaleid
+                  WHERE sm.runid {$insql} AND sm.parentcatscaleid = 0
+               ORDER BY sm.runid, sm.generation, sm.id",
+                $params
+            );
+            foreach ($rows as $row) {
+                $roots[(int) $row->runid] = $row;
+            }
+            $rows->close();
+        }
+        $out = [];
+        $configs = [];
+        foreach ($runs as $runid => $record) {
+            // The run's own definition, from where the run keeps it: the manifest's config block, not the manifest itself.
+            $out[$runid] = self::judge(
+                run_registry::definition_for($record, $configs),
+                $settings[$runid] ?? null,
+                $roots[$runid] ?? null
+            );
+        }
+
+        return $out;
+    }
+
+    /**
+     * What a test should be against what it is.
+     *
+     * @param mixed[]|null $definition The run's definition.
+     * @param mixed[]|null $settings The engine's settings of its test.
+     * @param \stdClass|null $scale The range of its root scale (minscalevalue, maxscalevalue), null without a root.
+     * @return array{ok: bool, differences: string[], checked: array<string, array{expected: mixed, actual: mixed}>}
+     */
+    protected static function judge(?array $definition, ?array $settings, ?\stdClass $scale): array {
         if (!is_array($definition) || $definition === [] || $settings === null) {
             return [
                 'ok'          => false,
@@ -131,23 +183,12 @@ class provisioning_check {
         // The root scale as the engine holds it (#102): its range is what the
         // engine can estimate within, and must be the range the simulated
         // abilities were drawn from.
-        $range = ability_distribution::of($definition);
-        $root = $DB->get_records_select(
-            'local_catquizlab_scalemap',
-            'runid = :runid AND parentcatscaleid = 0',
-            ['runid' => $runid],
-            'generation DESC, id DESC',
-            'id, catscaleid',
-            0,
-            1
-        );
-        $root = reset($root);
-        if ($root !== false && $DB->get_manager()->table_exists('local_catquiz_catscales')) {
-            $scale = $DB->get_record('local_catquiz_catscales', ['id' => $root->catscaleid], 'id, minscalevalue, maxscalevalue');
+        if ($scale !== null) {
+            $range = ability_distribution::of($definition);
             $expected['scale_min'] = round($range['min'], 4);
             $expected['scale_max'] = round($range['max'], 4);
-            $actual['scale_min'] = $scale ? round((float) $scale->minscalevalue, 4) : null;
-            $actual['scale_max'] = $scale ? round((float) $scale->maxscalevalue, 4) : null;
+            $actual['scale_min'] = $scale->minscalevalue !== null ? round((float) $scale->minscalevalue, 4) : null;
+            $actual['scale_max'] = $scale->maxscalevalue !== null ? round((float) $scale->maxscalevalue, 4) : null;
         }
 
         $differences = [];

@@ -244,10 +244,13 @@ if (!empty($options['child'])) {
                     $answer = ['entry' => $sitting === 0 ? 'scheduled' : 'adhoc', 'exit' => -1, 'tail' => ['proc_open failed']];
                     break;
                 }
+                // Moodle's command lines run a task in their own process: this is the pid of its line in the task log.
+                $pid = proc_get_status($process)['pid'];
                 $out = trim((string) stream_get_contents($pipes[1]) . "\n" . (string) stream_get_contents($pipes[2]));
                 fclose($pipes[1]);
                 fclose($pipes[2]);
-                $answer = ['entry' => $sitting === 0 ? 'scheduled' : 'adhoc', 'exit' => proc_close($process),
+                $answer = ['entry' => $sitting === 0 ? 'scheduled' : 'adhoc', 'pid' => $pid, 'host' => php_uname('n'),
+                    'exit' => proc_close($process),
                     'tail' => array_slice(preg_split('/\R/', $out) ?: [], -12)];
                 break;
             case 'initdone':
@@ -587,6 +590,8 @@ identity_race_lease($s, 'race-x');
 $u = identity_race_usage($context);
 $ownhosts[] = identity_race_host($instance, $userof($s), $u);
 question_engine::delete_questions_usage_by_activity($u);
+// On MySQL and MariaDB Moodle leaves a usage in which nothing was asked.
+$DB->delete_records('question_usages', ['id' => $u]);
 $adversarial['quba'] = [$s, $u, engine_identity::QUBA_MISSING];
 $s = $pick(5);
 identity_race_lease($s, 'race-x');
@@ -1120,33 +1125,23 @@ $entry['aborted'] = ['host' => $rolledback,
 if ($rolledback <= 0 || $entry['aborted']['left'] !== [] || $entry['aborted']['decisions'] !== 0) {
     $fail('entry points', 'the aborted start left something or was decided about: ' . json_encode($entry['aborted']));
 }
-// Moodle's own record of the entries: the task log of the window (result 0: the task returned normally).
-$entry['tasklog'] = $DB->get_manager()->table_exists('task_log') ? array_values(array_map(
-    static fn(\stdClass $r): array => ['classname' => (string) $r->classname, 'type' => (int) $r->type,
-        'result' => (int) $r->result, 'pid' => (int) $r->pid,
-        // A failed task in its own words, or nobody knows why from the log alone (CI of 29.12.2026).
-        'said' => (int) $r->result === 0 ? '' : trim(\core_text::substr((string) $r->output, -3000))],
-    $DB->get_records_select(
-        'task_log',
-        'timestart >= ? AND classname IN (?, ?)',
-        [$tasklogsince, 'local_catquizlab\\task\\pipeline_tick', 'local_catquizlab\\task\\kick_pipeline'],
-        'id ASC',
-        'id, classname, type, result, pid, output'
-    )
-)) : [];
-foreach ($entry['tasklog'] as $row) {
-    if ($row['result'] !== 0) {
-        $fail('entry points', 'task log: ' . json_encode($row));
-    }
+// Moodle's own record of the entries, by the processes started here (#211): host, pid and window. Others' lines — cron's,
+// an earlier run's under a pid used again — are named and decide nothing; a failure of ours counts although it exited 0.
+$log = \local_catquizlab\local\task_log_probe::of(array_column(array_slice($answers, 0, 3), 'answer'), $tasklogsince, time());
+$entry['tasklog'] = $log['own'];
+$entry['tasklogothers'] = $log['others'];
+foreach ($log['problems'] as $problem) {
+    $fail('entry points', 'task log: ' . $problem);
 }
 $report['cases']['entrypoints'] = $entry + ['stillthere' => $stillthere];
 cli_writeln(sprintf(
-    'entry points: scheduled exit %s, ad hoc exits %s/%s, %d task log row(s); in progress %s/%s; own idle failed start %s '
-        . '(%d row); foreign %s; aborted start %d left.',
+    'entry points: scheduled exit %s, ad hoc exits %s/%s, %d own task log row(s), %d of others; in progress %s/%s; '
+        . 'own idle failed start %s (%d row); foreign %s; aborted start %d left.',
     $answers[0]['answer']['exit'] ?? '?',
     $answers[1]['answer']['exit'] ?? '?',
     $answers[2]['answer']['exit'] ?? '?',
     count($entry['tasklog']),
+    count($entry['tasklogothers']),
     ($stillthere['open'] ?? false) === true ? 'kept' : 'DELETED',
     ($stillthere['finished'] ?? false) === true ? 'kept' : 'DELETED',
     $entry['owned']['there'] ? 'KEPT' : 'removed',

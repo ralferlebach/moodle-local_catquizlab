@@ -17,10 +17,11 @@ Die Liste ist verbindlich: `tests/foreign_writes_test.php` liest den Programmcod
 | `question_bank_entries` | `materialiser::set_idnumber`, `::flush_idnumbers` | ID-Nummer einer selbst erzeugten Frage | `save_question()` erzeugte dafür eine zweite Version der Frage | je Frage vorher auf Eindeutigkeit geprüft |
 | `question_usages` | `purger::delete_engine_objects` | leere Nutzungen eigener Versuche | Moodles Löschfunktion lässt sie auf MySQL und MariaDB stehen (innerer Join) | nur nachweislich eigene und leere |
 | `adaptivequiz_attempt` | `engine_dryrun::first_question` | Probeversuch, um die erste Frage zu prüfen | die Aktivität legt Versuche nur in einer Browsersitzung an | Transaktion, immer zurückgerollt |
-| `task_adhoc` | `runs.php`, `purger` | eigene Aufgabe sofort wiederholen, eigene Aufgaben eines gelöschten Laufs entfernen | Moodle bietet dafür keine Funktion | nur `component = local_catquizlab`; Moodle liest die Tabelle ohne Cache |
+| `task_adhoc` | `runs.php`, `purger`, `work_budget::wake` | eigene Aufgabe sofort wiederholen, eigene Aufgaben eines gelöschten Laufs entfernen, eine wartende eigene Aufgabe vorziehen, sobald ein Arbeitsanteil frei ist | Moodle bietet dafür keine Funktion | nur `component = local_catquizlab`; Moodle liest die Tabelle ohne Cache |
 | `task_scheduled` | `db/upgrade.php` | Zeitplan einer eigenen Aufgabe in einem alten Upgrade-Schritt | beim Upgrade üblich | – |
 | `config_plugins` | `global_control` | eigene Einstellung `globalcontrol` unter Zeilensperre | `set_config()` kann nicht vergleichen und setzen; zwei gleichzeitige Bedienungen würden sich überschreiben | danach verwirft es Moodles Konfigurations-Cache |
-| `files` | `provider::forget` | Konto aus eigenen Dateien entfernen (Datenschutzanfrage) | `stored_file` kann das nicht | nur eigene Komponente |
+| `logstore_standard_log`, `grade_grades_history`, `task_log` | `log_cleanup` | Einträge **der Simulation** vor einem gewählten Zeitpunkt löschen, nur auf Anforderung und nach einer Vorschau | Moodles eigene Aufräumaufgaben löschen nur alles, was älter ist, nicht das einer Simulation | in Paketen mit je einer Transaktion; Einträge echter Personen bleiben ([Log-Einträge löschen](log-loeschen.md)) |
+| `files` | `provider::forget_one` | Konto aus eigenen Dateien entfernen (Datenschutzanfrage) | `stored_file` kann das nicht | nur eigene Komponente |
 
 ## Tabellen der Engine (`local_catquiz`)
 

@@ -35,6 +35,7 @@ require_once($CFG->dirroot . '/webservice/lib.php');
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\page_guard;
 use local_catquizlab\local\registry;
+use local_catquizlab\local\repair_plan;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\system_health;
 use local_catquizlab\local\worker_launcher;
@@ -52,6 +53,12 @@ $context = context_system::instance();
 $pageurl = new moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']);
 $PAGE->set_url($pageurl);
 
+// A repair only after its plan was shown, and for exactly what was shown (Entwurf 01).
+if (in_array($action, ['reap', 'releaseorphans'], true)) {
+    require_capability('local/catquizlab:view', $context);
+    \local_catquizlab\output\diagnosis_page::require_shown($action, 0);
+}
+
 if ($action !== '') {
     page_guard::require_post();
     require_sesskey();
@@ -59,6 +66,13 @@ if ($action !== '') {
     // What sets the site up — accounts, roles, web services, the runtime and its browser — is the administrator's.
     if (in_array($action, ['wizard', 'wizardstart', 'setupruntime', 'setupaccess', 'installbrowser'], true)) {
         page_guard::require_site();
+    }
+
+    if ($action === 'dbrefresh') {
+        // The database read again for its readiness, and kept (#199): the one way a page's reader renews it.
+        \local_catquizlab\local\db_readiness::facts(true);
+        $returnurl = optional_param('returnurl', '', PARAM_LOCALURL);
+        redirect($returnurl !== '' ? new moodle_url($returnurl) : new moodle_url($pageurl, ['tab' => 'settings']));
     }
 
     if ($action === 'wizard' || $action === 'wizardstart') {
@@ -387,21 +401,26 @@ if ($action !== '') {
         // A run the breaker held resumes only through its readiness check and
         // the release of its failed sittings (#133), whichever button is pressed.
         if (!$paused && \local_catquizlab\local\circuit_breaker::is_held($run)) {
-            $resumed = \local_catquizlab\local\circuit_breaker::reset_and_continue($runid);
+            redirect(\local_catquizlab\output\diagnosis_page::url(repair_plan::RUN, $runid, 'resetcircuit'));
+        }
+        // A bar drawn anew by a poll does not know its page: then back to the one the browser names.
+        $returnurl = optional_param('returnurl', '', PARAM_LOCALURL) ?: (string) get_local_referer(false);
+        $back = $returnurl !== '' ? new moodle_url($returnurl)
+            : new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid]);
+        // Only what plays or waits to be played can be held, and only what is held let go: a late click says so.
+        if (
+            !in_array((int) $run->status, [registry::STATUS_READY, registry::STATUS_RUNNING], true)
+            || $paused === run_lifecycle::is_paused($runid)
+        ) {
             redirect(
-                $pageurl,
-                $resumed['ok']
-                    ? get_string('circuit:reset', $component, $resumed['released'])
-                    : get_string('circuit:resumerefused', $component, $resumed['reason'] ?? ''),
+                $back,
+                get_string($paused ? 'ops:runnotpaused' : 'ops:runnotresumed', $component, $runid),
                 null,
-                $resumed['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
+                \core\output\notification::NOTIFY_WARNING
             );
         }
         run_lifecycle::set_paused($runid, $paused, '', ['by' => 'operator']);
-        redirect(
-            $pageurl,
-            get_string($paused ? 'ops:runpaused' : 'ops:runresumed', $component, $runid)
-        );
+        redirect($back, get_string($paused ? 'ops:runpaused' : 'ops:runresumed', $component, $runid));
     }
 }
 

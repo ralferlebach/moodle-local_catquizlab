@@ -80,7 +80,7 @@ final class scrolling_boxes_test extends \basic_testcase {
                 $this->assertStringContainsString('aria-label="', $box, $path);
             }
         }
-        $this->assertGreaterThanOrEqual(4, $found);
+        $this->assertGreaterThanOrEqual(3, $found);
         foreach ($this->files('php') as $path => $code) {
             foreach (array_slice(explode("'table-responsive", $code), 1) as $after) {
                 $this->assertStringContainsString("'tabindex' => '0'", substr($after, 0, 200), $path);

@@ -82,7 +82,7 @@ foreach ($DB->get_records('local_catquizlab_run', ['experimentid' => $experiment
     foreach ([1, 2, 3, 4] as $subscale) {
         $DB->insert_record('local_catquizlab_scalemap', (object) [
             'runid' => $run->id, 'level' => scale_provisioner::LEVEL_SUBSCALE,
-            'catscaleid' => $base + $subscale, 'parentcatscaleid' => $base, 'contextid' => 1,
+            'catscaleid' => $base + $subscale, 'parentcatscaleid' => $base, 'contextid' => 0,
             'nodekey' => 'c1s' . $subscale, 'generation' => 1, 'categoryindex' => 1,
             'subscaleindex' => $subscale, 'timecreated' => time(),
         ]);

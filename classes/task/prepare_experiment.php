@@ -158,9 +158,11 @@ class prepare_experiment extends \core\task\adhoc_task {
             $result['ok'] ? execution_queue::PREPARING : execution_queue::PREPARING . ': ' . $result['reason']
         );
         \local_catquizlab\local\debug_trace::record('task', 'prepare_experiment', ['experimentid' => $experimentid] + $result);
+        $later = (int) ($result['later'] ?? 0);
         mtrace("local_catquizlab: experiment {$experimentid} prepared in the background: {$result['created']} run(s) created, "
             . "{$result['started']} started, {$result['blocked']} not started" . ($result['reason'] !== ''
-                ? " ({$result['reason']})" : '') . '.');
+                ? " ({$result['reason']})" : '')
+            . ($later > 0 ? ", {$later} follow in packets" : '') . '.');
         // Interrupted, not refused (P07): a lock another process held while runs were created — retried by Moodle. A
         // definition or a prerequisite that refuses is said in the line (note_preparation above), not retried.
         if (!$result['ok'] && $result['reason'] === 'create: busy') {

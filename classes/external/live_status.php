@@ -58,6 +58,8 @@ class live_status extends external_api {
             // The revision the page has of a settled scope (#199 AK06): the same one, still settled, is answered
             // "unchanged" for a few counts instead of the whole view.
             'revision' => new external_value(PARAM_ALPHANUM, 'The revision the page has, or empty.', VALUE_DEFAULT, ''),
+            // The revision of the live overview the page has (#220): the same one is answered without its rows.
+            'processes' => new external_value(PARAM_ALPHANUM, 'The revision of the overview the page has.', VALUE_DEFAULT, ''),
         ]);
     }
 
@@ -67,15 +69,21 @@ class live_status extends external_api {
      * @param int $experimentid The experiment the page is showing, or 0.
      * @param int $page The page of experiment sections in "All experiments", from 0.
      * @param string $revision The revision the page has of a settled scope, or ''.
+     * @param string $processes The revision the page has of the live overview, or ''.
      * @return array<mixed>
      */
-    public static function execute(int $experimentid = 0, int $page = 0, string $revision = ''): array {
+    public static function execute(
+        int $experimentid = 0,
+        int $page = 0,
+        string $revision = '',
+        string $processes = ''
+    ): array {
         // A view (#199, re-audit 2026122200): it stores nothing derived (request_mode), whatever the method AJAX uses —
         // for this call only: what the request does after it (or the next test) is not a view by this.
         $declared = request_mode::declared();
         request_mode::view();
         try {
-            return self::answer($experimentid, $page, $revision);
+            return self::answer($experimentid, $page, $revision, $processes);
         } finally {
             request_mode::reset($declared);
         }
@@ -87,12 +95,13 @@ class live_status extends external_api {
      * @param int $experimentid The experiment in view, or 0.
      * @param int $page The page of the overview.
      * @param string $revision The revision the page has.
+     * @param string $processes The revision of the overview the page has.
      * @return array<mixed>
      */
-    protected static function answer(int $experimentid, int $page, string $revision): array {
+    protected static function answer(int $experimentid, int $page, string $revision, string $processes): array {
         $params = self::validate_parameters(
             self::execute_parameters(),
-            ['experimentid' => $experimentid, 'page' => $page, 'revision' => $revision]
+            ['experimentid' => $experimentid, 'page' => $page, 'revision' => $revision, 'processes' => $processes]
         );
         $experimentid = (int) $params['experimentid'];
         $page = max(0, (int) $params['page']);
@@ -110,7 +119,10 @@ class live_status extends external_api {
         $known = (string) $params['revision'];
         if ($known !== '' && $live['settled'] && hash_equals($live['revision'], $known)) {
             return ['scope' => $experimentid > 0 ? 'experiment' : 'site', 'revision' => $live['revision'],
-                'settled' => true, 'unchanged' => true] + ($experimentid > 0 ? [
+                'settled' => true, 'unchanged' => true,
+                // The installation's work goes on beside a finished scope (#220).
+                'processes' => \local_catquizlab\local\live_overview::payload($experimentid, null, (string) $params['processes']),
+            ] + ($experimentid > 0 ? [
                 // The installation goes on beside a finished experiment: its workers and its pipeline, a few cheap
                 // reads, apart from the finished view.
                 'liveworkers' => (int) worker_registry::summary()['live'],
@@ -149,6 +161,11 @@ class live_status extends external_api {
             'revision'       => $live['revision'],
             'settled'        => $live['settled'],
             'unchanged'      => false,
+            'processes'      => \local_catquizlab\local\live_overview::payload(
+                $experimentid,
+                $status,
+                (string) $params['processes']
+            ),
             'liveworkers'    => (int) $workers['live'],
             'crashedworkers' => (int) $workers['crashed'],
             'queued'         => $count(attempt_scheduler::STATUS_QUEUED),
@@ -233,7 +250,7 @@ class live_status extends external_api {
                 // hidden spans beside the visible card, which therefore never
                 // changed — and there is no second status logic in JavaScript
                 // to do it with, by design.
-                'cardhtml' => $OUTPUT->render_from_template('local_catquizlab/statuscard', $card),
+                'cardhtml' => \local_catquizlab\local\run_levels::card($run, $f, $figures['workers'], $sitequeue),
                 'done'    => $done,
                 'total'   => $total,
                 // The progress card's percentage: 99 until it really is 100 (#141 AK6).
@@ -343,6 +360,7 @@ class live_status extends external_api {
             'technical'   => (string) $status['technical'],
             'computed'    => (int) $status['computed'],
             'computedtext' => (string) $status['computedtext'],
+            'accepted'    => (string) ($status['accepted'] ?? ''),
             'next'        => (string) $status['next']['kind'],
         ];
     }
@@ -513,6 +531,19 @@ class live_status extends external_api {
             'revision'       => new external_value(PARAM_ALPHANUM, 'The revision of the scope.'),
             'settled'        => new external_value(PARAM_BOOL, 'Nothing in play: no sitting open, no run moving, no worker.'),
             'unchanged'      => new external_value(PARAM_BOOL, 'The same as the revision asked with; nothing else is said.'),
+            'processes'      => new external_single_structure([
+                'revision'  => new external_value(PARAM_ALPHANUM, 'Of what the overview shows.'),
+                'unchanged' => new external_value(PARAM_BOOL, 'The page has this revision; no rows are sent.'),
+                'keep'      => new external_value(PARAM_BOOL, 'The row of the experiment in view stays as it is.'),
+                'summary'   => new external_value(PARAM_TEXT, 'Workers and background shares in use.'),
+                'asof'      => new external_value(PARAM_TEXT, 'When it was read, in words.'),
+                'more'      => new external_value(PARAM_TEXT, 'How many are not shown, in words, or empty.'),
+                'rows'      => new \core_external\external_multiple_structure(new external_single_structure([
+                    'key'   => new external_value(PARAM_RAW, 'The process.'),
+                    'state' => new external_value(PARAM_ALPHA, 'Its state.'),
+                    'html'  => new external_value(PARAM_RAW, 'Its item, rendered.'),
+                ]), 'The processes, in their order.'),
+            ], 'What is at work now (#220).'),
             'liveworkers'    => new external_value(PARAM_INT, 'Workers reporting in.', VALUE_OPTIONAL),
             'crashedworkers' => new external_value(PARAM_INT, 'Workers that stopped reporting.', VALUE_OPTIONAL),
             'queued'         => new external_value(PARAM_INT, 'Attempts waiting.', VALUE_OPTIONAL),
@@ -794,6 +825,7 @@ class live_status extends external_api {
                 'technical'    => new external_value(PARAM_TEXT, 'Worker figures, apart.'),
                 'computed'     => new external_value(PARAM_INT, 'When the snapshot was taken.'),
                 'computedtext' => new external_value(PARAM_TEXT, 'That time, in words.'),
+                'accepted'     => new external_value(PARAM_TEXT, 'When the start was accepted, and its place.', VALUE_DEFAULT, ''),
                 'next'         => new external_value(PARAM_ALPHA, 'The kind of the next step.'),
             ], 'The experiment status bar (#128).', VALUE_OPTIONAL),
             'overview'       => self::overview_structure(),

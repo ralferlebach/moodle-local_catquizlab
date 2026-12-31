@@ -988,6 +988,16 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026122900, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2026123100) {
+        // Who may be in a course while it is changed (#217).
+        local_catquizlab_upgrade_add_tables($dbman, ['local_catquizlab_coursegate', 'local_catquizlab_gatehold']);
+        // What holds a share of the site's capacity (#218), and mass work done packet by packet (#219).
+        local_catquizlab_upgrade_add_tables($dbman, ['local_catquizlab_budget', 'local_catquizlab_chain']);
+        // Sittings approved to be measured again (#215).
+        local_catquizlab_upgrade_add_tables($dbman, ['local_catquizlab_remeasure']);
+        upgrade_plugin_savepoint(true, 2026123100, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.
@@ -1405,5 +1415,20 @@ function local_catquizlab_upgrade_renew_worker_token(): void {
         $DB->update_record('external_tokens', (object) ['id' => $id, 'token' => $new, 'privatetoken' => random_string(64)]);
         set_config('worker_token', $new, 'local_catquizlab');
         $transaction->allow_commit();
+    }
+}
+
+/**
+ * Create tables as db/install.xml describes them, where they are not there.
+ *
+ * @param database_manager $dbman The database manager.
+ * @param string[] $names The tables.
+ * @return void
+ */
+function local_catquizlab_upgrade_add_tables(database_manager $dbman, array $names): void {
+    foreach ($names as $name) {
+        if (!$dbman->table_exists(new xmldb_table($name))) {
+            $dbman->install_one_table_from_xmldb_file(__DIR__ . '/install.xml', $name);
+        }
     }
 }

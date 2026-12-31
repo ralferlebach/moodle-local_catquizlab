@@ -60,7 +60,7 @@ test.afterEach(async({page}) => {
     while (going.length) {
         const id = going.pop();
         await progress(page, id);
-        const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)$/});
+        const stop = page.getByRole('button', {name: /^(Stop experiment|Experiment stoppen)/});
         if (await stop.count() > 0) {
             await follows(page, () => stop.first().click());
             await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
@@ -68,10 +68,14 @@ test.afterEach(async({page}) => {
     }
 });
 
+// The bar's "More": what is not the next step.
+const more = (page) => page.locator('[data-region="catquizlab-experiment-level"] [data-action="catquizlab-more"]').click();
+
 // The experiment's sitting counts as its progress page shows them.
 const counts = async(page) => {
     const read = async(region) => {
-        const text = await page.locator(`[data-region="catquizlab-${region}"]`).first().innerText();
+        // The queue's figures stand in the folded part "What carries the work": read as they are, seen or not.
+        const text = await page.locator(`[data-region="catquizlab-${region}"]`).first().textContent();
         return Number(text.replace(/[^0-9]/g, '') || 0);
     };
     return {
@@ -97,17 +101,17 @@ test('#165 a stopped experiment is resumed from its progress page and finished b
     expect(before.running).toBe(0);
     const planned = before.collected + before.cancelled + before.queued;
 
-    // The two ways, apart: resuming first, the destructive one marked as such.
-    await expect(page.getByRole('button', {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))$/}))
+    // The two ways, apart: resuming as the next step, the destructive one behind "More" and marked as such.
+    await more(page);
+    await expect(page.getByRole('button', {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))/}))
         .toBeVisible();
-    // Offered twice, the same action: on the runner card and as the status bar's next step.
-    const resume = page.locator('button[data-action="catquizlab-resumeexperiment"]');
+    // Offered once, as the status bar's next step.
     const next = page.locator('form[data-region="catquizlab-status-next"] button');
-    await expect(resume).toHaveAccessibleName(/^(Resume experiment|Experiment fortsetzen)$/);
+    await expect(page.getByRole('button', {name: /^(Resume experiment|Experiment fortsetzen)/})).toHaveCount(1);
     await expect(next).toHaveAccessibleName(/^(Resume experiment|Experiment fortsetzen)$/);
     // By keyboard (AK-10).
-    await resume.focus();
-    await expect(resume).toBeFocused();
+    await next.focus();
+    await expect(next).toBeFocused();
     await follows(page, () => page.keyboard.press('Enter'));
 
     // The preview, run by run, before anything happens (AK-02): a table a screen reader reads cell by cell.
@@ -149,7 +153,7 @@ test('#165 a stopped experiment is resumed from its progress page and finished b
     expect(resumed.cancelled).toBe(0);
     expect(resumed.collected + resumed.queued + resumed.running).toBeLessThanOrEqual(planned);
     // Not stopped any more: no second resume offered.
-    await expect(page.getByRole('button', {name: /^(Resume experiment|Experiment fortsetzen)$/})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^(Resume experiment|Experiment fortsetzen)/})).toHaveCount(0);
     if (MINUTES <= 0) {
         // Where no worker plays (a development site whose line is taken): the experiment waits in the line.
         await expect(page.locator('#region-main')).toContainText(/execution queue|Ausführungswarteschlange|Waiting|Wartet/);
@@ -196,7 +200,8 @@ test('#165 the destructive way only after its inventory and a ticked confirmatio
     expect((await counts(page)).cancelled).toBe(before.cancelled);
 
     const reset = page.getByRole('button',
-        {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))$/});
+        {name: /^(Reset stopped runs and run them again \(deletes\)|Gestoppte Runs zurücksetzen und neu ausführen \(löscht\))/});
+    await more(page);
     await follows(page, () => reset.click());
 
     // What is deleted, said as a warning and listed run by run (AK-06).

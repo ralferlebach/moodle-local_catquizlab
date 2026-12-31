@@ -94,7 +94,14 @@ class schedule_attempts extends \core\task\adhoc_task {
             mtrace("local_catquizlab: run {$runid} has ended (status {$status}); nothing scheduled.");
             return;
         }
-        $created = attempt_scheduler::schedule($runid);
-        mtrace("local_catquizlab: scheduled {$created} attempt(s) for run {$runid}.");
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            $runid,
+            static function () use ($runid): void {
+                $created = attempt_scheduler::schedule($runid);
+                mtrace("local_catquizlab: scheduled {$created} attempt(s) for run {$runid}.");
+            }
+        );
     }
 }

@@ -45,7 +45,8 @@ class course_provisioner {
      * @param int $runid The run to set up.
      * @param mixed[] $options Optional: 'courseid' (reference an existing course),
      *                       'categoryid', 'fullname', 'shortname', 'role' (default 'student').
-     * @return array{courseid: int, enrolled: int, testcmid: int, testready: bool, failed?: bool, reason?: string}
+     * @return array{courseid: int, enrolled: int, testcmid: int, testready: bool, failed?: bool, reason?: string,
+     *     more?: bool}
      *     The outcome.
      */
     public static function provision(int $runid, array $options = []): array {
@@ -70,20 +71,30 @@ class course_provisioner {
         }
 
         $roleid = (int) $DB->get_field('role', 'id', ['shortname' => (string) ($options['role'] ?? 'student')]);
-        $userids = $DB->get_fieldset_select(
-            'local_catquizlab_person',
-            'moodleuserid',
-            'runid = :runid AND moodleuserid IS NOT NULL',
-            ['runid' => $runid]
-        );
+        // Those not enrolled yet, asked for in one query and not person by person (#219).
+        $instance = self::manual_enrol_instance($courseid);
+        $limit = (int) ($options['limit'] ?? 0);
+        $userids = array_map('intval', array_keys($DB->get_records_sql(
+            'SELECT DISTINCT p.moodleuserid
+               FROM {local_catquizlab_person} p
+              WHERE p.runid = :runid AND p.moodleuserid IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM {user_enrolments} ue
+                                     WHERE ue.enrolid = :enrolid AND ue.userid = p.moodleuserid)
+           ORDER BY p.moodleuserid',
+            ['runid' => $runid, 'enrolid' => $instance->id],
+            0,
+            $limit
+        )));
 
-        $enrolled = self::enrol_users($courseid, $userids, $roleid);
+        $enrolled = self::enrol_users($instance, $userids, $roleid);
 
         $DB->set_field('local_catquizlab_run', 'courseid', $courseid, ['id' => $runid]);
 
         return [
             'courseid'  => $courseid,
             'enrolled'  => $enrolled,
+            // Whether there may be more than this packet took.
+            'more'      => $limit > 0 && $enrolled >= $limit,
             'testcmid'  => 0,
             // The CAT test can only be created when the host activity is present;
             // its actual creation is the engine-side step.
@@ -135,31 +146,44 @@ class course_provisioner {
     }
 
     /**
-     * Enrol the given users as students on the course, skipping those already enrolled.
+     * Enrol the given users as students on the course.
      *
-     * @param int $courseid The course id.
-     * @param int[] $userids The user ids to enrol.
+     * @param \stdClass $instance The course's manual enrolment.
+     * @param int[] $userids The user ids to enrol, none of them enrolled yet.
      * @param int $roleid The role id to assign.
      * @return int The number of users newly enrolled.
      */
-    protected static function enrol_users(int $courseid, array $userids, int $roleid): int {
-        global $DB;
-
-        if (!$userids) {
-            return 0;
-        }
-
-        $instance = self::manual_enrol_instance($courseid);
+    protected static function enrol_users(\stdClass $instance, array $userids, int $roleid): int {
         $manual = self::manual_plugin();
-
-        $count = 0;
         foreach ($userids as $userid) {
-            if (!$DB->record_exists('user_enrolments', ['enrolid' => $instance->id, 'userid' => $userid])) {
-                $manual->enrol_user($instance, (int) $userid, $roleid);
-                $count++;
-            }
+            $manual->enrol_user($instance, $userid, $roleid);
         }
-        return $count;
+
+        return count($userids);
+    }
+
+    /**
+     * Enrol an account into the run's course as another one is, with the same role.
+     *
+     * @param int $like The account that is enrolled.
+     * @param int $userid The account to enrol.
+     * @param int $courseid The course.
+     * @return void
+     */
+    public static function enrol_like(int $like, int $userid, int $courseid): void {
+        global $DB, $CFG;
+        require_once($CFG->libdir . '/enrollib.php');
+
+        if ($courseid <= 0 || !$DB->record_exists('course', ['id' => $courseid])) {
+            return;
+        }
+        $instance = self::manual_enrol_instance($courseid);
+        if (!$DB->record_exists('user_enrolments', ['enrolid' => $instance->id, 'userid' => $like])) {
+            return;
+        }
+        $roles = $DB->get_fieldset_select('role_assignments', 'roleid', 'userid = ? AND contextid = ?', [
+            $like, \context_course::instance($courseid)->id]);
+        self::enrol_users($instance, [$userid], (int) ($roles[0] ?? 0));
     }
 
     /**

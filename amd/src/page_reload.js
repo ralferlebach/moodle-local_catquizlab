@@ -35,12 +35,21 @@ const FRESH = 60000;
 /** @type {number} How long, in milliseconds, a click has to bring its page before the page may reload itself again. */
 const PATIENCE = 30000;
 
-/** @type {number} When somebody last sent a form or followed a link here; 0 for never. */
-let left = 0;
+/** @type {number} The same for a form that was sent: a slow server may take minutes over it, and it is sent once. */
+const PATIENCE_SENT = 300000;
 
-window.addEventListener('beforeunload', () => {
-    left = Date.now();
-});
+/**
+ * How long the page may not reload itself yet, in milliseconds: somebody sent a form or followed a link.
+ *
+ * Noted by a script in the page itself (page_leaving.php), not here: whoever clicks before this module is loaded was not
+ * seen, and the first poll then took the place of what they had clicked (#212).
+ *
+ * @returns {number}
+ */
+const leaving = () => {
+    const noted = window.catquizlabLeaving || {left: 0, sent: 0};
+    return Math.max(noted.left ? noted.left + PATIENCE : 0, noted.sent ? noted.sent + PATIENCE_SENT : 0) - Date.now();
+};
 
 /** @type {string[]} Moodle's kinds of message. */
 const KINDS = ['success', 'info', 'warning', 'danger'];
@@ -67,7 +76,7 @@ const standing = () => Array.from(document.querySelectorAll('#user-notifications
  * instance, puts the reload off, no more.
  */
 export const reload = () => {
-    const wait = left + PATIENCE - Date.now();
+    const wait = leaving();
     if (wait > 0) {
         window.setTimeout(reload, wait);
         return;

@@ -32,6 +32,11 @@ def actions(d):
     out.append(('runs.php', 'resetallheld', {}, 'operator'))
     out.append(('runs.php', 'requeuetask', {'taskid': d['task']}, 'operator'))
     out.append(('runs.php', 'requeueattempt', {'attemptid': failed}, 'operator'))
+    out.append(('runs.php', 'stopattempt', {'attemptid': failed, 'confirm': 1}, 'operator'))
+    out.append(('runs.php', 'goonchain', {'chainid': 1}, 'operator'))
+    out.append(('remeasure.php', 'remeasure', {'experimentid': finished, 'confirm': 1, 'fingerprint': 'x', 'batch': 'x' * 20,
+                                               'note': 'x'}, 'operator'))
+    out.append(('logcleanup.php', 'logcleanup', {'delete': 1, 'before': int(time.time()) - 5, 'kinds[]': 'tasks'}, 'admin'))
     out.append(('runs.php', 'restartattempt', {'attemptid': failed, 'confirm': 1}, 'operator'))
     for name in ('requeueincomplete', 'requeuefailed', 'resetcircuit', 'repairaccess', 'provision', 'start', 'cancel',
                  'reset', 'resetrerun', 'resumerun', 'reproduce', 'recheck'):
@@ -78,6 +83,11 @@ def ids(site, d):
     return d
 
 
+def answered(r):
+    """Said what was done or why not: a message, or the preview that names what it would do and what stands against it."""
+    return r.said() != '' or '/diagnosis.php' in r.url and 'data-region="catquizlab-diagnosis"' in r.text
+
+
 def part(function):
     PARTS.append(function)
     return function
@@ -103,7 +113,8 @@ def refused(checks, site, people, d):
         what = f'{page} {action}'
         for name in RANK[:RANK.index(needs)]:
             r = people[name].act(page, action, follow=False, **params)
-            said = r.status in (303, 302) and '/login/' in (r.headers.get('Location') or '')
+            # To the sign-in, or to the preview that only reads and has its own right.
+            said = r.status in (303, 302) and re.search('/login/|/diagnosis[.]php', r.headers.get('Location') or '')
             checks.that(f'{what} by {name}', said or (r.status in (403, 404, 500) and r.said() != '') or 'nopermissions' in r.text
                         or 'Zugriff' in r.said() or 'permission' in r.said().lower(), f'{r.status} {r.said()[:160]}')
             checks.that(f'{what} by {name} is told without a stack trace of a fault', 'Coding error' not in r.text)
@@ -136,6 +147,16 @@ def views(checks, site, people, d):
         pages += [('runs.php', {'runid': run['id']})]
         for show in ('all', 'problems', 'failed', 'done') if run['id'] in (d['finishedrun'], d['provisionedrun']) else ():
             pages += [('runs.php', {'runid': run['id'], 'show': show, 'page': 1})]
+        pages += [('diagnosis.php', {'runid': run['id']})]
+    pages += [('diagnosis.php', {})] + [('diagnosis.php', {'experimentid': e}) for e in experiments]
+    pages += [('diagnosis.php', {'runid': d['provisionedrun'], 'about': about})
+              for about in ('cancel', 'reset', 'cleanscales', 'repairaccess', 'requeueincomplete')]
+    for sitting in {d['sitting'], d['failedsitting']}:
+        pages += [('diagnosis.php', {'attemptid': sitting}), ('diagnosis.php', {'attemptid': sitting, 'about': 'stopattempt'}),
+                  ('runs.php', {'runid': site.one('SELECT runid FROM {local_catquizlab_attempt} WHERE id = ?', sitting),
+                                'attemptid': sitting})]
+    pages += [('remeasure.php', {'experimentid': e}) for e in experiments]
+    pages += [('remeasure.php', {'attemptid': d['failedsitting'], 'kinds[]': 'failed', 'page': 1}), ('logcleanup.php', {})]
     pages += [('runs.php', {'strategy': 'fastest', 'status': '30', 'model': 'raschbirnbaum', 'replication': 1}),
               ('report.php', {'runid': d['finishedrun']})]
     tabs = ('overview', 'global', 'subscales', 'deficits', 'robustness', 'testflow', 'rawdata', 'export')
@@ -152,7 +173,7 @@ def views(checks, site, people, d):
               for g, m in (('model', 'bias'), ('stratum', 'rmse'), ('wrong', 'wrong'))]
     for page, params in pages:
         for name, lang in (('admin', 'de'), ('viewer', 'en')):
-            if page == 'import.php' and name == 'viewer' or page == 'batch.php' and name == 'viewer':
+            if page in ('import.php', 'batch.php', 'logcleanup.php') and name == 'viewer':
                 continue
             r = people[name].get(page, {**params, 'lang': lang})
             what = f'{page} {params} for {name}'
@@ -393,23 +414,32 @@ def rows(checks, site, people, d):
             if action in ('resumerun', 'resetrerun'):
                 r = p.get('runs.php', {'action': action, 'runid': run, 'sesskey': p.key})
                 checks.that(f'{action} of run {run} shown first', r.status == 200 and not r.broken(), r.broken())
-            r = p.act('runs.php', action, runid=run, confirm=1)
+            r = p.carry('runs.php', action, runid=run, confirm=1)
             checks.that(f'{action} of run {run} is answered', r.status in (200, 404) and not r.broken(), f'{r.status} {r.broken()}')
-    r = m.act('runs.php', 'cleanscales', runid=d['provisionedrun'])
-    checks.that('scales left over: cleaned or said why not', r.said() != '' and not r.broken(), r.broken())
-    r = p.act('runs.php', 'resetallheld')
-    checks.that('all held runs', r.said() != '')
+    r = m.carry('runs.php', 'cleanscales', runid=d['provisionedrun'])
+    checks.that('scales left over: cleaned or said why not', answered(r) and not r.broken(), r.broken())
+    r = p.carry('runs.php', 'resetallheld')
+    checks.that('all held runs', answered(r))
     failed = site.one('SELECT MAX(id) AS n FROM {local_catquizlab_attempt} WHERE status = 40')
     if failed:
         r = p.get('runs.php', {'action': 'restartattempt', 'attemptid': failed, 'sesskey': p.key})
         checks.that('a sitting to discard is shown first', r.status == 200 and not r.broken(), r.broken())
         r = p.act('runs.php', 'restartattempt', attemptid=failed, confirm=1)
         checks.that('discarded or said why not', r.said() != '')
+    failed = site.one('SELECT MAX(id) AS n FROM {local_catquizlab_attempt} WHERE status = 40')
+    if checks.that('there is another failed sitting', bool(failed)):
         p.act('runs.php', 'requeueattempt', attemptid=failed)
+        checks.that('a repair not shown before is shown, not done', site.one(
+            'SELECT status FROM {local_catquizlab_attempt} WHERE id = ?', failed) == 40)
+        p.carry('runs.php', 'requeueattempt', attemptid=failed)
         checks.that('a failed sitting waits again', site.one(
             'SELECT status FROM {local_catquizlab_attempt} WHERE id = ?', failed) == 0)
+        others = site.one('SELECT COUNT(1) AS n FROM {local_catquizlab_attempt} WHERE status = 0')
+        r = p.carry('runs.php', 'stopattempt', attemptid=failed)
+        checks.that('one sitting is stopped, no other', not r.broken() and site.one(
+            'SELECT COUNT(1) AS n FROM {local_catquizlab_attempt} WHERE status = 0') == others - 1, r.said())
     r = p.act('runs.php', 'requeueattempt', attemptid=99999999)
-    checks.that('a sitting that is not there', r.status == 200 and not r.broken(), r.broken())
+    checks.that('a sitting that is not there', r.status in (200, 404) and r.said() != '' and not r.broken(), f'{r.status} {r.broken()}')
     foreign = site.one("SELECT MIN(id) AS n FROM {task_adhoc} WHERE classname NOT LIKE '%catquizlab%'") or 99999999
     r = p.act('runs.php', 'requeuetask', taskid=foreign)
     checks.that('a task of somebody else is left alone', r.said() != '')
@@ -427,8 +457,8 @@ def operations(checks, site, people, d):
     for action, params in (('selftest', {}), ('reap', {}), ('releaseorphans', {}), ('startworkers', {}),
                            ('pauserun', {'runid': d['provisionedrun']}), ('resumerun', {'runid': d['provisionedrun']}),
                            ('pauserun', {'runid': 999999}), ('unknownaction', {})):
-        r = p.act('operations.php', action, returnurl='/local/catquizlab/runs.php', **params)
-        checks.that(f'{action} is answered', r.status in (200, 404) and r.said() != '' and not r.broken(),
+        r = p.carry('operations.php', action, returnurl='/local/catquizlab/runs.php', **params)
+        checks.that(f'{action} is answered', r.status in (200, 404) and answered(r) and not r.broken(),
                     f'{r.status} {r.broken()}')
     for action, params in (('releaseguard', {}), ('releaseguard', {'reason': 'x', 'checked': 1}),
                            ('releaseguard', {'reason': 'x', 'checked': 1, 'returnurl': '/local/catquizlab/runs.php'}),
@@ -458,6 +488,68 @@ def operations(checks, site, people, d):
     checks.that('no task of somebody else', r.said() != '')
     r = a.get('enginediagnosis.php', {'cmid': site.one('SELECT MAX(id) AS n FROM {course_modules}') or 1})
     checks.that('the engine\'s diagnosis of an activity', r.status == 200 or r.said() != '', f'{r.status} {r.broken()}')
+
+
+@part
+def measured_again(checks, site, people, d):
+    """Sittings without a result, chosen, seen and confirmed: exactly those, once, and never one with a result."""
+    d = ids(site, d)
+    p = people['operator']
+    e = int(d['REMEASURE__REMEASURE_EXPERIMENTID'])
+    confirm = lambda f: any(n == 'fingerprint' for n, v in f['fields'])  # noqa: E731
+    waiting = lambda: site.one('SELECT COUNT(1) AS n FROM {local_catquizlab_remeasure} WHERE experimentid = ?', e)  # noqa: E731
+    page = p.get('remeasure.php', {'experimentid': e, 'lang': 'en'})
+    checks.that('what can be measured again', any(confirm(f) for f in Forms(page.text).forms) and not page.broken(), page.broken())
+    checks.that('seeing it approves nothing', waiting() == 0)
+    r = p.send(page, {'note': ''}, which=confirm)
+    checks.that('not without a reason', waiting() == 0 and r.said() != '', r.said())
+    r = p.send(page, {'note': 'x', 'fingerprint': 'somethingelse'}, which=confirm)
+    checks.that('not what was not shown', waiting() == 0 and r.said() != '', r.said())
+    regular = site.one('SELECT COUNT(1) AS n FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid'
+                       ' WHERE r.experimentid = ? AND a.status = 30', e)
+    r = p.send(page, {'note': 'after the check'}, which=confirm)
+    approved = waiting()
+    checks.that('confirmed', approved > 0 and r.said() != '' and not r.broken(), r.said())
+    p.send(page, {'note': 'after the check'}, which=confirm)
+    checks.that('sent twice, taken once', waiting() == approved)
+    site.run('tasks.php')
+    checks.that('and every result is still there', site.one(
+        'SELECT COUNT(1) AS n FROM {local_catquizlab_attempt} a JOIN {local_catquizlab_run} r ON r.id = a.runid'
+        ' WHERE r.experimentid = ? AND a.status = 30', e) == regular)
+    r = p.get('remeasure.php', {'experimentid': e, 'lang': 'en'})
+    checks.that('what is under way or refused is said', r.status == 200 and not r.broken(), r.broken())
+
+
+@part
+def log_entries(checks, site, people, d):
+    """Log entries of the simulation before a moment: counted first, deleted after a confirmation, no others."""
+    a = people['admin']
+    r = people['manager'].get('logcleanup.php')
+    checks.that('for administrators only', r.status in (403, 404, 500) or 'permission' in r.text.lower(), str(r.status))
+    form = lambda f: any(n == 'before[year]' for n, v in f['fields'])  # noqa: E731
+    sure = lambda f: ('delete', '1') in f['fields']  # noqa: E731
+    page = a.get('logcleanup.php', {'lang': 'en'})
+    r = a.send(page, {'before[year]': '2037'}, 'submitbutton', form)
+    checks.that('a moment to come is refused', not any(sure(f) for f in Forms(r.text).forms) and not r.broken(), r.broken())
+    entries = lambda: site.one("SELECT COUNT(1) AS n FROM {logstore_standard_log}")  # noqa: E731
+    r = a.send(page, {'before[year]': '2001'}, 'submitbutton', form)
+    checks.that('nothing is that old', not any(sure(f) for f in Forms(r.text).forms) and r.said() != '', r.said())
+    now = time.localtime()
+    moment = {'before[day]': now.tm_mday, 'before[month]': now.tm_mon, 'before[year]': now.tm_year,
+              'before[hour]': now.tm_hour, 'before[minute]': now.tm_min}
+    r = a.send(page, moment, 'submitbutton', form)
+    offered = any(sure(f) for f in Forms(r.text).forms)
+    checks.that('counted, and nothing deleted yet', offered and not r.broken(), r.said())
+    if offered:
+        own = "SELECT COUNT(1) AS n FROM {task_log} WHERE component <> 'local_catquizlab'"
+        kept = site.one(own)
+        r = a.send(r, which=sure)
+        checks.that('on its way', r.said() != '' and not r.broken(), r.broken())
+        site.run('tasks.php')
+        checks.that('the log of the site\'s other tasks is untouched', site.one(own) >= kept)
+        checks.that('on record, with who and how many', 'Admin' in a.get('logcleanup.php', {'lang': 'en'}).text and site.one(
+            "SELECT COUNT(1) AS n FROM {local_catquizlab_chain} WHERE phase = 'logcleanup' AND state = 'done'") >= 1,
+            str(site.rows("SELECT phase, state FROM {local_catquizlab_chain}")))
 
 
 @part
@@ -853,8 +945,8 @@ def whole_life(checks, site, people, d):
     r = first(p, 'resetrerun', 'a run set up again and played again', runid=run)
     site.run('tasks.php')
     checks.that('it waits', sittings(e, 0) == waiting, r.said())
-    r = m.act('runs.php', 'cleanscales', runid=run, lang='en')
-    checks.that('no scales of it left over, or gone', r.said() != '' and not r.broken(), r.broken())
+    r = m.carry('runs.php', 'cleanscales', runid=run, lang='en')
+    checks.that('no scales of it left over, or gone', answered(r) and not r.broken(), r.broken())
 
     # Two people at once, and what comes too late.
     r = p.act('experiment.php', 'createsweepandstart', id=e, lang='en')

@@ -93,14 +93,16 @@ class sitting_recovery {
         $retired = engine_identity::retired($sittingid);
         $candidates = [];
         if ($why === '' && $DB->get_manager()->table_exists('adaptivequiz_attempt')) {
-            foreach (
-                $DB->get_records(
-                    'adaptivequiz_attempt',
-                    ['userid' => $userid, 'instance' => $instance],
-                    'id ASC',
-                    'id, uniqueid, attemptstate, questionsattempted, timecreated, timemodified'
-                ) as $attempt
-            ) {
+            // The account's attempts on the activity, and those retired from the sitting under an account before (#215).
+            [$insql, $params] = $DB->get_in_or_equal($retired === [] ? [0] : $retired, SQL_PARAMS_NAMED, 'gone');
+            $attempts = $DB->get_records_select(
+                'adaptivequiz_attempt',
+                "instance = :instance AND (userid = :userid OR id {$insql})",
+                ['userid' => $userid, 'instance' => $instance] + $params,
+                'id ASC',
+                'id, uniqueid, attemptstate, questionsattempted, timecreated, timemodified'
+            );
+            foreach ($attempts as $attempt) {
                 $candidates[] = [
                     'engineattemptid' => (int) $attempt->id,
                     'qubaid' => (int) $attempt->uniqueid,
@@ -277,6 +279,42 @@ class sitting_recovery {
     }
 
     /**
+     * End what the host still has open of a sitting's engine attempts, before they are retired (#215). Call with the
+     * sitting's lock held; done twice, the second call finds nothing open.
+     *
+     * @param int $sittingid The sitting.
+     * @return string '' when none is open, else why not.
+     */
+    public static function end_open_attempts(int $sittingid): string {
+        $state = self::state($sittingid);
+        $runid = (int) ($state['sitting']['runid'] ?? 0);
+        $userid = (int) ($state['owner']['userid'] ?? 0);
+        foreach ($state['candidates'] ?? [] as $c) {
+            if (!$c['retired'] && $c['state'] !== 'complete') {
+                $why = self::end_on_host($runid, $userid, $c['engineattemptid']);
+                if ($why !== '') {
+                    return $why;
+                }
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Retire every engine attempt of a sitting, so that its next execution starts a new one (#215). Call with the
+     * sitting's lock held; it may be part of a transaction.
+     *
+     * @param int $sittingid The sitting.
+     * @param string $note Why.
+     * @param int $userid Who decided.
+     * @return array<mixed> As decide().
+     */
+    public static function new_generation(int $sittingid, string $note, int $userid): array {
+        return self::apply($sittingid, self::NEW_GENERATION, $note, 0, $userid);
+    }
+
+    /**
      * End an engine attempt still open on the host, the host's way for a new start (resume_actions::restart()).
      *
      * @param int $runid The run (its activity).
@@ -392,6 +430,8 @@ class sitting_recovery {
                 }
                 break;
             case self::NEW_GENERATION:
+                // Retired, unbound and with a new account: all of it or nothing.
+                $transaction = $DB->start_delegated_transaction();
                 foreach ($state['candidates'] as $c) {
                     if ($c['retired']) {
                         continue;
@@ -405,8 +445,11 @@ class sitting_recovery {
                 if ($bound > 0 || $retired !== []) {
                     $DB->set_field('local_catquizlab_attempt', 'engineattemptid', null, ['id' => $sittingid]);
                     run_revision::bump_attempts($sittingid);
+                    // The engine avoids what an account has seen: the new generation starts as the first one did.
+                    user_provisioner::renew((int) $DB->get_field('local_catquizlab_attempt', 'personid', ['id' => $sittingid]));
                     $changed = true;
                 }
+                $transaction->allow_commit();
                 break;
             case self::KEEP:
                 $last = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sittingid,

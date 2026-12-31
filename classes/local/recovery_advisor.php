@@ -180,6 +180,17 @@ class recovery_advisor {
             }
         }
 
+        // Collected, and yet no result (#215): the host's time limit or an engine error ended them.
+        $technical = $experimentid > 0 ? remeasure::candidates($experimentid, false) : 0;
+        if ($technical > 0) {
+            return self::problem(
+                get_string('recovery:problemtechnical', $component, $technical),
+                get_string('remeasure:open', $component),
+                null,
+                (new \moodle_url('/local/catquizlab/remeasure.php', ['experimentid' => $experimentid]))->out(false)
+            );
+        }
+
         // Workers that died holding nothing: tidy, not urgent, and only worth
         // mentioning because their rows make the worker list confusing.
         if ((int) $workers['crashed'] > 0 && (int) $workers['live'] === 0) {

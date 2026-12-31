@@ -905,6 +905,16 @@ class results_page {
         if ((int) ($funnel['excluded'] ?? 0) > 0) {
             $rows[] = [get_string('population:excluded', $component), (int) $funnel['excluded']];
         }
+        // Measured again (#215): one sitting each in every row here; how they ended the first time is said apart.
+        $again = \local_catquizlab\local\remeasure::of_sittings((array) $funnel['runids']);
+        if ($again !== []) {
+            $before = [];
+            foreach (array_count_values(array_column($again, 'originalend')) as $code => $n) {
+                $before[] = s($code === '' ? get_string('remeasure:noreason', $component) : reason_catalog::label((string) $code))
+                    . ': ' . $n;
+            }
+            $rows[] = [get_string('population:remeasured', $component), count($again) . ' — ' . implode('; ', $before)];
+        }
         $rows = [...$rows,
             [get_string('population:valid', $component), $funnel['valid'] . ' — '
                 . $share('population:validofstarted', $funnel['valid'], $funnel['started']) . '; '
@@ -1856,7 +1866,7 @@ class results_page {
     /**
      * The course of one attempt.
      *
-     * @param array $observation The attempt.
+     * @param mixed[] $observation The attempt.
      * @return string
      */
     /** @var string[] Every plot type on the results pages, for keeping their axis settings. */
@@ -3122,7 +3132,7 @@ class results_page {
         $lines = '';
         foreach ($history as $entry) {
             $lines .= \html_writer::tag('li', get_string('attempt:historyline', $component, (object) [
-                'try' => $entry['tryno'], 'outcome' => $entry['outcomelabel'], 'when' => $entry['when'],
+                'try' => $entry['tryno'], 'outcome' => s($entry['outcomelabel']), 'when' => $entry['when'],
             ]) . ($entry['reasoncode'] !== '' ? ' · ' . s($entry['reasonlabel']) . ' (' . s($entry['reasoncode']) . ')' : ''));
         }
 

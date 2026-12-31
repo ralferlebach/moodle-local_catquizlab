@@ -62,6 +62,9 @@ class run_cleanup {
             }
         }
 
+        // With the accounts a new generation of a sitting took the place of.
+        $userids = array_merge($userids, simulated_account::earlier($runid));
+
         $counts = [
             'attempts' => $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]),
             'results'  => $DB->count_records('local_catquizlab_result', ['runid' => $runid]),

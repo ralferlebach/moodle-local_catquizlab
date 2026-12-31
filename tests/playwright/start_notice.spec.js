@@ -39,6 +39,7 @@ test('the start stays confirmed when the page reloads itself, and only until the
         await page.fill('#password', PASSWORD);
         await follows(page, () => page.click('#loginbtn'));
 
+        let started = false;
         let armed = false;
         let reloaded = 0;
         await page.route('**/lib/ajax/service.php**', async(route) => {
@@ -47,7 +48,8 @@ test('the start stays confirmed when the page reloads itself, and only until the
                 await route.continue();
                 return;
             }
-            const answer = await route.fetch();
+            // Asked without the revision the page has: an experiment that waits behind others has nothing new to tell.
+            const answer = await route.fetch({postData: body.replace(/"revision":"[^"]*"/, '"revision":""')});
             const data = await answer.json();
             if (data[0] && data[0].data && !data[0].data.unchanged) {
                 armed = false;
@@ -64,11 +66,15 @@ test('the start stays confirmed when the page reloads itself, and only until the
                 return;
             }
             if (request.method() === 'POST') {
-                // The start: the first poll of the page after it is the one answered with other rows.
-                armed = true;
-            } else if (armed || reloaded > 0) {
+                started = true;
+            } else if (started) {
                 views.push(request.url());
             }
+        });
+        page.on('framenavigated', (frame) => {
+            // The first poll of the page after the start is the one answered with other rows; the page before still asks
+            // while it is being left.
+            armed = armed || started && reloaded === 0 && frame === page.mainFrame();
         });
         await page.locator('[data-region="catquizlab-status-next"] button[type=submit]').first().click();
         // The page after the start, and the page it loads again by itself.

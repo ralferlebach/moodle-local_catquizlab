@@ -127,16 +127,23 @@ final class core_compat {
      * @param int $cmid The course module.
      */
     public static function delete_module(int $cmid): void {
-        global $CFG, $DB;
-        if (method_exists(\core_courseformat\local\cmactions::class, 'delete')) {
-            $courseid = $DB->get_field('course_modules', 'course', ['id' => $cmid]);
-            if ($courseid !== false) {
-                \core_courseformat\formatactions::cm((int) $courseid)->delete($cmid);
-            }
+        global $DB;
+
+        $courseid = (int) $DB->get_field('course_modules', 'course', ['id' => $cmid]);
+        if ($courseid === 0) {
             return;
         }
-        require_once($CFG->dirroot . '/course/lib.php');
-        course_delete_module($cmid);
+        // The course's structure changes for everybody in it (#217).
+        course_gate::change($courseid, 'deleteactivity', static function () use ($cmid, $courseid): void {
+            global $CFG;
+            if (method_exists(\core_courseformat\local\cmactions::class, 'delete')) {
+                \core_courseformat\formatactions::cm($courseid)->delete($cmid);
+
+                return;
+            }
+            require_once($CFG->dirroot . '/course/lib.php');
+            course_delete_module($cmid);
+        }, 0, static fn(): array => [-$cmid]);
     }
 
     /**

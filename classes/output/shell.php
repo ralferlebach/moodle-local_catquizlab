@@ -94,9 +94,10 @@ class shell {
      *
      * @param string $current Which step this page belongs to.
      * @param int $experimentid The experiment in context, or 0.
+     * @param bool $live With what is at work now, directly under the selection (#220); the page keeps it current.
      * @return string
      */
-    public static function render(string $current, int $experimentid = 0): string {
+    public static function render(string $current, int $experimentid = 0, bool $live = false): string {
         global $OUTPUT, $DB;
 
         // An id for an experiment that has been deleted, or was never there,
@@ -116,7 +117,13 @@ class shell {
         }
         self::$rendered = true;
 
-        return $OUTPUT->render_from_template('local_catquizlab/shell', self::context($current, $experimentid))
+        return $OUTPUT->render_from_template('local_catquizlab/shell', self::context($current, $experimentid) + [
+                // From the memo of the same snapshot the status bar is made of.
+                'live' => $live ? \local_catquizlab\local\live_overview::render(
+                    $experimentid,
+                    experiment_status::snapshot($experimentid)
+                ) : '',
+            ])
             . $OUTPUT->render_from_template(
                 'local_catquizlab/processmodel',
                 \local_catquizlab\local\process_model::chain($current, $experimentid)

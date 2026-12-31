@@ -191,7 +191,8 @@ async function play(viewpage, mayStart) {
         } catch (e) {
             error = e;
         }
-        return {seen, state, error};
+        const reopenings = worker.pageReopenings ? worker.pageReopenings().splice(0) : [];
+        return {seen, state, error, reopenings};
     } finally {
         await page.close();
         server.close();
@@ -295,6 +296,22 @@ test('an activity page that fails for a moment is opened again and the attempt c
     }
     assert.strictEqual(result.error, null, String(result.error));
     assert.deepStrictEqual(result.seen, ['GET resume='], 'continued once, nothing clicked before');
+    // The error stays on record with its status and how often the page was opened (#216 AK01).
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses, opened}) => ({verdict, statuses, opened})),
+        [{verdict: 'reopened', statuses: [500, 500], opened: 3}]);
+});
+
+test('4xx is final: opened once, not counted as a server error that passed', async(t) => {
+    for (const status of [403, 404]) {
+        const result = await play({status, html: ACTIVITY(resume(CONTINUE))}, false);
+        if (!ran(t, result)) {
+            return;
+        }
+        assert.match(String(result.error && result.error.message), new RegExp(`^\\[nav:http-${status}\\]`));
+        assert.doesNotMatch(result.error.message, /Opened \d+ times/);
+        assert.deepStrictEqual(result.reopenings, []);
+        assert.deepStrictEqual(result.seen, []);
+    }
 });
 
 test('an activity page that goes on failing is reported, with how often it was opened', async(t) => {
@@ -303,6 +320,8 @@ test('an activity page that goes on failing is reported, with how often it was o
         return;
     }
     assert.match(String(result.error && result.error.message), /^\[nav:http-500\].*Opened 3 times\.$/);
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses}) => ({verdict, statuses})),
+        [{verdict: 'failed', statuses: [500, 500, 500]}]);
     assert.deepStrictEqual(result.seen, []);
 });
 

@@ -26,6 +26,38 @@
     color: #8a5300 !important;
 }
 
+/* Colours change at once (#208). While a button or tab fades from one pair of colours into the other, text and background are for a
+   moment nearly the same: 1.24 was measured 90 ms after a click, where WCAG AA asks 4.5. Sizes and places still move. */
+.path-local-catquizlab #region-main .alert,
+.path-local-catquizlab #region-main .btn,
+.path-local-catquizlab #region-main .badge,
+.path-local-catquizlab #region-main .nav-link,
+.path-local-catquizlab #region-main .page-link,
+.path-local-catquizlab #region-main .form-control,
+.path-local-catquizlab #region-main .custom-select,
+.path-local-catquizlab #region-main .form-select,
+.path-local-catquizlab #region-main .form-check-input,
+.path-local-catquizlab #region-main .custom-control-label::before,
+.path-admin-local-catquizlab #region-main .alert,
+.path-admin-local-catquizlab #region-main .btn,
+.path-admin-local-catquizlab #region-main .badge,
+.path-admin-local-catquizlab #region-main .nav-link,
+.path-admin-local-catquizlab #region-main .page-link,
+.path-admin-local-catquizlab #region-main .form-control,
+.path-admin-local-catquizlab #region-main .custom-select,
+.path-admin-local-catquizlab #region-main .form-select,
+.path-admin-local-catquizlab #region-main .form-check-input,
+.path-admin-local-catquizlab #region-main .custom-control-label::before {
+    transition: none;
+}
+
+/* A state in words can be longer than a phone is wide: it goes on in the next line instead of widening the page. */
+.path-local-catquizlab #region-main .badge,
+.path-admin-local-catquizlab #region-main .badge {
+    max-width: 100%;
+    white-space: normal;
+}
+
 /* Links inside running or muted text are underlined, not told apart by colour alone (WCAG 1.4.1). Buttons, tabs,
    menu entries and pagination keep their own look. */
 .path-local-catquizlab #region-main :is(p, span, small, .small) > a:not(.btn, .nav-link, .dropdown-item, .page-link),
@@ -99,4 +131,67 @@
 .path-admin-local-catquizlab .fw-normal {
     /* stylelint-disable-next-line declaration-no-important */
     font-weight: 400 !important;
+}
+
+/* The live overview's bars (#220): short, so that a process is a line or two; the figure stands beside them. */
+.local-catquizlab-livebar {
+    width: 10rem;
+    max-width: 40vw;
+    height: 0.75rem;
+}
+
+/* The levels of the progress page (Entwurf 01). The system bar stands apart: what it does concerns every experiment. */
+.local-catquizlab-system {
+    background-color: #1d2f3a;
+    color: #fff;
+}
+
+.local-catquizlab-system .h5,
+.local-catquizlab-system label {
+    color: #fff;
+}
+
+.local-catquizlab-system .btn:disabled {
+    opacity: 1;
+    background-color: #5d6d77;
+    border-color: #5d6d77;
+    color: #fff;
+}
+
+.local-catquizlab-system .btn:focus,
+.local-catquizlab-system input:focus {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+.local-catquizlab-actions {
+    gap: 0.35rem;
+}
+
+.local-catquizlab-more > summary {
+    display: inline-block;
+    padding: 0.25rem 0.5rem;
+    vertical-align: top;
+}
+
+.local-catquizlab-more[open] {
+    flex-basis: 100%;
+}
+
+.local-catquizlab-more-list {
+    max-width: 40rem;
+}
+
+.local-catquizlab-more-list .btn {
+    white-space: normal;
+    text-align: start;
+}
+
+.local-catquizlab-levels li {
+    display: inline-block;
+}
+
+.local-catquizlab-levels li + li::before {
+    content: "›";
+    margin: 0 0.4rem;
 }

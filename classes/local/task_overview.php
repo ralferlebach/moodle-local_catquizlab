@@ -59,6 +59,7 @@ class task_overview {
     public const ADHOC = [
         '\local_catquizlab\task\orchestrate_run',
         '\local_catquizlab\task\aggregate_results',
+        '\local_catquizlab\task\work_packet',
         '\local_catquizlab\task\dispatch_worker',
         '\local_catquizlab\task\collect_attempts',
         '\local_catquizlab\task\schedule_attempts',
@@ -233,7 +234,7 @@ class task_overview {
      * @param string $classname The fully qualified class.
      * @return string
      */
-    protected static function short_name(string $classname): string {
+    public static function short_name(string $classname): string {
         $short = substr((string) strrchr($classname, '\\'), 1);
         $key = 'task:' . str_replace('_', '', $short);
 

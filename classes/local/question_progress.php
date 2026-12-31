@@ -139,6 +139,8 @@ class question_progress {
         [$in1, $p1] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qa');
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');
+        // Those retired with the account they were played with (#215): no attempt of the person's account any more.
+        [$in4, $p4] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qd');
 
         // Open or held with its engine attempt there but the attempt's question usage gone (R2, #180): said apart.
         $nousage = 'aa.id IS NOT NULL AND qu.id IS NULL';
@@ -193,6 +195,17 @@ class question_progress {
                                     THEN 'discarded' ELSE 'unknown' END) u
               GROUP BY u.runid, u.bucket
              UNION ALL
+                SELECT e.runid, k.bucket, COUNT(1) AS n, SUM(e.answers) AS answers, 0 AS runtimems, MAX(e.answers) AS top,
+                       0 AS extra
+                  FROM (SELECT a.runid, COALESCE(aa.questionsattempted, 0) AS answers
+                          FROM {local_catquizlab_retired} x
+                          JOIN {local_catquizlab_attempt} a ON a.id = x.attemptid
+                          JOIN {local_catquizlab_person} p ON p.id = a.personid
+                          JOIN {adaptivequiz_attempt} aa ON aa.id = x.engineattemptid AND aa.userid <> p.moodleuserid
+                         WHERE a.runid {$in4}) e
+            CROSS JOIN (SELECT 'discarded' AS bucket UNION ALL SELECT 'hostall' AS bucket) k
+              GROUP BY e.runid, k.bucket
+             UNION ALL
                 SELECT r.id AS runid, 'hostall' AS bucket, COUNT(aa.id) AS n, SUM(COALESCE(aa.questionsattempted, 0)) AS answers,
                        0 AS runtimems, 0 AS top, 0 AS extra
                   FROM {local_catquizlab_run} r
@@ -202,10 +215,13 @@ class question_progress {
                  WHERE r.id {$in3}
               GROUP BY r.id";
         $out = [];
-        $set = $DB->get_recordset_sql($sql, $p1 + $p2 + $p3);
+        $set = $DB->get_recordset_sql($sql, $p1 + $p2 + $p4 + $p3);
         foreach ($set as $row) {
-            $out[(int) $row->runid][(string) $row->bucket] = ['n' => (int) $row->n, 'answers' => (int) $row->answers,
-                'runtimems' => (int) $row->runtimems, 'top' => (int) $row->top, 'extra' => (int) $row->extra];
+            $had = $out[(int) $row->runid][(string) $row->bucket] ?? ['n' => 0, 'answers' => 0, 'runtimems' => 0, 'top' => 0,
+                'extra' => 0];
+            $out[(int) $row->runid][(string) $row->bucket] = ['n' => $had['n'] + (int) $row->n,
+                'answers' => $had['answers'] + (int) $row->answers, 'runtimems' => $had['runtimems'] + (int) $row->runtimems,
+                'top' => max($had['top'], (int) $row->top), 'extra' => $had['extra'] + (int) $row->extra];
         }
         $set->close();
 

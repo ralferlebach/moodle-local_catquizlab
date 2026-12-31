@@ -42,7 +42,7 @@
             "questions": {"text": "800 of 2000", "percent": 40},
             "time": {"reliability": "estimate", "text": {"started": "14/11/26, 20:00", "elapsed": "1 hour",
                 "finish": "≈ 14/11/26, 22:00", "remaining": "≈ 1 hour", "own": "60 sittings"} },
-            "hasruns": false, "runs": []}],
+            "hasruns": false, "shownruns": [], "actionshtml": ""}],
         "hasexperiments": true,
         "pages": 1,
         "page": 0
@@ -101,7 +101,8 @@
 
 {{#hasexperiments}}
     {{#experiments}}
-        <details class="card mb-2" data-region="catquizlab-exp-{{experimentid}}" data-experimentid="{{experimentid}}"
+        <div class="card mb-2">
+        <details data-region="catquizlab-exp-{{experimentid}}" data-experimentid="{{experimentid}}"
                  data-state="{{state}}" {{#open}}open{{/open}}>
             <summary class="card-header">
                 <span class="h6 mb-0">{{name}}</span>
@@ -151,6 +152,8 @@
                 {{/open}}
             </div>
         </details>
+        <div class="card-footer py-2">{{{actionshtml}}}</div>
+        </div>
     {{/experiments}}
     {{#pager}}
         <nav aria-label="{{#str}}overview:pages, local_catquizlab{{/str}}">

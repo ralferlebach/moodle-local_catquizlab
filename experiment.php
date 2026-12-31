@@ -46,6 +46,8 @@ $context = context_system::instance();
 $component = 'local_catquizlab';
 $pageurl = new moodle_url('/local/catquizlab/experiment.php', $id !== 0 ? ['id' => $id] : []);
 $manageurl = new moodle_url('/local/catquizlab/index.php');
+// Where the runs of the experiment are controlled: there it goes on once they are made or started.
+$controlurl = new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $id]);
 $PAGE->set_url($pageurl);
 
 // Deleting an experiment outright, with a preview of what goes. Irreversible
@@ -270,14 +272,14 @@ if ($action === 'startdrafts' && $id > 0) {
     $started = \local_catquizlab\local\run_lifecycle::start_drafts($id, [], $context);
     if ($started['started'] === 0) {
         redirect(
-            $manageurl,
+            $controlurl,
             get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
             null,
             \core\output\notification::NOTIFY_WARNING
         );
     }
 
-    redirect($manageurl, trim(get_string('run:started', $component, $started['started']) . ' '
+    redirect($controlurl, trim(get_string('run:started', $component, $started['started']) . ' '
         . \local_catquizlab\local\execution_queue::started_outside_note($id)));
 }
 
@@ -308,7 +310,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             $started = \local_catquizlab\local\run_lifecycle::start_drafts($id, [], $context);
             if ($started['started'] === 0) {
                 redirect(
-                    $manageurl,
+                    $controlurl,
                     get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
                     null,
                     \core\output\notification::NOTIFY_WARNING
@@ -316,7 +318,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             }
 
             redirect(
-                $manageurl,
+                $controlurl,
                 get_string('notice:sweepcreated', $component, $result['created'])
                     . ' ' . get_string('run:started', $component, $started['started'])
                     . ' ' . \local_catquizlab\local\execution_queue::started_outside_note($id),
@@ -326,7 +328,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
         }
 
         redirect(
-            $manageurl,
+            $controlurl,
             get_string('notice:sweepcreated', $component, $result['created']),
             null,
             \core\output\notification::NOTIFY_SUCCESS
@@ -379,7 +381,7 @@ if ($data = $form->get_data()) {
                 );
             }
             redirect(
-                $manageurl,
+                new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $result['id']]),
                 get_string('notice:saved', $component) . ' '
                     . get_string('notice:sweepcreated', $component, $sweep['created']),
                 null,

@@ -120,15 +120,23 @@ class run_package {
     /**
      * This installation among others: a random name, made once.
      *
+     * Every run's reference at a hub is made from it. One that is there but is no such name (cut short, typed over) is
+     * neither used nor replaced: a new name would make every run sent before look like another installation's (#213).
+     *
      * @return string 32 hexadecimal digits.
+     * @throws \moodle_exception hub:instanceinvalid, with what a person can do.
      */
     public static function instance(): string {
+        $valid = static fn(string $name): bool => preg_match('/^[0-9a-f]{32}\z/', $name) === 1;
         $known = (string) get_config('local_catquizlab', 'instanceid');
-        if (!preg_match('/^[0-9a-f]{32}$/', $known)) {
-            $known = kept_state::once('instanceid', bin2hex(random_bytes(16)));
+        if ($valid($known)) {
+            return $known;
         }
-
-        return $known;
+        try {
+            return kept_state::once('instanceid', bin2hex(random_bytes(16)), $valid);
+        } catch (\moodle_exception $e) {
+            throw $e->errorcode === 'state:invalid' ? new \moodle_exception('hub:instanceinvalid', 'local_catquizlab') : $e;
+        }
     }
 
     /**
@@ -217,7 +225,7 @@ class run_package {
             'experiment' => ['name' => (string) $experiment->name, 'tier' => (string) $experiment->tier,
                 'configjson' => $json($experiment->configjson)],
             'run' => ['cellkey' => (string) $run->cellkey, 'masterseed' => (int) $run->masterseed, 'seed' => (int) $run->seed,
-                'replication' => (int) $run->replication, 'manifestjson' => $json($run->manifestjson)],
+                'replication' => (int) $run->replication, 'manifestjson' => self::manifest($run, $attemptindex)],
             'persons' => $persons,
             'attempts' => $attempts,
             'observations' => $observations,
@@ -225,6 +233,41 @@ class run_package {
             'scales' => $scales,
             'results' => $results,
         ];
+    }
+
+    /**
+     * The run's manifest as it is stored, and, where sittings were measured again (#215), which and why.
+     *
+     * The results of such a run come from another measurement than the first: whoever compares it must be able to see that.
+     *
+     * @param \stdClass $run The run's row.
+     * @param int[] $attemptindex The place in the package of each sitting, by its id.
+     * @return string|null JSON, or null where there is no manifest.
+     */
+    protected static function manifest(\stdClass $run, array $attemptindex): ?string {
+        global $DB;
+
+        $stored = trim((string) $run->manifestjson) === '' ? null : (string) $run->manifestjson;
+        $again = [];
+        foreach (
+            $DB->get_records(
+                'local_catquizlab_remeasure',
+                ['runid' => $run->id, 'state' => remeasure::REQUEUED],
+                'attemptid, generation',
+                'id, attemptid, generation, kind, reasoncode'
+            ) as $row
+        ) {
+            $again[] = ['attempt' => $attemptindex[(int) $row->attemptid] ?? -1, 'number' => (int) $row->generation,
+                'kind' => (string) $row->kind, 'previousend' => (string) $row->reasoncode];
+        }
+        if ($again === []) {
+            return $stored;
+        }
+
+        return json_encode(
+            ['remeasurements' => $again] + (json_decode((string) $stored, true) ?: []),
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
+        );
     }
 
     /**

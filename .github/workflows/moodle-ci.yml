@@ -75,6 +75,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # The commits without their files: whether the commit the delivery started from is an ancestor (#210).
+          fetch-depth: 0
+          filter: blob:none
+
+      # #210 AK03: what was pushed is what was checked before the delivery, file by file and mode by mode, both ways. The
+      # list is .github/handover.json, made at the freeze; the output names the commands that put a deviation right.
+      - name: "Issue 210 — this commit is the checked export (files, modes, version, base)"
+        run: python3 .github/scripts/handover.py check --sha="$GITHUB_SHA" --history
+
+      - name: "Issue 210 — the comparison's own negative cases"
+        run: bash .github/scripts/ci-gate-selftest.sh handover gate-selftest
 
       - name: The CLARA benchmark gate's negative matrix (each injected defect must end nonzero)
         run: bash .github/scripts/ci-gate-selftest.sh clara gate-selftest

@@ -242,6 +242,36 @@ final class hub_test extends \advanced_testcase {
     }
 
     /**
+     * Sittings that were measured again are named in what is sent (#215): which, how often, and how the one before ended.
+     *
+     * @return void
+     */
+    public function test_new_measurements_are_named(): void {
+        global $DB;
+
+        $run = $this->run_of();
+        $before = json_decode(run_package::build((int) $run->id)['payload'], true);
+        $ids = array_keys($DB->get_records('local_catquizlab_attempt', ['runid' => $run->id], 'id', 'id'));
+        foreach ([[1, 'requeued'], [2, 'requeued'], [3, 'refused']] as [$generation, $state]) {
+            $DB->insert_record('local_catquizlab_remeasure', (object) ['attemptid' => $ids[1], 'runid' => $run->id,
+                'experimentid' => $run->experimentid, 'generation' => $generation, 'batch' => 'b' . $generation,
+                'kind' => 'technical', 'reasoncode' => 'timelimit', 'state' => $state, 'oldstatus' => 3, 'timecreated' => 1]);
+        }
+        $package = run_package::build((int) $run->id);
+        $data = json_decode($package['payload'], true);
+        $manifest = json_decode($data['run']['manifestjson'], true);
+        $this->assertSame([
+            ['attempt' => 1, 'number' => 1, 'kind' => 'technical', 'previousend' => 'timelimit'],
+            ['attempt' => 1, 'number' => 2, 'kind' => 'technical', 'previousend' => 'timelimit'],
+        ], $manifest['remeasurements']);
+        unset($manifest['remeasurements']);
+        $this->assertSame(json_decode((string) $run->manifestjson, true) ?: [], $manifest, 'the rest as it was stored');
+        unset($data['run']['manifestjson'], $before['run']['manifestjson']);
+        $this->assertSame($before, $data, 'and nothing else is different');
+        $this->assertNotEmpty(run_package::read($package['payload'], $package['hash']), 'a hub takes it');
+    }
+
+    /**
      * Two installations with the same cell, and even the same run reference: each sees its own.
      *
      * @return void

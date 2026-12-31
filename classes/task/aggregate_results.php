@@ -91,6 +91,23 @@ class aggregate_results extends \core\task\adhoc_task {
             $this->get_attempts_available()
         );
 
+        // A share of the site's capacity for it (#218); without one the task asks again later.
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            (int) ($this->get_custom_data()->runid ?? 0),
+            fn() => $this->work()
+        );
+    }
+
+    /**
+     * Do the work, with its share taken.
+     *
+     * @return void
+     */
+    protected function work(): void {
+        global $DB;
+
         $data = $this->get_custom_data();
         $runid = (int) ($data->runid ?? 0);
         if ($runid <= 0) {

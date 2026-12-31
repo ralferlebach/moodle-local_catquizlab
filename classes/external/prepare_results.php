@@ -138,9 +138,11 @@ class prepare_results extends external_api {
             }
             result_snapshots::afresh();
             result_snapshots::building(static fn(): string => results_page::view($tab, $selection, $experimentid));
+            // Part of it is still computed by another process: asked again by the page, never computed beside it.
+            $elsewhere = results_page::$pending;
             $ready = $there();
 
-            return ['ready' => $ready, 'direct' => !$ready];
+            return ['ready' => $ready, 'direct' => !$ready && !$elsewhere];
         } finally {
             request_mode::reset($before);
             $lock->release();

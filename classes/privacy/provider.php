@@ -39,6 +39,8 @@ use local_catquizlab\local\deletion_log;
 use local_catquizlab\local\result_snapshots;
 use local_catquizlab\local\run_revision;
 use local_catquizlab\local\simulated_account;
+use local_catquizlab\local\sitting_lock;
+use local_catquizlab\local\sitting_packets;
 
 /**
  * Privacy provider.
@@ -83,6 +85,10 @@ class provider implements
             'shown' => ['attemptid', 'decision', 'note', 'timecreated']],
         'local_catquizlab_retired' => ['by' => ['userid'], 'notes' => ['note'],
             'shown' => ['attemptid', 'reason', 'note', 'timecreated']],
+        'local_catquizlab_remeasure' => ['by' => ['userid'], 'notes' => ['note'],
+            'shown' => ['attemptid', 'state', 'note', 'timecreated']],
+        'local_catquizlab_chain' => ['by' => ['userid'], 'notes' => [],
+            'shown' => ['phase', 'object', 'state', 'timecreated']],
         'local_catquizlab_globalop' => ['by' => ['userid'], 'notes' => ['reason'],
             'shown' => ['kind', 'reason', 'timecreated']],
         'local_catquizlab_importlog' => ['by' => ['userid'], 'notes' => [],
@@ -409,28 +415,93 @@ class provider implements
         global $DB;
 
         foreach (array_filter($userids, static fn(int $id): bool => $id > 0) as $userid) {
-            $transaction = $DB->start_delegated_transaction();
-            self::unlink_people($userid);
-            foreach (self::ACTORS as $table => $of) {
-                if (!empty($of['remove'])) {
-                    $DB->delete_records($table, [$of['by'][0] => $userid]);
-                    continue;
-                }
-                foreach ($of['notes'] as $note) {
-                    $DB->set_field($table, $note, null, [self::author_of($note, $of) => $userid]);
-                }
-                foreach ($of['by'] as $column) {
-                    $DB->set_field($table, $column, 0, [$column => $userid]);
+            $locks = self::quiet($userid);
+            try {
+                self::forget_one($userid);
+            } finally {
+                foreach (array_reverse($locks) as $lock) {
+                    $lock->release();
                 }
             }
-            foreach (self::IN_JSON as $table => $columns) {
-                self::forget_in_json($table, $columns, $userid);
-            }
-            $DB->set_field('files', 'userid', null, ['component' => 'local_catquizlab', 'userid' => $userid]);
-            $transaction->allow_commit();
-            // Files are no part of a transaction: after it, so that a rolled back request changes none.
-            deletion_log::forget($userid);
         }
+    }
+
+    /**
+     * Nothing of the sittings an account still plays moves while it is taken off them (#206 AK03).
+     *
+     * A worker's report, the recovery and the collection of a trace each hold the sitting's lock: what one of them has begun is
+     * done first, and the sitting stands as it left it. A claim holds the claim lock. Without them a report that had read the
+     * sitting before could write it back into the queue after it was cancelled, with no account to play it.
+     *
+     * @param int $userid The account.
+     * @return \core\lock\lock[] To be released afterwards. The order is the one used everywhere: sittings, then the claim.
+     * @throws \moodle_exception When one of them takes too long. Nothing was changed, and the request can be made again.
+     */
+    protected static function quiet(int $userid): array {
+        global $DB;
+
+        $people = array_keys(self::people($userid));
+        if ($people === []) {
+            return [];
+        }
+        $locks = [];
+        $get = static function (?\core\lock\lock $lock) use (&$locks): void {
+            if ($lock === null) {
+                foreach (array_reverse($locks) as $had) {
+                    $had->release();
+                }
+                throw new \moodle_exception('privacy:busy', 'local_catquizlab');
+            }
+            $locks[] = $lock;
+        };
+        foreach (array_chunk($people, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'p');
+            $open = $DB->get_fieldset_select(
+                'local_catquizlab_attempt',
+                'id',
+                "personid $insql AND status IN (:queued, :running, :pending) ORDER BY id",
+                $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING,
+                    'pending' => attempt_scheduler::STATUS_TRACEPENDING]
+            );
+            foreach ($open as $sittingid) {
+                $get(sitting_lock::acquire((int) $sittingid, sitting_lock::REPORT_WAIT));
+            }
+        }
+        $get(\core\lock\lock_config::get_lock_factory('local_catquizlab_claim')->get_lock('claim', 10) ?: null);
+
+        return $locks;
+    }
+
+    /**
+     * One account, in one transaction.
+     *
+     * @param int $userid The account.
+     * @return void
+     */
+    protected static function forget_one(int $userid): void {
+        global $DB;
+
+        $transaction = $DB->start_delegated_transaction();
+        self::unlink_people($userid);
+        foreach (self::ACTORS as $table => $of) {
+            if (!empty($of['remove'])) {
+                $DB->delete_records($table, [$of['by'][0] => $userid]);
+                continue;
+            }
+            foreach ($of['notes'] as $note) {
+                $DB->set_field($table, $note, null, [self::author_of($note, $of) => $userid]);
+            }
+            foreach ($of['by'] as $column) {
+                $DB->set_field($table, $column, 0, [$column => $userid]);
+            }
+        }
+        foreach (self::IN_JSON as $table => $columns) {
+            self::forget_in_json($table, $columns, $userid);
+        }
+        $DB->set_field('files', 'userid', null, ['component' => 'local_catquizlab', 'userid' => $userid]);
+        $transaction->allow_commit();
+        // Files are no part of a transaction: after it, so that a rolled back request changes none.
+        deletion_log::forget($userid);
     }
 
     /**
@@ -459,9 +530,12 @@ class provider implements
                 $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'running' => attempt_scheduler::STATUS_RUNNING,
                     'pending' => attempt_scheduler::STATUS_TRACEPENDING]
             );
+            // Those a stop had cancelled before are not taken up again either when the experiment goes on.
+            $DB->set_field_select('local_catquizlab_attempt', 'lasterror', sitting_packets::UNLINKED, "personid $insql
+                AND status = :cancelled", $params + ['cancelled' => attempt_scheduler::STATUS_CANCELLED]);
             $DB->execute(
                 "UPDATE {local_catquizlab_attempt}
-                    SET status = :cancelled, lasterror = 'account_unlinked', leaseowner = NULL, leaseexpires = 0,
+                    SET status = :cancelled, lasterror = '" . sitting_packets::UNLINKED . "', leaseowner = NULL, leaseexpires = 0,
                         timemodified = :now
                   WHERE personid $insql AND status IN (:queued, :running, :pending)",
                 $params + ['cancelled' => attempt_scheduler::STATUS_CANCELLED, 'now' => time(),
@@ -471,7 +545,7 @@ class provider implements
             attempt_history::record_many(
                 array_map('intval', $open),
                 attempt_history::CANCELLED,
-                'account_unlinked',
+                sitting_packets::UNLINKED,
                 get_string('history:accountunlinked', 'local_catquizlab')
             );
         }

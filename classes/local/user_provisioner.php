@@ -46,7 +46,8 @@ class user_provisioner {
      * @param int $runid The run whose persons to provision.
      * @param mixed[] $options Optional: 'usernameprefix' (default 'catlab'),
      *                       'emaildomain' (default 'catlab.invalid'),
-     *                       'cohortname' (when set, users are added to that system cohort).
+     *                       'cohortname' (when set, users are added to that system cohort),
+     *                       'limit' (at most this many people, 0 for all).
      * @return array{created: int, cohortid: int} How many users were created and the cohort id (0 if none).
      */
     public static function provision(int $runid, array $options = []): array {
@@ -61,7 +62,10 @@ class user_provisioner {
             'local_catquizlab_person',
             'runid = :runid AND moodleuserid IS NULL',
             ['runid' => $runid],
-            'id ASC'
+            'id ASC',
+            '*',
+            0,
+            (int) ($options['limit'] ?? 0)
         );
 
         $created = 0;
@@ -75,6 +79,40 @@ class user_provisioner {
         }
 
         return ['created' => $created, 'cohortid' => $cohortid];
+    }
+
+    /**
+     * Give a simulated person a new account, for a new generation of its sitting (#215).
+     *
+     * The engine remembers what an account has seen, on the whole site: for ten days by default it weighs down every question
+     * the account was shown (lasttimeplayedpenalty). Played with the same account, a new adaptive measurement avoids exactly
+     * the questions of the first one, and is another test than the one it stands in for. The person stays who it is — its
+     * twin, ability, profile and seeds, from which every answer comes. Only the account is new. The old one keeps its
+     * attempts, stays closed and goes with the run (simulated_account::earlier()).
+     *
+     * @param int $personid The person. An account that is not the lab's own is left as it is.
+     * @return int The account the person has now.
+     */
+    public static function renew(int $personid): int {
+        global $DB, $CFG;
+        require_once($CFG->dirroot . '/user/lib.php');
+
+        $person = $DB->get_record('local_catquizlab_person', ['id' => $personid], '*', MUST_EXIST);
+        $old = (int) $person->moodleuserid;
+        $user = $DB->get_record('user', ['id' => $old, 'deleted' => 0], 'id, email, username');
+        if (!$user || !simulated_account::is($user) || !str_starts_with($user->username, 'catlab_r' . $person->runid . '_')) {
+            return $old;
+        }
+        $new = self::create_user($person, (int) $person->runid, 'catlab', simulated_account::DOMAIN);
+        $DB->set_field('local_catquizlab_person', 'moodleuserid', $new, ['id' => $personid]);
+        course_provisioner::enrol_like($old, $new, (int) $DB->get_field('local_catquizlab_run', 'courseid', [
+            'id' => $person->runid]));
+        $cohorts = $DB->get_fieldset_select('cohort_members', 'cohortid', 'userid = ?', [$old]);
+        foreach ($cohorts as $cohortid) {
+            self::add_to_cohort((int) $cohortid, $new);
+        }
+
+        return $new;
     }
 
     /**
@@ -227,6 +265,7 @@ class user_provisioner {
                 'runid = :runid AND moodleuserid > 0',
                 ['runid' => $runid]
             ));
+            $users = array_merge($users, simulated_account::earlier($runid));
             if ($users !== []) {
                 [$insql, $params] = $DB->get_in_or_equal($contexts['shared'], SQL_PARAMS_NAMED, 'sh');
                 [$usql, $uparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'u');
@@ -369,11 +408,13 @@ class user_provisioner {
         if ($base === '') {
             $base = 'catlab_person';
         }
+        $base = \core_text::substr($base, 0, 80);
         $username = $base;
-        if ($DB->record_exists('user', ['username' => $username, 'mnethostid' => 1])) {
-            $username = $base . '_' . $personid;
+        // Taken by another person of the run with the same label, or by this one's account before (renew()).
+        for ($i = 1; $DB->record_exists('user', ['username' => $username, 'mnethostid' => 1]); $i++) {
+            $username = $base . '_' . $personid . ($i > 1 ? '_' . $i : '');
         }
-        return \core_text::substr($username, 0, 100);
+        return $username;
     }
 
     /**

@@ -394,6 +394,19 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # Every action of the interface by four roles, the wrong way and the right way, held against the database. It stops,
+      # resumes and releases everything on the site, so no spec that needs what was seeded comes after it.
+      - name: Issue 205 — every action of the interface, by role, refused or done as it says
+        if: ${{ !cancelled() }}
+        working-directory: ${{ matrix.dirroot }}/local/catquizlab/tests/playwright
+        timeout-minutes: 30
+        env:
+          MOODLE_URL: http://127.0.0.1:8000
+          MOODLE_ADMIN: ${{ env.CATLAB_ADMIN_USER }}
+          MOODLE_ADMIN_PASSWORD: ${{ env.CATLAB_ADMIN_PASSWORD }}
+          CATQUIZLAB_ACTIONS: '1'
+        run: npx playwright test
+
       # Issue 161 DoD 2: the experiment played above, deleted deeply through
       # the interface — the preview, the name typed, the button — and carried
       # out by cron's background task with the real course_delete_module()
@@ -444,6 +457,8 @@ jobs:
           mkdir -p evidence
           cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/artifacts evidence/artifacts || true
           cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/report evidence/report || true
+          cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/artifacts-actions evidence/ || true
+          cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/report-actions evidence/ || true
           cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/artifacts-deep-delete evidence/ || true
           cp -r ${{ matrix.dirroot }}/local/catquizlab/tests/playwright/report-deep-delete evidence/ || true
           cp /tmp/webserver.log evidence/webserver.log || true

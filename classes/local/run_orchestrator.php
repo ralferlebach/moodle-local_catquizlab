@@ -136,7 +136,8 @@ class run_orchestrator {
      * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
      * @param string|null $generation The setup generation of the task that asks (P03); null when not asked by a task.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
-     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool}
+     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool, waits?: bool,
+     *     partial?: bool}
      */
     public static function setup(int $runid, array $options = [], ?string $generation = null): array {
         global $DB;
@@ -158,6 +159,10 @@ class run_orchestrator {
             // Asked again under the lock: the other one may just have finished it.
             $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
             $done = [registry::STATUS_READY, registry::STATUS_RUNNING, registry::STATUS_AGGREGATING, registry::STATUS_FINISHED];
+            if ($status === registry::STATUS_CANCELLED || in_array($status, $done, true)) {
+                // It waits for no share any more (#218).
+                work_budget::forget(work_budget::SETUP, 'run:' . $runid);
+            }
             if ($status === registry::STATUS_CANCELLED) {
                 // Stopped before its setup came round (0.7.49): building it now would undo the stop.
                 run_log::record($runid, run_log::SETUP_SKIPPED, [
@@ -186,7 +191,21 @@ class run_orchestrator {
                 }
             }
 
-            $result = self::setup_locked($runid, $options);
+            // A share of the site's capacity (#218), by whichever way the setup was asked for: its task, a page, a script.
+            $share = self::share($runid, $generation === null);
+            if (!$share['ok']) {
+                run_log::record($runid, run_log::SETUP_SKIPPED, ['why' => work_budget::REASON . ': ' . $share['reason'],
+                    'retryin' => $share['retryin'], 'waitingsince' => $share['since']]);
+
+                return ['ok' => false, 'reason' => work_budget::REASON, 'stages' => [], 'concurrent' => true, 'waits' => true,
+                    'retryin' => $share['retryin']];
+            }
+            try {
+                // Asked for by a task or a page, it is done packet by packet (#219); a script does it in one go.
+                $result = self::setup_locked($runid, $options, $generation);
+            } finally {
+                work_budget::give(work_budget::SETUP, 'run:' . $runid);
+            }
             if ($generation !== null && empty($result['transient']) && empty($result['concurrent'])) {
                 // The outcome is published under the setup lock (P03), by the generation that did the work: a reset
                 // waits for this lock and cannot run between the setup's last stage and its READY or FAILED.
@@ -197,6 +216,26 @@ class run_orchestrator {
             return $result;
         } finally {
             $lock->release();
+        }
+    }
+
+    /**
+     * Take the setup's share of the site's capacity.
+     *
+     * A script on the command line has no task that asks again, so it waits here.
+     *
+     * @param int $runid The run.
+     * @param bool $notask Whether nothing else asks again.
+     * @return array{ok: bool, reason: string, retryin: int, since: int}
+     */
+    protected static function share(int $runid, bool $notask): array {
+        $until = time() + ($notask && CLI_SCRIPT && !(defined('PHPUNIT_TEST') && PHPUNIT_TEST) ? 1800 : 0);
+        while (true) {
+            $share = work_budget::take(work_budget::SETUP, 'run:' . $runid, $runid);
+            if ($share['ok'] || time() >= $until) {
+                return $share;
+            }
+            sleep(max(1, min(5, $share['retryin'])));
         }
     }
 
@@ -225,10 +264,12 @@ class run_orchestrator {
      *
      * @param int $runid The run to set up.
      * @param mixed[] $options 'questioncategoryid' for materialisation, 'template'. Polytomy follows the model.
+     * @param string|null $generation The setup's generation: it is done in packets, and the stages confirmed for this
+     *     generation are not done again; null for all in one go.
      * @return array{ok: bool, reason?: string, stages: array<string, mixed>, concurrent?: bool, transient?: bool,
-     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool}
+     *     published?: bool, failedstage?: string|null, retry?: int, retryin?: float|int, held?: bool, partial?: bool}
      */
-    protected static function setup_locked(int $runid, array $options = []): array {
+    protected static function setup_locked(int $runid, array $options = [], ?string $generation = null): array {
         global $DB;
 
         if (!environment::engine_available()) {
@@ -257,7 +298,10 @@ class run_orchestrator {
             'seed'       => $seed,
             'seeds'      => self::seeds_for($run, $definition),
             'options'    => $options,
+            'packeted'   => $generation !== null,
         ];
+        $confirmed = $generation !== null ? self::confirmed_stages($runid, $generation) : [];
+        $begun = microtime(true);
 
         // Stages stop at the first failure. Carrying on would build a test in a
         // section that does not exist, or enrol users into a course that was
@@ -279,7 +323,19 @@ class run_orchestrator {
 
                 return ['ok' => false, 'reason' => $hold, 'stages' => $stages, 'concurrent' => true, 'held' => true];
             }
+            if (in_array($stage, $confirmed, true)) {
+                continue;
+            }
+            if ($generation !== null && $stages !== [] && microtime(true) - $begun > self::PACKET_SECONDS) {
+                // Enough for one packet (#219): the next stage is the next packet's.
+                return ['ok' => false, 'reason' => self::REASON_PARTIAL, 'stages' => $stages, 'concurrent' => true,
+                    'partial' => true];
+            }
             $stages[$stage] = self::run_stage($stage, $context);
+            if (is_array($stages[$stage]) && !empty($stages[$stage]['partial'])) {
+                return ['ok' => false, 'reason' => self::REASON_PARTIAL, 'stages' => $stages, 'concurrent' => true,
+                    'partial' => true];
+            }
 
             if (self::stage_failed($stage, $stages[$stage])) {
                 $failedstage = $stage;
@@ -299,6 +355,9 @@ class run_orchestrator {
                     $failedstage = $stage;
                     break;
                 }
+            }
+            if ($generation !== null && in_array($stage, self::CONFIRMED_STAGES, true)) {
+                self::confirm_stage($runid, $generation, $stage);
             }
         }
 
@@ -321,10 +380,17 @@ class run_orchestrator {
                 || (is_array($stages[$failedstage])
                     && (string) ($stages[$failedstage]['reason'] ?? '') === experiment_container::REASON_BUSY);
             if ($transient) {
-                $tries = self::count_setup_retry($runid);
-                if ($tries <= self::TRANSIENT_SETUP_RETRIES) {
+                $busy = (string) ($stages[$failedstage]['reason'] ?? '') === experiment_container::REASON_BUSY;
+                // A course that is in use is no failure (#217, #218): many runs set up in one course take turns there.
+                $most = $busy ? self::BUSY_SETUP_RETRIES : self::TRANSIENT_SETUP_RETRIES;
+                $tries = self::count_setup_retry($runid, $busy ? 'setupbusy' : 'setupretries');
+                if ($tries <= $most) {
                     run_log::record($runid, run_log::STAGE_FAILED, ['reason' => $reason, 'transient' => true,
-                        'retry' => $tries, 'of' => self::TRANSIENT_SETUP_RETRIES], $failedstage);
+                        'retry' => $tries, 'of' => $most], $failedstage);
+                    $delay = self::TRANSIENT_SETUP_DELAY * (2 ** ($tries - 1));
+                    if ($busy) {
+                        $delay = random_int(20, 20 + 20 * min(5, $tries));
+                    }
 
                     return [
                         'ok'          => false,
@@ -333,7 +399,7 @@ class run_orchestrator {
                         'stages'      => $stages,
                         'transient'   => true,
                         'retry'       => $tries,
-                        'retryin'     => self::TRANSIENT_SETUP_DELAY * (2 ** ($tries - 1)),
+                        'retryin'     => $delay,
                     ];
                 }
             }
@@ -355,6 +421,58 @@ class run_orchestrator {
         ])->trigger();
 
         return ['ok' => true, 'stages' => $stages];
+    }
+
+    /** @var string A packet of the setup is done; the next one follows (#219): nothing failed. */
+    public const REASON_PARTIAL = 'setup_partial';
+
+    /** @var int Seconds after which a setup's task leaves the next stage to the next packet. */
+    public const PACKET_SECONDS = 90;
+
+    /** @var int People given an account and enrolled per packet. */
+    public const PACKET_PEOPLE = 200;
+
+    /** @var string The people of the run are stored, their accounts may not be there yet. */
+    protected const STEP_PERSONS = 'persons';
+
+    /** @var string[] The stages not done again in a later packet: what follows is cheap to check and is checked. */
+    protected const CONFIRMED_STAGES = [self::STAGE_SCALES, self::STAGE_MATERIALISE, self::STAGE_CONTAINER, self::STAGE_PEOPLE];
+
+    /** @var int|null Tests: people per packet. */
+    public static ?int $people = null;
+
+    /**
+     * The stages confirmed for a setup's generation.
+     *
+     * @param int $runid The run.
+     * @param string $generation The generation.
+     * @return string[]
+     */
+    protected static function confirmed_stages(int $runid, string $generation): array {
+        global $DB;
+
+        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
+        $done = (array) ($manifest['lifecycle']['setupdone'] ?? []);
+
+        return ($done['generation'] ?? null) === $generation ? array_map('strval', (array) ($done['stages'] ?? [])) : [];
+    }
+
+    /**
+     * Confirm a stage for a setup's generation, when what it wrote is committed.
+     *
+     * @param int $runid The run.
+     * @param string $generation The generation.
+     * @param string $stage The stage.
+     * @return void
+     */
+    protected static function confirm_stage(int $runid, string $generation, string $stage): void {
+        global $DB;
+
+        $stages = self::confirmed_stages($runid, $generation);
+        $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
+        $manifest['lifecycle']['setupdone'] = ['generation' => $generation,
+            'stages' => array_values(array_unique(array_merge($stages, [$stage])))];
+        $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
     }
 
     /**
@@ -380,6 +498,9 @@ class run_orchestrator {
     /** @var int Setups retried by themselves after a transient engine answer (#186 AK03): bounded, then failed. */
     public const TRANSIENT_SETUP_RETRIES = 3;
 
+    /** @var int Setups asked again because their course was in use: over an hour of it, then something else is wrong. */
+    public const BUSY_SETUP_RETRIES = 60;
+
     /** @var int Seconds before the first such retry; doubled for each further one. */
     public const TRANSIENT_SETUP_DELAY = 60;
 
@@ -387,14 +508,15 @@ class run_orchestrator {
      * Count one more transient retry of a run's setup, in its manifest; a reset clears it with the lifecycle.
      *
      * @param int $runid The run.
+     * @param string $what setupretries, or setupbusy for a course in use.
      * @return int The retry this is (1 for the first).
      */
-    protected static function count_setup_retry(int $runid): int {
+    protected static function count_setup_retry(int $runid, string $what = 'setupretries'): int {
         global $DB;
 
         $manifest = json_decode((string) $DB->get_field('local_catquizlab_run', 'manifestjson', ['id' => $runid]), true) ?: [];
-        $tries = (int) ($manifest['lifecycle']['setupretries'] ?? 0) + 1;
-        $manifest['lifecycle']['setupretries'] = $tries;
+        $tries = (int) ($manifest['lifecycle'][$what] ?? 0) + 1;
+        $manifest['lifecycle'][$what] = $tries;
         $DB->set_field('local_catquizlab_run', 'manifestjson', json_encode($manifest, JSON_UNESCAPED_SLASHES), ['id' => $runid]);
 
         return $tries;
@@ -560,7 +682,7 @@ class run_orchestrator {
      * retrieved through the engine's own path. Anything less is a pool the test
      * cannot actually be played from.
      *
-     * @param array $result The materialisation stage result.
+     * @param mixed[] $result The materialisation stage result.
      * @return bool
      */
     /**
@@ -938,6 +1060,16 @@ class run_orchestrator {
                 'reused'   => true,
             ];
         }
+        // Added by a setup that was cut off before the run knew of it (#219): taken over where it is what this run defines,
+        // instead of a second one beside it.
+        $unbound = test_provisioner::unbound($runid, $container['courseid']);
+        if ($unbound > 0) {
+            run_registry::bind_activity($runid, $unbound);
+            if (provisioning_check::compare($runid)['ok']) {
+                return ['failed' => false, 'testcmid' => $unbound, 'section' => $container['sectionnum'], 'reused' => true];
+            }
+            run_registry::bind_activity($runid, 0);
+        }
         // The definition is the only source for strategy, budgets and SE
         // bounds. Passing just the name here is what let two experimentally
         // different cells run with identical CAT settings.
@@ -949,7 +1081,7 @@ class run_orchestrator {
         try {
             $testcmid = test_provisioner::create($runid, $root, self::subscale_ids($runid), $options);
         } catch (\moodle_exception $e) {
-            if ($e->errorcode !== 'container:sectionbusy') {
+            if (!in_array($e->errorcode, course_gate::PASSING, true)) {
                 throw $e;
             }
             // Another run's setup is adding its activity to the course: tried again within the setup's own bound.
@@ -995,15 +1127,20 @@ class run_orchestrator {
             return ['failed' => true, 'reason' => person_integrity::REASON_DUPLICATE_TWINS,
                 'duplicates' => $before['duplicates']];
         }
-        $persons = person_generator::generate_and_persist(
-            $runid,
-            $context['definition'],
-            (int) $context['seeds']['person'],
-            [
-                'deviationseed' => (int) $context['seeds']['deviation'],
-                'replication'   => (int) ($context['run']->replication ?? 1),
-            ]
-        );
+        $packeted = !empty($context['packeted']);
+        $generation = $packeted ? run_lifecycle::setup_generation($runid) : '';
+        // Drawn and stored in one commit: they come from one sequence of random numbers, so there are no parts of it.
+        $persons = $packeted && in_array(self::STEP_PERSONS, self::confirmed_stages($runid, $generation), true)
+            ? $before['rows']
+            : person_generator::generate_and_persist(
+                $runid,
+                $context['definition'],
+                (int) $context['seeds']['person'],
+                [
+                    'deviationseed' => (int) $context['seeds']['deviation'],
+                    'replication'   => (int) ($context['run']->replication ?? 1),
+                ]
+            );
         // The stage's postcondition (#116, POP-005): as many people as planned,
         // each a different twin. Without it, the attempts stage is not reached.
         $planned = person_generator::planned_count($context['definition']);
@@ -1013,7 +1150,16 @@ class run_orchestrator {
                 'planned' => $planned, 'rows' => $after['rows'], 'distinct' => $after['distinct'],
                 'duplicates' => $after['duplicates']];
         }
-        $users = user_provisioner::provision($runid);
+        if ($packeted) {
+            self::confirm_stage($runid, $generation, self::STEP_PERSONS);
+        }
+        // Accounts and enrolments a packet at a time (#219): whoever has none yet, whatever an earlier try got done.
+        $limit = $packeted ? (self::$people ?? self::PACKET_PEOPLE) : 0;
+        $users = user_provisioner::provision($runid, ['limit' => $limit]);
+        $course = course_provisioner::provision($runid, ['limit' => $limit]);
+        if (!empty($course['more']) || $limit > 0 && $users['created'] >= $limit) {
+            return ['partial' => true, 'persons' => $persons, 'users' => $users, 'course' => $course];
+        }
 
         // No starting abilities are written. They used to be: one row per
         // person per scale, all at 0.0, on the belief that the engine needed a
@@ -1027,8 +1173,6 @@ class run_orchestrator {
         // A person nobody knows anything about should have no prior. The
         // engine's own default for an empty context is sd = 1, which is one.
         $seeded = user_provisioner::remove_seeded_parameters($runid);
-
-        $course = course_provisioner::provision($runid);
 
         // The last word before the test is created: everything the engine
         // caches about scales, contexts and items describes this run now —

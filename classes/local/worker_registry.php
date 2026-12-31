@@ -1619,7 +1619,7 @@ class worker_registry {
      *
      * @return string|null
      */
-    protected static function host(): ?string {
+    public static function host(): ?string {
         $host = gethostname();
 
         return $host === false || $host === '' ? null : $host;

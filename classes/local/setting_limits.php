@@ -37,6 +37,7 @@ class setting_limits {
         'worker_max_jobs' => [0, 100000, false],
         'worker_concurrency' => [1, 2000, false],
         'worker_safety_cap' => [0, 2000, false],
+        'setup_slots' => [0, 100, false],
         'dbreadiness_coverage' => [1, 100, false],
         'dbreadiness_reserve' => [0, 100000, false],
         // From 256 MiB: the number is in bytes, and "64" is a mistake for 64 GiB.

@@ -103,6 +103,14 @@ class research_codebook {
                     . 'subscale, also where the engine gave that subscale no estimate.',
                 'de' => 'Welche Engine-Skala welche Skala des Designs ist, je Lauf: verbindet ein gestelltes Item mit '
                     . 'seiner Subskala, auch wo die Engine für die Subskala keine Schätzung gab.'],
+            'remeasurements' => ['key' => ['attemptid', 'number'], 'joins' => ['attemptid' => 'attempts.attemptid',
+                'runid, personid' => 'twins.runid, twins.personid'],
+                'en' => 'Sittings without a result that were measured again from the first question, one row per new '
+                    . 'measurement: how the one before ended, when and why it was approved, what came of it. The one before is '
+                    . 'in no other table. Empty where nothing was measured again.',
+                'de' => 'Testbearbeitungen ohne Ergebnis, die ab der ersten Frage neu gemessen wurden, eine Zeile je '
+                    . 'Nachmessung: wie die vorige endete, wann und warum sie freigegeben wurde, was daraus wurde. Die vorige '
+                    . 'steht in keiner anderen Tabelle. Leer, wo nichts neu gemessen wurde.'],
             // The CLASSIC reference from another campaign (#198), when one is assigned (else the tables are empty).
             'classic_reference' => ['key' => ['assignmentid'], 'joins' => ['targetexperimentid' =>
                 'experiments.experimentid'],
@@ -445,6 +453,48 @@ class research_codebook {
                 . 'Versuchs ersetzt), stored-unverified, missing, ambiguous.'),
             'serule' => $c('integer', 'Version of the standard-error rule applied (se_source).', 'Version der angewandten '
                 . 'Standardfehler-Regel (se_source).'),
+            // Measured again (#215).
+            'remeasurements' => $c(
+                'integer',
+                'New measurements of this sitting from the first question; 0 for nearly all.',
+                'Nachmessungen dieser Bearbeitung ab der ersten Frage; bei fast allen 0.'
+            ),
+            'originalend' => $c('string', 'How its first measurement ended (reason code); empty without a new one.', 'Wie ihre '
+                . 'erste Messung endete (Grundcode); leer ohne Nachmessung.'),
+            'itemsequence' => $c('string', 'Order of the items against the measurement before: same, prefix (one goes on where '
+                . 'the other ended), different.', 'Reihenfolge der Items gegenüber der vorigen Messung: same, prefix (die eine '
+                . 'geht weiter, wo die andere endete), different.'),
+            'number' => $c('integer', 'Which new measurement of the sitting: 1 for the first.', 'Die wievielte Nachmessung der '
+                . 'Bearbeitung: 1 für die erste.'),
+            'kind' => $c(
+                'string',
+                'exhausted (failed for good) or technical (closed by the time limit or an engine error).',
+                'exhausted (endgültig fehlgeschlagen) oder technical (durch Zeitlimit oder Engine-Fehler geschlossen).'
+            ),
+            'previousend' => $c('string', 'How the measurement before ended (reason code).', 'Wie die vorige Messung endete '
+                . '(Grundcode).'),
+            'state' => $c('string', 'approved (its turn has not come), requeued (measured again) or refused (something had '
+                . 'changed; the sitting is as it was).', 'approved (noch nicht an der Reihe), requeued (neu gemessen) oder '
+                . 'refused (etwas hatte sich geändert; die Bearbeitung ist unverändert).'),
+            'refusal' => $c('string', 'Why it was refused.', 'Warum abgelehnt.'),
+            'note' => $c('string', 'Why it was approved, as written.', 'Warum freigegeben, wie eingegeben.'),
+            'approvedat' => $c('string', 'When it was approved (ISO 8601).', 'Wann freigegeben (ISO 8601).'),
+            'doneat' => $c('string', 'When it was put back or refused (ISO 8601).', 'Wann neu eingereiht oder abgelehnt '
+                . '(ISO 8601).'),
+            'previousengineattemptid' => $c('integer', 'Engine attempt of the measurement before.', 'Engine-Versuch der vorigen '
+                . 'Messung.'),
+            'previousexecutionid' => $c('integer', 'Its last execution.', 'Deren letzte Ausführung.'),
+            'previousruntimems' => $c('integer', 'Its running time.', 'Deren Laufzeit.', 'ms'),
+            'previousitems' => $c('integer', 'Items it had played.', 'Darin gespielte Items.'),
+            'followingstatus' => $c('integer', 'Status of the sitting after it: 0 queued, 10 running, 20 collected, 30 '
+                . 'validated, 40 failed.', 'Status der Bearbeitung danach: 0 wartet, 10 läuft, 20 eingesammelt, 30 validiert, 40 '
+                . 'fehlgeschlagen.'),
+            'followingend' => $c('string', 'How the new measurement ended (reason code).', 'Wie die Nachmessung endete '
+                . '(Grundcode).'),
+            'followingitems' => $c('integer', 'Items it played.', 'Darin gespielte Items.'),
+            'commonitems' => $c('integer', 'Items both measurements answered.', 'Von beiden Messungen beantwortete Items.'),
+            'sameanswers' => $c('integer', 'Of these, answered alike; must be all.', 'Davon gleich beantwortet; müssen alle '
+                . 'sein.'),
             // Steps.
             'subscaleid' => $c('integer', 'Engine scale the question was played on.', 'Engine-Skala, auf der die Frage gespielt '
                 . 'wurde.'),

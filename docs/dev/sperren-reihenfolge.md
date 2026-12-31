@@ -66,6 +66,13 @@ Seit 0.7.98 außerdem, immer von außen nach innen:
    Prozessen auf PostgreSQL und MariaDB. Die Vorgangssperre `op<id>` liegt außen: der Stopp nimmt unter ihr je
    Bearbeitung deren Sperre (Unterbrechung per CAS auf die genaue Ausführung) und den Zaun nur in seinem ersten Commit.
 
+9. **Setup → Kapazitätsanteil → Kurssperre → Zeilen** (seit 2026123100, #217/#218/#219): Der Anteil
+   (`local_catquizlab_budget`, `share<n>`) wird nach der Laufsperre genommen und nie gewartet; ohne Anteil endet die Aufgabe
+   und wird später wieder gefragt. Die Zuteilung selbst steht kurz unter `admission`; darunter keine andere Sperre. Die
+   Kurssperre wird in jedem Schritt nur per bedingtem `UPDATE` gewechselt, die Änderung läuft unter `local_catquizlab_section`.
+   Eine Kettenzeile (`local_catquizlab_chain`) wird vor den Zeilen der Versuche gesperrt, der Zaun bleibt innen. Übersicht:
+   [kurssperre-kapazitaet-pakete.md](kurssperre-kapazitaet-pakete.md).
+
 Lange Arbeit (Setup, Löschen, Aggregation) läuft nie unter der Queue- oder der Claim-Sperre.
 
 Der Claim-Pfad (`job_claim`, `experiment_stop::close_sittings()`) nimmt **keine** Bearbeitungssperre, während er die

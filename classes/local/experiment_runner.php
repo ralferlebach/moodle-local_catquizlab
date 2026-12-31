@@ -164,12 +164,13 @@ class experiment_runner {
      *
      * The runs of the sweep are created when there are none; every draft run is then started, each by its own setup
      * task (run_lifecycle::start_drafts(), the orchestrator), so that a sweep of hundreds of runs is not one long
-     * request. Runs that are ready hand out their sittings as soon as they are.
+     * request. Runs that are ready hand out their sittings as soon as they are. A large sweep is started packet by
+     * packet (#219): what is left for the packets behind this one is `later`.
      *
      * Idempotent: runs are created only when the experiment has none, and only draft runs are started.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, created: int, started: int, blocked: int, reason: string}
+     * @return array{ok: bool, created: int, started: int, blocked: int, reason: string, later?: int}
      */
     public static function prepare_in_background(int $experimentid): array {
         global $DB;
@@ -196,6 +197,7 @@ class experiment_runner {
             'started' => (int) $started['started'],
             'blocked' => (int) $started['blocked'],
             'reason'  => (string) $started['reason'],
+            'later'   => $started['later'],
         ];
     }
 

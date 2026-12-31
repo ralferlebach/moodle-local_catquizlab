@@ -151,6 +151,12 @@ class oracle_answer extends external_api {
                 if ($run === null || $person === null) {
                     return self::refused(oracle_binding::NO_PERSON);
                 }
+                if (\local_catquizlab\local\course_gate::holds($runid, $attemptid, $execution)) {
+                    // The course is about to be changed (#217). The worker has a question on its page and no request under
+                    // way: it stays there until it is answered. Nothing is computed, nothing is lost.
+                    return ['refusal' => \local_catquizlab\local\course_gate::REFUSAL, 'kind' => 'hold', 'retryable' => true]
+                        + self::not_ready(get_string('oracle:hold', 'local_catquizlab'));
+                }
                 $resolved = self::resolve($run, $person, $presented['questionid']);
                 if ($resolved === null) {
                     return self::not_ready(get_string('oracle:notready', 'local_catquizlab'));
@@ -256,7 +262,8 @@ class oracle_answer extends external_api {
             'refusal'  => new external_value(PARAM_ALPHANUMEXT, 'Refused: the reason code (oracle_binding).', VALUE_OPTIONAL, ''),
             'kind'     => new external_value(
                 PARAM_ALPHA,
-                'Refused: transient (ask again), lease (stop the sitting), state or identity (hold it).',
+                'Refused: transient (ask again), hold (stay on the question and ask again until answered), lease (stop the '
+                    . 'sitting), state or identity (hold it).',
                 VALUE_OPTIONAL,
                 ''
             ),

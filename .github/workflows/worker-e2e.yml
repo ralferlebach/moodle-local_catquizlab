@@ -760,20 +760,43 @@ jobs:
           --minanswers=15 --minutes=12 --expect-recovered=6
           --expect-recovered-reasons=submit_cdp_timeout:2,submit_connect_failed:4 --pairs=/tmp/pairs-recovery.csv
 
-      - name: Issue 187 — a server error on an answer is reconciled, one before a resumed sitting's page is transient; same engine attempt, no identity verdict, no pause
+      - name: Issue 187 — a server error on an answer is reconciled, one passing error before a resumed page is got over in the same execution (#216); same engine attempt, no pause
         working-directory: ${{ matrix.dirroot }}
-        # Two retries per sitting, each after its backoff (60 s, 120 s).
-        timeout-minutes: 22
+        # One retry per sitting, after its backoff (60 s).
+        timeout-minutes: 14
         env:
           MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
           # Four sittings played by four workers. In each sitting's first execution the server itself answers the
           # fourth answer POST with HTTP 500 before it stores anything (the lab's request hook of a test site, asked
           # for by a header): reconciled as not stored and sent again. The eighth answer ends the execution; in the
-          # second execution the server answers the first view of the activity with HTTP 500 — the CLARA case of
-          # 05.12.2026, run 135. That execution fails as the server's transient error with its primary error kept
-          # (not "no Continue", not identity_mismatch), the third goes on in the same engine attempt and question
-          # usage to the end: no sitting held, no run paused, every question answered exactly once.
+          # second execution the server answers the first view of the activity with HTTP 500 and the next one with the
+          # page: the worker opens it again and goes on. No execution fails on it and no try is used; the error stays
+          # on record, by the worker and by the server's own line. Every question answered exactly once.
           CATQUIZLAB_FAULTS: servererror@4,endexecution@8,resumeerror@1
+        run: |
+          # A test site for the server's fault; the retries without their random spread (#120), so that the
+          # retry of each sitting comes after its backoff alone. Both put back afterwards.
+          # Core's admin/cli lives in the core root, not in dirroot (moodle/public on Moodle 5).
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --name=local_catquizlab_testfaults --set=1
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          trap 'cfg --name=local_catquizlab_testfaults --unset;
+            cfg --component=local_catquizlab --name=retry_spread --unset' EXIT
+          php local/catquizlab/cli/smoke.php --strategy=fastest --persons=4 --concurrency=4 \
+            --minanswers=15 --minutes=10 --no-navigation-failures --expect-injected-ends=4 \
+            --expect-reopened=4 --expect-answers=20 --expect-recovered=4 --expect-recovered-reasons=submit_http_5xx:4
+
+      - name: Issue 216 — a page that fails all five times ends the execution as the server's error; the next one resumes, no identity verdict, no pause
+        working-directory: ${{ matrix.dirroot }}
+        # Two retries per sitting, each after its backoff (60 s, 120 s).
+        timeout-minutes: 22
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          # The CLARA case of 05.12.2026, run 135: in each sitting's second execution the server fails the activity page
+          # every time it is opened, five times over 37 s. That execution fails as the server's transient error with
+          # its primary error kept (not "no Continue", not identity_mismatch); the third goes on in the same engine
+          # attempt and question usage to the end: no sitting held, no run paused.
+          CATQUIZLAB_FAULTS: endexecution@8,resumeerror@1,resumeerror@2,resumeerror@3,resumeerror@4,resumeerror@5
         run: |
           # A test site for the server's fault; the retries without their random spread (#120), so that the two
           # retries of each sitting come after their backoff alone. Both put back afterwards.
@@ -785,7 +808,7 @@ jobs:
             cfg --component=local_catquizlab --name=retry_spread --unset' EXIT
           php local/catquizlab/cli/smoke.php --strategy=fastest --persons=4 --concurrency=4 \
             --minanswers=15 --minutes=16 --no-navigation-failures --expect-injected-ends=4 \
-            --expect-server-errors=4 --expect-recovered=4 --expect-recovered-reasons=submit_http_5xx:4
+            --expect-server-errors=4 --expect-answers=20
 
       - name: Issue 179 — the host's time limit closes an attempt, the retry collects it as technical, an explicit recovery plays a new generation; a regular adaptive end beside it
         working-directory: ${{ matrix.dirroot }}
@@ -809,6 +832,28 @@ jobs:
           php local/catquizlab/cli/timeout_recovery_check.php --experimentid="$e" --minutes=20 \
             | tee "$GITHUB_WORKSPACE/evidence/timeout-recovery.txt"
           php local/catquizlab/cli/export_lifecycle.php --experimentid="$e" > "$GITHUB_WORKSPACE/evidence/timeout-recovery-lifecycle.ndjson"
+
+      # Issue 215 DoD02: the same end by the time limit, then chosen on the page "Measure again": the classical test and an
+      # adaptive one. The same person meets the same questions first and answers them the same; the control is untouched.
+      - name: Issue 215 — a sitting closed by the time limit measured again from the first question, classical and adaptive
+        working-directory: ${{ matrix.dirroot }}
+        timeout-minutes: 30
+        env:
+          MOODLE_ROOT: ${{ github.workspace }}/${{ matrix.dirroot }}
+          CATQUIZLAB_FAULTS: endexecution@6
+        run: |
+          set -o pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cfg() { php "$GITHUB_WORKSPACE/${{ matrix.coreroot }}/admin/cli/cfg.php" "$@"; }
+          cfg --component=local_catquizlab --name=retry_spread --set=0
+          trap 'cfg --component=local_catquizlab --name=retry_spread --unset' EXIT
+          for strategies in classic,fastest fastest,relsubs; do
+            php local/catquizlab/cli/smoke.php --strategies="$strategies" --persons=1 --minanswers=15 --prepare-only \
+              --keep --summary=/tmp/remeasure-prepared.json
+            e=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["experimentid"])' /tmp/remeasure-prepared.json)
+            php local/catquizlab/cli/timeout_recovery_check.php --experimentid="$e" --minutes=12 --remeasure \
+              | tee -a "$GITHUB_WORKSPACE/evidence/remeasure.txt"
+          done
 
       # Accepted and closed (#100): by hand only (input "historical"). The navigation and fault regressions of every
       # run stay — the strategies played to their results, the long sittings, the lost and late responses above.

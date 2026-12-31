@@ -77,14 +77,14 @@ function benchui_seed(int $runs, int $sittings): int {
             'usermodified' => 0, 'timecreated' => $now, 'timemodified' => $now]);
         $root = $runid * 100;
         $maps = [(object) ['runid' => $runid, 'level' => scale_provisioner::LEVEL_ROOT, 'catscaleid' => $root,
-            'parentcatscaleid' => 0, 'contextid' => 1, 'nodekey' => 'root', 'generation' => 1,
+            'parentcatscaleid' => 0, 'contextid' => 0, 'nodekey' => 'root', 'generation' => 1,
             'categoryindex' => null, 'subscaleindex' => null, 'timecreated' => $now]];
         $items = [];
         foreach ([1, 2] as $c) {
             foreach ([1, 2] as $s) {
                 $scale = $root + $c * 10 + $s;
                 $maps[] = (object) ['runid' => $runid, 'level' => scale_provisioner::LEVEL_SUBSCALE, 'catscaleid' => $scale,
-                    'parentcatscaleid' => $root, 'contextid' => 1, 'nodekey' => "c{$c}s{$s}", 'generation' => 1,
+                    'parentcatscaleid' => $root, 'contextid' => 0, 'nodekey' => "c{$c}s{$s}", 'generation' => 1,
                     'categoryindex' => $c, 'subscaleindex' => $s, 'timecreated' => $now];
                 for ($n = 1; $n <= 3; $n++) {
                     $key = "r1:2pl:c{$c}:s{$s}:i{$n}";

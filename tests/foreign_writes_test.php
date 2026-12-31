@@ -40,11 +40,11 @@ final class foreign_writes_test extends \advanced_testcase {
         // Moodle.
         'adaptivequiz_attempt' => ['engine_dryrun::first_question'],
         'config_plugins' => ['global_control::locked', 'global_control::write'],
-        'files' => ['provider::forget'],
+        'files' => ['provider::forget_one'],
         'question_bank_entries' => ['materialiser::flush_idnumbers', 'materialiser::set_idnumber'],
         'question_categories' => ['core_compat::top_question_category', 'experiment_container::question_category'],
         'question_usages' => ['purger::delete_engine_objects'],
-        'task_adhoc' => ['purger::delete_tasks_for_run', 'purger::kill_tasks', 'runs::'],
+        'task_adhoc' => ['purger::delete_tasks_for_run', 'purger::kill_tasks', 'runs::', 'work_budget::wake'],
         'task_scheduled' => ['upgrade::xmldb_local_catquizlab_upgrade'],
         'external_tokens' => ['upgrade::local_catquizlab_upgrade_renew_worker_token'],
         'user' => ['simulated_account::close', 'simulated_account::open', 'uninstall::xmldb_local_catquizlab_uninstall',
@@ -61,9 +61,13 @@ final class foreign_writes_test extends \advanced_testcase {
             'user_provisioner::remove_run_parameters', 'user_provisioner::seed_person_parameters'],
     ];
 
-    /** @var string[] Functions that write to a table named by a variable: all of them the plugin's own tables. */
-    protected const BY_VARIABLE = ['log_view::prune', 'progress_provenance::add', 'provider::forget', 'provider::forget_in_json',
-        'purger::delete_experiment', 'purger::delete_lab_rows', 'purger::delete_results', 'run_lifecycle::reset_locked'];
+    /**
+     * @var string[] Functions that write to a table named by a variable: the plugin's own tables, but for log_cleanup, which
+     *     deletes the simulation's entries from Moodle's logs on request (log_cleanup::TABLES, log_cleanup_test).
+     */
+    protected const BY_VARIABLE = ['log_cleanup::packet', 'log_view::prune', 'progress_provenance::add',
+        'provider::forget_in_json', 'provider::forget_one', 'purger::delete_experiment', 'purger::delete_lab_rows',
+        'purger::delete_results', 'run_lifecycle::reset_locked'];
 
     /**
      * Every direct write of the delivered code to a table that is not the plugin's own.

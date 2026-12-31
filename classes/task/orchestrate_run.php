@@ -82,6 +82,25 @@ class orchestrate_run extends \core\task\adhoc_task {
             mtrace("local_catquizlab: run {$runid} is being set up by another process; retried later.");
             throw new \moodle_exception('setupbusy', 'local_catquizlab', '', $runid);
         }
+        if (!empty($result['waits'])) {
+            // No share of the site's capacity free (#218): not a failure and no try used up. Asked again, sooner when a
+            // share is given back.
+            $retryin = (int) ($result['retryin'] ?? 60);
+            $taskid = self::queue($runid, $options, (int) ($data->retry ?? 0), time() + $retryin, $generation, [
+                'waits' => (int) ($data->waits ?? 0) + 1, 'packet' => (int) ($data->packet ?? 0)]);
+            \local_catquizlab\local\work_budget::asked_by(\local_catquizlab\local\work_budget::SETUP, 'run:' . $runid, $taskid);
+            mtrace("local_catquizlab: run {$runid} setup waits for its turn; asked again in {$retryin} s.");
+
+            return;
+        }
+        if (!empty($result['partial'])) {
+            // One packet of the setup is confirmed (#219): the next one is another task's, which takes its share anew.
+            $packet = (int) ($data->packet ?? 0) + 1;
+            self::queue($runid, $options, (int) ($data->retry ?? 0), 0, $generation, ['packet' => $packet]);
+            mtrace("local_catquizlab: run {$runid} setup: packet {$packet} done, the next one is queued.");
+
+            return;
+        }
         if (!empty($result['concurrent'])) {
             // Another process holds or finished this run's setup: its outcome is
             // that one's to report, not this task's (#116).
@@ -125,15 +144,25 @@ class orchestrate_run extends \core\task\adhoc_task {
      * @param int $retry The transient retry this is, 0 for a first setup.
      * @param int $at When, 0 for now.
      * @param string $generation The run's setup generation (run_lifecycle::setup_generation()), P03.
-     * @return void
+     * @param int[] $marks What tells this task from the one before: how often it has waited for its turn (waits, #218), and
+     *     the packets done (packet, #219).
+     * @return int The task's id, 0 when the same one was queued already.
      */
-    public static function queue(int $runid, array $options = [], int $retry = 0, int $at = 0, string $generation = ''): void {
+    public static function queue(
+        int $runid,
+        array $options = [],
+        int $retry = 0,
+        int $at = 0,
+        string $generation = '',
+        array $marks = []
+    ): int {
         $task = new self();
         $task->set_custom_data(['runid' => $runid, 'options' => $options, 'generation' => $generation]
-            + ($retry > 0 ? ['retry' => $retry] : []));
+            + ($retry > 0 ? ['retry' => $retry] : []) + array_filter($marks));
         if ($at > 0) {
             $task->set_next_run_time($at);
         }
-        \core\task\manager::queue_adhoc_task($task, true);
+
+        return (int) \core\task\manager::queue_adhoc_task($task, true);
     }
 }

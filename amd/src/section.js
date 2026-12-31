@@ -25,6 +25,7 @@ import {getStrings} from 'core/str';
 import Templates from 'core/templates';
 import {reload} from 'local_catquizlab/page_reload';
 import {createLoader} from 'local_catquizlab/section_loader';
+import {init as keepView} from 'local_catquizlab/viewstate';
 
 /** @type {Map<Element, object>} The loader of each part. */
 const loaders = new Map();
@@ -72,6 +73,7 @@ const loaderOf = (part, strings) => {
             part.removeAttribute('aria-busy');
             part.dataset.sectionState = 'loaded';
             Templates.replaceNodeContents(part, html, '');
+            part.dispatchEvent(new CustomEvent('catquizlab:sectionloaded', {bubbles: true}));
         },
         failed: () => {
             part.removeAttribute('aria-busy');
@@ -98,6 +100,27 @@ const loaderOf = (part, strings) => {
  */
 const partsOf = (details) => Array.from(details.querySelectorAll('[data-section]'))
     .filter((part) => part.closest('details') === details);
+
+/**
+ * Make a part again for another selection of its own: its search, its pages.
+ *
+ * @param {Element} part The part.
+ * @param {object} filter The selection by name.
+ * @param {string[]} strings What it says while loading and when it failed.
+ */
+const reselect = (part, filter, strings) => {
+    part.dataset.sectionFilter = JSON.stringify(filter);
+    // Where the reader is, once it is made again: at the search, not at the top of the page.
+    part.addEventListener('catquizlab:sectionloaded', () => {
+        const target = part.querySelector('[data-section-form] input[type="search"]');
+        if (target && (document.activeElement === document.body || part.contains(document.activeElement))) {
+            target.focus({preventScroll: true});
+        }
+    }, {once: true});
+    const loader = loaderOf(part, strings);
+    loader.stale();
+    loader.open();
+};
 
 /** @type {number} Between two questions whether another request has finished computing, in milliseconds. */
 const PENDING_INTERVAL = 3000;
@@ -160,6 +183,8 @@ export const init = async() => {
         return;
     }
     listening = true;
+    // What stood open stands open again before anything is loaded for it.
+    keepView();
     const strings = await getStrings(['section:loading', 'section:failed', 'section:retry']
         .map((key) => ({key, component: 'local_catquizlab'})));
     const open = (details) => partsOf(details).forEach((part) => loaderOf(part, strings).open());
@@ -169,6 +194,24 @@ export const init = async() => {
             open(e.target);
         }
     }, true);
+    document.addEventListener('submit', (e) => {
+        const part = e.target.closest('[data-section]');
+        if (part && e.target.matches('[data-section-form]')) {
+            e.preventDefault();
+            const fields = Object.fromEntries(new FormData(e.target));
+            delete fields.runid;
+            reselect(part, fields, strings);
+        }
+    });
+    document.addEventListener('click', (e) => {
+        const link = e.target.closest('a[data-section-set]');
+        const part = link && link.closest('[data-section]');
+        // Another tab or window is asked for: the page without script answers there.
+        if (part && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+            e.preventDefault();
+            reselect(part, JSON.parse(link.dataset.sectionSet), strings);
+        }
+    });
     // Open already: a link into the part, or a card the page remembered as open.
     document.querySelectorAll('details[open]').forEach(open);
     const pending = document.querySelector('[data-region="catquizlab-pending"]');

@@ -224,65 +224,98 @@ class experiment_container {
         // The check and the creation under one lock per course (#186, finding of 09.12.2026): two runs of one experiment
         // set up at once found no section and created two; two experiments at once took the same section number. The
         // experiment's row is read again under the lock; a section that exists is reused, nothing is deleted.
-        $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_section')->get_lock('course' . $courseid, 30);
-        if (!$lock) {
-            return $failure(self::REASON_BUSY);
+        // An existing section needs no change of the course: found without closing it to the sittings played in it (#217).
+        $there = self::section_of($experimentid, $courseid);
+        if ($there !== null) {
+            return $there;
         }
         try {
-            $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
-
-            // An existing section is reused, as long as it is still there and still
-            // belongs to the configured course.
-            if (!empty($experiment->sectionid)) {
-                $section = $DB->get_record('course_sections', [
-                    'id'     => $experiment->sectionid,
-                    'course' => $courseid,
-                ]);
-                if ($section) {
-                    return [
-                        'ok'         => true,
-                        'courseid'   => $courseid,
-                        'sectionid'  => (int) $section->id,
-                        'sectionnum' => (int) $section->section,
-                        'reason'     => null,
-                    ];
-                }
+            return course_gate::change($courseid, 'addsection', static function () use ($experimentid, $course, $failure): array {
+                return self::add_section($experimentid, $course, $failure);
+            });
+        } catch (\moodle_exception $e) {
+            if (in_array($e->errorcode, course_gate::PASSING, true)) {
+                return $failure(self::REASON_BUSY);
             }
+            throw $e;
+        }
+    }
 
-            require_once($CFG->dirroot . '/course/lib.php');
+    /**
+     * The experiment's section, where it is still there and still belongs to the course.
+     *
+     * @param int $experimentid The experiment.
+     * @param int $courseid The configured course.
+     * @return array{ok: bool, courseid: int, sectionid: int, sectionnum: int, reason: ?string}|null
+     */
+    protected static function section_of(int $experimentid, int $courseid): ?array {
+        global $DB;
 
-            // The section and its assignment to the experiment in one commit (re-audit 11.12.2026, #186): a crash between
-            // the two left a section nobody owned, and the next setup created another. Now either both are there or
-            // neither; the next setup finds the assignment or creates the one section.
-            $transaction = $DB->start_delegated_transaction();
-            try {
-                $section = self::create_section($course, self::section_name($experiment));
-                if ($section === null) {
-                    $transaction->allow_commit();
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, sectionid', MUST_EXIST);
+        $section = empty($experiment->sectionid) ? false : $DB->get_record('course_sections', [
+            'id'     => $experiment->sectionid,
+            'course' => $courseid,
+        ]);
 
-                    return $failure(self::REASON_NO_SECTION);
-                }
-                $DB->update_record('local_catquizlab_experiment', (object) [
-                    'id'           => $experimentid,
-                    'courseid'     => $courseid,
-                    'sectionid'    => (int) $section->id,
-                    'timemodified' => time(),
-                ]);
-                if (isset(self::$faults['aftersection'])) {
-                    (self::$faults['aftersection'])((int) $section->id);
-                }
+        return $section ? [
+            'ok'         => true,
+            'courseid'   => $courseid,
+            'sectionid'  => (int) $section->id,
+            'sectionnum' => (int) $section->section,
+            'reason'     => null,
+        ] : null;
+    }
+
+    /**
+     * Create the experiment's section, called while the course is this process's alone.
+     *
+     * @param int $experimentid The experiment.
+     * @param \stdClass $course The course.
+     * @param \Closure $failure The answer for a reason.
+     * @return array{ok: bool, courseid: int, sectionid: int, sectionnum: int, reason: ?string}
+     */
+    protected static function add_section(int $experimentid, \stdClass $course, \Closure $failure): array {
+        global $CFG, $DB;
+
+        $courseid = (int) $course->id;
+        // Asked again: another setup may have made it meanwhile.
+        $there = self::section_of($experimentid, $courseid);
+        if ($there !== null) {
+            return $there;
+        }
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
+
+        require_once($CFG->dirroot . '/course/lib.php');
+
+        // The section and its assignment to the experiment in one commit (re-audit 11.12.2026, #186): a crash between
+        // the two left a section nobody owned, and the next setup created another. Now either both are there or
+        // neither; the next setup finds the assignment or creates the one section.
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $section = self::create_section($course, self::section_name($experiment));
+            if ($section === null) {
                 $transaction->allow_commit();
-            } catch (\Throwable $e) {
-                // Neither the section nor its assignment stays; rollback() rethrows, said here for the reader.
-                try {
-                    $transaction->rollback($e);
-                } finally {
-                    core_compat::forget_course_structure($courseid);
-                }
-                throw $e;
+
+                return $failure(self::REASON_NO_SECTION);
             }
-        } finally {
-            $lock->release();
+            $DB->update_record('local_catquizlab_experiment', (object) [
+                'id'           => $experimentid,
+                'courseid'     => $courseid,
+                'sectionid'    => (int) $section->id,
+                'timemodified' => time(),
+            ]);
+            if (isset(self::$faults['aftersection'])) {
+                (self::$faults['aftersection'])((int) $section->id);
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            // Neither the section nor its assignment stays; rollback() rethrows, said here for the reader.
+            try {
+                $transaction->rollback($e);
+            } finally {
+                core_compat::forget_course_structure($courseid);
+            }
+            throw $e;
         }
 
         return [

@@ -180,6 +180,9 @@ class reason_catalog {
         'worker_timeout',
         'circuit_breaker_pause',
         'manual_stop',
+        'sitting_stopped',
+        // A page that failed on the server and opened when the worker tried again (#216): the sitting went on.
+        'page_reopened',
         // What an answer submission ended in, each cause its own (#134).
         'submit_http_404',
         'submit_http_4xx',
@@ -433,13 +436,18 @@ class reason_catalog {
         if ($code !== 'invalid_course_module') {
             return $code;
         }
-        $there = $DB->record_exists_sql(
-            'SELECT 1
-               FROM {local_catquizlab_run} r
-               JOIN {course_modules} cm ON cm.id = r.testcmid
-              WHERE r.id = ?',
-            [$runid]
+        $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $runid]);
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
+        // Gone, being deleted, of another course or another instance: it will not come back by itself (#217).
+        $there = $cmid > 0 && $DB->record_exists('course_modules', ['id' => $cmid]) && !in_array(
+            \local_catquizlab\external\job_claim::activity_binding($runid)['why'],
+            ['being-deleted', 'other-course', 'other-instance', 'no-instance'],
+            true
         );
+        if ($there && $courseid > 0 && !course_gate::seen($courseid, [])['ok']) {
+            // There, and still not what the pages are shown: the structure they share is read anew by the next one.
+            core_compat::forget_course_structure($courseid);
+        }
 
         return $there ? 'http_error' : $code;
     }

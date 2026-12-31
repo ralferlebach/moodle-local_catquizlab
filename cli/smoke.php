@@ -68,6 +68,8 @@ use local_catquizlab\local\worker_registry;
     'expect-recovered' => 0,
     'expect-recovered-reasons' => '',
     'expect-server-errors' => 0,
+    'expect-reopened' => 0,
+    'expect-answers' => 0,
     'budget' => '',
     'pool' => 0,
     'require-all' => false,
@@ -118,6 +120,10 @@ Options:
                        exactly N executions failed on the server error a test asked for, each with its primary
                        error kept and classed as transient (http_error), none held, no run paused, every sitting in
                        one engine attempt and question usage, every question answered exactly once (#187 DoD02).
+  --expect-reopened=N  With CATQUIZLAB_FAULTS=…resumeerror@1 on a test site: exactly N pages failed once on the server
+                       error a test asked for and opened when the same execution tried again; no execution failed on
+                       it, none used a try for it, and the server's own line of the error is kept (#216).
+  --expect-answers=N   Every collected sitting has exactly N different questions, each answered once (#216).
   --keep               Leave the experiment behind for inspection.
   --summary=FILE       What the test came to, as JSON in FILE, however it ends: the experiment, sittings queued,
                        collected and failed at the time limit and after it, every sitting not finished at the limit with
@@ -912,6 +918,78 @@ if ($expectrecovered > 0) {
                 . implode(', ', $check['problems']) . ').');
         }
     }
+}
+
+// Issue #216 AK01: a page that failed once and opened on the second try is no failed execution. What it must leave is the
+// evidence: one row a page with the HTTP 500, and the server's own first failure of that execution, asked for by the test.
+$expectreopened = (int) $options['expect-reopened'];
+if ($expectreopened > 0) {
+    $reopened = $DB->get_records_sql(
+        "SELECT l.id, l.attemptid, l.tryno, l.executionid, l.diagnosis, l.detail
+           FROM {local_catquizlab_attemptlog} l
+           JOIN {local_catquizlab_run} r ON r.id = l.runid
+          WHERE r.experimentid = :experimentid AND l.outcome = :recovered AND l.reasoncode = :code
+       ORDER BY l.id",
+        ['experimentid' => $experimentid, 'recovered' => \local_catquizlab\local\attempt_history::RECOVERED,
+            'code' => \local_catquizlab\local\attempt_history::PAGE_REOPENED]
+    );
+    $sittings = [];
+    foreach ($reopened as $row) {
+        $page = (array) ((json_decode((string) $row->diagnosis, true) ?: [])['reopening'] ?? []);
+        step('sitting ' . $row->attemptid . ' try ' . $row->tryno . ' (execution #' . $row->executionid . '): ' . $row->detail);
+        if ((array) ($page['statuses'] ?? []) !== [500] || (int) ($page['opened'] ?? 0) !== 2) {
+            cli_error('Sitting ' . $row->attemptid . ': one HTTP 500 and a second opening expected, found '
+                . json_encode($page) . '.');
+        }
+        // The execution that met the error is the one that finished: no failure beside it, no further try.
+        $of = ['executionid' => $row->executionid];
+        $ends = $DB->get_records('local_catquizlab_attemptlog', $of, 'id', 'id, outcome, diagnosis');
+        $outcomes = array_column($ends, 'outcome');
+        if (
+            !in_array(\local_catquizlab\local\attempt_history::COLLECTED, $outcomes, true)
+            || in_array(\local_catquizlab\local\attempt_history::FAILED, $outcomes, true)
+        ) {
+            cli_error('Execution #' . $row->executionid . ' did not go on to its end after the page opened: '
+                . implode(', ', $outcomes) . '.');
+        }
+        $kept = false;
+        foreach ($ends as $end) {
+            $first = (array) ((json_decode((string) $end->diagnosis, true) ?: [])['earlierfailure'] ?? []);
+            $kept = $kept || ((int) ($first['status'] ?? 0) === 500
+                && (string) ($first['exception']['errorcode'] ?? '') === 'testfault');
+        }
+        if (!$kept) {
+            cli_error('Execution #' . $row->executionid . ': the server\'s own line of the error is lost.');
+        }
+        $tries = (int) $DB->get_field('local_catquizlab_attempt', 'tries', ['id' => $row->attemptid]);
+        if ($tries !== (int) $row->tryno) {
+            cli_error('Sitting ' . $row->attemptid . ' used ' . $tries . ' tries, the page opened again in try '
+                . $row->tryno . '.');
+        }
+        $sittings[(int) $row->attemptid] = true;
+    }
+    if (count($reopened) !== $expectreopened || count($sittings) !== $expectreopened) {
+        cli_error(count($reopened) . ' page(s) opened again in ' . count($sittings) . ' sitting(s), exactly '
+            . $expectreopened . ' expected, one a sitting.');
+    }
+}
+$expectanswers = (int) $options['expect-answers'];
+if ($expectanswers > 0) {
+    $played = $DB->get_records_sql(
+        "SELECT a.id, a.engineattemptid
+           FROM {local_catquizlab_attempt} a
+           JOIN {local_catquizlab_run} r ON r.id = a.runid
+          WHERE r.experimentid = :experimentid",
+        ['experimentid' => $experimentid]
+    );
+    foreach ($played as $sitting) {
+        $check = \local_catquizlab\local\sitting_integrity::check((int) $sitting->engineattemptid);
+        if (!$check['ok'] || (int) $check['answered'] !== $expectanswers || (int) $check['distinct'] !== $expectanswers) {
+            cli_error('Sitting ' . $sitting->id . ': ' . $check['answered'] . ' answered, ' . $check['distinct']
+                . ' distinct questions, exactly ' . $expectanswers . ' expected.');
+        }
+    }
+    step('answers: ' . count($played) . ' sitting(s) with exactly ' . $expectanswers . ' different questions each');
 }
 
 // Issue #187 DoD02: a server error before a page — here asked for by the test, in the second execution of a sitting

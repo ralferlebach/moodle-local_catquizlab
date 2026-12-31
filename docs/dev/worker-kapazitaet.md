@@ -206,6 +206,12 @@ was die heutige Version daraus macht:
 
 Belegt durch `worker_generation_cas_test` und `cli/identity_race.php` Fall 10.
 
+## Plätze für Hintergrundarbeit (#218, #219, 2026123100)
+
+Einrichten, Auswerten, Löschen und Massenaktionen teilen sich eine begrenzte Zahl von Plätzen, getrennt von der Zahl der
+Worker. Grenzen, Pakete und Messwerte: [kurssperre-kapazitaet-pakete.md](kurssperre-kapazitaet-pakete.md). Was gerade einen
+Platz belegt, zeigt „Laufende Vorgänge“ auf der Fortschrittsseite.
+
 ## Verwandte Issues (#124 DoD-LOAD-03)
 
 - **#110 (HTTP 500, Zeitüberschreitung, Speicher):** was ein fehlgeschlagener oder zu später Antwort-POST beim Worker

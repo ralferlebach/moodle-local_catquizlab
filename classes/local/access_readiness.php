@@ -217,17 +217,22 @@ class access_readiness {
             // The course this plugin created, hidden. It was hidden on purpose
             // once, and that purpose was wrong.
             $course = $DB->get_record('course', ['id' => $cm->course]);
-            if ($course && (int) $course->visible === 0) {
-                // Moodle's own way: the column, the course cache and the event of an updated course (#209).
-                course_change_visibility((int) $course->id, true);
-                $fixed[] = self::COURSE_HIDDEN;
-            }
-
-            // The activity, likewise.
-            if ((int) $cm->visible === 0) {
-                set_coursemodule_visible($cm->id, 1);
-                rebuild_course_cache((int) $cm->course, true);
-                $fixed[] = self::ACTIVITY_NOT_VISIBLE;
+            $hidden = $course && (int) $course->visible === 0;
+            if ($hidden || (int) $cm->visible === 0) {
+                // The course's structure changes for everybody in it (#217).
+                course_gate::change((int) $cm->course, 'visibility', static function () use ($hidden, $cm, &$fixed): void {
+                    if ($hidden) {
+                        // Moodle's own way: the column, the course cache and the event of an updated course (#209).
+                        course_change_visibility((int) $cm->course, true);
+                        $fixed[] = self::COURSE_HIDDEN;
+                    }
+                    // The activity, likewise.
+                    if ((int) $cm->visible === 0) {
+                        set_coursemodule_visible($cm->id, 1);
+                        rebuild_course_cache((int) $cm->course, true);
+                        $fixed[] = self::ACTIVITY_NOT_VISIBLE;
+                    }
+                }, $runid, static fn(): array => [(int) $cm->id]);
             }
         }
 

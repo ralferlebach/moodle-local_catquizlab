@@ -21,11 +21,13 @@ use core_external\external_function_parameters;
 use core_external\external_multiple_structure;
 use core_external\external_single_structure;
 use core_external\external_value;
+use local_catquizlab\local\object_actions;
 use local_catquizlab\local\progress_overview;
 use local_catquizlab\local\request_mode;
 use local_catquizlab\local\results_query;
 use local_catquizlab\local\worker_launcher;
 use local_catquizlab\output\results_page;
+use local_catquizlab\output\sittings_view;
 
 /**
  * A folded part of a page, made when it is opened (#199 AK03).
@@ -39,7 +41,7 @@ use local_catquizlab\output\results_page;
  */
 class section extends external_api {
     /** @var string[] The parts there are. */
-    public const NAMES = ['resultsbasis', 'experimentruns', 'workerlog'];
+    public const NAMES = ['resultsbasis', 'experimentruns', 'runactions', 'runsittings', 'workerlog', 'dbready'];
 
     /**
      * Parameters.
@@ -86,15 +88,27 @@ class section extends external_api {
             switch ($name) {
                 case 'experimentruns':
                     $DB->get_record('local_catquizlab_experiment', ['id' => $id], 'id', MUST_EXIST);
-                    $html = $OUTPUT->render_from_template(
-                        'local_catquizlab/progress_runs',
-                        ['manyruns' => false] + progress_overview::runs_of($id)
-                    );
+                    [$runs] = \local_catquizlab\local\run_levels::add([progress_overview::runs_of($id)]);
+                    $html = $OUTPUT->render_from_template('local_catquizlab/progress_runs', $runs + ['experimentid' => $id]);
+                    break;
+                case 'runactions':
+                    $run = $DB->get_record('local_catquizlab_run', ['id' => $id], '*', MUST_EXIST);
+                    $bar = object_actions::more_of_run($run);
+                    $html = $bar['buttons'] === [] ? get_string('actions:none', 'local_catquizlab') : object_actions::render($bar);
+                    break;
+                case 'runsittings':
+                    $DB->get_record('local_catquizlab_run', ['id' => $id], 'id', MUST_EXIST);
+                    $html = (new sittings_view($id, array_column($filter, 'value', 'name')))->render(false);
                     break;
                 case 'workerlog':
                     $worker = $DB->get_record('local_catquizlab_worker', ['id' => $id], 'id, workerid', MUST_EXIST);
                     $tail = worker_launcher::log_tail((string) $worker->workerid, 10);
                     $html = \html_writer::tag('pre', s($tail !== '' ? $tail : '–'), ['class' => 'small mb-0', 'tabindex' => 0]);
+                    break;
+                case 'dbready':
+                    // Infrastructure details: only for those who may run experiments, as on the settings page.
+                    require_capability('local/catquizlab:execute', $context);
+                    $html = \local_catquizlab\output\db_readiness_view::site();
                     break;
                 default:
                     raise_memory_limit(MEMORY_EXTRA);

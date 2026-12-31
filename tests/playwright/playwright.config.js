@@ -29,7 +29,10 @@ const DELETIONS = [
     process.env.CATQUIZLAB_DEEP_DELETE ? 'deleted deeply through the interface' : '',
     process.env.CATQUIZLAB_REGULAR_DELETE ? 'deleted through the course' : '',
 ].filter(Boolean);
-const REPORT = DEEP ? 'report-deep-delete' : 'report';
+// Every action by every role (actions_matrix.spec.js): it stops, resumes and releases the whole installation, so it runs on its
+// own after the others, with CATQUIZLAB_ACTIONS=1. What others have prepared would not survive it.
+const ACTIONS = !DEEP && Boolean(process.env.CATQUIZLAB_ACTIONS);
+const REPORT = DEEP ? 'report-deep-delete' : (ACTIONS ? 'report-actions' : 'report');
 // The engine's session and migration tests (#136, #137, acceptance.yml) need two activities and two learners seeded by
 // cli/engine_session_seed.php, and the migration test an engine upgrade between its two phases: they run only where
 // ENGINE_SESSION names that seed, never inside the interface run.
@@ -37,9 +40,9 @@ const ENGINE = Boolean(process.env.ENGINE_SESSION);
 
 module.exports = {
     testDir: '.',
-    testMatch: DEEP ? 'deep_delete.spec.js' : '**/*.spec.js',
+    testMatch: DEEP ? 'deep_delete.spec.js' : (ACTIONS ? 'actions_matrix.spec.js' : '**/*.spec.js'),
     grep: DEEP ? new RegExp(DELETIONS.join('|')) : undefined,
-    testIgnore: DEEP ? [] : ['deep_delete.spec.js'].concat(ENGINE ? [] : ['engine_session.spec.js', 'engine_migration.spec.js']),
+    testIgnore: DEEP || ACTIONS ? [] : ['deep_delete.spec.js', 'actions_matrix.spec.js'].concat(ENGINE ? [] : ['engine_session.spec.js', 'engine_migration.spec.js']),
     // An experiment takes minutes: it provisions a course, questions and
     // people, then plays five sittings through a real browser.
     timeout: 30 * 60 * 1000,
@@ -65,5 +68,5 @@ module.exports = {
         navigationTimeout: 120 * 1000,
         viewport: {width: 1440, height: 900},
     },
-    outputDir: DEEP ? 'artifacts-deep-delete' : 'artifacts',
+    outputDir: DEEP ? 'artifacts-deep-delete' : (ACTIONS ? 'artifacts-actions' : 'artifacts'),
 };

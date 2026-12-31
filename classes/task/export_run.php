@@ -73,10 +73,17 @@ class export_run extends \core\task\adhoc_task {
         }
         $formats = isset($data->formats) ? (array) $data->formats : ['csv'];
 
-        $files = run_exporter::export_to_files($runid, $formats);
-        // How far the run was when it was exported, beside its answers (#180 AK05).
-        $files = array_merge($files, run_exporter::export_progress($runid, $formats));
-        mtrace('local_catquizlab: exported ' . count($files) . " file(s) for run {$runid}.");
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            $runid,
+            static function () use ($runid, $formats): void {
+                $files = run_exporter::export_to_files($runid, $formats);
+                // How far the run was when it was exported, beside its answers (#180 AK05).
+                $files = array_merge($files, run_exporter::export_progress($runid, $formats));
+                mtrace('local_catquizlab: exported ' . count($files) . " file(s) for run {$runid}.");
+            }
+        );
     }
 
     /**

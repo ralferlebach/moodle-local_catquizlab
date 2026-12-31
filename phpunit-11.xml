@@ -43,24 +43,27 @@
       <directory suffix=".php">tests/generator</directory>
       <directory suffix=".php">cli</directory>
       <directory suffix=".php">db</directory>
-      <file>externallib.php</file>
-      <file>lib.php</file>
-      <file>locallib.php</file>
-      <file>renderer.php</file>
-      <file>rsslib.php</file>
       <file>batch.php</file>
       <file>classicref.php</file>
       <file>compare.php</file>
+      <file>diagnosis.php</file>
       <file>enginediagnosis.php</file>
       <file>experiment.php</file>
+      <file>externallib.php</file>
       <file>import.php</file>
       <file>index.php</file>
+      <file>lib.php</file>
+      <file>locallib.php</file>
+      <file>logcleanup.php</file>
       <file>logs.php</file>
       <file>operations.php</file>
       <file>plotpdf.php</file>
       <file>presets.php</file>
+      <file>remeasure.php</file>
+      <file>renderer.php</file>
       <file>report.php</file>
       <file>results.php</file>
+      <file>rsslib.php</file>
       <file>runs.php</file>
       <file>settings.php</file>
       <file>tasks.php</file>

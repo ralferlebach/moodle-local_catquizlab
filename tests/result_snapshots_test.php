@@ -738,6 +738,8 @@ final class result_snapshots_test extends \advanced_testcase {
             'materialiser.php:record_ground_truth' => 'setup', 'person_generator.php:persist' => 'setup',
             'scale_provisioner.php:provision' => 'setup', 'course_provisioner.php:provision' => 'setup',
             'run_orchestrator.php:count_setup_retry' => 'setup', 'run_orchestrator.php:stage_container' => 'setup',
+            'run_orchestrator.php:confirm_stage' => 'setup',
+            'user_provisioner.php:renew' => 'raised just before by its one caller, in the same transaction',
             'user_provisioner.php:provision' => 'setup', 'experiment_continue.php:ensure_setup_task' => 'setup',
             'experiment_service.php:create_missing_runs' => 'starts the counter',
             'experiment_service.php:create_sweep' => 'starts the counter',
@@ -806,7 +808,7 @@ final class result_snapshots_test extends \advanced_testcase {
         // Settings of playing, keeping and connecting: no result reads them.
         $none = '/^(artefact|capacity_seen|dbreadiness|debuglevel|enabled|experimentcourseid|hub_|lastdispatch|loadguard|'
             . 'logretention|nativetelemetry|retry_spread|snapshot_maxmb|snapshot_direct|version|worker|reconcile|runtime|'
-            . 'globalcontrol|guardmetrics|instance)/';
+            . 'globalcontrol|guardmetrics|instance|setup_slots)/';
         $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($CFG->dirroot . '/local/catquizlab/classes'));
         foreach ($files as $file) {
             preg_match_all("/get_config\(\s*'local_catquizlab',\s*'(\w+)'/", (string) @file_get_contents($file->getPathname()), $m);
@@ -920,5 +922,174 @@ final class result_snapshots_test extends \advanced_testcase {
             }
         }
         $this->assertGreaterThan(0, $results, 'there are local outcomes to compare');
+    }
+
+    /**
+     * Run something while another connection to the database holds a lock of the snapshots: a build that is under way.
+     *
+     * @param string $name The lock.
+     * @param callable $while What to run.
+     * @return void
+     */
+    protected function held(string $name, callable $while): void {
+        global $CFG, $DB;
+
+        $own = $DB;
+        $other = \moodle_database::get_driver_instance($CFG->dbtype, $CFG->dblibrary);
+        $other->connect(
+            $CFG->dbhost,
+            $CFG->dbuser,
+            $CFG->dbpass,
+            $CFG->dbname,
+            $CFG->prefix,
+            $CFG->dboptions
+        );
+        try {
+            $DB = $other;
+            $lock = \core\lock\lock_config::get_lock_factory('local_catquizlab_snapshot')->get_lock($name, 0);
+        } finally {
+            $DB = $own;
+        }
+        $this->assertNotFalse($lock, 'the other process has it');
+        try {
+            $while();
+        } finally {
+            $lock->release();
+            $other->dispose();
+        }
+    }
+
+    /**
+     * All that one build stores is of one time, its start, however long it takes; a build within it has the same (#199 AK04).
+     *
+     * @return void
+     */
+    public function test_a_build_has_one_time(): void {
+        $before = time();
+        [$first, $within, $last] = result_snapshots::building(function (): array {
+            $first = result_snapshots::computed_at();
+            $this->waitForSecond();
+            $within = result_snapshots::building(static fn(): int => result_snapshots::computed_at());
+            $this->waitForSecond();
+
+            return [$first, $within, result_snapshots::computed_at()];
+        });
+        $this->assertGreaterThanOrEqual($before, $first);
+        $this->assertSame([$first, $first], [$within, $last]);
+        $this->assertGreaterThan($first, result_snapshots::computed_at(), 'outside a build it is the clock');
+    }
+
+    /**
+     * Two readers minutes apart see the same computing time, the one of the stored figures — however the views were built,
+     * and whatever time it is when the page is made (#199 AK04, re-audit 30.12.2026). One build a revision.
+     *
+     * @return void
+     */
+    public function test_the_computing_time_is_the_one_of_the_stored_figures(): void {
+        global $DB;
+
+        $experimentid = $this->experiment(2);
+        $filter = ['experimentid' => $experimentid, 'validity' => 'valid', 'validityrule' => 'uniform'];
+        $before = time();
+        build_snapshots::build($experimentid, ['validity' => 'valid', 'validityrule' => 'uniform']);
+        $after = time();
+        $rows = $DB->get_records('local_catquizlab_snapshot', null, 'id', 'id, entrykey, revision, timecreated');
+        $figures = (new results_query($filter))->provenance();
+        $this->assertGreaterThanOrEqual($before, $figures['computed']);
+        $this->assertLessThanOrEqual($after, $figures['computed']);
+
+        // The clock goes on: the stored entries are made to be of an hour ago, as if the reader came that much later.
+        $this->waitForSecond();
+        $this->waitForSecond();
+        foreach (['overview', 'basis'] as $first) {
+            result_snapshots::reset();
+            $query = new results_query($filter);
+            if ($first === 'overview') {
+                // A page that has drawn its tab before the basis line.
+                $query->overview(results_page::MAX_POINTS);
+            }
+            $this->assertSame($figures, $query->provenance(), $first);
+            $this->assertSame(0, result_snapshots::$figures['miss'], 'nothing is computed');
+        }
+        // Asked for again, nothing is built again: the same entries, of the same revision and time.
+        $this->assertSame(0, build_snapshots::build($experimentid, ['validity' => 'valid', 'validityrule' => 'uniform']));
+        $now = $DB->get_records('local_catquizlab_snapshot', null, 'id', 'id, entrykey, revision, timecreated');
+        $this->assertEquals($rows, $now);
+
+        // A new revision is computed anew, and says so.
+        run_revision::bump((int) $DB->get_field_sql('SELECT MIN(id) FROM {local_catquizlab_run} WHERE experimentid = ?', [
+            $experimentid]));
+        $this->assertGreaterThan(0, build_snapshots::build($experimentid, ['validity' => 'valid', 'validityrule' => 'uniform']));
+        $again = (new results_query($filter))->provenance();
+        $this->assertGreaterThan($figures['computed'], $again['computed']);
+        $this->assertSame(['computed' => 0] + $figures, ['computed' => 0] + $again, 'the figures are the same');
+    }
+
+    /**
+     * While another process builds an entry it is not computed beside it: neither a view's nor the shared facts
+     * (#199 AK04, single flight). When that one has stored it, it is taken; when the lock is free, it is computed once.
+     *
+     * @return void
+     */
+    public function test_an_entry_another_process_builds_is_not_computed_beside_it(): void {
+        global $DB;
+
+        $experimentid = $this->experiment(1);
+        $runid = (int) $DB->get_field('local_catquizlab_run', 'id', ['experimentid' => $experimentid]);
+        $computed = 0;
+        $count = static function () use (&$computed): int {
+            return ++$computed;
+        };
+        $view = static fn(): mixed => result_snapshots::building(static fn(): mixed => result_snapshots::view(
+            'probe',
+            [],
+            [$runid],
+            $experimentid,
+            $count
+        ));
+        $key = hash('sha256', (string) json_encode(['view', 'probe', $experimentid, [], [$runid], current_language()]));
+        result_snapshots::$wait = 1;
+        $this->held($key, function () use ($view, &$computed): void {
+            try {
+                $view();
+                $this->fail('computed beside the other build');
+            } catch (\local_catquizlab\local\snapshot_pending $e) {
+                $this->assertTrue($e->elsewhere);
+            }
+            $this->assertSame(0, $computed);
+        });
+        $this->assertSame(1, $view());
+        $this->assertSame(1, $view(), 'stored: not computed again');
+
+        // The facts every view shares.
+        $fact = static function (array $runids) use (&$computed): array {
+            $computed++;
+
+            return array_fill_keys($runids, 'fact');
+        };
+        $facts = static fn(): array => result_snapshots::building(static fn(): array => result_snapshots::facts(
+            'probe',
+            static fn(array $runids): array => result_snapshots::run_tokens($runids),
+            $fact,
+            [$runid => $experimentid]
+        ));
+        $computed = 0;
+        $this->held('compute-facts|' . hash('sha256', 'probe'), function () use ($facts, &$computed): void {
+            try {
+                $facts();
+                $this->fail('computed beside the other build');
+            } catch (\local_catquizlab\local\snapshot_pending $e) {
+                $this->assertTrue($e->elsewhere);
+            }
+            $this->assertSame(0, $computed);
+        });
+        $this->assertSame([$runid => 'fact'], $facts());
+        $this->assertSame([$runid => 'fact'], $facts());
+        $this->assertSame(1, $computed);
+
+        // The scheduled build leaves such an entry to the other process and goes on with the rest.
+        $this->held('compute-facts|' . hash('sha256', 'probe'), function () use ($experimentid): void {
+            $this->assertGreaterThan(0, build_snapshots::build($experimentid));
+        });
     }
 }

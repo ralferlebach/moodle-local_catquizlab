@@ -62,9 +62,9 @@ test('page_reload: a message still standing comes back after the page reloads it
     await lab.open('<div id="user-notifications"><div class="alert alert-success">Start accepted &lt;b&gt;'
         + '<button>x</button><span class="sr-only">hidden</span></div><div class="alert alert-danger">Lost</div>'
         + '<div class="alert">Plain</div><div class="alert alert-info"> </div></div>', async(page) => {
-        await Promise.all([page.waitForNavigation(), page.evaluate(async() => {
+        await lab.leave(page, () => page.evaluate(async() => {
             (await import('local_catquizlab/page_reload')).reload();
-        })]);
+        }));
         const shown = () => page.evaluate(async() => {
             window.notices.length = 0;
             await (await import('local_catquizlab/page_reload')).restore();
@@ -96,12 +96,12 @@ test('page_reload: a message still standing comes back after the page reloads it
 test('page_reload: without storage the page is reloaded all the same', async() => {
     await lab.open('', async(page) => {
         const before = lab.served();
-        await Promise.all([page.waitForNavigation(), page.evaluate(async() => {
+        await lab.leave(page, () => page.evaluate(async() => {
             window.Storage.prototype.setItem = () => {
                 throw new Error('no storage');
             };
             (await import('local_catquizlab/page_reload')).reload();
-        })]);
+        }));
         assert.strictEqual(lab.served(), before + 1);
     });
 });
@@ -111,7 +111,7 @@ test('page_reload: a page that is being left is not reloaded; if nothing comes o
         const before = lab.served();
         const wait = await page.evaluate(async() => {
             const {reload} = await import('local_catquizlab/page_reload');
-            window.dispatchEvent(new Event('beforeunload', {cancelable: true}));
+            window.catquizlabLeaving = {left: Date.now(), sent: 0};
             let asked = 0;
             window.setTimeout = (callback, delay) => {
                 window.later = callback;
@@ -124,12 +124,29 @@ test('page_reload: a page that is being left is not reloaded; if nothing comes o
         assert.ok(wait > 25000 && wait <= 30000, `put off by ${wait} ms`);
         await new Promise((resolve) => setTimeout(resolve, 300));
         assert.strictEqual(lab.served(), before, 'what was clicked goes first');
-        await Promise.all([page.waitForNavigation(), page.evaluate(() => {
+        await lab.leave(page, () => page.evaluate(() => {
             const now = Date.now() + 31000;
             Date.now = () => now;
             window.later();
-        })]);
+        }));
         assert.strictEqual(lab.served(), before + 1, 'a download, for instance: the page is reloaded after all');
+    });
+});
+
+test('page_reload: a sent form is waited for longer than a link, for a server that takes over 30 s', async() => {
+    await lab.open('', async(page) => {
+        const before = lab.served();
+        const waits = await page.evaluate(async() => {
+            const {reload} = await import('local_catquizlab/page_reload');
+            const asked = [];
+            window.setTimeout = (callback, delay) => asked.push(delay);
+            window.catquizlabLeaving = {left: Date.now() - 31000, sent: Date.now() - 31000};
+            reload();
+            return asked;
+        });
+        assert.strictEqual(waits.length, 1);
+        assert.ok(waits[0] > 260000 && waits[0] <= 269000, `put off by ${waits[0]} ms`);
+        assert.strictEqual(lab.served(), before, 'the form is not replaced');
     });
 });
 
@@ -242,7 +259,7 @@ test('section: a part open from the start is loaded; figures that are ready brin
         assert.strictEqual(asked.find((c) => c[0] === 'local_catquizlab_section')[1].id, 0);
         const i = asked.findIndex((c) => c[0] === 'local_catquizlab_prepare_results');
         assert.deepStrictEqual(asked[i][1], {experimentid: 7, filter: [], tab: 'overview'});
-        await Promise.all([page.waitForNavigation(), page.evaluate((n) => window.calls[n].resolve({ready: true}), i)]);
+        await lab.leave(page, () => page.evaluate((n) => window.calls[n].resolve({ready: true}), i));
         assert.strictEqual(new URL(page.url()).search, '');
     });
 });
@@ -250,7 +267,7 @@ test('section: a part open from the start is loaded; figures that are ready brin
 test('section: figures that cannot be kept are computed by the page; a failure is said, with a way to try again', async() => {
     await lab.open(PENDING, async(page) => {
         await load(page, 'section');
-        await Promise.all([page.waitForNavigation(), page.evaluate(() => window.calls[0].resolve({direct: true}))]);
+        await lab.leave(page, () => page.evaluate(() => window.calls[0].resolve({direct: true})));
         assert.strictEqual(new URL(page.url()).search, '?compute=1');
     });
     await lab.open(PENDING, async(page) => {
@@ -265,7 +282,7 @@ test('section: figures that cannot be kept are computed by the page; a failure i
         await refuse(page, 1);
         assert.strictEqual(await text(page, 'catquizlab-pending-text'), '[snapshot:pendingfailed][section:retry]');
         assert.strictEqual(await attribute(page, '[data-region="catquizlab-pending"]', 'aria-busy'), null);
-        await Promise.all([page.waitForNavigation(), page.click('[data-region="catquizlab-pending"] button')]);
+        await lab.leave(page, () => page.click('[data-region="catquizlab-pending"] button'));
     });
 });
 
@@ -337,7 +354,8 @@ const CLOCK = '<script>window.waits = []; const later = window.setTimeout; windo
 test('livestatus: one snapshot fills every figure of an experiment\'s page', async() => {
     await lab.open(LIVE, async(page) => {
         await load(page, 'livestatus', 's1', '7', 0, '');
-        assert.deepStrictEqual(await calls(page), [['local_catquizlab_live_status', {experimentid: 7, page: 0, revision: ''}]]);
+        assert.deepStrictEqual(await calls(page), [['local_catquizlab_live_status', {experimentid: 7, page: 0, revision: '',
+            processes: ''}]]);
         await poll(page, 0, snapshot({progress: PROGRESS}));
         for (const [name, value] of Object.entries({liveworkers: '2', queued: '5', free: 'x', 'status-label': 'Running',
             'progress-count': '9 / 30', 'questions-text': '12 of 40', 'eta-finish': 'finish!', 'eta-asof': 'eta:asof(12:00)',
@@ -361,7 +379,7 @@ test('livestatus: the overview, its opened parts out of date when their figures 
         await load(page, 'section');
         await answer(page, 0, {html: 'runs'});
         await load(page, 'livestatus', '', 0, '2', '');
-        assert.deepStrictEqual((await calls(page))[1][1], {experimentid: 0, page: 2, revision: ''});
+        assert.deepStrictEqual((await calls(page))[1][1], {experimentid: 0, page: 2, revision: '', processes: ''});
         await poll(page, 1, snapshot({overview: OVERVIEW}));
         assert.strictEqual(await text(page, 'catquizlab-overview-count'), '3 / 9');
         assert.strictEqual(await text(page, 'catquizlab-overview-state-running'), '1');
@@ -381,7 +399,7 @@ test('livestatus: another next step or other rows: the page is loaded anew', asy
         await lab.open(LIVE, async(page) => {
             await load(page, 'livestatus', 's1', 7, 0, '');
             const before = lab.served();
-            await Promise.all([page.waitForNavigation(), page.evaluate((s) => window.calls[0].resolve(s), snapshot(change))]);
+            await lab.leave(page, () => page.evaluate((s) => window.calls[0].resolve(s), snapshot(change)));
             assert.strictEqual(lab.served(), before + 1);
         }, CLOCK);
     }
@@ -419,6 +437,195 @@ test('livestatus: a part somebody closed stays closed after a reload', async() =
         await load(page, 'livestatus', 's1', 7, 0, '');
         assert.strictEqual(await page.$eval('details', (d) => d.open), false);
     }, CLOCK);
+});
+
+/** An item of "at work now", as its template makes it. */
+const work = (key, state = 'on', figure = '1') => ({key, state, html: `<div role="group" data-process="${key}" data-state="${state}" `
+    + `data-say="${key} ${state}"><b>${figure}</b> <button type="button">Go on</button></div>`});
+const ATWORK = (rows, revision = 'p0') => `<section data-region="catquizlab-live" data-revision="${revision}">`
+    + '<span data-region="catquizlab-live-summary"></span><span data-region="catquizlab-live-asof"></span>'
+    + `<div data-region="catquizlab-live-list">${rows.map((r) => r.html).join('')}</div>`
+    + '<button type="button" data-region="catquizlab-live-all" aria-expanded="false" hidden></button>'
+    + '<p data-region="catquizlab-live-none" hidden>none</p><p data-region="catquizlab-live-more"></p>'
+    + '<div data-region="catquizlab-live-say"></div></section>';
+const atwork = (rows, revision, more = {}) => ({processes: {revision, unchanged: false, keep: false, summary: 'S ' + revision,
+    asof: 'at ' + revision, more: '', rows, ...more}});
+
+test('livestatus: what is at work is put where it differs, said once, and never taken from under somebody\'s hands (#220)', async() => {
+    await lab.open(LIVE + ATWORK([work('experiment'), work('a'), work('b')]), async(page) => {
+        const items = () => page.$$eval('[data-process]', (n) => n.map((i) => `${i.dataset.process} ${i.dataset.state} `
+            + i.querySelector('b').textContent + (i.hidden ? ' folded' : '')));
+        const next = async(i, given) => {
+            await page.evaluate(() => window.tick());
+            await poll(page, i, snapshot(given));
+        };
+        await load(page, 'livestatus', 's1', 7, 0, '');
+        assert.strictEqual((await calls(page))[0][1].processes, 'p0', 'asked with what the page has');
+        // A new one, a changed one, one that is over; the experiment's own row is kept where the answer leaves it out.
+        await poll(page, 0, snapshot(atwork([work('c'), work('a', 'held', '2')], 'p1', {keep: true})));
+        assert.deepStrictEqual(await items(), ['experiment on 1', 'c on 1', 'a held 2']);
+        assert.strictEqual(await text(page, 'catquizlab-live-say'), 'c on. a held');
+        assert.strictEqual(await text(page, 'catquizlab-live-summary'), 'S p1');
+        // Only a figure changed: shown, not said. The order is the server's.
+        await next(1, atwork([work('experiment'), work('a', 'held', '3'), work('c')], 'p2'));
+        assert.deepStrictEqual(await items(), ['experiment on 1', 'a held 3', 'c on 1']);
+        assert.strictEqual(await text(page, 'catquizlab-live-say'), 'c on. a held');
+        assert.strictEqual((await calls(page))[1][1].processes, 'p1');
+        // The focus is in one: neither changed nor taken away, and asked for whole the next time.
+        await page.focus('[data-process="a"] button');
+        await next(2, atwork([work('experiment'), work('a', 'on', '4')], 'p3'));
+        assert.deepStrictEqual(await items(), ['experiment on 1', 'a held 3']);
+        await next(3, atwork([work('experiment')], 'p4'));
+        assert.deepStrictEqual(await items(), ['experiment on 1', 'a held 3']);
+        assert.strictEqual(await page.evaluate(() => document.activeElement.closest('[data-process]').dataset.process), 'a');
+        assert.strictEqual((await calls(page))[3][1].processes, '', 'not said to have what was left out');
+        await page.evaluate(() => document.activeElement.blur());
+        // Nothing new: only the time of the answer.
+        await next(4, {processes: {revision: 'p4', unchanged: true, asof: 'later', rows: []}});
+        assert.strictEqual(await text(page, 'catquizlab-live-asof'), 'later');
+        assert.deepStrictEqual(await items(), ['experiment on 1', 'a held 3']);
+        // More than a few are folded, and one click away; none at all is said.
+        await next(5, atwork(['1', '2', '3', '4', '5', '6'].map((k) => work(k)), 'p5'));
+        assert.deepStrictEqual((await items()).slice(3), ['4 on 1', '5 on 1 folded', '6 on 1 folded']);
+        const button = '[data-region="catquizlab-live-all"]';
+        assert.strictEqual(await text(page, 'catquizlab-live-all'), 'live:showall(2)');
+        await page.click(button);
+        assert.strictEqual(await attribute(page, button, 'aria-expanded'), 'true');
+        assert.strictEqual((await items()).filter((i) => i.endsWith('folded')).length, 0);
+        await page.click(button);
+        assert.strictEqual((await items()).filter((i) => i.endsWith('folded')).length, 2);
+        await next(6, atwork([], 'p6'));
+        assert.deepStrictEqual(await page.$eval('[data-region="catquizlab-live-none"]', (n) => n.hidden), false);
+    }, CLOCK);
+});
+
+test('livestatus: a run\'s card is left alone while it says the same, and while it is in use', async() => {
+    const card = (word) => `\n<b class='x'>${word} &check;</b> <form><input type="hidden" name="runid" value="3">`
+        + '<button type="button">Pause</button></form><details><summary>More</summary><p></p></details>\n';
+    const first = card('waits').replace('<button', '<input type="hidden" name="returnurl" value="/runs.php"><button');
+    await lab.open(`<div data-region="catquizlab-run-3-card">${first}</div>` + LIVE, async(page) => {
+        const cell = 'div[data-region="catquizlab-run-3-card"]';
+        const next = async(i, word) => {
+            if (i) {
+                await page.evaluate(() => window.tick());
+            }
+            await poll(page, i, snapshot({runs: [{runid: 3, cardhtml: card(word), percent: 20}]}));
+            return page.$eval(`${cell} b`, (b) => b.textContent);
+        };
+        await page.$eval(`${cell} button`, (button) => {
+            button.mine = 'yes';
+        });
+        // Whether the button is the page's own, not one put there since.
+        const same = () => page.$eval(`${cell} button`, (button) => button.mine === 'yes');
+        await load(page, 'livestatus', 's1', 7, 0, '');
+        assert.strictEqual(await next(0, 'waits'), 'waits ✓');
+        assert.ok(await same(), 'written another way, and the same card');
+        assert.strictEqual(await page.$$eval(`${cell} [name="returnurl"]`, (n) => n.length), 1, 'still knows its page');
+        // What the reader brought into its menu stays, once the menu is closed again.
+        await page.$eval(`${cell} p`, (p) => {
+            p.textContent = 'loaded';
+        });
+        await next(1, 'waits');
+        assert.ok(await same(), 'the same again');
+        await page.focus(`${cell} button`);
+        assert.strictEqual(await next(2, 'plays'), 'waits ✓', 'the focus is in it');
+        await page.evaluate(() => document.activeElement.blur());
+        assert.strictEqual(await next(3, 'plays'), 'plays ✓');
+        assert.ok(!await same());
+    }, CLOCK);
+});
+
+// --- Levels left and come back to ------------------------------------------------------------------------------------
+
+const LEVELS = '<a href="#folded" id="into">Into</a><details data-keep="exp-7" id="folded"><summary>E</summary>'
+    + '<div data-section="runsittings" data-section-id="3"></div></details><details data-keep="exp-8" open><summary>F</summary></details>'
+    + '<div data-region="other"><button id="elsewhere">x</button></div><div style="height: 3000px"></div>';
+const PART = {html: '<form data-section-form><input type="hidden" name="runid" value="3"><input type="search" name="q" value="">'
+    + '</form><a href="/runs.php?page=2" data-section-set=\'{"page":2}\'>2</a>'
+    + '<p data-sitting="1"><span data-region="bar"><a href="/page2">Sitting</a></span></p>'
+    + '<p data-sitting="2"><span data-region="bar"><a href="/page2" id="away">Sitting</a></span></p>'};
+
+test('viewstate: what stood open, what was searched for, the focus and the place are there again on the way back', async() => {
+    await lab.open(LEVELS, async(page) => {
+        await load(page, 'section');
+        await page.click('details[data-keep="exp-8"] > summary');
+        await page.click('#folded > summary');
+        await page.waitForFunction(() => window.calls.length === 1);
+        await answer(page, 0, PART);
+        // Its search and its pages make the part again, not the page.
+        await page.type('[data-section-form] input[type="search"]', '4711');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => window.calls.length === 2);
+        assert.deepStrictEqual((await calls(page))[1][1], {name: 'runsittings', id: 3, filter: [{name: 'q', value: '4711'}]});
+        await answer(page, 1, PART);
+        assert.strictEqual(await page.evaluate(() => document.activeElement.name), 'q', 'at the search');
+        await page.click('a[data-section-set]');
+        await page.waitForFunction(() => window.calls.length === 3);
+        assert.deepStrictEqual((await calls(page))[2][1].filter, [{name: 'page', value: '2'}]);
+        await answer(page, 2, PART);
+        // Away by the keyboard, further down the page, and back.
+        const here = page.url();
+        await page.focus('#away');
+        await page.evaluate(() => window.scrollTo(0, 500));
+        await lab.leave(page, async() => {
+            await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+            await page.keyboard.press('Enter');
+        });
+        // Drawn anew, as where the browser has not kept the page itself.
+        await page.goto(here);
+        await page.evaluate(() => {
+            window.performance.getEntriesByType = () => [{type: 'back_forward'}];
+        });
+        await load(page, 'section');
+        assert.deepStrictEqual(await page.$$eval('details', (n) => n.map((d) => d.open)), [true, false]);
+        const at = (await calls(page)).length - 1;
+        assert.deepStrictEqual((await calls(page))[at][1].filter, [{name: 'page', value: '2'}], 'the part as it was selected');
+        await answer(page, at, PART);
+        assert.deepStrictEqual(await page.evaluate(() => [document.activeElement.id, Math.round(window.scrollY)]), ['away', 500]);
+    });
+});
+
+test('viewstate: a page opened anew is as it is drawn; a reader who moves is not pulled back; a link opens its part', async() => {
+    await lab.open(LEVELS, async(page) => {
+        const come = async(kept, type = 'reload') => {
+            await lab.leave(page, () => page.evaluate(() => window.location.reload()));
+            await page.evaluate((view, how) => {
+                window.performance.getEntriesByType = () => [{type: how}];
+                const key = 'local_catquizlab/view:/page:0:0';
+                if (typeof view === 'string') {
+                    window.sessionStorage.setItem(key, view);
+                } else {
+                    window.sessionStorage.setItem(key, JSON.stringify({at: Date.now(), open: {'exp-7': true}, filters: {}, y: 400,
+                        focus: null, ...view}));
+                }
+            }, kept, type);
+            await load(page, 'section');
+            return page.$eval('#folded', (d) => d.open);
+        };
+        assert.strictEqual(await come({}), true, 'comes back');
+        // The part comes in; the reader has used the wheel meanwhile.
+        await page.evaluate(() => {
+            window.scrollTo(0, 100);
+            window.dispatchEvent(new Event('wheel'));
+        });
+        await answer(page, 0, PART);
+        // The browser may move by what the part has grown, no more; 400 is where the last view was.
+        assert.ok(await page.evaluate(() => window.scrollY) < 200);
+        assert.strictEqual(await come({at: 1}), false, 'of another visit');
+        assert.strictEqual(await come({}, 'navigate'), false, 'opened anew');
+        assert.strictEqual(await come('{broken'), false, 'unreadable');
+        // A link into the folded part opens it, here and from elsewhere.
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.click('#into');
+        assert.deepStrictEqual(await page.evaluate(() => [document.getElementById('folded').open,
+            document.activeElement.parentElement.id]), [true, 'folded']);
+        await page.evaluate(() => {
+            window.location.hash = '#folded';
+            document.getElementById('folded').open = false;
+        });
+        await load(page, 'viewstate');
+        assert.strictEqual(await page.$eval('#folded', (d) => d.open), true);
+    });
 });
 
 test('poller: asleep while nobody looks, slower when settled, tired after half an hour, strangers\' answers unread', async() => {

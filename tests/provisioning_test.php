@@ -66,7 +66,7 @@ final class provisioning_test extends \advanced_testcase {
      * a single test runs.
      *
      * @param int $planned The planned item count.
-     * @param array $overrides Counter overrides.
+     * @param mixed[] $overrides Counter overrides.
      * @return array
      */
     protected function materialisation(int $planned, array $overrides = []): array {
@@ -389,6 +389,8 @@ final class provisioning_test extends \advanced_testcase {
         $this->assertTrue(property_exists($info, "attemptfeedback"));
         $this->assertSame('', $info->attemptfeedback);
         $this->assertSame(2, $info->section);
+        // No grade, whatever the site's default for new tests is.
+        $this->assertSame(0, $info->gradingmode);
     }
 
     /**

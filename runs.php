@@ -28,6 +28,7 @@ require_once($CFG->libdir . '/adminlib.php');
 use local_catquizlab\local\page_guard;
 use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\registry;
+use local_catquizlab\local\repair_plan;
 use local_catquizlab\local\run_registry;
 
 $runid = optional_param('runid', 0, PARAM_INT);
@@ -59,7 +60,7 @@ page_guard::trace($action, $runid);
 $context = context_system::instance();
 $component = 'local_catquizlab';
 $baseurl = new moodle_url('/local/catquizlab/runs.php', $filters);
-$PAGE->set_url($baseurl);
+$PAGE->set_url($runid > 0 ? new moodle_url($baseurl, ['runid' => $runid]) : $baseurl);
 
 require_capability('local/catquizlab:view', $context);
 
@@ -67,9 +68,17 @@ require_capability('local/catquizlab:view', $context);
 // capability, so a link in a mail cannot cancel somebody's sweep. Only the
 // first look at an action with a preview — nothing done yet — may be a link.
 $previewed = ['stopexperiment', 'resumeexperiment', 'continueexperiment', 'restartstopped', 'restartattempt', 'delete',
-    'deletedeep', 'resumerun', 'resetrerun'];
+    'deletedeep', 'resumerun', 'resetrerun', ...array_keys(repair_plan::GATED)];
 if ($action !== '' && (optional_param('confirm', 0, PARAM_BOOL) || !in_array($action, $previewed, true))) {
     page_guard::require_post();
+}
+// A repair only after its plan was shown, and for exactly what was shown (Entwurf 01): anything else ends there.
+if (isset(repair_plan::GATED[$action]) && repair_plan::GATED[$action][1] === 'runs') {
+    \local_catquizlab\output\diagnosis_page::require_shown($action, match (repair_plan::GATED[$action][0]) {
+        repair_plan::SITTING => required_param('attemptid', PARAM_INT),
+        repair_plan::RUN => $runid,
+        default => 0,
+    });
 }
 // Experiment-level actions, before the run-scoped block below. They carry an
 // experiment id and no run id, so inside that block they were unreachable:
@@ -219,15 +228,15 @@ if ($action === 'resumeexperiment') {
         echo $OUTPUT->heading(get_string('resume:heading', $component), 3);
         echo \local_catquizlab\output\resume_view::preview_table($preview);
         // The database's readiness for what is left (#182): read-only, a hint before the decision, read again on request.
-        $facts = \local_catquizlab\local\db_readiness::facts(optional_param('dbrefresh', 0, PARAM_BOOL));
+        $facts = \local_catquizlab\local\db_readiness::facts();
         $plan = \local_catquizlab\local\db_readiness::plan($target);
         echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
             $facts,
             $plan,
             \local_catquizlab\local\db_readiness::need($plan, 0, $facts)
         ));
-        echo html_writer::link(new moodle_url('/local/catquizlab/runs.php', ['action' => 'resumeexperiment',
-            'experimentid' => $target, 'sesskey' => sesskey(), 'dbrefresh' => 1]), get_string('dbready:refresh', $component));
+        echo \local_catquizlab\output\db_readiness_view::refresh_button(new moodle_url('/local/catquizlab/runs.php', [
+            'action' => 'resumeexperiment', 'experimentid' => $target, 'sesskey' => sesskey()]));
         echo $OUTPUT->confirm(
             get_string('resume:confirm', $component, (object) $preview['totals']),
             new moodle_url('/local/catquizlab/runs.php', [
@@ -275,15 +284,15 @@ if ($action === 'continueexperiment') {
         echo \local_catquizlab\output\resume_view::continue_table($preview);
         // The database's readiness for what the Continue starts (#182 AK06, re-audit 03.12.2026 §3.12): as before a
         // resume, read-only, a hint before the decision, read again on request.
-        $facts = \local_catquizlab\local\db_readiness::facts(optional_param('dbrefresh', 0, PARAM_BOOL));
+        $facts = \local_catquizlab\local\db_readiness::facts();
         $plan = \local_catquizlab\local\db_readiness::plan($target);
         echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
             $facts,
             $plan,
             \local_catquizlab\local\db_readiness::need($plan, 0, $facts)
         ));
-        echo html_writer::link(new moodle_url('/local/catquizlab/runs.php', ['action' => 'continueexperiment',
-            'experimentid' => $target, 'sesskey' => sesskey(), 'dbrefresh' => 1]), get_string('dbready:refresh', $component));
+        echo \local_catquizlab\output\db_readiness_view::refresh_button(new moodle_url('/local/catquizlab/runs.php', [
+            'action' => 'continueexperiment', 'experimentid' => $target, 'sesskey' => sesskey()]));
         echo $OUTPUT->confirm(
             get_string('continue:confirm', $component, (object) $preview['totals']),
             new moodle_url('/local/catquizlab/runs.php', [
@@ -462,20 +471,43 @@ if ($action === 'resetallheld') {
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
 
-    $released = 0;
-    $runs = 0;
     [$heldsql, $heldparams] = \local_catquizlab\local\circuit_breaker::held_sql();
-    foreach ($DB->get_fieldset_select('local_catquizlab_run', 'id', $heldsql, $heldparams) as $heldid) {
-        $reset = \local_catquizlab\local\circuit_breaker::reset_and_continue((int) $heldid);
-        $released += (int) $reset['released'];
-        $runs++;
-    }
+    $chain = \local_catquizlab\local\mass_chain::begin(
+        \local_catquizlab\local\run_packets::RELEASE_HELD,
+        'site',
+        '',
+        [],
+        0,
+        $DB->count_records_select('local_catquizlab_run', $heldsql, $heldparams),
+        'runs'
+    );
+    $carry = (array) json_decode((string) $chain->carry, true);
+    $counts = (object) [
+        'runs' => (int) $chain->done,
+        'released' => (int) ($carry['released'] ?? 0),
+        'total' => (int) $chain->total,
+    ];
+    $all = $chain->state === \local_catquizlab\local\mass_chain::DONE;
 
     redirect(
         new moodle_url('/local/catquizlab/runs.php'),
-        get_string('circuit:resetall', $component, (object) ['runs' => $runs, 'released' => $released]),
+        get_string($all ? 'circuit:resetall' : 'circuit:resetalllater', $component, $counts),
         null,
         \core\output\notification::NOTIFY_SUCCESS
+    );
+}
+
+// Mass work that stood still after its last try goes on from its packet (#220, #219).
+if ($action === 'goonchain') {
+    require_sesskey();
+    require_capability('local/catquizlab:execute', $context);
+    $ok = data_submitted() && \local_catquizlab\local\mass_chain::go_on(required_param('chainid', PARAM_INT));
+    $from = optional_param('experimentid', 0, PARAM_INT);
+    redirect(
+        new moodle_url('/local/catquizlab/runs.php', $from > 0 ? ['experimentid' => $from] : []),
+        get_string($ok ? 'live:gone' : 'live:gonenot', $component),
+        null,
+        $ok ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_INFO
     );
 }
 
@@ -555,28 +587,36 @@ if ($action === 'requeueattempt' && optional_param('attemptid', 0, PARAM_INT) > 
     require_capability('local/catquizlab:execute', $context);
 
     $attemptid = required_param('attemptid', PARAM_INT);
-    $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);
-
-    if ($attempt !== false) {
-        \local_catquizlab\local\attempt_history::record(
-            $attemptid,
-            \local_catquizlab\local\attempt_history::REQUEUED,
-            ['detail' => (string) $attempt->lasterror]
-        );
-        $DB->update_record('local_catquizlab_attempt', (object) [
-            'id' => $attemptid,
-            'status' => \local_catquizlab\local\attempt_scheduler::STATUS_QUEUED,
-            'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
-            'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
-        ]);
-        \local_catquizlab\local\run_lifecycle::reopen_for_work((int) $attempt->runid);
-    }
-
+    $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid', MUST_EXIST);
+    $done = \local_catquizlab\local\sitting_control::requeue($attemptid, (int) $USER->id);
     redirect(
-        new moodle_url('/local/catquizlab/runs.php', ['runid' => $attempt !== false ? (int) $attempt->runid : 0]),
-        get_string('attempt:requeued', $component, $attemptid),
+        new moodle_url('/local/catquizlab/runs.php', ['runid' => (int) $attempt->runid]),
+        $done['ok'] ? get_string('attempt:requeued', $component, $attemptid)
+            : get_string('attempt:not_' . $done['reason'], $component, $attemptid),
         null,
-        \core\output\notification::NOTIFY_SUCCESS
+        $done['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
+    );
+}
+
+// One sitting stopped, and nothing else: its run, the other sittings and the worker go on (Entwurf 01).
+if ($action === 'stopattempt') {
+    require_sesskey();
+    require_capability('local/catquizlab:execute', $context);
+
+    $attemptid = required_param('attemptid', PARAM_INT);
+    $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, status, executionid', MUST_EXIST);
+    $done = \local_catquizlab\local\sitting_control::stop(
+        $attemptid,
+        (int) $USER->id,
+        optional_param('note', '', PARAM_TEXT),
+        (int) $attempt->status === \local_catquizlab\local\attempt_scheduler::STATUS_RUNNING ? (int) $attempt->executionid : 0
+    );
+    redirect(
+        new moodle_url('/local/catquizlab/runs.php', ['runid' => (int) $attempt->runid, 'attemptid' => $attemptid]),
+        $done['ok'] ? get_string('attempt:stopped', $component, $attemptid)
+            : get_string('attempt:not_' . $done['reason'], $component, $attemptid),
+        null,
+        $done['ok'] ? \core\output\notification::NOTIFY_SUCCESS : \core\output\notification::NOTIFY_WARNING
     );
 }
 
@@ -890,7 +930,8 @@ if ($action !== '' && $runid > 0) {
             $returnurl,
             $result['ok']
                 ? get_string('run:provisioned', $component)
-                : get_string('run:provisionfailed', $component, $result['reason'] ?: '-'),
+                : ($result['later'] ? get_string('run:provisionlater', $component)
+                    : get_string('run:provisionfailed', $component, $result['reason'] ?: '-')),
             null,
             $result['ok']
                 ? \core\output\notification::NOTIFY_SUCCESS
@@ -1003,10 +1044,17 @@ if ($action !== '' && $runid > 0) {
 }
 
 echo $OUTPUT->header();
+// Before anything that can be clicked: a click must never lose against the page's own reload (#212).
+echo \local_catquizlab\output\page_leaving::script();
 
 // The same frame as every other CatQuizLab page: opening a run used to drop
-// the reader out of the process they were in the middle of.
-echo \local_catquizlab\output\shell::render('progress', optional_param('experimentid', 0, PARAM_INT));
+// the reader out of the process they were in the middle of. A run's page is of its experiment.
+echo \local_catquizlab\output\shell::render(
+    'progress',
+    $runid > 0 ? (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid])
+        : optional_param('experimentid', 0, PARAM_INT),
+    $runid === 0
+);
 
 // Without a run named, this is step 3 itself: what is happening, why, or why it
 // is not. The answer used to need four pages — runs here, tasks and workers on
@@ -1025,7 +1073,8 @@ if ($runid === 0) {
     // updater.
     // The interrupted-updating message, so the module can show it without a
     // second round trip at the moment the round trips are failing.
-    $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect', 'eta:asof', 'eta:stale'], $component);
+    $PAGE->requires->strings_for_js(['live:interrupted', 'live:reconnect', 'live:showall', 'live:showfew', 'eta:asof',
+        'eta:stale'], $component);
     $PAGE->requires->js_call_amd('local_catquizlab/section', 'init');
     $live = \local_catquizlab\local\live_revision::of(optional_param('experimentid', 0, PARAM_INT));
     $PAGE->requires->js_call_amd('local_catquizlab/livestatus', 'init', [
@@ -1051,7 +1100,25 @@ if ($runid > 0) {
     $detail = run_registry::detail($runid);
     $run = $detail['run'];
 
+    // The levels above it (Entwurf 01): each keeps what was open there.
+    echo html_writer::tag('nav', html_writer::alist([
+        html_writer::link(new moodle_url('/local/catquizlab/runs.php'), get_string('system:heading', $component)),
+        html_writer::link(
+            new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $run['experimentid']]),
+            format_string($run['experiment'])
+        ),
+        html_writer::span(get_string('levels:run', $component) . ' #' . $runid, '', ['aria-current' => 'page']),
+    ], ['class' => 'list-inline small mb-1 local-catquizlab-levels']), ['aria-label' => get_string('levels:place', $component),
+        'data-region' => 'catquizlab-levels']);
     echo $OUTPUT->heading(get_string('heading:rundetail', $component, $runid));
+
+    // What can be done with it, before everything there is to read about it.
+    $record = $DB->get_record('local_catquizlab_run', ['id' => $runid], '*', MUST_EXIST);
+    $gaveup = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
+        'status' => \local_catquizlab\local\attempt_scheduler::STATUS_FAILED]);
+    echo html_writer::div(\local_catquizlab\local\object_actions::render(
+        \local_catquizlab\local\object_actions::run($record, $gaveup, true)
+    ), 'mb-3', ['data-region' => 'catquizlab-run-actions']);
 
     // A twin more than once in this run (#116): said where it cannot be missed,
     // with what it affects. The plugin deletes nothing — which rows go is the
@@ -1087,7 +1154,7 @@ if ($runid > 0) {
         [get_string('run:runseed', $component), $run['seed']],
         [get_string('run:progress', $component), $run['progress'] . '%'],
     ];
-    echo \local_catquizlab\output\accessible_table::render($table);
+    echo \local_catquizlab\output\accessible_table::render($table, get_string('heading:rundetail', $component, $runid));
 
     // The parameters this run was given, and what the engine holds for its
     // test (#104): read back from the engine, not repeated from the
@@ -1158,9 +1225,9 @@ if ($runid > 0) {
             ),
         ];
     }
-    echo $OUTPUT->heading(get_string('effective:heading', $component), 4);
+    echo $OUTPUT->heading(get_string('effective:heading', $component), 3);
     echo html_writer::tag('p', get_string('contract:explain', $component), ['class' => 'small text-muted']);
-    echo \local_catquizlab\output\accessible_table::render($paramtable);
+    echo \local_catquizlab\output\accessible_table::render($paramtable, get_string('effective:heading', $component));
     if ($engine['checked'] !== []) {
         echo $OUTPUT->notification(
             $engine['ok'] ? get_string('effective:match', $component) : implode(' ', $engine['differences']),
@@ -1204,147 +1271,20 @@ if ($runid > 0) {
         );
     }
 
-    // One row per sitting that did not simply work: what was tried, by which
-    // worker, how it ended, and what to do about it. Only the interesting
-    // ones — a run of a thousand collected sittings has nothing to say here.
-    // Which sittings, by what is wrong with them (#98). "problems" is the
-    // default: failed, retried, or with an error on record.
-    $show = optional_param('show', 'problems', PARAM_ALPHA);
-    $reason = optional_param('reason', '', PARAM_ALPHANUMEXT);
-    $scheduler = \local_catquizlab\local\attempt_scheduler::class;
-    $filters = [
-        // Ever failed or put back, read from the history: the sitting's own
-        // row is cleared by the retry, and a filter on that row alone hid the
-        // very sittings whose history the page exists to show.
-        // A sitting closed by an operator (#166) is no problem by that alone: its reason is the stop.
-        'problems'   => ['runid = :runid AND (status = :failed OR tries > 1 OR (lasterror IS NOT NULL AND status <> :cancelled)'
-            . ' OR id IN (SELECT attemptid FROM {local_catquizlab_attemptlog}'
-            . ' WHERE runid = :logrunid AND outcome IN (:logfailed, :logrequeued)))', []],
-        'failed'     => ['runid = :runid AND status = :failed', []],
-        'cancelled'  => ['runid = :runid AND status = :cancelled', []],
-        'retrydelay' => ['runid = :runid AND status = :queued AND nextruntime > :now', []],
-        'running'    => ['runid = :runid AND status = :running', []],
-        'stale'      => ['runid = :runid AND status = :running AND leaseexpires < :now', []],
-        'queued'     => ['runid = :runid AND status = :queued', []],
-        'noengine'   => ['runid = :runid AND status IN (:collected, :failed)'
-            . ' AND (engineattemptid IS NULL OR engineattemptid = 0)', []],
-        // Finished without a trace (#138): waiting for it now, or stored as collected by an earlier version.
-        'notrace'    => ['runid = :runid AND ((status = :collected AND tracejson IS NULL) OR status = :tracepending)', []],
-    ];
-    if (!isset($filters[$show])) {
-        $show = 'problems';
-    }
-    $filterparams = [
-        'runid'     => $runid,
-        'failed'    => $scheduler::STATUS_FAILED,
-        'cancelled' => $scheduler::STATUS_CANCELLED,
-        'queued'    => $scheduler::STATUS_QUEUED,
-        'running'   => $scheduler::STATUS_RUNNING,
-        'collected' => $scheduler::STATUS_COLLECTED,
-        'tracepending' => $scheduler::STATUS_TRACEPENDING,
-        'now'       => time(),
-        'logrunid'    => $runid,
-        'logfailed'   => \local_catquizlab\local\attempt_history::FAILED,
-        'logrequeued' => \local_catquizlab\local\attempt_history::REQUEUED,
-    ];
-    // Only the placeholders each filter uses.
-    preg_match_all('/:([a-z]+)/', $filters[$show][0], $used);
-    $filterparams = array_intersect_key($filterparams, array_flip($used[1]));
-
-    $choices = [];
-    foreach (array_keys($filters) as $key) {
-        $choices[] = $key === $show
-            ? html_writer::tag('strong', get_string('attemptfilter:' . $key, $component))
-            : html_writer::link(
-                new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid, 'show' => $key]),
-                get_string('attemptfilter:' . $key, $component)
-            );
-    }
-
-    // Or by the normalised reason an execution ended with (#107).
-    $where = $filters[$show][0];
-    if ($reason !== '') {
-        $where = 'runid = :runid AND id IN (SELECT attemptid FROM {local_catquizlab_attemptlog}'
-            . ' WHERE runid = :reasonrunid AND reasoncode = :reason)';
-        $filterparams = ['runid' => $runid, 'reasonrunid' => $runid, 'reason' => $reason];
-    }
-    $codes = $DB->get_records_sql(
-        'SELECT MIN(id) AS id, reasoncode, outcome, COUNT(1) AS n FROM {local_catquizlab_attemptlog}
-          WHERE runid = :runid AND reasoncode IS NOT NULL GROUP BY reasoncode, outcome ORDER BY reasoncode',
-        ['runid' => $runid]
-    );
-    // Why executions ended, apart from what else the history notes with a code: a cleanup is no end.
-    $endedfor = [];
-    $recorded = [];
-    foreach ($codes as $code) {
-        $label = \local_catquizlab\local\reason_catalog::label((string) $code->reasoncode) . ' (' . (int) $code->n . ')';
-        $link = $code->reasoncode === $reason
-            ? html_writer::tag('strong', s($label))
-            : html_writer::link(
-                new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid, 'reason' => $code->reasoncode]),
-                s($label),
-                ['data-reason' => $code->reasoncode]
-            );
-        if (in_array($code->outcome, \local_catquizlab\local\attempt_history::NOTES, true)) {
-            $recorded[] = $link;
-        } else {
-            $endedfor[] = $link;
-        }
-    }
-
-    $troubled = $DB->get_records_select(
-        'local_catquizlab_attempt',
-        $where,
-        $filterparams,
-        'id ASC',
-        'id, personid, status, tries, engineattemptid, leaseowner, lasterror, timemodified, completionjson',
-        0,
-        200
-    );
-
     // The engine's request timing for this run's sittings (#110, local_catquiz #136).
     echo \local_catquizlab\output\engine_perf_view::render($runid);
 
-    echo $OUTPUT->heading(get_string('attempt:diagnostics', $component), 4);
+    // Its sittings, those with something to say first: what was tried, by which worker, how it ended, and what to do about it.
+    echo html_writer::tag('h4', get_string('attempt:diagnostics', $component), ['id' => 'catquizlab-sittings']);
     echo html_writer::tag('p', get_string('attempt:diagnosticsexplain', $component), ['class' => 'text-muted']);
-    echo html_writer::tag('p', implode(' · ', $choices), ['class' => 'small']);
-    $filterlines = [['reason:filter', $endedfor, 'reasons'], ['reason:recordedfilter', $recorded, 'recorded']];
-    foreach ($filterlines as [$heading, $links, $region]) {
-        if ($links !== []) {
-            echo html_writer::tag(
-                'p',
-                get_string($heading, $component) . ': ' . implode(' · ', $links),
-                ['class' => 'small', 'data-region' => 'catquizlab-' . $region]
-            );
-        }
-    }
-    $candebug = has_capability('local/catquizlab:debug', $context);
-    if ($candebug) {
-        $zipbutton = static function (string $scope, string $label, int $attemptid = 0) use ($runid, $component): string {
-            global $OUTPUT;
-            // Offered only where there is something to put in it: a button that
-            // answers with "nothing to download" is a broken download (#121).
-            if (\local_catquizlab\local\artefact_store::count_in_scope($scope, $runid, $attemptid) === 0) {
-                return html_writer::tag('button', s($label), [
-                    'type' => 'button', 'class' => 'btn btn-secondary me-1', 'disabled' => 'disabled',
-                    'title' => get_string('artefacts:none', $component),
-                    'data-region' => 'catquizlab-zip-' . $scope . '-empty',
-                ]);
-            }
-            return $OUTPUT->single_button(new moodle_url('/local/catquizlab/runs.php', [
-                'runid' => $runid, 'action' => 'artefactzip', 'scope' => $scope,
-                'attemptid' => $attemptid, 'sesskey' => sesskey(),
-            ]), $label, 'post');
-        };
-        echo html_writer::div(
-            $zipbutton(\local_catquizlab\local\artefact_store::SCOPE_RUN, get_string('artefacts:ziprun', $component))
-            . $zipbutton(\local_catquizlab\local\artefact_store::SCOPE_FAILED, get_string('artefacts:zipfailed', $component)),
-            'd-flex flex-wrap mb-2'
-        );
-    }
+    echo (new \local_catquizlab\output\sittings_view($runid, [
+        'show' => optional_param('show', '', PARAM_ALPHA), 'reason' => optional_param('reason', '', PARAM_ALPHANUMEXT),
+        'q' => optional_param('q', '', PARAM_TEXT), 'page' => $page,
+        'attemptid' => optional_param('attemptid', 0, PARAM_INT),
+    ]))->render();
 
-    // Stored export files of this run (#121): the files a background export wrote, each a link, and the button that
-    // writes them. Only with the right to export, the same as the results page's downloads.
+    // Stored export files of this run (#121): the files a background export wrote, each a link; the bar above writes them.
+    // Only with the right to export, the same as the results page's downloads.
     if (has_capability('local/catquizlab:export', $context)) {
         echo html_writer::tag('h4', get_string('runexport:heading', $component), ['class' => 'h6 mt-3']);
         $files = \local_catquizlab\local\run_exporter::stored_files($runid);
@@ -1359,211 +1299,6 @@ if ($runid > 0) {
             }
             echo html_writer::alist($items, ['class' => 'small mb-1', 'data-region' => 'catquizlab-runexport-files']);
         }
-        echo $OUTPUT->single_button(new moodle_url('/local/catquizlab/runs.php', [
-            'runid' => $runid, 'action' => 'queueexport', 'sesskey' => sesskey(),
-        ]), get_string('runexport:queue', $component), 'post', ['class' => 'mb-2']);
-    }
-
-    echo html_writer::tag(
-        'form',
-        html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
-        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'requeueincomplete'])
-        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'runid', 'value' => $runid])
-        . html_writer::tag('button', get_string('attempt:requeueincomplete', $component), [
-            'type' => 'submit', 'class' => 'btn btn-sm btn-outline-primary mb-2',
-        ]),
-        ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/runs.php'))->out(false)]
-    );
-
-    if ($troubled === []) {
-        echo html_writer::tag('p', get_string('attemptfilter:none', $component), ['class' => 'text-muted small']);
-    } else {
-        // Whether its failed sittings can be started again (#181 AK06): its activity is there, it was not cancelled.
-        $restartable = has_capability('local/catquizlab:execute', $context)
-            && \local_catquizlab\local\sitting_recovery::restartable($runid);
-        $attempttable = new html_table();
-        $attempttable->attributes['class'] = 'generaltable table-sm';
-        $attempttable->head = [
-            get_string('attempt:id', $component),
-            get_string('attempt:person', $component),
-            get_string('attempt:status', $component),
-            get_string('attempt:tries', $component),
-            get_string('attempt:engineattempt', $component),
-            get_string('attempt:worker', $component),
-            get_string('attempt:when', $component),
-            get_string('attempt:error', $component),
-            '',
-        ];
-
-        foreach ($troubled as $row) {
-            $history = \local_catquizlab\local\attempt_history::of_attempt((int) $row->id);
-            $state = \local_catquizlab\local\attempt_scheduler::state_in_words($row, $history);
-            $error = \local_catquizlab\local\attempt_history::redact((string) ($row->lasterror ?? ''));
-            if ((int) $row->status === \local_catquizlab\local\attempt_scheduler::STATUS_CANCELLED) {
-                // The stop's own reason, in the reader's language (#166): stored as a code, not as text.
-                $error = \local_catquizlab\local\attempt_scheduler::status_label((int) $row->status);
-            } else if ($error === '') {
-                // Cleared by a retry; the history still has it.
-                $error = \local_catquizlab\local\attempt_history::last_failure((int) $row->id);
-            }
-
-            $lines = '';
-            foreach ($history as $entry) {
-                // The diagnosis in its fields where it could be taken apart
-                // (#98); the reported text only where it could not.
-                $facts = [];
-                foreach (['phase', 'slot', 'page', 'errorcode', 'exception', 'error'] as $field) {
-                    if (isset($entry['diagnosis'][$field]) && $entry['diagnosis'][$field] !== '') {
-                        $facts[] = get_string('diagnosis:' . $field, $component) . ': '
-                            . s((string) $entry['diagnosis'][$field]);
-                    }
-                }
-                if (isset($entry['diagnosis']['file'])) {
-                    $facts[] = s($entry['diagnosis']['file'] . ':' . ($entry['diagnosis']['line'] ?? '?'));
-                }
-                // The transport failure in its fields, and the browser's last
-                // events before the failure (#100).
-                if (!empty($entry['diagnosis']['transport']['wsfunction'])) {
-                    $t = $entry['diagnosis']['transport'];
-                    $facts[] = get_string('diagnosis:transport', $component) . ': ' . s(trim(
-                        $t['wsfunction'] . ' ' . ($t['status'] ? 'HTTP ' . $t['status'] . ' ' : '')
-                        . ($t['code'] ?? '') . ' ' . ($t['elapsedms'] ?? '') . ' ms'
-                    ));
-                }
-                $browserevents = array_slice((array) ($entry['diagnosis']['browser']['events'] ?? []), -6);
-                foreach ($browserevents as $event) {
-                    $facts[] = s(($event['type'] ?? '') . ': ' . \core_text::substr((string) ($event['detail'] ?? ''), 0, 160));
-                }
-                if (!empty($entry['diagnosis']['artefacts']['path'])) {
-                    $facts[] = get_string('diagnosis:artefacts', $component) . ': '
-                        . s($entry['diagnosis']['artefacts']['path']) . ' ('
-                        . s(implode(', ', (array) ($entry['diagnosis']['artefacts']['files'] ?? []))) . ')';
-                }
-                $text = $facts !== []
-                    ? implode(' · ', $facts)
-                    : s(\core_text::substr($entry['text'], 0, 400));
-                // A failed execution in its parts (#187 AK05): primary and follow-up error, engine attempt and question
-                // usage with the answers stored, the execution, and what to do next.
-                if ($entry['failed']) {
-                    $parts = \local_catquizlab\local\attempt_history::failure_parts($entry);
-                    $said = [];
-                    foreach (['primary', 'followup', 'unbound', 'earlier', 'server', 'next'] as $part) {
-                        $partvalue = $parts[$part] ?? '';
-                        if ($partvalue !== '') {
-                            $said[] = html_writer::tag(
-                                'span',
-                                get_string('failure:' . $part, $component) . ': ' . s($partvalue),
-                                ['data-failure' => $part]
-                            );
-                        }
-                    }
-                    $said[] = html_writer::tag('span', s($parts['execution']), ['data-failure' => 'execution']);
-                    $text .= html_writer::div(implode(' · ', $said), 'small', ['data-region' => 'catquizlab-failure',
-                        'data-category' => $parts['category']]);
-                }
-
-                $link = '';
-                if ($entry['correlationid'] !== '') {
-                    $link = ' ' . html_writer::link(
-                        new moodle_url('/local/catquizlab/logs.php', [
-                            'correlationid' => $entry['correlationid'],
-                            'hours'         => 0,
-                        ]),
-                        get_string('attempt:logofthis', $component)
-                    );
-                }
-
-                $lines .= html_writer::tag(
-                    'li',
-                    get_string('attempt:historyline', $component, (object) [
-                        'try'     => $entry['tryno'],
-                        'outcome' => $entry['outcomelabel'],
-                        'when'    => $entry['when'],
-                    ]) . ($entry['reasonlabel'] !== ''
-                        ? ' ' . html_writer::tag('span', s($entry['reasonlabel']), [
-                            'class' => 'badge bg-secondary text-dark', 'data-reason' => $entry['reasoncode'],
-                        ])
-                        : '') . $link
-                    . ($text !== '' ? html_writer::tag('div', $text, ['class' => 'text-muted']) : ''),
-                    ['class' => $entry['failed'] ? 'text-danger' : '']
-                );
-            }
-
-            // Which artefacts exist for this sitting, and when they were written.
-            $artefacts = '';
-            foreach (\local_catquizlab\local\artefact_store::list_for_attempt((int) $row->id) as $execution) {
-                $names = array_map(static fn(array $f): string => $f['name'], $execution['files']);
-                $written = max(array_map(static fn(array $f): int => (int) $f['time'], $execution['files']) ?: [0]);
-                $artefacts .= html_writer::div(get_string('artefacts:line', $component, (object) [
-                    'execution' => $execution['execution'],
-                    'files'     => implode(', ', $names),
-                    'written'   => $written > 0 ? userdate($written) : '—',
-                ]), 'small text-muted', ['data-region' => 'catquizlab-artefacts']);
-            }
-            if ($artefacts !== '') {
-                $lines .= html_writer::tag('li', $artefacts);
-            }
-
-            $action = '';
-            if ($artefacts !== '' && has_capability('local/catquizlab:debug', $context)) {
-                $action .= $OUTPUT->single_button(new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'artefactzip',
-                    'scope' => \local_catquizlab\local\artefact_store::SCOPE_ATTEMPT,
-                    'attemptid' => (int) $row->id, 'sesskey' => sesskey(),
-                ]), get_string('artefacts:zipattempt', $component), 'post');
-            }
-            if ((int) $row->status === \local_catquizlab\local\attempt_scheduler::STATUS_FAILED) {
-                $action .= html_writer::tag(
-                    'form',
-                    html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
-                    . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'requeueattempt'])
-                    . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'attemptid', 'value' => $row->id])
-                    . html_writer::tag('button', get_string('attempt:requeueone', $component), [
-                        'type' => 'submit', 'class' => 'btn btn-sm btn-outline-secondary',
-                    ]),
-                    ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/runs.php'))->out(false)]
-                );
-                // The other way (#181 AK06): discard what it played and start it again, after a confirmation.
-                if ($restartable) {
-                    $action .= html_writer::tag(
-                        'form',
-                        html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()])
-                        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'restartattempt'])
-                        . html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'attemptid', 'value' => $row->id])
-                        . html_writer::tag('button', get_string('attempt:restartone', $component), [
-                            'type' => 'submit', 'class' => 'btn btn-sm btn-outline-danger',
-                            'data-action' => 'catquizlab-restart',
-                        ]),
-                        ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/runs.php'))->out(false)]
-                    );
-                }
-            }
-
-            // Straight into the log, filtered to this sitting (#98): one click
-            // from "this failed" to everything that was recorded about it.
-            $logurl = new moodle_url('/local/catquizlab/logs.php', [
-                'runid'     => $runid,
-                // The sitting, under its own name since 0.7.13: "attemptno" is
-                // the lifecycle attempt of a run, and would find nothing here.
-                'attemptid' => (int) $row->id,
-                'hours'     => 0,
-            ]);
-
-            $attempttable->data[] = [
-                html_writer::link($logurl, $row->id, ['title' => get_string('attempt:openlog', $component)]),
-                $row->personid,
-                html_writer::span(s($state['label']), '', ['data-state' => $state['code']]),
-                $row->tries,
-                $row->engineattemptid ?: '-',
-                $row->leaseowner ?: '-',
-                userdate((int) $row->timemodified),
-                ($error !== '' ? html_writer::tag('div', s(\core_text::substr($error, 0, 300))) : '')
-                    . ($lines !== '' ? html_writer::tag('ul', $lines, ['class' => 'small mb-0 ps-3']) : ''),
-                $action,
-            ];
-        }
-
-        echo \local_catquizlab\output\accessible_table::render($attempttable);
     }
 
     // Whether the simulated person can reach the test at all. An access failure
@@ -1571,7 +1306,7 @@ if ($runid > 0) {
     // different responses, and only one of them is about the test.
     $access = \local_catquizlab\local\access_readiness::check($runid);
     if ($access['checks'] !== []) {
-        echo $OUTPUT->heading(get_string('access:heading', $component), 4);
+        echo $OUTPUT->heading(get_string('access:heading', $component), 3);
         echo $OUTPUT->notification(
             $access['summary'],
             $access['ok']
@@ -1588,7 +1323,7 @@ if ($runid > 0) {
                     s($check['detail']),
                 ];
             }
-            echo \local_catquizlab\output\accessible_table::render($accesstable);
+            echo \local_catquizlab\output\accessible_table::render($accesstable, get_string('access:heading', $component));
 
             echo $OUTPUT->single_button(
                 new moodle_url('/local/catquizlab/runs.php', [
@@ -1604,7 +1339,7 @@ if ($runid > 0) {
     // was a database warning about a call; this is a statement about the run.
     $scalehealth = \local_catquizlab\local\scale_health::check($runid);
     if (!$scalehealth['ok'] || count($scalehealth['checks']) > 1) {
-        echo $OUTPUT->heading(get_string('scalehealth:heading', $component), 4);
+        echo $OUTPUT->heading(get_string('scalehealth:heading', $component), 3);
         echo $OUTPUT->notification(
             $scalehealth['summary'],
             $scalehealth['ok']
@@ -1620,7 +1355,7 @@ if ($runid > 0) {
                 s($check['detail']),
             ];
         }
-        echo \local_catquizlab\output\accessible_table::render($healthtable);
+        echo \local_catquizlab\output\accessible_table::render($healthtable, get_string('scalehealth:heading', $component));
     }
 
     // The scale generations this run owns. One is the normal case and says
@@ -1628,7 +1363,7 @@ if ($runid > 0) {
     // looking at the run it affects.
     $generations = \local_catquizlab\local\scale_inventory::generations($runid);
     if (count($generations) > 1) {
-        echo $OUTPUT->heading(get_string('scales:heading', $component), 4);
+        echo $OUTPUT->heading(get_string('scales:heading', $component), 3);
 
         $scaletable = new html_table();
         $scaletable->head = [get_string('scales:root', $component), get_string('scales:context', $component),
@@ -1647,7 +1382,7 @@ if ($runid > 0) {
                     ),
             ];
         }
-        echo \local_catquizlab\output\accessible_table::render($scaletable);
+        echo \local_catquizlab\output\accessible_table::render($scaletable, get_string('scales:heading', $component));
 
         if (has_capability('local/catquizlab:purge', $context)) {
             echo $OUTPUT->single_button(
@@ -1664,7 +1399,7 @@ if ($runid > 0) {
     // be spread over five places and a reset destroyed most of it.
     $log = \local_catquizlab\local\run_log::entries($runid);
     if ($log !== []) {
-        echo $OUTPUT->heading(get_string('runlog:heading', $component), 4);
+        echo $OUTPUT->heading(get_string('runlog:heading', $component), 3);
 
         $logtable = new html_table();
         $logtable->head = [
@@ -1706,7 +1441,7 @@ if ($runid > 0) {
             ];
         }
 
-        echo \local_catquizlab\output\accessible_table::render($logtable);
+        echo \local_catquizlab\output\accessible_table::render($logtable, get_string('runlog:heading', $component));
     }
 
     // A run that says FAILED and nothing else sends the reader to the database.
@@ -1753,114 +1488,6 @@ if ($runid > 0) {
         ['class' => 'bg-light p-3 small', 'style' => 'max-height:24em;overflow:auto', 'tabindex' => '0', 'role' => 'region',
             'aria-label' => get_string('heading:manifest', $component)]
     );
-
-    // Only the actions this status allows: a button that cannot work reads as
-    // a defect in the suite rather than a property of the run.
-    $allowed = $run['actions'];
-    if (has_capability('local/catquizlab:execute', $context)) {
-        $buttons = '';
-        if (has_capability('local/catquizlab:purge', $context)) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'delete', 'sesskey' => sesskey(),
-                ]),
-                get_string('purge:deleterun', $component),
-                'post'
-            );
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'deletedeep', 'sesskey' => sesskey(), 'force' => 1,
-                ]),
-                get_string('purge:deleterundeep', $component),
-                'post'
-            );
-        }
-        // A cancelled run goes on keeping what it collected (#165): offered before the destructive reset.
-        if ((int) $run['status'] === registry::STATUS_CANCELLED) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'resumerun', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:resumerun', $component),
-                'post',
-                ['type' => 'primary']
-            );
-        }
-        if (!empty($allowed['reset'])) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'resetrerun', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:resetrerun', $component),
-                'post'
-            );
-        }
-        if (!empty($allowed['reset'])) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'reset', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:reset', $component),
-                'post'
-            );
-        }
-        if (!empty($allowed['provision'])) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'provision', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:provision', $component),
-                'post'
-            );
-        }
-        if (!empty($allowed['recheck'])) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'recheck', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:recheck', $component),
-                'post'
-            );
-        }
-        if (!empty($allowed['start'])) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'start', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:startrun', $component),
-                'post'
-            );
-        }
-        if ($allowed['reproduce']) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'reproduce', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:reproduce', $component),
-                'post'
-            );
-        }
-        if ($allowed['cancel']) {
-            $buttons .= $OUTPUT->single_button(
-                new moodle_url('/local/catquizlab/runs.php', [
-                    'runid' => $runid, 'action' => 'cancel', 'sesskey' => sesskey(),
-                ]),
-                get_string('action:cancel', $component),
-                'post'
-            );
-        }
-        if ($buttons !== '') {
-            echo html_writer::div($buttons, 'd-flex flex-wrap');
-        }
-    }
-
-    if ($allowed['results']) {
-        echo html_writer::link(
-            new moodle_url('/local/catquizlab/results.php', ['experimentid' => $run['experimentid']]),
-            get_string('action:openresults', $component),
-            ['class' => 'btn btn-secondary mt-2']
-        );
-    }
 
     $origin = $detail['manifest']['config']['reproducedfrom'] ?? null;
     if ($origin !== null) {
@@ -1940,7 +1567,12 @@ if ($listing['rows'] === []) {
                 new moodle_url('/local/catquizlab/runs.php', ['runid' => $row['id']]),
                 (string) $row['id']
             ),
-            s($row['experiment']),
+            // The way up from a run to its experiment (#150).
+            html_writer::link(
+                new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $row['experimentid']]),
+                s($row['experiment']),
+                ['data-region' => 'catquizlab-runlist-' . $row['id'] . '-experiment']
+            ),
             s($row['cellkey']),
             s($row['strategylabel']),
             s($row['modellabel']),
@@ -1950,7 +1582,7 @@ if ($listing['rows'] === []) {
             $row['progress'] . '%',
         ];
     }
-    echo \local_catquizlab\output\accessible_table::render($table);
+    echo \local_catquizlab\output\accessible_table::render($table, get_string('heading:runs', $component));
     echo $OUTPUT->paging_bar($listing['total'], $page, run_registry::PER_PAGE, $baseurl);
 }
 

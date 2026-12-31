@@ -373,6 +373,25 @@ final class research_package_test extends \advanced_testcase {
     }
 
     /**
+     * A package asked for before its experiment was deleted: the task says so and ends, it is not tried for ever.
+     *
+     * @return void
+     */
+    public function test_a_package_of_a_deleted_experiment_ends(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $e = $this->experiment(3);
+        \local_catquizlab\task\build_research_package::queue(['experimentid' => $e['experimentid']], (int) get_admin()->id);
+        $DB->delete_records('local_catquizlab_experiment', ['id' => $e['experimentid']]);
+        $this->expectOutputRegex('/experiment ' . $e['experimentid'] . ' is gone/');
+        $this->runAdhocTasks(\local_catquizlab\task\build_research_package::class);
+        $this->assertFalse($DB->record_exists('task_adhoc', ['component' => 'local_catquizlab']));
+        $this->assertSame([], \local_catquizlab\task\build_research_package::stored($e['experimentid']));
+    }
+
+    /**
      * Run the R re-analysis on an unpacked package.
      *
      * @param string $rscript Rscript.

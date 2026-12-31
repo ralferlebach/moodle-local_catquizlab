@@ -211,6 +211,22 @@ if ($hassiteconfig) {
     );
     $cap->set_updatedcallback([\local_catquizlab\local\worker_capacity::class, 'settings_updated']);
     $settings->add($cap);
+    $settings->add(new \local_catquizlab\admin\checked_setting(
+        $component . '/setup_slots',
+        get_string('setting:setup_slots', $component),
+        get_string('setting:setup_slots_desc', $component),
+        '0',
+        PARAM_RAW_TRIMMED
+    ));
+    // Log entries of the simulation, deleted by hand: a page of its own, so that opening the settings counts nothing.
+    $settings->add(new admin_setting_description(
+        $component . '/logcleanup',
+        get_string('setting:logcleanup', $component),
+        get_string('setting:logcleanup_desc', $component) . ' ' . html_writer::link(
+            new moodle_url('/local/catquizlab/logcleanup.php'),
+            get_string('logcleanup:open', $component)
+        )
+    ));
     // The database readiness check's references (#182): this site's, not universal minimums.
     $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/dbreadiness_coverage',

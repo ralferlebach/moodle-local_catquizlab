@@ -328,6 +328,24 @@
         {
             "rule": "js-dom-html-from-value",
             "file": "amd/src/livestatus.js",
+            "match": "made.innerHTML = html.trim();",
+            "reason": "The card is written into a template element that is never put into the page: its content is inert, so no script runs and nothing is loaded. The text read back only decides whether the card the server rendered says something else than the one on the page."
+        },
+        {
+            "rule": "insecure-document-method",
+            "file": "amd/src/livestatus.js",
+            "match": "made.innerHTML = html.trim();",
+            "reason": "The card is written into a template element that is never put into the page: its content is inert, so no script runs and nothing is loaded. The text read back only decides whether the card the server rendered says something else than the one on the page."
+        },
+        {
+            "rule": "insecure-innerhtml",
+            "file": "amd/src/livestatus.js",
+            "match": "made.innerHTML = html.trim();",
+            "reason": "The card is written into a template element that is never put into the page: its content is inert, so no script runs and nothing is loaded. The text read back only decides whether the card the server rendered says something else than the one on the page."
+        },
+        {
+            "rule": "js-dom-html-from-value",
+            "file": "amd/src/livestatus.js",
             "match": "cell.innerHTML = run.cardhtml;",
             "reason": "The card is HTML that the server rendered from the Mustache template local_catquizlab/statuscard (live_status, render_from_template), where every value is escaped by {{ }}; it replaces the card the same template rendered at page load."
         },
@@ -644,6 +662,12 @@
             "reason": "A stand-in for the worker's unit tests, never delivered: the address of the server it has just started."
         },
         {
+            "rule": "puppeteer-goto-injection",
+            "file": "worker/testlib/amd_page.js",
+            "match": "page.goto(url)",
+            "reason": "A stand-in for the unit tests of the page scripts, never delivered: the address the page under test, served by the stand-in itself, was about to go to."
+        },
+        {
             "rule": "detect-non-literal-fs-filename",
             "file": "worker/testlib/amd_page.js",
             "match": "const text = fs.readFileSync(path.join(SRC, name + '.js')",
@@ -702,6 +726,84 @@
             "file": "worker/testlib/page_coverage.js",
             "match": "JSON.parse(fs.readFileSync(path.join(dir, name)",
             "reason": "A stand-in for the worker's unit tests, never delivered: the files the coverage run wrote there itself."
+        },
+        {
+            "rule": "js-dom-html-from-value",
+            "file": "amd/src/livestatus.js",
+            "match": "holder.innerHTML = row.html;",
+            "reason": "The row is HTML that the server rendered from the Mustache template local_catquizlab/liveprocess (live_overview::payload, render_from_template), where every value is escaped by {{ }}; it replaces the row the same template rendered at page load."
+        },
+        {
+            "rule": "insecure-document-method",
+            "file": "amd/src/livestatus.js",
+            "match": "holder.innerHTML = row.html;",
+            "reason": "The row is HTML that the server rendered from the Mustache template local_catquizlab/liveprocess (live_overview::payload, render_from_template), where every value is escaped by {{ }}; it replaces the row the same template rendered at page load."
+        },
+        {
+            "rule": "insecure-innerhtml",
+            "file": "amd/src/livestatus.js",
+            "match": "holder.innerHTML = row.html;",
+            "reason": "The row is HTML that the server rendered from the Mustache template local_catquizlab/liveprocess (live_overview::payload, render_from_template), where every value is escaped by {{ }}; it replaces the row the same template rendered at page load."
+        },
+        {
+            "rule": "moodle-exec-use",
+            "file": "cli/capacity_probe.php",
+            "match": "proc_open($command",
+            "reason": "proc_open() with the command as an argument array: no shell is involved, each element is passed to the program as one argument. A command-line test or measuring tool starting its own PHP children."
+        },
+        {
+            "rule": "moodle-html-from-request",
+            "file": "runs.php",
+            "match": "new \\local_catquizlab\\output\\sittings_view(",
+            "reason": "The values are the selection of the list: cleaned here and once more in the constructor (show against a fixed list, reason PARAM_ALPHANUMEXT, q PARAM_TEXT, the numbers cast), and written out only by html_writer, moodle_url and s(), which escape them; Psalm's taint run, which follows the calls, finds no path."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/progress.mustache",
+            "match": "{{{actionshtml}}}",
+            "reason": "{{{actionshtml}}} is the HTML of object_actions::render(): the template local_catquizlab/object_actions, where every value is escaped by {{ }}; it cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/progress.mustache",
+            "match": "{{{actionshtml}}}",
+            "reason": "{{{actionshtml}}} is the HTML of object_actions::render(): the template local_catquizlab/object_actions, where every value is escaped by {{ }}; it cannot be printed escaped."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/progress_overview.mustache",
+            "match": "{{{actionshtml}}}",
+            "reason": "{{{actionshtml}}} is the HTML of object_actions::render(): the template local_catquizlab/object_actions, where every value is escaped by {{ }}; it cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/progress_overview.mustache",
+            "match": "{{{actionshtml}}}",
+            "reason": "{{{actionshtml}}} is the HTML of object_actions::render(): the template local_catquizlab/object_actions, where every value is escaped by {{ }}; it cannot be printed escaped."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/run_level.mustache",
+            "match": "{{{cardhtml}}}",
+            "reason": "{{{cardhtml}}} is the HTML of the template local_catquizlab/statuscard, where every value is escaped by {{ }}; the poll replaces it with the same template's output. It cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/run_level.mustache",
+            "match": "{{{cardhtml}}}",
+            "reason": "{{{cardhtml}}} is the HTML of the template local_catquizlab/statuscard, where every value is escaped by {{ }}; the poll replaces it with the same template's output. It cannot be printed escaped."
+        },
+        {
+            "rule": "template-explicit-unescape",
+            "file": "templates/shell.mustache",
+            "match": "{{{live}}}",
+            "reason": "{{{live}}} is the HTML of live_overview::render(): the template local_catquizlab/liveoverview, where every value is escaped by {{ }}; it cannot be printed escaped."
+        },
+        {
+            "rule": "mustache-unescaped-output",
+            "file": "templates/shell.mustache",
+            "match": "{{{live}}}",
+            "reason": "{{{live}}} is the HTML of live_overview::render(): the template local_catquizlab/liveoverview, where every value is escaped by {{ }}; it cannot be printed escaped."
         }
     ],
     "replaced": [

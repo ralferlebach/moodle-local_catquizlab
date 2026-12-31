@@ -917,10 +917,8 @@ final class audit_test extends \advanced_testcase {
         // The first render and the first poll agree: same scope, same counts.
         $render = \local_catquizlab\local\progress_view::context($a);
         $poll = \local_catquizlab\external\live_status::execute($a);
-        $this->assertSame(
-            $render['situation']['state'],
-            $poll['regions'][0]['value'] ?? $render['situation']['state']
-        );
+        $said = array_column($poll['regions'], 'text', 'name');
+        $this->assertSame($render['queuestatus']['state'], $said['catquizlab-queue-state'] ?? null);
     }
 
     /**

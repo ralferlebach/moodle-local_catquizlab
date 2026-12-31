@@ -94,6 +94,9 @@ class research_package {
                 case 'attempts':
                     $out[$table] = results_export::ATTEMPT_COLUMNS;
                     break;
+                case 'remeasurements':
+                    $out[$table] = remeasure::COLUMNS;
+                    break;
                 case 'steps':
                     $out[$table] = results_export::STEP_COLUMNS;
                     break;
@@ -439,6 +442,9 @@ class research_package {
             // administered item (items.assignedcatscaleid) to its subscale, also where the engine gave that subscale no
             // estimate (#157).
             self::table('scale_maps', self::scale_maps($runids), $zip, $manifest);
+            // What was measured again, with the end it had before (#215).
+            $again = static fn(int $id): array => remeasure::rows([$id]);
+            self::table('remeasurements', self::per_run($runids, $again), $zip, $manifest);
             // The CLASSIC reference of another campaign (#198 AK05): the assignment, the pair list, and the reference
             // sittings it names — what an external re-analysis pairs from. Empty tables without an assignment.
             self::reference_tables(

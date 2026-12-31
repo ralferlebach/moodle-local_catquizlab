@@ -128,30 +128,24 @@ class run_lifecycle {
      * @param int $experimentid The experiment.
      * @param mixed[] $options Passed through to the orchestrator.
      * @param \context|null $context Context for the capability check.
-     * @return array{started: int, blocked: int, reason: string}
+     * @return array{started: int, blocked: int, reason: string, later: int}
      */
     public static function start_drafts(int $experimentid, array $options = [], ?\context $context = null): array {
         global $DB;
 
-        $runs = $DB->get_records('local_catquizlab_run', [
-            'experimentid' => $experimentid,
-            'status'       => registry::STATUS_DRAFT,
-        ], 'id ASC', 'id');
-
-        $started = 0;
-        $blocked = 0;
-        $reason = '';
-        foreach ($runs as $run) {
-            $result = self::start((int) $run->id, $options, $context);
-            if ($result['started']) {
-                $started++;
-            } else {
-                $blocked++;
-                $reason = $reason !== '' ? $reason : $result['reason'];
-            }
+        $drafts = $DB->count_records('local_catquizlab_run', ['experimentid' => $experimentid,
+            'status' => registry::STATUS_DRAFT]);
+        if ($drafts === 0) {
+            return ['started' => 0, 'blocked' => 0, 'reason' => '', 'later' => 0];
         }
+        // A packet of runs here, the rest in the background (#219): each start checks and queues its own setup.
+        $chain = mass_chain::begin(run_packets::START_DRAFTS, 'experiment:' . $experimentid, '', ['experimentid' => $experimentid,
+            'options' => $options, 'contextid' => $context !== null ? $context->id : 0], 0, $drafts, 'runs');
+        $carry = (array) json_decode((string) $chain->carry, true);
 
-        return ['started' => $started, 'blocked' => $blocked, 'reason' => $reason];
+        return ['started' => (int) ($carry['started'] ?? 0), 'blocked' => (int) ($carry['blocked'] ?? 0),
+            'reason' => (string) ($carry['reason'] ?? ''),
+            'later' => $chain->state === mass_chain::RUNNING ? max(0, $drafts - (int) $chain->done) : 0];
     }
 
     /**
@@ -332,34 +326,9 @@ class run_lifecycle {
             return 0;
         }
 
-        // Their diagnosis first: clearing lasterror is what made a second
-        // failure unreadable, because the first one was gone by the time
-        // anybody looked.
-        $failedids = $DB->get_fieldset_select(
-            'local_catquizlab_attempt',
-            'id',
-            'runid = ? AND status = ?',
-            [$runid, attempt_scheduler::STATUS_FAILED]
-        );
-        foreach ($failedids as $failedid) {
-            attempt_history::record((int) $failedid, attempt_history::REQUEUED, [
-                'detail' => (string) $DB->get_field('local_catquizlab_attempt', 'lasterror', ['id' => $failedid]),
-            ]);
-        }
-
-        $DB->execute(
-            'UPDATE {local_catquizlab_attempt}
-                SET status = :queued, tries = 0, nextruntime = 0, lasterror = NULL,
-                    leaseowner = NULL, leaseexpires = 0, timemodified = :now
-              WHERE runid = :runid AND status = :failed',
-            [
-                'queued' => attempt_scheduler::STATUS_QUEUED,
-                'failed' => attempt_scheduler::STATUS_FAILED,
-                'runid'  => $runid,
-                'now'    => time(),
-            ]
-        );
-        run_revision::bump($runid);
+        // Their diagnosis first, each sitting's own, kept in its history before it is cleared. A packet at a time (#219): one
+        // read, one update and one insert whatever their number; beyond one packet the background goes on.
+        mass_chain::begin(sitting_packets::REQUEUE, 'run:' . $runid, '', ['runids' => [$runid]], $runid, $failed);
 
         // The run has work again, so it may not stay finished.
         self::reopen_for_work($runid);
@@ -401,6 +370,35 @@ class run_lifecycle {
     public const MAX_FUTILE_RETRIES = 3;
 
     /**
+     * The incomplete sittings of a run: failed, being played on a lease that has run out, or waiting out a delay.
+     *
+     * @param int $runid The run.
+     * @return array<int, \stdClass> id, status and lasterror.
+     */
+    public static function incomplete(int $runid): array {
+        global $DB;
+
+        $now = time();
+
+        return $DB->get_records_select(
+            'local_catquizlab_attempt',
+            'runid = :runid AND (status = :failed
+                OR (status = :running AND leaseexpires < :now1)
+                OR (status = :queued AND nextruntime > :now2))',
+            [
+                'runid'   => $runid,
+                'failed'  => attempt_scheduler::STATUS_FAILED,
+                'running' => attempt_scheduler::STATUS_RUNNING,
+                'queued'  => attempt_scheduler::STATUS_QUEUED,
+                'now1'    => $now,
+                'now2'    => $now,
+            ],
+            'id ASC',
+            'id, status, lasterror'
+        );
+    }
+
+    /**
      * Put every incomplete sitting of a run back, and leave the finished ones.
      *
      * Incomplete means failed, being played on an expired lease, or waiting
@@ -419,24 +417,7 @@ class run_lifecycle {
         $now = time();
         $done = ['requeued' => 0, 'released' => 0, 'hurried' => 0, 'skipped' => 0];
 
-        $rows = $DB->get_records_select(
-            'local_catquizlab_attempt',
-            'runid = :runid AND (status = :failed
-                OR (status = :running AND leaseexpires < :now1)
-                OR (status = :queued AND nextruntime > :now2))',
-            [
-                'runid'   => $runid,
-                'failed'  => attempt_scheduler::STATUS_FAILED,
-                'running' => attempt_scheduler::STATUS_RUNNING,
-                'queued'  => attempt_scheduler::STATUS_QUEUED,
-                'now1'    => $now,
-                'now2'    => $now,
-            ],
-            'id ASC',
-            'id, status, lasterror'
-        );
-
-        foreach ($rows as $row) {
+        foreach (self::incomplete($runid) as $row) {
             $status = (int) $row->status;
 
             if ($status === attempt_scheduler::STATUS_QUEUED) {
@@ -572,7 +553,16 @@ class run_lifecycle {
     public static function attempt_finished(int $runid): ?string {
         global $DB;
 
+        // Sittings approved to be measured again are not all back yet (#215). Asked first: one put back between the two
+        // questions is open, one that is not is still approved.
+        if (remeasure::waiting($runid)) {
+            return null;
+        }
         if (self::has_open_attempts($runid)) {
+            return null;
+        }
+        if (mass_chain::open_for_run($runid)) {
+            // Sittings are still being put back (#219): those that are over so far are not all.
             return null;
         }
 
@@ -767,15 +757,15 @@ class run_lifecycle {
      * would have run, and lets it reach whatever conclusion it reaches.
      *
      * @param int $runid The run to provision.
-     * @return array{ok: bool, reason: string, stage: string} stage: where its setup failed ('' when it did not, or
-     *     failed before its stages).
+     * @return array{ok: bool, reason: string, stage: string, later: bool} later: its task goes on with it;
+     *     stage: where its setup failed ('' when it did not, or failed before its stages).
      */
     public static function provision_now(int $runid): array {
         global $DB;
 
         $status = (int) $DB->get_field('local_catquizlab_run', 'status', ['id' => $runid]);
         if ($status !== registry::STATUS_SCHEDULED) {
-            return ['ok' => false, 'reason' => 'run-not-scheduled', 'stage' => ''];
+            return ['ok' => false, 'reason' => 'run-not-scheduled', 'stage' => '', 'later' => false];
         }
 
         // The run's own generation (P03): the result is published under the setup lock, as by its task.
@@ -785,11 +775,16 @@ class run_lifecycle {
         if (empty($result['concurrent']) && empty($result['published'])) {
             self::provisioned($runid, !empty($result['ok']), (string) ($result['reason'] ?? ''));
         }
+        if (!empty($result['waits']) || !empty($result['partial'])) {
+            // No share of the site's capacity free (#218), or one packet done (#219): the run's own task goes on.
+            experiment_continue::ensure_setup_task($runid);
+        }
 
         return [
             'ok'     => !empty($result['ok']),
             'reason' => (string) ($result['reason'] ?? ''),
             'stage'  => (string) ($result['failedstage'] ?? ''),
+            'later'  => !empty($result['waits']) || !empty($result['partial']),
         ];
     }
 
@@ -811,6 +806,7 @@ class run_lifecycle {
             'local_catquizlab_result'   => 'results',
             'local_catquizlab_twinclaim' => 'twinclaims',
             'local_catquizlab_attemptlog' => 'history',
+            'local_catquizlab_remeasure' => 'remeasured',
         ];
 
         foreach ($tables as $table => $label) {
@@ -1017,6 +1013,7 @@ class run_lifecycle {
             'local_catquizlab_twinclaim' => 'twinclaims',
             // The history of sittings that no longer exist (the inventory found 8 such rows).
             'local_catquizlab_attemptlog' => 'history',
+            'local_catquizlab_remeasure' => 'remeasured',
             ] as $table => $label
         ) {
             if (!$DB->get_manager()->table_exists($table)) {

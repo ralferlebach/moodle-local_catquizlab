@@ -41,6 +41,7 @@
 /cli/bench_http_prepend.php export-ignore
 /cli/bench_progress.php export-ignore
 /cli/bench_ui.php export-ignore
+/cli/capacity_probe.php export-ignore
 /cli/claim_bench.php export-ignore
 /cli/claim_race.php export-ignore
 /cli/clara_bench.py export-ignore
@@ -92,11 +93,13 @@
 /cli/se_unanswered.sh export-ignore
 /cli/seed_failed_attempt.php export-ignore
 /cli/seed_legacy_recovery.php export-ignore
+/cli/seed_log_entry.php export-ignore
 /cli/seed_modes.php export-ignore
 /cli/seed_plain_user.php export-ignore
 /cli/seed_progress.php export-ignore
 /cli/seed_question_progress.php export-ignore
 /cli/seed_reference.php export-ignore
+/cli/seed_remeasure.php export-ignore
 /cli/seed_request_trace.php export-ignore
 /cli/seed_restart.php export-ignore
 /cli/seed_results.php export-ignore

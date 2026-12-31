@@ -93,7 +93,7 @@ test('the population, every experiment A–Z, every run: nothing cut at 25', asy
 
     // On top: the population with exact counts and the time for everything open.
     const overview = page.locator('[data-region="catquizlab-overview"]');
-    await expect(overview).toContainText('All experiments');
+    await expect(overview).toContainText('Progress of all experiments');
     await expect(page.locator('[data-region="catquizlab-overview-population"]')).toContainText('runs');
     await expect(page.locator('[data-region="catquizlab-overview-eta"]')).toBeVisible();
 
@@ -102,9 +102,16 @@ test('the population, every experiment A–Z, every run: nothing cut at 25', asy
     if (!(await running.getAttribute('open'))) {
         await running.locator(':scope > summary').click();
     }
-    const rows = running.locator('tbody tr');
+    const rows = running.locator('[data-region$="-level"]');
     await expect(rows).toHaveCount(30);
-    await expect(rows.first().locator('th a')).toHaveAttribute('href', /runs\.php\?runid=\d+/);
+    // The first ten at once, the others one click away and counted.
+    const rest = running.locator('[data-region="catquizlab-more-runs"]');
+    await expect(rest).not.toHaveAttribute('open', '');
+    await expect(rest.locator('[data-region$="-level"]')).toHaveCount(20);
+    await expect(rest.locator('[data-region$="-level"]').first()).toBeHidden();
+    await rest.locator(':scope > summary').click();
+    await expect(rest.locator('[data-region$="-level"]').last()).toBeVisible();
+    await expect(rows.first().locator('h4 a')).toHaveAttribute('href', /runs\.php\?runid=\d+/);
     // The held run shows red, the strategy is named.
     await expect(running.locator('.progress-bar.bg-danger')).toHaveCount(1);
     await expect(running).toContainText('Classic');

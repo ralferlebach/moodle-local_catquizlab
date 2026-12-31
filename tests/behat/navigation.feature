@@ -39,4 +39,4 @@ Feature: Reaching the CAT experiment suite management page
     And I follow "3. Progress"
     And I should see "Attempt queue"
     And I should see "Start workers"
-    And I should see "Release orphaned claims"
+    And I should see "Take back sittings nobody holds"

@@ -159,4 +159,43 @@ final class submit_reconcile_test extends \advanced_testcase {
             $state['questionsattempted'], $state['slots']]);
         $this->assertSame('sitting-not-found', sitting_state::state(987654)['reason']);
     }
+
+    /**
+     * A page that failed once and opened again keeps its row; one that never opened is the execution's failure (#216).
+     *
+     * @return void
+     */
+    public function test_reopened_pages_are_kept(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \local_catquizlab_generator $generator */
+        $generator = $this->getDataGenerator()->get_plugin_generator('local_catquizlab');
+        $run = $generator->create_run();
+        $person = $generator->create_person(['runid' => $run->id]);
+        $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+            'personid' => $person->id, 'status' => 40, 'tries' => 2, 'timecreated' => time(), 'timemodified' => time()]);
+
+        $path = '/mod/adaptivequiz/view.php';
+        $written = attempt_history::record_reopenings($attemptid, [
+            ['verdict' => 'reopened', 'path' => $path, 'statuses' => [500], 'opened' => 2, 'waitedms' => 2000,
+                'firstat' => '2026-12-30T10:00:00.000Z'],
+            ['verdict' => 'failed', 'path' => $path, 'statuses' => [500, 500, 500, 500, 500], 'opened' => 5],
+            'nonsense',
+        ], ['workerid' => 'w1', 'tryno' => 2]);
+
+        $this->assertSame(1, $written);
+        $row = $DB->get_record('local_catquizlab_attemptlog', ['attemptid' => $attemptid], '*', MUST_EXIST);
+        $this->assertSame(attempt_history::RECOVERED, $row->outcome);
+        $this->assertSame(attempt_history::PAGE_REOPENED, $row->reasoncode);
+        $this->assertSame(2, (int) $row->tryno);
+        $this->assertStringContainsString('HTTP 500', $row->detail);
+        $kept = json_decode($row->diagnosis, true)['reopening'];
+        $this->assertSame([$path, [500], 2, 2000], [$kept['path'], $kept['statuses'], $kept['opened'], $kept['waitedms']]);
+        $this->assertContains(attempt_history::PAGE_REOPENED, reason_catalog::FAILURES);
+        $this->assertNotSame(attempt_history::PAGE_REOPENED, reason_catalog::label(attempt_history::PAGE_REOPENED));
+        // No sign of a server that cannot keep up: the load guard does not count it.
+        $this->assertNotContains(attempt_history::PAGE_REOPENED, \local_catquizlab\local\circuit_breaker::CAPACITY_CAUSES);
+    }
 }

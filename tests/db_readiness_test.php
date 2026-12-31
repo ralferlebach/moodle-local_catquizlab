@@ -46,8 +46,8 @@ final class db_readiness_test extends \advanced_testcase {
      * @param int|null $pool Buffer pool bytes.
      * @param int|null $max Its maximum.
      * @param int|null $automin Its automatic minimum.
-     * @param array $more Further variables (null removes one).
-     * @param array $status Status counters (null removes one).
+     * @param mixed[] $more Further variables (null removes one).
+     * @param mixed[] $status Status counters (null removes one).
      * @param string $version The server's version.
      * @param string $vendor mariadb or mysql.
      * @return array
@@ -87,7 +87,7 @@ final class db_readiness_test extends \advanced_testcase {
     /**
      * One finding by key.
      *
-     * @param array $findings As evaluate().
+     * @param mixed[] $findings As evaluate().
      * @param string $key The key.
      * @return array
      */
@@ -98,7 +98,7 @@ final class db_readiness_test extends \advanced_testcase {
     /**
      * Status and rule of a finding.
      *
-     * @param array $findings As evaluate().
+     * @param mixed[] $findings As evaluate().
      * @param string $key The key.
      * @return array{0: string, 1: string}
      */
@@ -433,9 +433,9 @@ final class db_readiness_test extends \advanced_testcase {
     /**
      * A run of the given design with sittings in the given statuses.
      *
-     * @param array $budget global minitems/maxitems.
+     * @param mixed[] $budget global minitems/maxitems.
      * @param int $pool Items.
-     * @param array $sittings Status => count.
+     * @param mixed[] $sittings Status => count.
      * @return int The run.
      */
     protected function planned_run(array $budget, int $pool, array $sittings): int {
@@ -867,5 +867,72 @@ final class db_readiness_test extends \advanced_testcase {
         $this->assertSame($runs, $all['runs']);
         // Looked up by an index: without it each look-up reads every sitting of the site.
         $this->assertContains(['engineattemptid'], array_column($DB->get_indexes('local_catquizlab_attempt'), 'columns'));
+    }
+
+    /**
+     * A request that only reads stores nothing, whatever the age of the kept reading, and says whether it is current; new
+     * values come with the operator's own action (#199 DoD03, re-audit 29.12.2026).
+     *
+     * @return void
+     */
+    public function test_a_view_never_stores_a_reading(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $before = \local_catquizlab\local\request_mode::declared();
+        \local_catquizlab\local\request_mode::view();
+        try {
+            // Nothing kept: read for this page alone.
+            $writes = $DB->perf_get_writes();
+            $facts = db_readiness::facts();
+            $this->assertFalse($facts['stale']);
+            $this->assertFalse(get_config('local_catquizlab', 'dbreadiness_facts'));
+            $this->assertSame($writes, $DB->perf_get_writes());
+
+            // Out of date: shown as such, not replaced.
+            $old = ['time' => time() - db_readiness::TTL - 60] + $facts;
+            unset($old['stale']);
+            set_config('dbreadiness_facts', json_encode($old), 'local_catquizlab');
+            $kept = get_config('local_catquizlab', 'dbreadiness_facts');
+            $writes = $DB->perf_get_writes();
+            $facts = db_readiness::facts();
+            $this->assertTrue($facts['stale']);
+            $this->assertSame($old['time'], $facts['time']);
+            $html = \local_catquizlab\output\db_readiness_view::site();
+            $this->assertStringContainsString('data-stale="1"', $html);
+            $this->assertStringContainsString(get_string('dbready:stale', 'local_catquizlab'), $html);
+            $this->assertSame($writes, $DB->perf_get_writes());
+            $this->assertSame($kept, get_config('local_catquizlab', 'dbreadiness_facts'));
+        } finally {
+            \local_catquizlab\local\request_mode::reset($before);
+        }
+        // The operator's action.
+        $facts = db_readiness::facts(true);
+        $this->assertFalse($facts['stale']);
+        $this->assertNotSame($kept, get_config('local_catquizlab', 'dbreadiness_facts'));
+        $this->assertStringContainsString('data-stale="0"', \local_catquizlab\output\db_readiness_view::site());
+
+        // The settings page does not make them unasked, and its button is a POST with the session key.
+        $folded = \local_catquizlab\output\db_readiness_view::folded(5, false);
+        $this->assertStringNotContainsString('data-region="catquizlab-dbreadiness"', $folded);
+        $this->assertStringContainsString('data-section="dbready"', $folded);
+        $this->assertStringContainsString('method="post"', $folded);
+        $this->assertStringContainsString('name="sesskey"', $folded);
+        $this->assertStringContainsString(
+            'data-region="catquizlab-dbreadiness"',
+            \local_catquizlab\output\db_readiness_view::folded(5, true)
+        );
+        // Opened: for those who may run experiments, and for nobody else.
+        $this->setAdminUser();
+        $this->assertStringContainsString(
+            'data-region="catquizlab-dbreadiness"',
+            \local_catquizlab\external\section::execute('dbready')['html']
+        );
+        $viewer = $this->getDataGenerator()->create_user();
+        $role = $this->getDataGenerator()->create_role();
+        assign_capability('local/catquizlab:view', CAP_ALLOW, $role, \context_system::instance());
+        role_assign($role, $viewer->id, \context_system::instance());
+        $this->setUser($viewer);
+        $this->expectException(\required_capability_exception::class);
+        \local_catquizlab\external\section::execute('dbready');
     }
 }

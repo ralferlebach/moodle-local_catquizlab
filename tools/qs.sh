@@ -70,7 +70,7 @@ done
 # The expected checks, in the order they run (fast and static first). Every one must end PASS, reused PASS or N/A with
 # a reason for an overall PASS. "phpunit-<db>" rows follow QS_PHPUNIT.
 EXPECTED=(php-syntax-8.2 php-syntax-8.3 php-syntax-8.4 phpcs phpdoc validate savepoints xmldb mustache grunt grunt-yui
-    node-syntax worker-runtime worker-unit actionlint shell python-selftests gate-selftests qs-selftest static-analysis-4.5
+    node-syntax worker-runtime worker-unit actionlint shell handover python-selftests gate-selftests qs-selftest static-analysis-4.5
     static-analysis-5.3)
 IFS=';' read -r -a PHPUNIT_DBS <<< "$QS_PHPUNIT"
 for entry in "${PHPUNIT_DBS[@]}"; do
@@ -98,6 +98,7 @@ scope_of() {
         shell) echo "cli .github/scripts .github/static-analysis tools" ;;
         python-selftests) echo ".github cli/clara_bench.py cli/clara_reference.py cli/load_step_verdict.py tests/fixtures" ;;
         gate-selftests) echo ".github" ;;
+        handover) echo "." ;;
         qs-selftest) echo "tools/qs.sh" ;;
         static-analysis-*) echo "*.php classes cli db lang templates amd .github/static-analysis .github/scripts version.php" ;;
         phpunit-*) echo ". :!docs :!.github :!tools :!README.md :!CHANGELOG.md :!makefile" ;;
@@ -422,6 +423,10 @@ run shell "bash -n, shellcheck $(shellcheck --version | sed -n 2p | awk '{print 
     set -e; cd '$PLUGIN'
     for f in cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh; do bash -n \"\$f\"; done
     shellcheck -S warning cli/*.sh .github/scripts/*.sh .github/static-analysis/*.sh tools/*.sh"
+# The freeze is what its manifest says, and the copy that is tested here is the freeze (#210).
+run handover "$(python3 --version)" -- bash -c "
+    cd '$HERE' && python3 .github/scripts/handover.py check --sha=\"\$(git rev-parse HEAD)\" --history \\
+        && python3 .github/scripts/handover.py check --dir='$PLUGIN'"
 run python-selftests "$(python3 --version)" -- bash -c "
     cd '$PLUGIN' && CGS_GIT_DIR='$HERE/.git' bash .github/scripts/ci-gate-selftest.sh all '$QS_OUT/ci-gate-selftest'
     rc=\$?; rm -rf .github/scripts/__pycache__; exit \$rc"

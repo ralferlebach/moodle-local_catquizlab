@@ -50,6 +50,9 @@ class global_control_view {
         }
         $url = new \moodle_url('/local/catquizlab/runs.php');
         $interrupted = $o['interrupted'];
+        $capacity = \local_catquizlab\local\worker_capacity::effective(time());
+        $canresume = $canoperate && in_array($o['mode'], [global_control::PAUSED, global_control::STOPPED,
+            global_control::RESUMING], true);
         $stoppable = in_array($o['mode'], [global_control::RUNNING, global_control::PAUSED, global_control::BLOCKED,
             global_control::RESUMING], true) || $o['phase'] === global_control::STOPPING;
 
@@ -72,8 +75,22 @@ class global_control_view {
             'canoperate' => $canoperate,
             'canpause' => $canoperate && $o['mode'] === global_control::RUNNING,
             'canstop' => $canoperate && $stoppable,
-            'canresume' => $canoperate && in_array($o['mode'], [global_control::PAUSED, global_control::STOPPED,
-                global_control::RESUMING], true),
+            'canresume' => $canresume,
+            // Why it is not offered: nothing is held, or the state itself is not to be trusted.
+            'resumewhy' => $canresume ? '' : ($o['mode'] === global_control::RUNNING ? get_string('system:resumenone', $component)
+                : get_string('global:refused_global-blocked', $component)),
+            'workers' => get_string('system:workers', $component, (object) [
+                'live' => (int) \local_catquizlab\local\worker_registry::summary()['live'],
+                'configured' => $capacity['configured'],
+            ]),
+            'diagnosisurl' => diagnosis_page::url(\local_catquizlab\local\repair_plan::SITE)->out(false),
+            'logurl' => (new \moodle_url('/local/catquizlab/logs.php', ['hours' => 24]))->out(false),
+            // Open without script too; with it, the part opens in place.
+            'operationurl' => (new \moodle_url(
+                '/local/catquizlab/runs.php',
+                ['operation' => 1],
+                'catquizlab-operations'
+            ))->out(false),
             'actionurl' => $url->out(false),
             'sesskey' => sesskey(),
         ];

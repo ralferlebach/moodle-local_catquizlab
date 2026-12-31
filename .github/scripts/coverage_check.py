@@ -26,11 +26,13 @@ report: reads the Clover report PHPUnit wrote in the coverage cell of the releas
   up for another. <out>/clover-delivered.xml is the report without tools.
 
   - a figure is claimed that was not measured: metrics without the lines they count, lines, file metrics and project
-    metrics that disagree, a file with code and no line, a statement beyond the end of its file.
+    metrics that disagree, a file with code and no line, a statement beyond the end of its file or
+    between two statements, a return of the source that is not counted.
 
 publish-ready: before an upload to Coveralls, every expected report is there (one per --expect flag, in coverage-<flag>/)
   and is read again: of <commit> and of the run that measured it, the very file its summary was made of (SHA-256), of
-  exactly the productive files of the checkout, its lines, metrics and summary in agreement. Otherwise exit 1 and
+  exactly the productive files of the checkout, its lines, metrics and summary in agreement, and its lines those of the
+  source (the same check of the lines as above, made again: a hash only says that two files were changed together). Otherwise exit 1 and
   nothing is published.
 """
 
@@ -160,7 +162,70 @@ def file_counts(element, where):
     if claimed != (statements, covered):
         raise CoverageError(f'{where}: its metrics say {claimed[1]} of {claimed[0]} statements, its lines {covered} of '
                             f'{statements}')
-    return statements, covered, max(seen, default=0)
+    return statements, covered, seen
+
+
+def code_of(source):
+    """The lines of a PHP source without comments, the text of strings blanked: what can hold a statement at all."""
+    out = []
+    i, php = 0, False
+    token = re.compile(r'''(?P<close>\?>)|(?P<block>/\*.*?\*/)|(?P<line>(?://|\#(?!\[))[^\n]*?(?=\n|\?>|\Z))'''
+                       r'''|(?P<one>'(?:[^'\\]|\\.)*')|(?P<two>"(?:[^"\\]|\\.)*")'''
+                       r'''|<<<[ \t]*(?P<q>["']?)(?P<name>\w+)(?P=q)\n(?P<here>.*?\n)?[ \t]*(?P=name)\b|(?P<rest>.)''', re.S)
+    while i < len(source):
+        if not php:
+            at = source.find('<?php', i)
+            end = len(source) if at < 0 else at + 5
+            # Text outside PHP is put out by a statement: it can hold one where it is not empty.
+            out.append(source[i:end if at < 0 else at])
+            i, php = end, True
+            continue
+        m = token.match(source, i)
+        text = m.group(0)
+        i = m.end()
+        if m.group('close'):
+            php = False
+            out.append(';')
+        elif m.group('block') or m.group('line'):
+            out.append(re.sub(r'[^\n]', ' ', text))
+        elif m.group('rest'):
+            out.append(text)
+        else:
+            out.append(re.sub(r'[^\n]', 'x', text))
+    return ''.join(out).split('\n')
+
+
+def check_lines(rel, path, seen):
+    """What the lines a report counts have to do with the source it is about: '' when they fit, else what does not.
+
+    Read from the source itself, by the report's check and again before anything is sent: no line beyond the end, none
+    between two statements, and every return that stands on a line of its own is there. Such a line is a statement in every
+    function; a report that leaves one out was cut to look better.
+    """
+    with open(path, encoding='utf-8') as f:
+        lines = code_of(f.read())
+    # A last line break ends the last line and starts none.
+    length = len(lines) - (1 if lines and lines[-1] == '' else 0)
+    beyond = sorted(at for at in seen if at > length)
+    if beyond:
+        return f'{rel}: a statement on line {beyond[-1]} of {length}'
+    # PHPUnit counts a comment inside an unfinished expression with it; between two statements nothing can be counted.
+    last, between = ';', set()
+    for at, text in enumerate(lines, 1):
+        if text.strip():
+            last = text.rstrip()[-1]
+        elif last in ';{}':
+            between.add(at)
+    empty = sorted(between & set(seen))
+    if empty:
+        return f'{rel}: a statement on line {empty[0]}, which holds no code'
+    due = {at for at, text in enumerate(lines, 1) if re.match(r'\s*return\b[^{}]*;\s*$', text)}
+    left = sorted(due - set(seen))
+    if left:
+        return f'{rel}: {len(left)} statements of the source are not counted, the first on line {left[0]}'
+    if not seen and not without_statements(path):
+        return f'{rel}: no line measured, though the file has code (an untested file has its lines, uncovered)'
+    return ''
 
 
 def without_statements(path):
@@ -209,16 +274,13 @@ def check_report(clover, installed, repo, sha, least=None):
         if digest(real) != digest(os.path.join(repo, rel)):
             problems.append(f'{rel}: the file measured is not the one of commit {sha}')
         try:
-            statements, covered, last = file_counts(element, rel)
+            statements, covered, lines = file_counts(element, rel)
         except CoverageError as e:
             problems.append(str(e))
             continue
-        with open(real, 'rb') as f:
-            length = f.read().count(b'\n') + 1
-        if last > length:
-            problems.append(f'{rel}: a statement on line {last} of {length}')
-        if statements == 0 and not without_statements(real):
-            problems.append(f'{rel}: no line measured, though the file has code (an untested file has its lines, uncovered)')
+        apart = check_lines(rel, real, lines)
+        if apart:
+            problems.append(apart)
         seen[rel] = (element, (statements, covered))
     missing = [rel for rel in expected if rel not in seen]
     problems += [f'{rel}: missing from the report (an untested file counts in the denominator)' for rel in missing]
@@ -327,6 +389,11 @@ def published_report(directory, flag, sha, run, repo, least=None):
     if sorted(counts) != expected:
         apart = sorted(set(counts) ^ set(expected))
         raise CoverageError(f'the files of the report are not those of the commit ({len(apart)} differ: {apart[:5]})')
+    # The report was made by a run, and is read here as a claim: every file against its source in this checkout.
+    apart = [text for rel, (_, _, lines) in sorted(counts.items())
+             if (text := check_lines(rel, os.path.join(repo, rel), lines))]
+    if apart:
+        raise CoverageError(f'{len(apart)} files do not fit their source: {"; ".join(apart[:5])}')
     statements, covered = project_counts(project, list(counts.values()))
     if statements == 0:
         raise CoverageError('report without statements')

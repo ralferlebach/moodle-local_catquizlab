@@ -80,9 +80,6 @@ class live_progress {
      */
     public const FINISHED_INCOMPLETE = 'finishedincomplete';
 
-    /** @var int More runs than this and the per-run table starts folded (#125). */
-    public const FOLD_RUNS = 8;
-
     /**
      * Everything a page needs to show progress, in one call.
      *
@@ -328,6 +325,12 @@ class live_progress {
             'resultstext'  => get_string('progress:resultsvalue', $component, (object) ['regular' => $totals['regular'],
                 'total' => $totals['total'], 'technical' => $totals['technical'],
                 'incomplete' => $totals['incompleteends'], 'unclassified' => $totals['unclassified']]),
+            // The ends apart, and the last of them, for the live overview (#220).
+            'ends'         => array_intersect_key($totals, array_flip(['regular', 'technical', 'incompleteends', 'unclassified'])),
+            'lastend'      => max([0, ...array_map(static fn(array $f): int => max(
+                (int) $f['lastend'],
+                (int) $f['flyinglast']
+            ), array_intersect_key($figures['runs'], array_flip(array_column($rows, 'runid'))))]),
             'questions'    => $questiontotal,
             'runs'         => $rows,
             // What is happening this second, which is the part somebody watches
@@ -356,8 +359,6 @@ class live_progress {
         // The times rest on the same counts the bar shows (#125).
         $snapshot['time'] = eta::estimate($experimentid, ['forecast' => $forecast] + $snapshot, $now);
         $snapshot = self::with_run_times($snapshot);
-        // A long run list is folded; the overall figures are what is watched.
-        $snapshot['manyruns'] = count($snapshot['runs']) > self::FOLD_RUNS;
         // Mustache in PHP has no ".length": the per-run table never rendered. A run has a row each, and an experiment
         // without runs is empty_snapshot()'s.
         $snapshot['hasruns'] = true;

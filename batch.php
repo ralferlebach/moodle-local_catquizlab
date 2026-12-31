@@ -148,15 +148,16 @@ if ($admissible > 0) {
         ['w' => execution_queue::WAITING, 'r' => execution_queue::RUNNING]
     ));
     $chosen = array_values(array_filter($ids, static fn(int $id): bool => experiment_runner::refusal($id) === ''));
-    $facts = \local_catquizlab\local\db_readiness::facts(optional_param('dbrefresh', 0, PARAM_BOOL));
+    $facts = \local_catquizlab\local\db_readiness::facts();
     $plan = \local_catquizlab\local\db_readiness::plan_for(array_merge($inline, $chosen));
     echo \local_catquizlab\output\db_readiness_view::render($facts, \local_catquizlab\local\db_readiness::evaluate(
         $facts,
         $plan,
         \local_catquizlab\local\db_readiness::need($plan, 0, $facts)
     ));
-    echo html_writer::link(new moodle_url('/local/catquizlab/batch.php', execution_queue::batch_params($ids)
-        + ['dbrefresh' => 1]), get_string('dbready:refresh', $component));
+    echo \local_catquizlab\output\db_readiness_view::refresh_button(
+        new moodle_url('/local/catquizlab/batch.php', execution_queue::batch_params($ids))
+    );
 }
 
 echo html_writer::start_tag('form', ['method' => 'post', 'action' => (new moodle_url('/local/catquizlab/batch.php'))->out(false),

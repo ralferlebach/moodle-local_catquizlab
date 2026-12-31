@@ -230,6 +230,8 @@ test('figures nobody has stored are said to be missing, computed once for two re
             await expect(reader.locator('[data-region="catquizlab-pending"]')).toHaveCount(0);
         }
         const shown = await page.locator('[data-region="catquizlab-basis-line"]').textContent();
+        const minute = () => Math.floor(Date.now() / 60000);
+        const then = minute();
         await context.close();
 
         // Without JavaScript: the page says it, and computes the figures itself when asked to.
@@ -240,6 +242,10 @@ test('figures nobody has stored are said to be missing, computed once for two re
         await plain.goto(address + '&validityrule=engine&validity=all');
         await plain.locator('[data-region="catquizlab-pending"] a').click();
         await expect(plain.locator('[data-region="catquizlab-basis-line"]')).toBeVisible();
+        // Never within the same minute: the time it names is that of the figures, not that of this view (#199).
+        while (minute() === then) {
+            await plain.waitForTimeout(500);
+        }
         await plain.goto(address);
         await expect(plain.locator('[data-region="catquizlab-basis-line"]')).toHaveText(shown);
         await plaincontext.close();

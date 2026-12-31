@@ -369,37 +369,22 @@ class experiment_resume {
                     'engineattemptid' => $attempt['id'], 'reasoncode' => self::REASON]);
                 $done['collecting']++;
             }
-            // The rest of what the stop closed: queued again, at its place (#163: queued first, first played).
-            $ids = $DB->get_fieldset_select(
+            // The rest of what the stop closed: queued again, at its place (#163: queued first, first played), a packet
+            // here and what is beyond it in the background (#219).
+            $again = $DB->count_records_select(
                 'local_catquizlab_attempt',
-                'id',
-                'runid = :runid AND status = :cancelled',
-                ['runid' => $runid, 'cancelled' => attempt_scheduler::STATUS_CANCELLED]
+                "runid = ? AND status = ? AND COALESCE(lasterror, '') <> ?",
+                [$runid, attempt_scheduler::STATUS_CANCELLED, sitting_packets::UNLINKED]
             );
-            foreach (array_chunk(array_map('intval', $ids), 500) as $chunk) {
-                [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'sitting');
-                $DB->execute(
-                    "UPDATE {local_catquizlab_attempt}
-                        SET status = :queued, nextruntime = 0, lasterror = NULL, leaseowner = NULL,
-                            leaseexpires = 0, timemodified = :now
-                      WHERE id {$insql} AND status = :cancelled",
-                    $params + ['queued' => attempt_scheduler::STATUS_QUEUED, 'now' => time(),
-                        'cancelled' => attempt_scheduler::STATUS_CANCELLED]
-                );
-                run_revision::bump($runid);
-                attempt_history::record_many(
-                    $chunk,
-                    attempt_history::RESUMED,
-                    self::REASON,
-                    get_string('history:experimentresumed', 'local_catquizlab')
-                );
+            if ($again > 0) {
+                mass_chain::begin(sitting_packets::RESUME, 'run:' . $runid, '', ['runids' => [$runid]], $runid, $again);
             }
-            $done['requeued'] += count($ids);
+            $done['requeued'] += $again;
             $done['held'] += $run['held'] !== '' ? 1 : 0;
             // The host's limit as it applies now: the stop did not stop its clock (AK05).
             host_time_limit::record($runid, 'resumed');
             run_lifecycle::set_status($runid, registry::STATUS_READY, self::REASON, ['timemodified' => time()]);
-            run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => count($ids), 'why' => self::REASON]);
+            run_log::record($runid, run_log::RUN_RESUMED, ['requeued' => $again, 'why' => self::REASON]);
             $done['runs']++;
         }
         // The stop's evidence is spent with the runs it named (#194): a run cancelled on its own later is not resumed

@@ -281,13 +281,13 @@ Feature: Defining and running CAT experiments from the web interface
     And I navigate to "Reports > CAT experiment suite" in site administration
     When I follow "Lifecycle demo"
     And I press "Create sweep"
+    # Incident 2026-11-09: runs created and not started offered no way on. Since #151 the way on is the one start, on the
+    # page of the experiment that opens now (Entwurf 01).
     Then I should not see "Executed"
     And I should see "Runs created, not started"
-    # Incident 2026-11-09: runs created and not started offered no way on. Since #151 the way on is the one start.
-    And I follow "View progress"
-    And I should see "Runs created, not started"
     And "Start experiment" "button" should exist
-    And "Start runs" "button" should not exist
+    # The single step stays behind "More" (Entwurf 01), not beside the one start.
+    And "Start runs" "button" should exist in the ".local-catquizlab-more-list" "css_element"
 
   Scenario: A running experiment is stopped at once and says so
     # Reported 2026-11-09: deleting did not stop an experiment, and there was no other way.

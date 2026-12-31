@@ -96,7 +96,7 @@ class delete_experiment extends \core\task\adhoc_task {
         \local_catquizlab\local\deletion_log::event($experimentid, 'started', ['deep' => $deep,
             'taskid' => (int) $this->get_id()]);
         try {
-            $result = purger::delete_experiment($experimentid, $deep, true);
+            $result = purger::delete_experiment($experimentid, $deep, true, true);
         } catch (\local_catquizlab\local\purge_blocked $e) {
             // Not this run's alone, or not deletable by the adapter's contract (#161): said where the experiment is
             // listed, and not retried — a retry finds the same rows. The experiment stays "being deleted" with the
@@ -136,6 +136,26 @@ class delete_experiment extends \core\task\adhoc_task {
                 'error' => \core_text::substr((string) $result['reason'], 0, 1000), 'retried' => true,
             ]);
             throw new \moodle_exception('deletefailed', 'local_catquizlab', '', (string) $result['reason']);
+        }
+        $removed = (array) ($this->get_custom_data()->removed ?? []);
+        foreach ($result['removed'] as $key => $count) {
+            $removed[$key] = (int) ($removed[$key] ?? 0) + (int) $count;
+        }
+        $result['removed'] = $removed;
+        if (!empty($result['partial'])) {
+            // One packet (#219): one run, or a part of its accounts. The next one is another task's, so that other work gets
+            // its turn; a process that dies before that is found by close_gaps().
+            $task = new self();
+            $task->set_custom_data(['packet' => (int) ($this->get_custom_data()->packet ?? 0) + 1, 'removed' => $removed]
+                + (array) $this->get_custom_data());
+            if ((int) $this->get_userid() > 0) {
+                $task->set_userid((int) $this->get_userid());
+            }
+            \core\task\manager::queue_adhoc_task($task);
+            mtrace("local_catquizlab: experiment {$experimentid}: a packet deleted, " . (int) ($result['left'] ?? 0)
+                . ' run(s) left.');
+
+            return;
         }
         mtrace("local_catquizlab: experiment {$experimentid} deleted in " . round(microtime(true) - $started, 1) . ' s: '
             . purger::counts_line($result['removed']) . '.');
@@ -205,6 +225,38 @@ class delete_experiment extends \core\task\adhoc_task {
         $transaction->allow_commit();
 
         return ['ok' => true, 'reason' => ''];
+    }
+
+    /**
+     * Queue the deletion of experiments that are being deleted and have no task: its process died between two packets.
+     *
+     * One that said why it could not go on is a person's to look at.
+     *
+     * @return int How many.
+     */
+    public static function close_gaps(): int {
+        global $DB;
+
+        $marked = $DB->get_records_select(
+            'local_catquizlab_experiment',
+            'timedeleting > 0 AND timedeleting < ? AND deleteerror IS NULL',
+            [time() - 300],
+            'id',
+            'id, timedeleting'
+        );
+        $gaps = array_diff(array_map('intval', array_keys($marked)), self::pending());
+        foreach ($gaps as $id) {
+            // How deep is in the deletion's log; without it nothing is assumed that would delete more than was asked for.
+            $deep = \local_catquizlab\local\deletion_log::asked_deep($id);
+            if ($deep === null) {
+                continue;
+            }
+            $task = new self();
+            $task->set_custom_data(['experimentid' => $id, 'deep' => $deep]);
+            \core\task\manager::queue_adhoc_task($task);
+        }
+
+        return count($gaps);
     }
 
     /**

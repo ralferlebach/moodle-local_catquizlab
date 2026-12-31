@@ -316,6 +316,8 @@ class analysis_population {
             'runids' => $funnel['runids'],
             'twins' => $funnel['pairs'],
             'warningthreshold' => self::threshold(),
+            // Sittings measured again (#215), once each in every figure above: by how they ended the first time.
+            'remeasured' => array_count_values(array_column(remeasure::of_sittings($funnel['runids']), 'originalend')),
             'designloss' => array_map(
                 static fn(array $loss): array => ['code' => $loss['code']] + $loss['a'],
                 self::design_loss($funnel, $scales)

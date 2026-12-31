@@ -17,10 +17,11 @@ The list is binding: `tests/foreign_writes_test.php` reads the code and fails wh
 | `question_bank_entries` | `materialiser::set_idnumber`, `::flush_idnumbers` | ID number of a question the plugin created | `save_question()` would create a second version of the question for it | checked for uniqueness per question before |
 | `question_usages` | `purger::delete_engine_objects` | empty usages of the plugin's own attempts | Moodle's delete function leaves them behind on MySQL and MariaDB (inner join) | only ones that are provably its own and empty |
 | `adaptivequiz_attempt` | `engine_dryrun::first_question` | trial attempt to check the first question | the activity creates attempts only within a browser session | transaction, always rolled back |
-| `task_adhoc` | `runs.php`, `purger` | retry one of its own tasks now, remove its tasks of a deleted run | Moodle offers no function for it | `component = local_catquizlab` only; Moodle reads the table without a cache |
+| `task_adhoc` | `runs.php`, `purger`, `work_budget::wake` | retry one of its own tasks now, remove its tasks of a deleted run, bring forward one of its own waiting tasks once a share of the capacity is free | Moodle offers no function for it | `component = local_catquizlab` only; Moodle reads the table without a cache |
 | `task_scheduled` | `db/upgrade.php` | schedule of one of its own tasks in an old upgrade step | usual in upgrades | – |
 | `config_plugins` | `global_control` | its own setting `globalcontrol` under a row lock | `set_config()` cannot compare and set; two operators at once would overwrite each other | Moodle's configuration cache is dropped afterwards |
-| `files` | `provider::forget` | remove an account from its own files (data request) | `stored_file` cannot | its own component only |
+| `logstore_standard_log`, `grade_grades_history`, `task_log` | `log_cleanup` | delete the entries **of the simulation** before a chosen moment, only on request and after a preview | Moodle's own clean-up tasks only delete everything older, not that of a simulation | in packets with a transaction each; entries of real people stay ([Deleting log entries](log-loeschen.en.md)) |
+| `files` | `provider::forget_one` | remove an account from its own files (data request) | `stored_file` cannot | its own component only |
 
 ## The engine's tables (`local_catquiz`)
 

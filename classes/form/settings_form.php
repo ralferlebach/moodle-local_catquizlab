@@ -107,6 +107,15 @@ class settings_form extends \moodleform {
 
         $mform->addElement('text', 'worker_max_jobs', get_string('settingsform:maxjobs', $component), ['size' => 5]);
         $mform->setType('worker_max_jobs', PARAM_RAW_TRIMMED);
+        if (has_capability('moodle/site:config', \context_system::instance())) {
+            $mform->addElement('static', 'logcleanup', get_string('setting:logcleanup', $component), get_string(
+                'setting:logcleanup_desc',
+                $component
+            ) . ' ' . \html_writer::link(
+                new \moodle_url('/local/catquizlab/logcleanup.php'),
+                get_string('logcleanup:open', $component)
+            ));
+        }
 
         // Deliberately shown, not hidden: an operator who can see it is empty
         // understands why nothing is running. It is read-only because the

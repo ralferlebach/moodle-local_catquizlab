@@ -1,0 +1,73 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template local_catquizlab/object_actions
+
+    What can be done with one object, at the object (Entwurf 01): a form for whatever changes something, a link for whatever
+    opens a page, and the rare ones behind "More", brought when it is opened where they cost a reading.
+
+    Context variables required for this template:
+    * object - The object in words.
+    * label - The name of the group.
+    * buttons - Those shown: label, class, action, url, and for a form post, sesskey, fields.
+    * hasmore, more, section, sectionid, keep - Those behind "More", or the part that brings them.
+
+    Example context (json):
+    {
+        "object": "run #67", "label": "Actions: run #67", "hasmore": true, "section": "", "sectionid": 67, "keep": "more-67",
+        "buttons": [{"post": true, "label": "Pause", "class": "btn-outline-secondary", "action": "pauserun", "url": "#",
+            "sesskey": "abc", "fields": [{"name": "runid", "value": 67}]},
+            {"post": false, "label": "Log", "class": "btn-outline-secondary", "action": "log", "url": "#"}],
+        "more": [{"post": false, "label": "Open results", "class": "btn-outline-secondary", "action": "results", "url": "#"}]
+    }
+}}
+<div class="local-catquizlab-actions d-flex flex-wrap align-items-start" role="group" aria-label="{{label}}" data-region="catquizlab-actions">
+    {{#buttons}}
+        {{#post}}
+            <form method="post" action="{{url}}" class="d-inline">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="{{action}}">
+                {{#fields}}<input type="hidden" name="{{name}}" value="{{value}}">{{/fields}}
+                <button type="submit" class="btn btn-sm {{class}}" data-action="catquizlab-{{action}}">{{label}}<span class="visually-hidden">: {{object}}</span></button>
+            </form>
+        {{/post}}
+        {{^post}}
+            <a href="{{url}}" class="btn btn-sm {{class}}" data-action="catquizlab-{{action}}">{{label}}<span class="visually-hidden">: {{object}}</span></a>
+        {{/post}}
+    {{/buttons}}
+    {{#hasmore}}
+        <details class="local-catquizlab-more"{{#section}} data-keep="{{keep}}"{{/section}}>
+            <summary class="btn btn-sm btn-outline-secondary" data-action="catquizlab-more">{{#str}}actions:more, local_catquizlab{{/str}}<span class="visually-hidden">: {{object}}</span></summary>
+            <div class="local-catquizlab-more-list border rounded p-2 mt-1">
+                {{#section}}<div data-section="{{.}}" data-section-id="{{sectionid}}" aria-live="polite"></div>{{/section}}
+                {{#more}}
+                    {{#post}}
+                        <form method="post" action="{{url}}" class="mb-1">
+                            <input type="hidden" name="sesskey" value="{{sesskey}}">
+                            <input type="hidden" name="action" value="{{action}}">
+                            {{#fields}}<input type="hidden" name="{{name}}" value="{{value}}">{{/fields}}
+                            <button type="submit" class="btn btn-sm {{class}}" data-action="catquizlab-{{action}}">{{label}}<span class="visually-hidden">: {{object}}</span></button>
+                        </form>
+                    {{/post}}
+                    {{^post}}
+                        <div class="mb-1"><a href="{{url}}" class="btn btn-sm {{class}}" data-action="catquizlab-{{action}}">{{label}}<span class="visually-hidden">: {{object}}</span></a></div>
+                    {{/post}}
+                {{/more}}
+            </div>
+        </details>
+    {{/hasmore}}
+</div>

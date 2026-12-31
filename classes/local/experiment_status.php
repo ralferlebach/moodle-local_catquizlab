@@ -129,6 +129,7 @@ class experiment_status {
                 'queued' => $progress['now']['queued'],
             ]) . ((int) ($progress['now']['notsampled'] ?? 0) > 0
                 ? ' · ' . get_string('status:technicalnotsampled', $component, (int) $progress['now']['notsampled']) : ''),
+            'accepted'     => self::accepted($experimentid),
             'tone'         => self::tone($phase),
             'computed'     => time(),
             'computedtext' => get_string('eta:asof', $component, userdate(time(), get_string('strftimetime', 'langconfig'))),
@@ -138,6 +139,38 @@ class experiment_status {
         ];
 
         return self::$memo[$experimentid] = $snapshot;
+    }
+
+    /**
+     * That a start was accepted, from the stored order (#212).
+     *
+     * The message after the click is shown once: a page that reloads itself at that moment, a lost connection or a second
+     * tab never had it. The order is in the line until the experiment is through, and as long as it is, so is this.
+     *
+     * @param int $experimentid The experiment.
+     * @return string When it was accepted and its place, or '' for an experiment not in the line.
+     */
+    public static function accepted(int $experimentid): string {
+        global $DB;
+
+        $entries = $DB->get_records_select(
+            'local_catquizlab_execqueue',
+            'experimentid = :experimentid AND state IN (:waiting, :running)',
+            ['experimentid' => $experimentid, 'waiting' => execution_queue::WAITING, 'running' => execution_queue::RUNNING],
+            'id DESC',
+            'id, position, timecreated',
+            0,
+            1
+        );
+        $entry = reset($entries);
+        if (!$entry) {
+            return '';
+        }
+
+        return get_string('status:accepted', 'local_catquizlab', (object) [
+            'time' => userdate((int) $entry->timecreated, get_string('strftimedatetimeshort', 'langconfig')),
+            'place' => execution_queue::place((int) $entry->position),
+        ]);
     }
 
     /**
@@ -472,10 +505,10 @@ class experiment_status {
             return $make('continue', new \moodle_url('/local/catquizlab/runs.php'), 'progress', 'continueexperiment');
         }
         if ($phase === 'blocked' || $phase === 'incomplete') {
-            return $make($phase === 'blocked' ? 'problems' : 'recover', new \moodle_url(
-                '/local/catquizlab/runs.php',
-                ['experimentid' => $experimentid],
-                'catquizlab-recovery'
+            // What is wrong and what could be done, read only; each repair is confirmed there (Entwurf 01).
+            return $make($phase === 'blocked' ? 'problems' : 'recover', \local_catquizlab\output\diagnosis_page::url(
+                repair_plan::EXPERIMENT,
+                $experimentid
             ), 'progress');
         }
         // Stopped: go on, keeping what it collected (#165) — shown first, run by run, then confirmed.

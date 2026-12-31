@@ -53,6 +53,9 @@ let overviewPage = 0;
 /** @var {object|null} The schedule (poller.js): one request at a time, stale answers discarded (#199 AK06). */
 let poller = null;
 
+/** @type {Map} The items of the live overview as the server last sent them, by their key (#220). */
+const processHtml = new Map();
+
 /** @var {boolean} Whether the visibility listener is registered (once per page, #199 AK06). */
 let listening = false;
 
@@ -105,8 +108,24 @@ const setRegion = (region, value) => {
     }
 };
 
+/** @type {WeakMap<Element, string>} What was put into each run's card last, as it came. */
+const served = new WeakMap();
+
 /**
- * The run rows: the server renders the card and the page swaps it in.
+ * A card as the browser writes it, without the page a button leads back to: a poll does not know that one.
+ *
+ * @param {string} html The card.
+ * @returns {string}
+ */
+const written = (html) => {
+    const made = document.createElement('template');
+    made.innerHTML = html.trim();
+    made.content.querySelectorAll('input[name="returnurl"]').forEach((input) => input.remove());
+    return made.innerHTML;
+};
+
+/**
+ * The run rows: the server renders the card and the page swaps it in, when it says something else.
  *
  * Two hidden spans used to be updated beside a visible card that never changed. There is deliberately no status
  * logic here to disagree with the server's.
@@ -116,8 +135,14 @@ const setRegion = (region, value) => {
 const applyRunCards = (runs) => {
     (runs || []).forEach((run) => {
         const cell = document.querySelector(`[data-region="catquizlab-run-${run.runid}-card"]`);
-        if (cell && run.cardhtml && cell.innerHTML.trim() !== run.cardhtml.trim()) {
-            cell.innerHTML = run.cardhtml;
+        // Not under somebody's hands: a menu stands open, a button is held down, or the focus is in it. The next poll brings it.
+        const inuse = cell && (cell.contains(document.activeElement) || cell.matches(':active')
+            || cell.querySelector('details[open]') !== null);
+        if (cell && !inuse && run.cardhtml && served.get(cell) !== run.cardhtml) {
+            if (served.has(cell) || written(cell.innerHTML) !== written(run.cardhtml)) {
+                cell.innerHTML = run.cardhtml;
+            }
+            served.set(cell, run.cardhtml);
         }
 
         const bar = document.querySelector(`[data-region="catquizlab-run-${run.runid}-bar"]`);
@@ -149,6 +174,7 @@ const applyStatusBar = (state) => {
     setRegion('catquizlab-status-reason', state.reason);
     setRegion('catquizlab-status-asof', state.computedtext);
     setRegion('catquizlab-status-technical', state.technical);
+    setRegion('catquizlab-status-accepted', state.accepted || '');
     return false;
 };
 
@@ -382,6 +408,114 @@ const pollFailed = (failures) => {
     }
 };
 
+/** @type {number} Processes shown at once: the selected experiment and three others; the rest is one click away (Entwurf 01). */
+const FEW = 4;
+
+/**
+ * Fold what goes beyond the first few processes, and say how many there are.
+ */
+const foldProcesses = () => {
+    const box = document.querySelector('[data-region="catquizlab-live"]');
+    const button = box && box.querySelector('[data-region="catquizlab-live-all"]');
+    if (!button) {
+        return;
+    }
+    const all = button.getAttribute('aria-expanded') === 'true';
+    const items = [...box.querySelector('[data-region="catquizlab-live-list"]').children];
+    items.forEach((item, index) => {
+        // The one somebody is using stays, wherever it stands now.
+        item.hidden = !all && index >= FEW && !item.contains(document.activeElement);
+    });
+    button.hidden = items.length <= FEW;
+    button.textContent = all ? M.util.get_string('live:showfew', 'local_catquizlab')
+        : M.util.get_string('live:showall', 'local_catquizlab', items.length - FEW);
+    if (!button.dataset.bound) {
+        button.dataset.bound = '1';
+        button.addEventListener('click', () => {
+            button.setAttribute('aria-expanded', button.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
+            foldProcesses();
+        });
+    }
+};
+
+/**
+ * What is at work now (#220): the server's items, put where they differ. An item somebody is using — focus in it, or the
+ * pointer held down on it — is left until the next answer, so that no click is lost and no focus thrown away.
+ *
+ * @param {Object|undefined} live The overview of the answer.
+ */
+const applyProcesses = (live) => {
+    const box = document.querySelector('[data-region="catquizlab-live"]');
+    if (!box || !live) {
+        return;
+    }
+    setRegion('catquizlab-live-asof', live.asof);
+    if (live.unchanged) {
+        return;
+    }
+    const list = box.querySelector('[data-region="catquizlab-live-list"]');
+    const inuse = (item) => item.contains(document.activeElement) || item.matches(':active');
+    const items = new Map([...list.children].map((item) => [item.dataset.process, item]));
+    const said = [];
+    let left = false;
+    let before = null;
+    const place = (item) => {
+        const next = before ? before.nextElementSibling : list.firstElementChild;
+        if (next !== item) {
+            list.insertBefore(item, next);
+        }
+        before = item;
+    };
+    if (live.keep && items.has('experiment')) {
+        before = items.get('experiment');
+    }
+    const keys = new Set(live.keep ? ['experiment'] : []);
+    live.rows.forEach((row) => {
+        keys.add(row.key);
+        const old = items.get(row.key);
+        if (old && inuse(old)) {
+            left = left || old.outerHTML.trim() !== row.html.trim();
+            before = old;
+            return;
+        }
+        if (old && processHtml.get(row.key) === row.html) {
+            place(old);
+            return;
+        }
+        const holder = document.createElement('div');
+        holder.innerHTML = row.html;
+        const item = holder.firstElementChild;
+        if (!old || old.dataset.state !== row.state) {
+            said.push(item.dataset.say);
+        }
+        if (old) {
+            old.replaceWith(item);
+        }
+        place(item);
+        processHtml.set(row.key, row.html);
+    });
+    items.forEach((item, key) => {
+        if (keys.has(key)) {
+            return;
+        }
+        if (inuse(item)) {
+            left = true;
+            return;
+        }
+        item.remove();
+        processHtml.delete(key);
+    });
+    box.querySelector('[data-region="catquizlab-live-none"]').hidden = list.children.length > 0;
+    setRegion('catquizlab-live-summary', live.summary);
+    setRegion('catquizlab-live-more', live.more);
+    // Said once per change of a state, not at every figure.
+    if (said.length > 0) {
+        setRegion('catquizlab-live-say', said.slice(0, 3).join('. '));
+    }
+    box.dataset.revision = left ? '' : live.revision;
+    foldProcesses();
+};
+
 /**
  * What of the installation stands on the page of a finished experiment: the workers, the pipeline. They go on moving
  * for other experiments; the experiment's own figures do not, and are not sent (#199 AK06).
@@ -390,6 +524,7 @@ const pollFailed = (failures) => {
  */
 const applySite = (answer) => {
     setRegion('catquizlab-liveerror', '');
+    applyProcesses(answer.processes);
     if (answer.liveworkers !== undefined) {
         setRegion('catquizlab-liveworkers', answer.liveworkers);
     }
@@ -405,6 +540,7 @@ const applySite = (answer) => {
  */
 const applySnapshot = (status) => {
     setRegion('catquizlab-liveerror', '');
+    applyProcesses(status.processes);
 
     setRegion('catquizlab-liveworkers', status.liveworkers);
     setRegion('catquizlab-queued', status.queued);
@@ -463,6 +599,7 @@ export const init = (shape, experimentid, page, known) => {
     experimentId = parseInt(experimentid, 10) || 0;
     overviewPage = parseInt(page, 10) || 0;
     rememberSections();
+    foldProcesses();
     restore();
 
     if (poller !== null) {
@@ -474,7 +611,10 @@ export const init = (shape, experimentid, page, known) => {
         // few counts, not the view (#199 AK06).
         request: ({scope, revision}) => Ajax.call([{
             methodname: 'local_catquizlab_live_status',
-            args: {experimentid: scope.experimentid, page: scope.page, revision: revision},
+            args: {
+                experimentid: scope.experimentid, page: scope.page, revision: revision,
+                processes: (document.querySelector('[data-region="catquizlab-live"]') || {dataset: {}}).dataset.revision || '',
+            },
         }])[0],
         apply: applySnapshot,
         unchanged: applySite,

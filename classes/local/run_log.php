@@ -80,6 +80,9 @@ class run_log {
     /** @var string Let go again by a person who dealt with the cause. */
     public const RUN_RESUMED = 'run_resumed';
 
+    /** @var string Sittings of it are to be measured again from the first question (#215): how many, and why. */
+    public const REMEASURE_APPROVED = 'remeasure_approved';
+
     /** @var string A setup was not run: another one holds or finished the run (#116). */
     public const SETUP_SKIPPED = 'setup_skipped';
 
@@ -180,6 +183,15 @@ class run_log {
      *     did or skipped something.
      */
     public const RECONCILE_SWEEP = 'reconcile_sweep';
+
+    /** @var string One of the sweep's two anchors was missing or unusable and was made from the other (#213): what stood there. */
+    public const RECONCILE_ANCHOR = 'reconcile_anchor';
+
+    /** @var string The course was changed for the run while nobody of the lab was in it (#217): waiting, change, check, in ms. */
+    public const COURSE_CHANGED = 'course_changed';
+
+    /** @var string A share of the site's capacity taken back from a process that has died (#218). */
+    public const SHARE_TAKEN_BACK = 'share_taken_back';
 
     /**
      * Record one event.

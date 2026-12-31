@@ -165,13 +165,20 @@ class db_readiness {
     /**
      * The facts, kept for TTL seconds (the one write of this class: the plugin's config).
      *
+     * A request that only reads stores nothing (#199 DoD03): it is given the kept reading whatever its age, marked with
+     * 'stale' when it is older than TTL, and without a kept one reads for itself. New values are stored by a task, a CLI
+     * script or the operator's own "read again" (POST).
+     *
      * @param bool $refresh Read again now.
      * @return array<mixed>
      */
     public static function facts(bool $refresh = false): array {
         $kept = json_decode((string) get_config('local_catquizlab', self::KEPT), true);
         if (!$refresh && is_array($kept) && (int) ($kept['time'] ?? 0) > time() - self::TTL) {
-            return $kept;
+            return ['stale' => false] + $kept;
+        }
+        if (request_mode::read_only()) {
+            return is_array($kept) && $kept !== [] ? ['stale' => true] + $kept : ['stale' => false] + static::read();
         }
         $facts = static::read();
         // The snapshot before, for deltas: the kept one, or the one it kept, whichever is at least DELTA_MIN old.
@@ -185,7 +192,7 @@ class db_readiness {
         }
         kept_state::put(self::KEPT, (string) json_encode($facts));
 
-        return $facts;
+        return ['stale' => false] + $facts;
     }
 
     /** @var int Seconds two readings of a server's start may differ and still be the same start. */

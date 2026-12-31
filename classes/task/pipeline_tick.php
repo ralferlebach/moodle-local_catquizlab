@@ -128,6 +128,24 @@ class pipeline_tick extends \core\task\scheduled_task {
                 . "released {$reaped['attempts']} attempt(s).");
         }
 
+        // Courses closed for a change whose process is gone (#217): looked at and opened again.
+        $opened = \local_catquizlab\local\course_gate::recover();
+        if ($opened > 0) {
+            mtrace("local_catquizlab: {$opened} course(s) opened again after an interrupted change.");
+        }
+
+        // Shares of the site's capacity whose holders have died (#218).
+        $back = \local_catquizlab\local\work_budget::reconcile();
+        if ($back > 0) {
+            mtrace("local_catquizlab: {$back} share(s) of the site's capacity taken back from processes that have ended.");
+        }
+
+        // Mass work whose process died between a packet and the next one's task (#219).
+        $gaps = \local_catquizlab\local\mass_chain::close_gaps() + delete_experiment::close_gaps();
+        if ($gaps > 0) {
+            mtrace("local_catquizlab: {$gaps} chain(s) of mass work go on after an interruption.");
+        }
+
         // Traces that were missing when their sitting finished (#138): looked for again, collected when they
         // arrive, given up as a technical non-result when they do not.
         $traces = \local_catquizlab\local\attempt_scheduler::retry_pending_traces();
