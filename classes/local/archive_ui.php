@@ -129,7 +129,7 @@ class archive_ui {
                     false,
                     ['class' => 'visually-hidden']
                 )
-                    . \html_writer::select(
+                    . \local_catquizlab\output\menu::select(
                         ['' => get_string('import:dontimport', $component)] + $options,
                         'entry[' . $i . ']',
                         $default,

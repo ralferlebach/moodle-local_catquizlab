@@ -493,6 +493,7 @@ final class engine_identity_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
         [$attemptid, $userid] = $this->sitting();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1');
         [$engine, $usage] = $this->engine($userid, 40, 41);
         $this->assertTrue(engine_identity::bind($attemptid, $usage, 'w1', 1)['found']);
         // Claim 1's lease ran out, the recovery handed the sitting back, and worker "w1" — started again under the
@@ -563,7 +564,11 @@ final class engine_identity_test extends \advanced_testcase {
             attempt_history::of_attempt($attemptid),
             static fn($r) => $r['outcome'] === attempt_history::STALE
         ));
-        $this->assertCount(3, $stale, 'bind, finished and failed report kept as stale');
+        $this->assertSame(
+            ['bind_fenced', 'report_fenced'],
+            array_column($stale, 'reasoncode'),
+            'its bind and its first report kept as stale, the second report says nothing new (#223)'
+        );
         $this->assertNotContains(attempt_history::COLLECTED, $this->outcomes($attemptid));
         $this->assertNotContains(attempt_history::FAILED, $this->outcomes($attemptid));
 
@@ -605,6 +610,7 @@ final class engine_identity_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
         [$attemptid, $userid] = $this->sitting();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1');
         [$engine, $usage] = $this->engine($userid, 12, 12);
         engine_identity::bind($attemptid, $usage, 'w1', 1);
         // One instant, held: a second time() may fall into the next second (gate 503/mariadb, 0.7.85).
@@ -650,6 +656,7 @@ final class engine_identity_test extends \advanced_testcase {
         // server, not played again.
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid, 'tries' => 2, 'executionid' => 2,
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'w1', 'leaseexpires' => time() - 1]);
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1', 2);
         $DB->set_field('adaptivequiz_attempt', 'attemptstate', 'complete', ['id' => $engine]);
         $report = job_complete::execute(
             $attemptid,
@@ -764,6 +771,7 @@ final class engine_identity_test extends \advanced_testcase {
         $this->setAdminUser();
         [$attemptid, $userid] = $this->sitting();
         [$engine, $usage] = $this->engine($userid, 12, 12);
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1');
         engine_identity::bind($attemptid, $usage, 'w1', 1);
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid,
             'status' => attempt_scheduler::STATUS_QUEUED, 'leaseowner' => null, 'leaseexpires' => 0]);
@@ -984,9 +992,9 @@ final class engine_identity_test extends \advanced_testcase {
         $this->setAdminUser();
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 1);
         $this->assertFalse($answer['hasjob']);
-        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 6), $answer['message']);
+        $this->assertSame(get_string('job:outdatedworker', 'local_catquizlab', 7), $answer['message']);
         $this->assertSame('contract', $answer['refusal']);
-        $this->assertSame(6, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
+        $this->assertSame(7, \local_catquizlab\external\job_claim::WORKER_CONTRACT);
         // A worker of contract 2 (0.7.92, without the planned start of the server) drains: nothing new.
         $answer = \local_catquizlab\external\job_claim::execute('w-old', 2);
         $this->assertSame([false, 'contract'], [$answer['hasjob'], $answer['refusal']]);

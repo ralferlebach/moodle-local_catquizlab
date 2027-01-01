@@ -120,14 +120,21 @@ const watchModule = require('./sitting_watch.js');
  * Contract 6 (#217): told to hold when it asks for an answer, it stays on its question with no request under way until
  * the server answers: the course is changed meanwhile.
  *
+ * Contract 7 (#222): every call about a sitting names this worker, the execution and the generation, the ones that only
+ * ask included; the server answers only the process that holds the sitting's lease.
+ *
  * Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names this process's generation
  * (processGeneration); the server applies them only for the process registered under the worker id now.
  */
-const WORKER_CONTRACT = 6;
+const WORKER_CONTRACT = 7;
 
 /** The web service functions that name this process's generation (#184). */
 const GENERATION_FUNCTIONS = ['local_catquizlab_job_claim', 'local_catquizlab_worker_heartbeat',
-    'local_catquizlab_job_complete'];
+    'local_catquizlab_job_complete', 'local_catquizlab_sitting_state', 'local_catquizlab_sitting_bind',
+    'local_catquizlab_oracle_answer', 'local_catquizlab_diagnose_attempt'];
+
+/** The functions that ask about the sitting being played: callWs() adds who is asking (#222). */
+const LEASE_FUNCTIONS = ['local_catquizlab_sitting_state', 'local_catquizlab_diagnose_attempt'];
 
 /**
  * This process's generation (#184): given by the launcher that registered it (--generation), or — for a worker started
@@ -140,7 +147,7 @@ let processGeneration = String(args.generation || process.env.CATQUIZLAB_WORKER_
 const NO_CONTINUE = 'nocontinue';
 
 /** The fence reasons of a bind (lease_fence): the lease is not this execution's, whatever the identity. */
-const FENCE_REASONS = ['no-identity', 'not-running', 'other-owner', 'other-execution', 'lease-expired'];
+const FENCE_REASONS = ['no-identity', 'not-running', 'other-owner', 'other-execution', 'lease-expired', 'other-process'];
 
 /** How often the server is asked about a sitting before the execution ends without an answer (#173). */
 const STATE_TRIES = 3;
@@ -224,6 +231,9 @@ async function callWs(wsfunction, params) {
     if (GENERATION_FUNCTIONS.includes(wsfunction)) {
         params = {...params, generation: processGeneration};
     }
+    if (LEASE_FUNCTIONS.includes(wsfunction)) {
+        params = {...params, workerid: WORKER_ID, executionid: currentExecutionId};
+    }
     const {url, body, headers} = buildWsRequest(BASE_URL, TOKEN, wsfunction, params, currentTrace);
     const started = Date.now();
     let response = null;
@@ -261,6 +271,8 @@ async function callWs(wsfunction, params) {
 
 /** @type {number} The attempt being played, for transport diagnoses. */
 let currentAttemptId = 0;
+/** @type {number} The execution it was handed out as (the claim's executionid). */
+let currentExecutionId = 0;
 // The sitting whose lease the server says this worker has lost (#133), or 0.
 let leaseLost = 0;
 
@@ -403,8 +415,14 @@ async function askServerWith(wsfunction, params, ws, sleep, tries = STATE_TRIES)
  * @param {object} params Its parameters.
  * @returns {Promise<object>}
  */
-function askServer(wsfunction, params) {
-    return askServerWith(wsfunction, params, callWs, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+async function askServer(wsfunction, params) {
+    const answer = await askServerWith(wsfunction, params, callWs, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    if (LEASE_FUNCTIONS.includes(wsfunction) && answer.reason === 'not-lease-holder') {
+        // Not the sitting's state but the caller's: this execution does not hold it any more (#222).
+        throw new Error(`[lease:lost] The server does not say where sitting ${params.attemptid} stands: execution `
+            + `#${currentExecutionId} does not hold its lease any more. Nothing more answered.`);
+    }
+    return answer;
 }
 
 /**
@@ -565,6 +583,7 @@ async function playAttempt(browser, job) {
     const reconciliations = [];
     reopenings = [];
     currentAttemptId = job.attemptid;
+    currentExecutionId = Number(job.executionid) || 0;
     leaseLost = 0;
     leaseFate = '';
 
@@ -953,14 +972,11 @@ async function playAttempt(browser, job) {
         if (/Fehler|Error|error=/.test(String(error.message))) {
             try {
                 const where = await callWs('local_catquizlab_diagnose_attempt', {attemptid: job.attemptid});
-                if (where && where.file) {
-                    failure += ` | server replay: ${where.class} at ${where.file}:${where.line}`;
-                    if (where.trace) {
-                        failure += ` | trace: ${String(where.trace).split('\n').slice(0, 4).join(' <- ')}`;
-                    }
-                    console.error(`Attempt ${job.attemptid} located: ${where.class} at ${where.file}:${where.line}`);
+                // Where it failed stays on the server, which adds it to the failure when this is reported (#222).
+                if (where && where.class) {
+                    console.error(`Attempt ${job.attemptid}: the server's replay met ${where.class}; where is in its history.`);
                 } else if (where && where.reason) {
-                    failure += ` | server replay: ${where.reason}`;
+                    console.error(`Attempt ${job.attemptid}: server replay: ${where.reason}.`);
                 }
             } catch (diagnoseError) {
                 failure += ` | (diagnosis unavailable: ${diagnoseError.message})`;

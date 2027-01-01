@@ -17,6 +17,8 @@ Verzeichnis angibt).
 | Pfad absolut, mit `..`, Laufwerk, Backslash oder Nullbyte | – | Archiv abgelehnt |
 | Doppelter Pfad (ohne Groß-/Kleinschreibung) | – | Archiv abgelehnt |
 | Symbolische Verknüpfung, Verschlüsselung, defektes Verzeichnis | – | Archiv abgelehnt |
+| Läufe eines Versuchsplans (Faktorstufen × Wiederholungen) | 50 000 (`experiment_definition::MAX_RUNS`) | Definition abgelehnt |
+| Text oder unendliche Zahl, wo eine Zahl steht | – | Definition abgelehnt |
 | Verschachteltes Archiv, andere Dateitypen | – | Eintrag genannt, nicht geöffnet |
 
 Nichts wird ausgeführt, eingebunden oder öffentlich abgelegt: das Archiv liegt im Entwurfsbereich der Person und wird für

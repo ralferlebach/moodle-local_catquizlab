@@ -506,6 +506,11 @@ final class lifecycle_export_test extends \advanced_testcase {
             . ' usage=4711 budget=2500(pool) server-as-seen-by-worker=inprogress 1264/1265', $text);
         $this->assertSame('', log_view::progress_text(''));
         $this->assertSame('', log_view::progress_text('{"browser":{}}'));
+        // A row that says less, as one written by hand or by an earlier version, is read without a warning (#223).
+        $said = log_view::progress_text('{"server":{"found":true}}');
+        $this->assertSame(' server=? engine=0 usage=0 answered(server)=0 slots=0 at=? source=?', $said);
+        $said = log_view::progress_text('{"progress":{"baseline":1,"serverend":{"found":true}}}');
+        $this->assertStringContainsString(' server-as-seen-by-worker= 0/0', $said);
 
         // The server's own reading, apart from it: engine, usage, its count, slots, state, when and on which path.
         $server = ['at' => '2026-11-27T03:12:44.120Z', 'source' => 'job_complete', 'found' => true, 'reason' => '',

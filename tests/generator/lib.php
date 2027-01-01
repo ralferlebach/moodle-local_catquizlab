@@ -219,6 +219,24 @@ class local_catquizlab_generator extends component_generator_base {
     }
 
     /**
+     * The start of an execution in a sitting's history, as the claim writes it: only an execution that was the worker's own is
+     * told what became of the sitting, and only its late calls are noted (#222, #223).
+     *
+     * @param int $attemptid The sitting.
+     * @param string $workerid The worker it was handed to.
+     * @param int $execution The execution's identity, which is the id of this row.
+     * @return void
+     */
+    public function hand_out(int $attemptid, string $workerid, int $execution = 1): void {
+        global $DB;
+
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'runid, tries', MUST_EXIST);
+        $DB->import_record('local_catquizlab_attemptlog', (object) ['id' => $execution, 'attemptid' => $attemptid,
+            'runid' => $sitting->runid, 'tryno' => $sitting->tries, 'executionid' => $execution, 'workerid' => $workerid,
+            'outcome' => \local_catquizlab\local\attempt_history::STARTED, 'timecreated' => time()]);
+    }
+
+    /**
      * Have the load guard checked just now: for a test that compares numbers of queries. The guard counts its window again
      * every fifteen seconds of the clock, eight queries more in whatever is measured then, and a comparison was red when that
      * came between its two sides (gate of 25.12.2026).

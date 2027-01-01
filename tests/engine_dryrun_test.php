@@ -16,7 +16,6 @@
 
 namespace local_catquizlab;
 
-use local_catquizlab\external\diagnose_attempt;
 use local_catquizlab\local\engine_dryrun;
 
 defined('MOODLE_INTERNAL') || die();
@@ -24,7 +23,6 @@ defined('MOODLE_INTERNAL') || die();
 require_once(__DIR__ . '/fixtures/engine_world.php');
 
 #[\PHPUnit\Framework\Attributes\CoversClass(engine_dryrun::class)]
-#[\PHPUnit\Framework\Attributes\CoversClass(diagnose_attempt::class)]
 /**
  * Asking the engine for a question without a sitting: the failure with its place, and nothing left behind (#110).
  *
@@ -33,7 +31,6 @@ require_once(__DIR__ . '/fixtures/engine_world.php');
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @covers     \local_catquizlab\local\engine_dryrun
- * @covers     \local_catquizlab\external\diagnose_attempt
  */
 final class engine_dryrun_test extends \advanced_testcase {
     use \local_catquizlab\tests\engine_world;
@@ -123,35 +120,5 @@ final class engine_dryrun_test extends \advanced_testcase {
         $told = $throws::told(new \moodle_exception('invalidrecord', 'error', '', 'adaptivequiz'));
         $this->assertStringEndsWith('moodle_exception', $told['exception']['class']);
         $this->assertStringContainsString(basename(__FILE__), $told['exception']['file']);
-    }
-
-    /**
-     * What the worker is told of a sitting that failed.
-     */
-    public function test_what_the_worker_is_told(): void {
-        global $DB;
-        [$run, $attemptid, $instance] = $this->broken();
-        $ask = static fn(int $id): array => \core_external\external_api::clean_returnvalue(
-            diagnose_attempt::execute_returns(),
-            diagnose_attempt::execute($id)
-        );
-        $this->assertSame('attempt-not-found', $ask($attemptid + 999)['reason']);
-        $DB->set_field('local_catquizlab_person', 'moodleuserid', 0, ['runid' => $run->id]);
-        $this->assertSame('attempt-incomplete', $ask($attemptid)['reason']);
-        $this->world_account($attemptid);
-        $this->assertSame('no-attempt-for-person', $ask($attemptid)['reason']);
-        [$engine] = $this->world_engine($attemptid, 0, 'inprogress', 0);
-        $told = $ask($attemptid);
-        $this->assertFalse($told['ok']);
-        $this->assertNotSame('', $told['reason']);
-        $this->assertTrue($DB->record_exists('adaptivequiz_attempt', ['id' => $engine, 'attemptstate' => 'inprogress']));
-        $DB->set_field('user', 'deleted', 1, ['id' => $this->world_account($attemptid)]);
-        $this->assertSame('person-account-missing', $ask($attemptid)['reason']);
-        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $run->id]);
-        $DB->set_field('course_modules', 'instance', 0, ['id' => $cmid]);
-        $this->assertSame('no-test-instance', $ask($attemptid)['reason']);
-        $this->setUser($this->getDataGenerator()->create_user());
-        $this->expectException(\required_capability_exception::class);
-        diagnose_attempt::execute($attemptid);
     }
 }

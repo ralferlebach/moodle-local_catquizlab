@@ -267,9 +267,6 @@ class worker_runtime {
      * @return array{ok: bool, error: string, asked?: bool} With asked false: not known, and this page does not ask.
      */
     public static function reachable(string $url): array {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
         $key = 'preflight_' . md5($url);
         $kept = json_decode((string) get_config('local_catquizlab', $key), true);
         $view = request_mode::read_only();
@@ -291,7 +288,7 @@ class worker_runtime {
 
         // Two fixed hosts of the open internet (NPM_PING, BROWSER_HOST), nothing sent with it. A page somebody waits for
         // does not wait long.
-        $curl = new \curl();
+        $curl = http_client::make();
         $curl->head($url, ['CURLOPT_TIMEOUT' => $view ? 3 : 10, 'CURLOPT_CONNECTTIMEOUT' => $view ? 2 : 8]);
         $info = $curl->get_info();
         $status = (int) ($info['http_code'] ?? 0);

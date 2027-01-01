@@ -111,14 +111,14 @@ $groupmenu = [];
 foreach ($groupfactors as $factor) {
     $groupmenu[$factor] = get_string('form:' . $factor, $component);
 }
-$selector .= html_writer::select($groupmenu, 'groupby', $groupby, false, [
+$selector .= \local_catquizlab\output\menu::select($groupmenu, 'groupby', $groupby, false, [
     'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:groupby', $component),
 ]);
 $metricmenu = [];
 foreach ($comparablemetrics as $name) {
     $metricmenu[$name] = $name;
 }
-$selector .= html_writer::select($metricmenu, 'metric', $metric, false, [
+$selector .= \local_catquizlab\output\menu::select($metricmenu, 'metric', $metric, false, [
     'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:metric', $component),
 ]);
 $selector .= html_writer::empty_tag('input', [

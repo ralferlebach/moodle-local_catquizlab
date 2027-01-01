@@ -18,7 +18,7 @@ Der Schalter *Versuchsdurchläufe an eine zentrale Installation übergeben* (`hu
 | Einstellung *Rolle der Instanz* | `node` | `hub` |
 | Nimmt Läufe an | nein, auch nicht mit Token und Fähigkeit | ja |
 | Sendet Läufe | nur mit `cli/hub_transfer.php --submit=RUNID` | nein |
-| Zusätzlich nötig | Adresse (nur `https://`) und Schlüssel des Hubs | Dienst `local_catquizlab_hub` aktiviert, Konto freigeschaltet, Fähigkeit `local/catquizlab:hubtransfer` |
+| Zusätzlich nötig | Adresse (nur `https://`, mit einem Zertifikat, dem der Server vertraut) und Schlüssel des Hubs | Dienst `local_catquizlab_hub` aktiviert, Konto freigeschaltet, Fähigkeit `local/catquizlab:hubtransfer` |
 
 ## Wer hat gesendet?
 

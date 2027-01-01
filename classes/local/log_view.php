@@ -827,6 +827,7 @@ class log_view {
         if (isset($parts['worker'])) {
             $progress = $parts['worker'];
             $seen = (array) ($progress['serverend'] ?? []);
+            $state = (string) ($seen['state'] ?? '');
             $text .= ' baseline=' . ($progress['baseline'] ?? '?') . '(' . ($progress['baselinesource'] ?? '') . ')'
                 . ' answered(worker)=' . (int) ($progress['answered'] ?? 0)
                 . ' actions=' . (int) ($progress['actions'] ?? 0)
@@ -834,13 +835,13 @@ class log_view {
                 . ' lastslot=' . (int) ($progress['lastslot'] ?? 0)
                 . ' usage=' . (int) ($progress['qubaid'] ?? 0)
                 . ' budget=' . (int) ($progress['budget'] ?? 0) . '(' . ($progress['budgetkind'] ?? '') . ')'
-                . ($seen !== [] ? ' server-as-seen-by-worker=' . ($seen['state'] ?: ($seen['reason'] ?? '')) . ' '
+                . ($seen !== [] ? ' server-as-seen-by-worker=' . ($state !== '' ? $state : ($seen['reason'] ?? '')) . ' '
                     . (int) ($seen['questionsattempted'] ?? 0) . '/' . (int) ($seen['slots'] ?? 0)
                     . (!empty($seen['source']) ? '(' . $seen['source'] . ')' : '') : '');
         }
         if (isset($parts['server'])) {
             $server = $parts['server'];
-            $text .= ' server=' . ($server['found'] ? $server['state'] : ($server['reason'] ?? '?'))
+            $text .= ' server=' . (!empty($server['found']) ? ($server['state'] ?? '?') : ($server['reason'] ?? '?'))
                 . ' engine=' . (int) ($server['engineattemptid'] ?? 0) . ' usage=' . (int) ($server['qubaid'] ?? 0)
                 . ' answered(server)=' . (int) ($server['questionsattempted'] ?? 0)
                 . ' slots=' . (int) ($server['slots'] ?? 0)
@@ -865,7 +866,7 @@ class log_view {
         ) {
             return [];
         }
-        $decoded = json_decode($diagnosis, true) ?: [];
+        $decoded = worker_report::within((array) (json_decode($diagnosis, true) ?: []));
         $out = [];
         if (!empty($decoded['progress']) && is_array($decoded['progress'])) {
             $out['worker'] = $decoded['progress'];

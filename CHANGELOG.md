@@ -6,15 +6,48 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2027-01-01 — Version 2027010100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2027-01-01 — Version 2027010101. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty-four builds, newest first: 2027010100 (this one), 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-five builds, newest first: 2027010101 (this one), 2027010100, 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2027010101 — 2027-01-01 (what a caller may reach, checked on running sites)
+
+#### Security
+
+- Every call of a worker that reads or changes one sitting is accepted only from the process that holds the sitting now: worker id,
+  execution, generation of the process, and a lease that has not run out. Before, asking for the state of a sitting and for a
+  diagnosis needed the service key only. A diagnosis is made at most once per execution and no longer returns internal details to the
+  worker; they stay in the history on the server. (#222)
+- A worker's report is limited in size and to the fields a worker knows, and leaves nothing in the history of a sitting that was never
+  its own. (#222, #223)
+- What a report says in another form than a worker's is left out, also in rows written before. One such row could keep a run's page from
+  opening. (#223)
+- Requests that carry a key, to the hub and to the site itself, check who issued the other side's certificate. An authority of your own
+  has to be known to Moodle or to the server. (#223)
+- Names out of imported designs are put out as text in every select box and on the report page. (#223)
+- The reproducibility package needs the right to export, as the other downloads do. (#223)
+- A design is refused when it holds text or an infinite number where a number belongs, or when it stands for more than 50,000 runs. (#223)
+- [Trust boundaries](docs/dev/vertrauensgrenzen.en.md): what each service of the worker is bound to, and what a diagnosis returns. (#222)
+
+#### Changed
+
+- Worker contract 7. A worker of an earlier build that still runs during the upgrade is given no further sitting and ends; the ones
+  started next go on. (#222)
+- Queueing an export of a run that does not exist is refused instead of leaving a task that fails. (#223)
+
+#### Tests and CI
+
+- Two rules of the static analysis: a select box whose entries are not escaped, and a request that does not check certificates. (#223)
+- The checks of the commands start no process the static analysis objects to. (#190)
+- A place on the page is measured when the window stands still. From Moodle 5 on the theme scrolls smoothly, and the test of the way
+  back read where the element was in the middle of that movement. (#208)
+- A dump of a hanging test run no longer ends with "Broken pipe". (#212)
 
 ### Build 2027010100 — 2027-01-01 (one round for the open issues)
 

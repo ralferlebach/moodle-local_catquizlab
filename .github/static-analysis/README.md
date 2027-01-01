@@ -141,6 +141,8 @@ Commit und mit `semgrep-moodle.yml`:
 |---|---|---|
 | `moodle-sql-from-request` | Taint (intraprozedural) von Request, Formular und `$_GET`/`$_POST` in SQL-Text, `_select`-Fragmente und `sort` der DML-API; sicher sind Casts, `intval`/`floatval` und `clean_param` mit sicherem Typ | 3 unsicher (Verkettung über Variablen, `_select`, `sort`), 1 sicher (gebunden, `get_in_or_equal`, `PARAM_INT`, Allowlist) |
 | `moodle-html-from-request` | Taint von Request in `echo`/`print`/`html_writer`; sicher sind `s()`, `format_string`, `format_text`, `htmlspecialchars`, `(int)` und `json_encode` | 1 unsicher (`PARAM_NOTAGS`), 1 sicher |
+| `moodle-select-unescaped-labels` | `html_writer::select()` außerhalb von `classes/output/menu.php`: die Einträge werden nicht maskiert | 1 unsicher, 1 sicher |
+| `moodle-curl-unverified-tls` | `new \curl()` und `download_file_content()` außerhalb von `classes/local/http_client.php`: das Zertifikat der Gegenseite wird nicht geprüft | 1 unsicher, 1 sicher |
 | `mustache-unescaped-output` | `{{{ }}}` und `{{& }}` in allen `*.mustache`, auch in Unterverzeichnissen | 1 unsicher, 1 sicher |
 | `js-dom-html-from-value` | `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write` und jQuery `.html()` mit Nicht-Literal | 1 unsicher, 1 sicher |
 

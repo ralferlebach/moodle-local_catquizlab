@@ -45,7 +45,10 @@ const follows = async(page, act) => {
 };
 
 /**
- * Wait until the page has taken its new shape: laid out, and every transition that ends has ended.
+ * Wait until the page has taken its new shape: laid out, every transition that ends has ended, and the window stands still.
+ *
+ * From Moodle 5 on the theme scrolls smoothly, for instance to what takes the focus. Such a way is no animation that
+ * getAnimations() knows: a place read while the window was still on it was up to 726 pixels from where it came to stand.
  *
  * @param {import('@playwright/test').Page} page The page.
  */
@@ -57,6 +60,16 @@ const settled = async(page) => {
         const ending = document.getAnimations().filter((a) => a.effect && a.effect.getComputedTiming().endTime !== Infinity);
         await Promise.all(ending.map((a) => a.finished.catch(() => null)));
         await frame();
+        // At rest: in the same place for ten frames in a row that took 150 ms at least; a slow machine draws fewer of them.
+        for (let at = window.scrollY, since = performance.now(), frames = 0; frames < 10 || performance.now() - since < 150;) {
+            await frame();
+            frames++;
+            if (window.scrollY !== at) {
+                at = window.scrollY;
+                since = performance.now();
+                frames = 0;
+            }
+        }
     });
 };
 

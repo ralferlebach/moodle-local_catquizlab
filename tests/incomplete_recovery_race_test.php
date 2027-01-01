@@ -149,7 +149,7 @@ final class incomplete_recovery_race_test extends \advanced_testcase {
     public function test_a_report_about_a_delayed_one(string $step): void {
         [$engine] = $this->world_engine($this->is['delayed']);
         putenv('CQL_ENGINE=' . $engine);
-        putenv('CQL_WORKER=silent');
+        putenv('CQL_WORKER=ended');
         $left = [];
         $became = $this->confirm_while($step, function () use (&$left): void {
             $this->other('finish', $this->is['delayed']);

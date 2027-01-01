@@ -215,6 +215,8 @@ def downloads(checks, site, people, d):
         checks.that(f'export {level} not for a viewer', 'text/csv' not in r.headers.get('Content-Type', ''))
     r = manager.act('results.php', 'package', experimentid=e)
     checks.that('the reproducibility package', 'json' in r.headers.get('Content-Type', '') and json.loads(r.text) != {})
+    r = viewer.act('results.php', 'package', experimentid=e)
+    checks.that('no reproducibility package for a viewer', 'json' not in r.headers.get('Content-Type', '') and r.said() != '')
     r = manager.act('results.php', 'researchpackage', experimentid=e)
     if r.raw[:2] == b'PK':
         names = zipfile.ZipFile(io.BytesIO(r.raw)).namelist()
@@ -224,6 +226,9 @@ def downloads(checks, site, people, d):
     r = manager.act('results.php', 'researchpackagelater', experimentid=e)
     checks.that('a package built later is queued', site.one(
         "SELECT COUNT(1) AS n FROM {task_adhoc} WHERE classname LIKE '%build_research_package%'") >= 1, r.said())
+    r = manager.act('runs.php', 'queueexport', runid=999999999)
+    checks.that('no export is queued of a run that does not exist', r.said() != '' and int(site.one(
+        "SELECT COUNT(1) AS n FROM {task_adhoc} WHERE customdata LIKE '%999999999%'")) == 0, r.said())
     checks.that('no research package without an experiment', 'PK' != manager.act('results.php', 'researchpackage').text[:2])
     r = viewer.act('results.php', 'researchpackage', experimentid=e)
     checks.that('no research package for a viewer', r.raw[:2] != b'PK' and r.said() != '')
@@ -704,6 +709,18 @@ def imports(checks, site, people, d):
     checks.that('once, also when sent twice', count() == before + 2, s.said())
     r = people['viewer'].get('import.php')
     checks.that('not for a viewer', r.status in (403, 404, 500) or 'definitionfile' not in r.text)
+    # A name somebody wrote into a file is text on every page that shows it (#223).
+    mark = '</option></select><b data-mark="1">'
+    draft = p.upload(picker, 'marked.json', named(json.dumps('Marked ' + mark)[1:-1]).encode())
+    r = p.send(page, {'definitionfile': draft, 'confirmimport': '1'}, 'submitbutton', ours)
+    stored = site.rows('SELECT id, name FROM {local_catquizlab_experiment} ORDER BY id DESC')[0]
+    checks.that('a name with markup is stored as it is, or as text', stored['name'].startswith('Marked'), r.said())
+    for where, params in (('index.php', {'tab': 'experiments', 'q': 'Marked'}), ('experiment.php', {'id': stored['id']}), ('presets.php', {}),
+                          ('logs.php', {}), ('runs.php', {}), ('batch.php', {'ids[]': [stored['id']]}), ('results.php', {}),
+                          ('results.php', {'experimentid': stored['id']}), ('compare.php', {'experimentid': stored['id']}),
+                          ('classicref.php', {'experimentid': stored['id']}), ('report.php', {'experimentid': stored['id']}), ('operations.php', {})):
+        r = people['manager'].get(where, params)
+        checks.that(f'{where} shows a name with markup as text', '<b data-mark' not in r.text and not r.broken(), r.broken())
 
 
 def results_pages(checks, site, people, d):

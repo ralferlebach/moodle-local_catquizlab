@@ -37,6 +37,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$out" ] || { echo "hang-dump: --out is required" >&2; exit 2; }
 mkdir -p "$(dirname "$out")"
+# Lists are cut with sed, which reads on to the end: head closes the pipe, and grep says "write error: Broken pipe".
 t() { timeout 10 "$@" 2>&1; }
 
 {
@@ -44,7 +45,7 @@ t() { timeout 10 "$@" 2>&1; }
     echo "-- processes (pid ppid etimes stat wchan args), matching /$match/:"
     t ps -eo pid,ppid,etimes,stat,wchan:24,args --sort=start_time | grep -E "$match" | grep -v -e grep -e hang-dump \
         | cut -c1-240 | tail -80
-    for pid in $(t ps -eo pid,args | grep -E "$match" | grep -v -e grep -e hang-dump | awk '{print $1}' | head -40); do
+    for pid in $(t ps -eo pid,args | grep -E "$match" | grep -v -e grep -e hang-dump | awk '{print $1}' | sed -n '1,40p'); do
         [ -r "/proc/$pid/status" ] || continue
         state=$(awk '/^State/ {print $2, $3}' "/proc/$pid/status" 2>/dev/null)
         echo "-- pid $pid: $state, wchan $(cat "/proc/$pid/wchan" 2>/dev/null), syscall $(cat "/proc/$pid/syscall" 2>/dev/null | cut -c1-80)"
@@ -52,7 +53,7 @@ t() { timeout 10 "$@" 2>&1; }
     done
     if [ -n "$port" ]; then
         echo "-- sockets on :$port:"
-        t ss -tanp 2>/dev/null | grep ":$port" | head -40
+        t ss -tanp 2>/dev/null | grep ":$port" | sed -n '1,40p'
     fi
     case "$db" in
         pgsql)

@@ -195,6 +195,7 @@ final class orphaned_engine_attempt_test extends \advanced_testcase {
         ));
 
         // An error report of the vanished execution: not applied.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'worker-gone');
         $answer = job_complete::execute($attemptid, 'failed', 1000, 0, 'browser crashed', '{}', 'worker-gone', '', 1);
         $this->assertFalse($answer['acknowledged']);
         $this->assertSame(attempt_scheduler::STATUS_QUEUED, (int) $DB->get_field(

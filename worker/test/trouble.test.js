@@ -169,16 +169,25 @@ test('a lost lease ends the sitting before its next answer', async() => {
 
 test('an error page of Moodle: its words, its code, and what the server finds when it looks itself; nothing personal', async() => {
     let shown = 0;
+    const asked = [];
     const done = await play({pages: {'/mod/adaptivequiz/attempt.php': (state, method, form) => {
         if (method === 'POST' && form.get('submitanswer') && ++shown >= 2) {
             return {status: 200, html: error('Division by zero', 'generalexceptionmessage')};
         }
         return shown >= 2 ? {status: 200, html: error('Division by zero', 'generalexceptionmessage')} : undefined;
-    }}, answers: {'local_catquizlab_diagnose_attempt': () => ({class: 'DivisionByZeroError', file: '/engine/strategy.php', line: 12,
-        trace: 'a\nb\nc\nd\ne'}), 'local_catquizlab_sitting_state': (p, state) => shown < 2 ? undefined : {found: true, reason: '',
+    }}, answers: {'local_catquizlab_diagnose_attempt': (p) => {
+        asked.push(p);
+        return {ok: false, reason: 'engine-threw', class: 'DivisionByZeroError'};
+    }, 'local_catquizlab_sitting_state': (p, state) => shown < 2 ? undefined : {found: true, reason: '',
         engineattemptid: 900, qubaid: 4711, bound: true, state: 'inprogress', questionsattempted: 1, slots: 2, timemodified: 0}}});
     assert.strictEqual(done.report.status, 'failed', done.out);
-    assert.match(done.report.message, /DivisionByZeroError at \/engine\/strategy\.php:12 \| trace: a <- b <- c <- d(?! <- e)/);
+    // Asked once, as the execution playing it (#222); where it failed is the server's to add.
+    assert.strictEqual(asked.length, 1);
+    assert.strictEqual(Number(asked[0].executionid), Number(done.report.executionid));
+    assert.strictEqual(asked[0].workerid, done.report.workerid);
+    assert.strictEqual(asked[0].generation, done.report.generation);
+    assert.match(done.out, /server's replay met DivisionByZeroError/);
+    assert.doesNotMatch(done.report.message, /server replay/);
     assert.doesNotMatch(done.report.message + JSON.stringify(done.report), /jane@example\.org|abcdefabcdefabcdef/);
     const files = Object.keys(done.kept);
     assert.ok(files.every((f) => f.startsWith(PLACE)), files.join(', '));
@@ -192,7 +201,7 @@ test('no question at all: said as that, with what the page showed; a replay that
             answers: {'local_catquizlab_diagnose_attempt': replay}});
         assert.strictEqual(done.report.status, 'failed');
         assert.match(done.report.message, /No question was presented; the attempt never started\. .*No questions left/);
-        assert.match(done.report.message, /diagnosis unavailable|server replay: engine-absent/);
+        assert.match(done.report.message + done.out, /diagnosis unavailable|server replay: engine-absent/);
     }
 });
 

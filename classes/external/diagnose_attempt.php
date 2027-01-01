@@ -20,17 +20,17 @@ use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
-use local_catquizlab\local\engine_dryrun;
+use local_catquizlab\local\attempt_replay;
 
 /**
- * Tell a worker where the engine actually failed.
+ * Have the server find out where the engine failed in the caller's own sitting.
  *
- * The browser the worker drives sees an error page with no debug information,
- * because production sites do not show any. So when a sitting fails, the worker
- * asks here: the server replays the question selection for that sitting, inside
- * a transaction it rolls back, and returns the exception with its file, line and
- * trace. "Division by zero" becomes "DivisionByZeroError at
- * local/catquiz/classes/…/x.php:123", which is a thing somebody can fix.
+ * The browser the worker drives sees an error page with no debug information, because production sites do not show any.
+ * So when a sitting fails, the worker asks here, and the server replays the question selection for that sitting inside a
+ * transaction it rolls back. What it finds stays on the server, in the sitting's history, and is added to the failure the
+ * worker reports next: "DivisionByZeroError at local/catquiz/classes/…/x.php:123". The worker is told the class only.
+ *
+ * Who is answered, how often and with what: attempt_replay (#222).
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -45,88 +45,42 @@ class diagnose_attempt extends external_api {
     public static function execute_parameters(): external_function_parameters {
         return new external_function_parameters([
             'attemptid' => new external_value(PARAM_INT, 'The catquizlab attempt that failed.'),
+            'workerid' => new external_value(PARAM_ALPHANUMEXT, 'The calling worker: only the lease holder is answered (#222).'),
+            'executionid' => new external_value(
+                PARAM_INT,
+                'The execution it was handed the sitting with (the claim\'s "executionid").'
+            ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling process\'s generation (#184): only the process that was handed the sitting is answered.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
     /**
-     * Replay the selection and report what it threw.
+     * Replay the selection and say whether it threw.
      *
      * @param int $attemptid The catquizlab attempt.
+     * @param string $workerid The calling worker.
+     * @param int $execution The calling execution.
+     * @param string $generation The calling process's generation.
      * @return array<mixed>
      */
-    public static function execute(int $attemptid): array {
-        global $DB;
-
-        $params = self::validate_parameters(self::execute_parameters(), ['attemptid' => $attemptid]);
-
+    public static function execute(int $attemptid, string $workerid, int $execution, string $generation = ''): array {
+        $params = self::validate_parameters(self::execute_parameters(), ['attemptid' => $attemptid, 'workerid' => $workerid,
+            'executionid' => $execution, 'generation' => $generation]);
         $context = \context_system::instance();
         self::validate_context($context);
         require_capability('local/catquizlab:worker', $context);
 
-        $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $params['attemptid']]);
-        if (!$attempt) {
-            return self::answer(false, 'attempt-not-found', '', 0, 0, []);
-        }
-
-        $person = $DB->get_record('local_catquizlab_person', ['id' => (int) $attempt->personid]);
-        $run = $DB->get_record('local_catquizlab_run', ['id' => (int) $attempt->runid]);
-        if (!$person || !$run || (int) $person->moodleuserid === 0 || (int) $run->testcmid === 0) {
-            return self::answer(false, 'attempt-incomplete', '', 0, 0, []);
-        }
-
-        $instanceid = (int) $DB->get_field('course_modules', 'instance', ['id' => (int) $run->testcmid]);
-        if ($instanceid === 0) {
-            return self::answer(false, 'no-test-instance', '', 0, 0, []);
-        }
-
-        $verdict = engine_dryrun::replay((int) $person->moodleuserid, $instanceid);
-        $exception = $verdict['exception'] ?? null;
-        $exception = is_array($exception) ? $exception : null;
-
-        return self::answer(
-            (bool) $verdict['ok'],
-            (string) $verdict['reason'],
-            $exception !== null ? (string) $exception['class'] : '',
-            0,
-            (int) $verdict['questionid'],
-            $exception !== null ? (array) $exception['trace'] : [],
-            $exception !== null ? (string) $exception['file'] : '',
-            $exception !== null ? (int) $exception['line'] : 0
+        return attempt_replay::run(
+            (int) $params['attemptid'],
+            (string) $params['workerid'],
+            (int) $params['executionid'],
+            (string) $params['generation']
         );
-    }
-
-    /**
-     * Assemble the answer.
-     *
-     * @param bool $ok Whether a question came back.
-     * @param string $reason Why not, otherwise.
-     * @param string $class The exception class.
-     * @param int $unused Kept for signature stability.
-     * @param int $questionid The question, when there was one.
-     * @param mixed[] $trace The frames.
-     * @param string $file Where it threw.
-     * @param int $line Which line.
-     * @return array<mixed>
-     */
-    protected static function answer(
-        bool $ok,
-        string $reason,
-        string $class,
-        int $unused,
-        int $questionid,
-        array $trace,
-        string $file = '',
-        int $line = 0
-    ): array {
-        return [
-            'ok'         => $ok,
-            'reason'     => $reason,
-            'class'      => $class,
-            'file'       => $file,
-            'line'       => $line,
-            'questionid' => $questionid,
-            'trace'      => implode("\n", $trace),
-        ];
     }
 
     /**
@@ -136,13 +90,10 @@ class diagnose_attempt extends external_api {
      */
     public static function execute_returns(): external_single_structure {
         return new external_single_structure([
-            'ok'         => new external_value(PARAM_BOOL, 'Whether the engine returned a question.'),
-            'reason'     => new external_value(PARAM_RAW, 'What went wrong, with file and line.'),
-            'class'      => new external_value(PARAM_RAW, 'The exception class, when one was thrown.'),
-            'file'       => new external_value(PARAM_RAW, 'The file that threw, relative to Moodle.'),
-            'line'       => new external_value(PARAM_INT, 'The line that threw.'),
-            'questionid' => new external_value(PARAM_INT, 'The question, when there was one.'),
-            'trace'      => new external_value(PARAM_RAW, 'The first frames of the trace, one per line.'),
+            'ok'     => new external_value(PARAM_BOOL, 'Whether the engine returned a question.'),
+            'reason' => new external_value(PARAM_ALPHANUMEXT, 'Why not, as a code; not-lease-holder for anybody but the '
+                . 'process playing the sitting.'),
+            'class'  => new external_value(PARAM_RAW, 'The exception class, when one was thrown. Where is in the history.'),
         ]);
     }
 }

@@ -42,6 +42,12 @@ use local_catquizlab\local\attempt_collector;
  * writing. The status transition and collect-task trigger land in E3.5.
  */
 class job_complete extends external_api {
+    /** @var int The longest reason taken, in characters: what the worker itself keeps to (MESSAGE_LIMIT, #111). */
+    protected const MESSAGE_LIMIT = 4000;
+
+    /** @var int The largest diagnosis taken, in bytes: what the worker itself keeps to (DIAGNOSTICS_LIMIT, #111). */
+    protected const DIAGNOSTICS_LIMIT = 60000;
+
     /**
      * Describes the parameters.
      *
@@ -144,6 +150,16 @@ class job_complete extends external_api {
         self::validate_context($context);
         require_capability('local/catquizlab:worker', $context);
 
+        // Held to what the worker keeps to: a report of any size went into the history, the run page and the export (#223).
+        if (\core_text::strlen((string) $params['message']) > self::MESSAGE_LIMIT) {
+            $params['message'] = \core_text::substr((string) $params['message'], 0, self::MESSAGE_LIMIT) . ' … [cut]';
+        }
+        $said = strlen((string) $params['diagnostics']) > self::DIAGNOSTICS_LIMIT
+            ? ['truncated' => ['originalbytes' => strlen((string) $params['diagnostics']), 'limit' => self::DIAGNOSTICS_LIMIT,
+                'structure' => 'dropped']]
+            : json_decode((string) $params['diagnostics'], true);
+        $params['diagnostics'] = \local_catquizlab\local\worker_report::of(is_array($said) ? $said : []);
+
         // One end of a sitting at a time (#138): the same report sent twice (#134), the lease recovery and the look for
         // a missing trace take the same lock, and each reads the sitting again under it. A sitting held for longer
         // than the wait is not changed here; its lease runs out and the recovery collects it from the engine.
@@ -230,20 +246,20 @@ class job_complete extends external_api {
             $fence = $unadmitted;
         }
         if ($fence !== \local_catquizlab\local\lease_fence::HOLDS) {
-            \local_catquizlab\local\attempt_history::record($attemptid, \local_catquizlab\local\attempt_history::STALE, [
-                'workerid' => $reporter !== '' ? $reporter : null,
-                'executionid' => $execution,
+            // A note of an execution this worker once had, and one of them: the history of a sitting is nobody else's to
+            // write in, and the same late report again says nothing new (#222, #223).
+            $own = \local_catquizlab\local\attempt_history::late($attemptid, $reporter, $execution, [
                 // The execution's own end, reported (#194 AK01: global_control::ENDING_STALE).
                 'reasoncode' => 'report_fenced',
                 'detail' => \local_catquizlab\local\stored_text::to_store('reportfenced', (object) [
-                    'worker' => $reporter !== '' ? $reporter : '?', 'execution' => $execution, 'status' => $status,
+                    'worker' => $reporter, 'execution' => $execution, 'status' => $status,
                     'fence' => $fence, 'message' => (string) $params['message'],
                 ]),
-                'extra' => (array) (json_decode((string) $params['diagnostics'], true) ?: []) + ['fence' => $fence,
+                'extra' => $params['diagnostics'] + ['fence' => $fence,
                     'reported' => ['status' => $status, 'engineattemptid' => $engineattemptid, 'runtimems' => $runtimems],
                     'server' => \local_catquizlab\local\engine_identity::snapshot($attemptid, 'job_complete:fenced')],
             ]);
-            $recovered = attempt_scheduler::recover_after_fenced_report($attemptid, $execution);
+            $recovered = $own ? attempt_scheduler::recover_after_fenced_report($attemptid, $execution) : '';
 
             return [
                 'acknowledged' => false,
@@ -287,11 +303,12 @@ class job_complete extends external_api {
                 . get_string('job:noengineidentity', 'local_catquizlab', $identityproblem)
                 . ($message !== '' ? ' | ' . $message : '');
         }
-        // The worker's diagnosis, without what only the server says: the failed requests are the server's (#187 AK02).
-        $reported = array_diff_key(
-            (array) (json_decode((string) ($params['diagnostics'] ?? ''), true) ?: []),
-            array_flip(['primary', 'primaryunbound', 'earlierfailure'])
-        );
+        // Where the engine failed, as the server found it when the execution asked (#222): it stays on the server and is
+        // added here, before the reason is read from the message.
+        if (!$finished) {
+            $message .= \local_catquizlab\local\attempt_replay::said($attemptid, $execution);
+        }
+        $reported = $params['diagnostics'];
         // The request of this execution that failed on the server before what the worker reports (#187 AK02/AK05): its
         // status and the exception behind it, kept with the worker's own report — the primary error beside the
         // follow-up error the worker saw.

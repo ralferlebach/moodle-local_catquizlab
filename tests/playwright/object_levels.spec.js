@@ -234,11 +234,15 @@ test('who comes back finds the level open, the selection, the place and the focu
     const line = view.locator('tr[data-sitting]').nth(1);
     const sitting = await line.getAttribute('data-sitting');
     const log = line.locator('[data-action="catquizlab-log"]');
+    // Nobody is this quick: the window is still on its way to the link that turned the page.
+    await settled(page);
     await log.focus();
     await settled(page);
     const top = () => page.locator(`tr[data-sitting="${sitting}"] [data-action="catquizlab-log"]`)
         .evaluate((link) => link.getBoundingClientRect().top);
     const stood = await top();
+    expect(stood, 'the reader sees what they leave by').toBeGreaterThan(0);
+    expect(stood).toBeLessThan(page.viewportSize().height);
     const height = () => page.evaluate(() => document.documentElement.scrollHeight);
     const geometry = {left: {top: Math.round(stood), height: await height()}};
     await follows(page, () => page.keyboard.press('Enter'));

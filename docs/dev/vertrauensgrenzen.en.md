@@ -1,4 +1,4 @@
-# Trust boundaries: who may do what, and what leaves the site (#204, #205)
+# Trust boundaries: who may do what, and what leaves the site (#204, #205, #222, #223)
 
 [Deutsch](vertrauensgrenzen.md)
 
@@ -11,7 +11,7 @@ All rights apply to the whole site. The manager role has them from the start, ex
 | `view` | reading the pages |
 | `edit` | creating and changing designs |
 | `execute` | starting, stopping, cancelling and repeating runs; some operating values |
-| `export` | downloading data |
+| `export` | downloading data, the reproducibility package included |
 | `purge` | deleting experiments and runs, with the name typed in |
 | `operateglobal` | pausing, stopping and resuming all execution at once |
 | `debug` | reading the record of what operators did |
@@ -34,7 +34,34 @@ Whatever changes something is accepted as a POST with the session key only. A li
   ```
 
 - Redirects are not followed, neither by Moodle nor by the worker. The worker signs in at no other address.
+- It is sent only when the other side's certificate is valid and issued by a known authority (`http_client`; Moodle's `\curl` does
+  not check that by itself). An authority of your own goes into `moodleorgca.crt` in the data directory, `curl.cainfo` in `php.ini`
+  or the system's list. The same holds for the key of the hub.
 - The key is on no page, in no log and on no command line.
+
+## What a worker's call reaches (#222)
+
+The account and its key say only that the caller is a worker. Which sitting it may read or change is said by the call: worker id,
+execution (the `executionid` of its claim) and the generation of the running process. `lease_fence::caller()` checks all three
+against the database, and the sitting's status and the end of the lease with them. A call that lacks one of them or names another is refused.
+
+| Service `local_catquizlab_…` | Bound to | A call of somebody else, or after the lease |
+|---|---|---|
+| `job_claim` | worker id and generation; whether the process is admitted stands in the registry | no job |
+| `worker_heartbeat` | worker id and generation; renews the lease of its own execution only | `known: false` or `leaselost` |
+| `sitting_state` | worker id, execution, generation, a valid lease | `not-lease-holder`, the same for sittings that exist and that do not |
+| `sitting_bind` | the same, checked under the sitting's lock | nothing is bound |
+| `oracle_answer` | the same, and the run, the engine attempt and the question | no answer |
+| `diagnose_attempt` | the same, before and after the replay | `not-lease-holder`, nothing is replayed |
+| `job_complete` | the same, checked under the sitting's lock | not applied |
+
+- **Diagnosis:** the question selection is replayed at most once per execution, one at a time on the whole site, and rolled back. The
+  worker learns a reason as a code and the class of the error. Message, file, line and trace stay in the history on the server. PHP
+  code of the plugin calls `engine_dryrun` itself and is not affected.
+- **Reports:** the message is limited to 4000 characters, the diagnosis to 60 000 bytes and to the fields a worker knows.
+  Each field has its form (`worker_report`): what has another one is left out, when it is stored and when an older row is read. What only
+  the server finds out cannot be set by a worker. A late report is noted once per execution and reason, a report on somebody else's
+  sitting not at all.
 
 ## Simulated people
 
@@ -51,6 +78,12 @@ Whatever changes something is accepted as a POST with the session key only. A li
 | Central installation (hub) | a finished run, see the [hub contract](hub-vertrag.en.md) | `cli/hub_transfer.php --submit`, by hand; switched off by default |
 | Downloads | CSV, JSON, research package | the right `export` |
 
+## Names and texts from files
+
+An imported design can hold any text. It is stored as it is; every page puts it out as text. `html_writer::select()` does not
+escape its entries, so the pages use `output\menu::select()`. The static analysis refuses whatever goes around either
+(`moodle-select-unescaped-labels`, `moodle-curl-unverified-tls`).
+
 ## Files beside the pages
 
 Moodle is served as a whole directory. Every PHP file that is not a page stops at once when asked over the web, or only declares
@@ -64,6 +97,8 @@ browser opens the site itself only. Details and the remaining risk: [worker-runt
 
 ## Checks
 
-`tests/service_contract_test.php` (every web service refuses without the right), `tests/site_authority_test.php`,
+`tests/service_contract_test.php` (every web service refuses without the right), `tests/worker_lease_scope_test.php` (every service
+of the worker through its real registration, called by its own and by another process), `tests/worker_report_test.php`, `tests/http_client_test.php`,
+`tests/menu_test.php`, `tests/site_authority_test.php`,
 `tests/simulated_account_test.php`, `tools/coverage/http_parts.py` (`refused`: every action of every page without the right,
 without the key and as a link changes no row of the database; `elsewhere`: every other file over the web).

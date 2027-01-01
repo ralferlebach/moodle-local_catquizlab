@@ -264,6 +264,7 @@ final class experiment_stop_test extends \advanced_testcase {
         $e = $this->experiment();
         $runid = $this->run_with($e, registry::STATUS_RUNNING);
         $sitting = $this->playing($runid, 'w2');
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($sitting, 'w2');
         $this->assertTrue(attempt_scheduler::renew_lease('w2', $sitting, 1), 'held before the stop');
 
         experiment_stop::stop($e);

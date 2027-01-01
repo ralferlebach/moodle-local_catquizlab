@@ -56,7 +56,7 @@ final class selftest_probe_test extends \advanced_testcase {
         $this->assertSame(selftest::PROBE_FUNCTION, $request['wsfunction']);
         $this->assertSame('t0ken', $request['wstoken']);
         $this->assertNotSame('local_catquizlab_job_claim', $request['wsfunction']);
-        $this->assertArrayNotHasKey('workerid', $request, 'no worker identity: nothing to claim, nothing registered');
+        $this->assertSame([0, 0], [$request['attemptid'], $request['executionid']], 'no sitting, no execution: nothing to read');
 
         $function = $functions[selftest::PROBE_FUNCTION];
         $this->assertSame('read', $function['type']);
@@ -97,11 +97,15 @@ final class selftest_probe_test extends \advanced_testcase {
         $before = $DB->get_record('local_catquizlab_attempt', ['id' => $sitting]);
 
         $request = selftest::probe_request('t0ken');
-        $answer = sitting_state::execute((int) $request['attemptid']);
+        $answer = sitting_state::execute(
+            (int) $request['attemptid'],
+            (string) $request['workerid'],
+            (int) $request['executionid']
+        );
 
         $this->assertArrayHasKey('found', $answer, 'the field the check takes as "this is the worker\'s service"');
         $this->assertFalse($answer['found']);
-        $this->assertSame('sitting-not-found', $answer['reason']);
+        $this->assertSame('not-lease-holder', $answer['reason']);
         $this->assertEquals($before, $DB->get_record('local_catquizlab_attempt', ['id' => $sitting]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_attemptlog', ['attemptid' => $sitting]));
         $this->assertSame(0, $DB->count_records('local_catquizlab_execqueue'));

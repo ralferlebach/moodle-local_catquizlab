@@ -235,7 +235,7 @@ foreach (['experimentid', 'userid'] as $carried) {
 }
 
 echo html_writer::label(get_string('logs:hours', $component), 'catquizlab-hours', true, ['class' => 'me-2']);
-echo html_writer::select(
+echo \local_catquizlab\output\menu::select(
     [1 => '1', 6 => '6', 24 => '24', 168 => '168', 0 => get_string('logs:allhours', $component)],
     'hours',
     $filter['hours'],
@@ -244,7 +244,7 @@ echo html_writer::select(
 );
 
 echo html_writer::label(get_string('debug:channel', $component), 'catquizlab-channel', true, ['class' => 'me-2']);
-echo html_writer::select(
+echo \local_catquizlab\output\menu::select(
     [
         ''          => get_string('logs:allchannels', $component),
         'ui'        => 'ui',
@@ -317,7 +317,7 @@ foreach (log_view::SEVERITIES as $level) {
     $levels[$level] = get_string('severity:' . $level, $component);
 }
 echo html_writer::label(get_string('logs:severity', $component), 'catquizlab-severity', true, ['class' => 'me-2']);
-echo html_writer::select(
+echo \local_catquizlab\output\menu::select(
     $levels,
     'severity',
     $filter['severity'],

@@ -236,7 +236,7 @@ class sittings_view {
         }
         $out = \html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'runid', 'value' => $this->runid]);
         $out .= \html_writer::label(get_string('sittings:show', self::C), $id . '-show', true, ['class' => 'small me-1 mb-0']);
-        $out .= \html_writer::select($menu, 'show', $this->show, false, ['id' => $id . '-show', 'class' => bs::select() . ' me-2']);
+        $out .= menu::select($menu, 'show', $this->show, false, ['id' => $id . '-show', 'class' => bs::select() . ' me-2']);
         $out .= \html_writer::label(get_string('sittings:search', self::C), $id, true, ['class' => 'small me-1 mb-0']);
         $out .= \html_writer::empty_tag('input', ['type' => 'search', 'name' => 'q', 'id' => $id, 'value' => $this->q,
             'maxlength' => 100, 'class' => 'form-control form-control-sm w-auto me-2']);
@@ -413,7 +413,7 @@ class sittings_view {
             if (!empty($entry['diagnosis']['transport']['wsfunction'])) {
                 $t = $entry['diagnosis']['transport'];
                 $facts[] = get_string('diagnosis:transport', self::C) . ': ' . s(trim(
-                    $t['wsfunction'] . ' ' . ($t['status'] ? 'HTTP ' . $t['status'] . ' ' : '')
+                    $t['wsfunction'] . ' ' . (!empty($t['status']) ? 'HTTP ' . $t['status'] . ' ' : '')
                     . ($t['code'] ?? '') . ' ' . ($t['elapsedms'] ?? '') . ' ms'
                 ));
             }

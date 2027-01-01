@@ -94,14 +94,11 @@ class worker_target {
      * @throws \moodle_exception When the address may not be used.
      */
     public static function client(): \curl {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
         $refusal = self::refusal(self::url());
         if ($refusal !== null) {
             throw new \moodle_exception('target:refused', 'local_catquizlab', '', $refusal);
         }
-        $curl = new \curl(['ignoresecurity' => true]);
+        $curl = http_client::make(['ignoresecurity' => true]);
         $curl->setopt(['CURLOPT_FOLLOWLOCATION' => 0, 'CURLOPT_MAXREDIRS' => 0, 'CURLOPT_TIMEOUT' => 20,
             'CURLOPT_CONNECTTIMEOUT' => 10]);
 

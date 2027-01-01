@@ -157,11 +157,12 @@ if (has_capability('local/catquizlab:edit', $context)) {
             'class' => 'd-flex flex-wrap align-items-center mb-3']);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'extract']);
-        echo html_writer::select($experiments, 'fromexperiment', '', false, [
+        $experiments = array_map(static fn(string $name): string => format_string($name, true, ['escape' => false]), $experiments);
+        echo \local_catquizlab\output\menu::select($experiments, 'fromexperiment', '', false, [
             'class' => \local_catquizlab\output\bs::select() . ' me-2',
             'aria-label' => get_string('preset:extractfrom', $component),
         ]);
-        echo html_writer::select([
+        echo \local_catquizlab\output\menu::select([
             preset_library::KIND_POOL    => get_string('preset:kindpool', $component),
             preset_library::KIND_PERSONS => get_string('preset:kindpersons', $component),
         ], 'kind', preset_library::KIND_POOL, false, [

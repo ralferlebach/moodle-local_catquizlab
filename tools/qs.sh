@@ -100,7 +100,7 @@ scope_of() {
         gate-selftests) echo ".github" ;;
         handover) echo "." ;;
         qs-selftest) echo "tools/qs.sh" ;;
-        static-analysis-*) echo "*.php classes cli db lang templates amd .github/static-analysis .github/scripts version.php" ;;
+        static-analysis-*) echo "." ;; # Semgrep reads every file, the tools in Python and shell included
         phpunit-*) echo ". :!docs :!.github :!tools :!README.md :!CHANGELOG.md :!makefile" ;;
         coverage) echo ". :!docs :!README.md :!CHANGELOG.md :!makefile" ;;
         *) echo "." ;;

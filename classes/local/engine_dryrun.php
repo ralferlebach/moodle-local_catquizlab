@@ -173,9 +173,10 @@ class engine_dryrun {
      *
      * @param int $userid The simulated person.
      * @param int $instanceid The adaptivequiz instance.
+     * @param int $attemptid The person's attempt on it to ask for; 0 for the newest.
      * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null, attemptid: int}
      */
-    public static function replay(int $userid, int $instanceid): array {
+    public static function replay(int $userid, int $instanceid, int $attemptid = 0): array {
         global $DB, $USER, $CFG;
 
         if (!class_exists('\\local_catquiz\\catquiz_handler')) {
@@ -184,7 +185,7 @@ class engine_dryrun {
 
         $attempts = $DB->get_records(
             'adaptivequiz_attempt',
-            ['userid' => $userid, 'instance' => $instanceid],
+            ['userid' => $userid, 'instance' => $instanceid] + ($attemptid > 0 ? ['id' => $attemptid] : []),
             'id DESC',
             '*',
             0,
@@ -263,9 +264,9 @@ class engine_dryrun {
      * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     protected static function from_throwable(\Throwable $e, string $dirroot): array {
-        $strip = static function (string $path) use ($dirroot): string {
-            return str_starts_with($path, $dirroot . '/') ? substr($path, strlen($dirroot) + 1) : $path;
-        };
+        // Relative to Moodle; from 5.1 on, libraries lie beside the web root, not below it.
+        $beside = strlen(dirname($dirroot)) > 1 ? dirname($dirroot) : $dirroot;
+        $strip = static fn(string $text): string => str_replace([$dirroot . '/', $beside . '/'], '', $text);
 
         $frames = [];
         foreach (array_slice($e->getTrace(), 0, 12) as $frame) {
@@ -282,11 +283,11 @@ class engine_dryrun {
         return [
             'ok'         => false,
             'questionid' => 0,
-            'reason'     => get_class($e) . ': ' . $e->getMessage()
+            'reason'     => get_class($e) . ': ' . $strip($e->getMessage())
                 . ' at ' . $strip($e->getFile()) . ':' . $e->getLine(),
             'exception'  => [
                 'class'   => get_class($e),
-                'message' => $e->getMessage(),
+                'message' => $strip($e->getMessage()),
                 'file'    => $strip($e->getFile()),
                 'line'    => $e->getLine(),
                 'trace'   => $frames,

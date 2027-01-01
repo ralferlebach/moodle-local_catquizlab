@@ -152,7 +152,7 @@ class worker_heartbeat extends external_api {
         $leasefate = '';
         if ((int) $params['attemptid'] > 0 && !$known) {
             $leaselost = true;
-            $leasefate = self::lease_fate((int) $params['attemptid']);
+            $leasefate = self::lease_fate($params);
         } else if ((int) $params['attemptid'] > 0) {
             $leaselost = !attempt_scheduler::renew_lease(
                 (string) $params['workerid'],
@@ -160,7 +160,7 @@ class worker_heartbeat extends external_api {
                 (int) $params['executionid']
             );
             if ($leaselost) {
-                $leasefate = self::lease_fate((int) $params['attemptid']);
+                $leasefate = self::lease_fate($params);
             }
         }
 
@@ -208,12 +208,25 @@ class worker_heartbeat extends external_api {
      * The worker's log said "went back to the queue" for every lost lease; after a stop the sitting is closed,
      * and the line was wrong.
      *
-     * @param int $attemptid The sitting.
+     * Said only about a sitting that was this worker's in the execution it names (#222); of any other it learns nothing.
+     *
+     * @param mixed[] $params The call: workerid, attemptid, executionid.
      * @return string requeued (waiting again), taken (another execution holds it), expired (its lease ran out, not
-     *     handed back yet), closed (stopped, failed or done) or gone (deleted).
+     *     handed back yet), closed (stopped, failed or done) or gone (deleted, or never
+     *     its own).
      */
-    protected static function lease_fate(int $attemptid): string {
+    protected static function lease_fate(array $params): string {
         global $DB;
+
+        $attemptid = (int) $params['attemptid'];
+        $was = \local_catquizlab\local\attempt_history::was_execution_of(
+            $attemptid,
+            (string) $params['workerid'],
+            (int) $params['executionid']
+        );
+        if (!$was) {
+            return 'gone';
+        }
 
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, status, leaseexpires');
         if (!$sitting) {

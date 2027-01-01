@@ -85,7 +85,7 @@ function local_catquizlab_render_run_report(int $runid, string $component): void
     }
 
     $report = report_builder::run_report($runid);
-    echo $OUTPUT->heading(get_string('report:runtitle', $component, $report['cellkey']), 3);
+    echo $OUTPUT->heading(get_string('report:runtitle', $component, s($report['cellkey'])), 3);
 
     if ($report['scopes'] === []) {
         echo $OUTPUT->notification(get_string('report:nodata', $component), 'info');
@@ -93,11 +93,11 @@ function local_catquizlab_render_run_report(int $runid, string $component): void
     }
 
     foreach ($report['scopes'] as $scope => $metrics) {
-        echo $OUTPUT->heading($scope, 4);
+        echo $OUTPUT->heading(s($scope), 4);
         $table = new html_table();
         $table->head = [get_string('report:metric', $component), get_string('report:value', $component)];
         foreach ($metrics as $metric => $value) {
-            $table->data[] = [$metric, $value === null ? '—' : format_float($value, 4)];
+            $table->data[] = [s($metric), $value === null ? '—' : format_float($value, 4)];
         }
         echo \local_catquizlab\output\accessible_table::render($table);
     }

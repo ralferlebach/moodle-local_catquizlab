@@ -129,7 +129,8 @@ class hub_client {
     }
 
     /**
-     * Call a function of the hub. A redirect is not followed: the key is for this address only.
+     * Call a function of the hub. A redirect is not followed: the key is for this address only, and only for the hub that
+     * can prove it is at it (http_client).
      *
      * @param string $url The hub.
      * @param string $token The key.
@@ -139,10 +140,7 @@ class hub_client {
      * @throws \moodle_exception When there is no answer that can be read.
      */
     protected static function call(string $url, string $token, string $function, array $params): array {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
-        $curl = new \curl();
+        $curl = http_client::make();
         $response = $curl->post(
             $url . '/webservice/rest/server.php',
             http_build_query($params + ['wstoken' => $token, 'wsfunction' => $function, 'moodlewsrestformat' => 'json'], '', '&'),

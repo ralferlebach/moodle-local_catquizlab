@@ -191,7 +191,7 @@ fclose($open);
 // One call of the oracle's web service, which must answer: what it took here, and its parts as the request timed them.
 $rest = static function (array $args) use ($port, $host, $log, $token): array {
     file_put_contents($log, '');
-    $curl = new \curl(['ignoresecurity' => true]);
+    $curl = \local_catquizlab\local\http_client::make(['ignoresecurity' => true]);
     $curl->setHeader('Host: ' . $host);
     $post = $args + ['wstoken' => $token, 'moodlewsrestformat' => 'json', 'wsfunction' => 'local_catquizlab_oracle_answer',
         'questionid' => 0, 'workerid' => 'phase-profile'];
@@ -267,16 +267,23 @@ foreach ($bylength as $answers => $sitting) {
                 MUST_EXIST
             ),
         ];
-        $back = static function () use ($DB, &$was): void {
+        // The service answers the process that holds the lease (#222): this one, in the registry for as long as it asks.
+        $generation = random_string(32);
+        $now = time();
+        $process = $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => 'phase-profile', 'slot' => 0,
+            'status' => \local_catquizlab\local\worker_registry::STATUS_STOPPED, 'generation' => $generation,
+            'timecreated' => $now, 'timemodified' => $now]);
+        $back = static function () use ($DB, &$was, $process): void {
             foreach ($was as $table => $record) {
                 $DB->update_record($table, $record);
             }
             $was = [];
+            $DB->delete_records('local_catquizlab_worker', ['id' => $process]);
         };
         \core_shutdown_manager::register_function($back);
         $inplay();
         $args = ['runid' => (int) $sitting->runid, 'attemptid' => (int) $sitting->id, 'qubaid' => $qubaid, 'slot' => $slot,
-            'executionid' => $executionid];
+            'executionid' => $executionid, 'generation' => $generation];
         for ($i = 0; $i <= $repeat; $i++) {
             $call = $rest($args);
             // The first fills the server's code cache: not a sample.

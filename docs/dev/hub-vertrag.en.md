@@ -18,7 +18,7 @@ The switch *Hand runs to a central installation* (`hub_offered`, site administra
 | Setting *Instance role* | `node` | `hub` |
 | Takes runs | no, not even with a token and the capability | yes |
 | Sends runs | only with `cli/hub_transfer.php --submit=RUNID` | no |
-| Also needed | address (`https://` only) and key of the hub | service `local_catquizlab_hub` enabled, account authorised, capability `local/catquizlab:hubtransfer` |
+| Also needed | address (`https://` only, with a certificate this server trusts) and key of the hub | service `local_catquizlab_hub` enabled, account authorised, capability `local/catquizlab:hubtransfer` |
 
 ## Who sent it?
 

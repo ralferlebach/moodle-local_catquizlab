@@ -104,6 +104,8 @@ if (optional_param('action', '', PARAM_ALPHA) === 'package') {
         throw new moodle_exception('invalidrequest', 'error');
     }
     require_sesskey();
+    // The design and the figures as a file: an export like the others (#223).
+    require_capability('local/catquizlab:export', context_system::instance());
     require_once($CFG->libdir . '/filelib.php');
     $packageid = required_param('experimentid', PARAM_INT);
 

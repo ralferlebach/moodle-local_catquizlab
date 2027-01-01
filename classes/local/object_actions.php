@@ -133,7 +133,7 @@ final class object_actions {
         'runs:requeueattempt' => ['sitting', self::REPAIR, self::PREVIEW, 'execute'],
         'runs:restartattempt' => ['sitting', self::REPAIR, self::PREVIEW, 'execute'],
         'runs:stopattempt' => ['sitting', self::REPAIR, self::PREVIEW, 'execute'],
-        'results:package' => ['results', self::RESULTS, self::READS, 'view'],
+        'results:package' => ['results', self::RESULTS, self::READS, 'export'],
         'results:researchpackage' => ['results', self::RESULTS, self::READS, 'export'],
         'results:researchpackagelater' => ['results', self::RESULTS, self::POST, 'export'],
         'results:csv' => ['results', self::RESULTS, self::READS, 'export'],

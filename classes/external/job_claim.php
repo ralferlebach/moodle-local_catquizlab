@@ -56,8 +56,11 @@ class job_claim extends external_api {
      *     Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names the process's
      *     generation, and the server applies it only for the process registered under the worker id now; the claim
      *     answers with it. A worker of contract 3 names none: it is given nothing and drains.
+     *     Contract 7 (#222): every call about a sitting names the worker, the execution and the generation, also those that
+     *     only ask (sitting_state, diagnose_attempt), and is answered only for the lease holder. A worker of contract 6
+     *     gets no answer to them: it ends its execution as "state unavailable" and the sitting is played on by a new one.
      */
-    public const WORKER_CONTRACT = 6;
+    public const WORKER_CONTRACT = 7;
 
     /** @var string[] Why no sitting was handed out (order of 01.12.2026 §2.3): structured, not a text to parse. */
     public const REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'notyet', 'guard', 'busy', 'empty'];

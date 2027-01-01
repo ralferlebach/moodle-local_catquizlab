@@ -174,6 +174,7 @@ final class run_recovery_test extends \advanced_testcase {
             'status' => attempt_scheduler::STATUS_RUNNING, 'leaseowner' => 'w1', 'leaseexpires' => time() + 10]);
         // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
         $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1');
 
         $this->assertTrue(attempt_scheduler::renew_lease('w1', $attemptid, 1));
         $expires = (int) $DB->get_field('local_catquizlab_attempt', 'leaseexpires', ['id' => $attemptid]);
@@ -266,6 +267,7 @@ final class run_recovery_test extends \advanced_testcase {
         // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
         $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w2');
 
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w1');
         $reply = job_complete::execute($attemptid, 'failed', 1000, 0, '[submit:http_5xx] late', '', 'w1', '', 1);
         $this->assertFalse($reply['acknowledged']);
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid]);

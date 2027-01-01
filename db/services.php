@@ -68,14 +68,14 @@ $functions = [
     ],
     'local_catquizlab_diagnose_attempt' => [
         'classname'    => 'local_catquizlab\\external\\diagnose_attempt',
-        'description'  => 'Replay a failed sitting\'s question selection server-side; '
-            . 'return the exception with file, line and trace.',
-        'type'         => 'read',
+        'description'  => 'Replay the question selection of the caller\'s own failed sitting server-side, once per '
+            . 'execution; what it finds is kept on the server (#222).',
+        'type'         => 'write',
         'capabilities' => 'local/catquizlab:worker',
     ],
     'local_catquizlab_sitting_state' => [
         'classname'    => 'local_catquizlab\\external\\sitting_state',
-        'description'  => 'Where a sitting stands on the server: questions answered and presented, '
+        'description'  => 'Where the caller\'s own sitting stands on the server: questions answered and presented, '
             . 'whether the activity attempt is finished (#134).',
         'type'         => 'read',
         'capabilities' => 'local/catquizlab:worker',

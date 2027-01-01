@@ -130,6 +130,36 @@ rules:
       - pattern: format_text($X, $F, [..., 'noclean' => true, ...], ...)
       - pattern: format_text($X, $F, [..., 'trusted' => true, ...], ...)
 
+  # 2027010101 (#223): html_writer::select() escapes the values and writes the labels as they are. The plugin has one place
+  # that escapes them.
+  - id: moodle-select-unescaped-labels
+    message: >-
+      html_writer::select() writes its labels unescaped. Use \local_catquizlab\output\menu::select(), which takes them
+      as plain text.
+    severity: ERROR
+    languages: [php]
+    paths:
+      exclude:
+        - "classes/output/menu.php"
+    pattern-either:
+      - pattern: html_writer::select(...)
+      - pattern: \html_writer::select(...)
+
+  # #223: Moodle's client does not check who issued a certificate unless it is told to.
+  - id: moodle-curl-unverified-tls
+    message: >-
+      \curl does not verify the other side's certificate by default. Use \local_catquizlab\local\http_client::make(),
+      which does.
+    severity: ERROR
+    languages: [php]
+    paths:
+      exclude:
+        - "classes/local/http_client.php"
+    pattern-either:
+      - pattern: new curl(...)
+      - pattern: new \curl(...)
+      - pattern: download_file_content(...)
+
   # 0.8.0 (#190 AK03): json_encode() is no HTML escaping: a "</script>" or "<!--" in a string comes out as it is and
   # ends the script block. In a page, JSON goes through js_call_amd(), an attribute escaped with s(), or json_encode()
   # with JSON_HEX_TAG. Output that is the response itself (an AJAX or download endpoint that sends JSON) is listed with

@@ -129,7 +129,7 @@ class selftest {
                 'webservice',
                 get_string('selftest:webservice', $component),
                 false,
-                get_string('selftest:unreachable', $component, $base)
+                get_string('selftest:unreachable', $component, $base) . ' ' . $curl->error
             );
         }
 
@@ -180,11 +180,11 @@ class selftest {
     /**
      * The web service call of the check: a read, in the worker's service, with the worker's capability.
      *
-     * It asks where a sitting stands that does not exist (sitting_state, sitting 0). That needs everything a claim
-     * needs (the token, the account, the service, the capability) and changes nothing. Until 0.7.66 it was a real
-     * job_claim as worker "selftest": where work was waiting, the check took a sitting, held it until its lease lapsed
-     * (about nine minutes) and then queued it for a retry; since the one rule for the execution line (#163) it held
-     * the line with it, for every experiment behind it (Interface E2E, 2026-11-16: about sixteen minutes).
+     * It asks where a sitting stands that does not exist (sitting_state, sitting 0) and is told that it does not hold it. That
+     * needs everything a claim needs (the token, the account, the service, the capability) and changes nothing. Until 0.7.66
+     * it was a real job_claim as worker "selftest": where work was waiting, the check took a sitting, held it until its lease
+     * lapsed (about nine minutes) and then queued it for a retry; since the one rule for the execution line (#163) it held the
+     * line with it, for every experiment behind it (Interface E2E, 2026-11-16: about sixteen minutes).
      *
      * @param string $token The stored worker token.
      * @return array<string, string|int> The fields of the POST.
@@ -195,6 +195,8 @@ class selftest {
             'wsfunction'         => self::PROBE_FUNCTION,
             'moodlewsrestformat' => 'json',
             'attemptid'          => 0,
+            'workerid'           => 'selftest',
+            'executionid'        => 0,
         ];
     }
 

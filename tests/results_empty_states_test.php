@@ -223,6 +223,15 @@ final class results_empty_states_test extends \advanced_testcase {
             $this->assertStringContainsString($inside, $details);
         }
         $this->assertStringNotContainsString('<details class="mb-3" data-region="catquizlab-analysis-basis" open', $basis);
+        // The package is for whoever may export, as the page that builds it says (#223).
+        $user = $this->getDataGenerator()->create_user();
+        $role = $this->getDataGenerator()->create_role();
+        assign_capability('local/catquizlab:view', CAP_ALLOW, $role, \context_system::instance());
+        role_assign($role, $user->id, \context_system::instance()->id);
+        $this->setUser($user);
+        $seen = $this->page()->render_basis($this->experimentid);
+        $this->assertStringContainsString('catquizlab-completeness', $seen);
+        $this->assertStringNotContainsString('value="package"', $seen);
     }
 
     /**

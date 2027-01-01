@@ -86,6 +86,12 @@ class oracle_answer extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling process\'s generation (#184, #222): only the process that was handed the sitting is answered.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -99,6 +105,7 @@ class oracle_answer extends external_api {
      * @param int $slot Slot within that usage.
      * @param string $workerid The calling worker.
      * @param int $execution The calling execution (described as executionid).
+     * @param string|null $generation The calling process's generation; null for a caller within PHP that is no worker process.
      * @return array<mixed> The oracle response.
      */
     public static function execute(
@@ -108,7 +115,8 @@ class oracle_answer extends external_api {
         int $qubaid = 0,
         int $slot = 0,
         string $workerid = '',
-        int $execution = 0
+        int $execution = 0,
+        ?string $generation = null
     ): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'runid'      => $runid,
@@ -118,6 +126,7 @@ class oracle_answer extends external_api {
             'slot'       => $slot,
             'workerid'   => $workerid,
             'executionid' => $execution,
+            'generation' => $generation ?? '',
         ]);
         unset($params);
 
@@ -140,8 +149,17 @@ class oracle_answer extends external_api {
         [$had, $answer] = \local_catquizlab\local\sitting_lock::run(
             $attemptid,
             0,
-            static function () use ($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution): array {
-                $presented = oracle_binding::presented($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution);
+            static function () use ($runid, $attemptid, $qubaid, $slot, $questionid, $workerid, $execution, $generation): array {
+                $presented = oracle_binding::presented(
+                    $runid,
+                    $attemptid,
+                    $qubaid,
+                    $slot,
+                    $questionid,
+                    $workerid,
+                    $execution,
+                    $generation
+                );
                 if (!$presented['ok']) {
                     return self::refused($presented['reason']);
                 }

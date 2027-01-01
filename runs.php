@@ -573,6 +573,9 @@ if ($action === 'artefactzip' && $runid > 0) {
 if ($action === 'queueexport' && $runid > 0) {
     require_sesskey();
     require_capability('local/catquizlab:export', $context);
+    if (!$DB->record_exists('local_catquizlab_run', ['id' => $runid])) {
+        throw new moodle_exception('invalidrecord', 'error', (new moodle_url('/local/catquizlab/runs.php'))->out(false));
+    }
     \local_catquizlab\task\export_run::queue($runid, ['csv', 'json']);
     redirect(
         new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid]),
@@ -1531,7 +1534,7 @@ echo $OUTPUT->heading(get_string('heading:runs', $component));
 
 $experimentid = $filters['experimentid'] ?? null;
 $filterform = html_writer::start_tag('form', ['method' => 'get', 'class' => 'd-flex flex-wrap align-items-center mb-3']);
-$filterform .= html_writer::select(
+$filterform .= \local_catquizlab\output\menu::select(
     [0 => get_string('filter:anystatus', $component)] + run_registry::status_menu(),
     'status',
     (string) ($filters['status'] ?? 0),
@@ -1543,7 +1546,7 @@ foreach (['strategy', 'variant', 'stratum', 'severity'] as $factor) {
     if ($values === []) {
         continue;
     }
-    $filterform .= html_writer::select(
+    $filterform .= \local_catquizlab\output\menu::select(
         ['' => get_string('filter:any' . $factor, $component)] + $values,
         $factor,
         $filters[$factor] ?? '',

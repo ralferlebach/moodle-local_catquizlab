@@ -31,7 +31,7 @@ require_once($CFG->libdir . '/adminlib.php');
 use local_catquizlab\local\classic_reference;
 
 $action = optional_param('action', '', PARAM_ALPHA);
-$sourceid = optional_param('sourceid', 0, PARAM_INT);
+$sourceid = (int) optional_param('sourceid', 0, PARAM_INT);
 
 admin_externalpage_setup('local_catquizlab_manage');
 $targetid = required_param('experimentid', PARAM_INT);
@@ -187,13 +187,13 @@ if ($active !== null) {
         $options = [];
         foreach ($names as $id => $label) {
             if ((int) $id !== $targetid) {
-                $options[(int) $id] = format_string($label) . ' (#' . (int) $id . ')';
+                $options[(int) $id] = format_string($label, true, ['escape' => false]) . ' (#' . (int) $id . ')';
             }
         }
         echo html_writer::start_tag('form', ['method' => 'get', 'action' => $pageurl->out(false)]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'experimentid', 'value' => $targetid]);
         echo html_writer::label(get_string('classicref:source', $component), 'classicref-source');
-        echo html_writer::select(
+        echo \local_catquizlab\output\menu::select(
             $options,
             'sourceid',
             $sourceid,

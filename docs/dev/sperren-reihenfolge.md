@@ -25,6 +25,7 @@ erhoben mit `grep -rn "sitting_lock::run\|get_lock_factory(" classes cli`.
 | `local_catquizlab_launch` / `plan` | Worker-Planung (`worker_launcher`) | 10 s |
 | `local_catquizlab_hygiene` / `decisions` | Entscheidungen der Engine-Hygiene (`engine_hygiene::record_decisions()`) | 30 s |
 | `local_catquizlab_section` / `course<id>` | Abschnitt eines Experiments anlegen (`experiment_container::provision()`, 30 s) und Aktivität eines Laufs anlegen (`test_provisioner::add_activity()`, 60 s, seit 2026123000); belegt → Wiederholung der Einrichtung. Innerhalb der Setup-Sperre, darunter keine weitere Sperre des Plugins | 30 s / 60 s |
+| `local_catquizlab_replay` / `replay` | Diagnose eines Workers (`attempt_replay::run()`, seit 2027010101): eine zugleich auf der ganzen Website; belegt → `busy`. Immer die äußerste Sperre, darunter höchstens die der Bearbeitung | `WAIT` = 10 s |
 | `local_catquizlab_metadata` | Metadaten | — |
 
 ## Reihenfolge

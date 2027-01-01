@@ -769,13 +769,15 @@ class results_page {
                 $line .= ' ' . get_string('identity:legacy', $component, count($identity['legacy']));
             }
             $content .= \html_writer::div(s($line), 'small text-muted mb-2', ['data-region' => 'catquizlab-identity']);
-            $content .= $OUTPUT->single_button(
-                new \moodle_url('/local/catquizlab/results.php', [
-                    'experimentid' => $experimentid, 'action' => 'package', 'sesskey' => sesskey(),
-                ]),
-                get_string('repro:download', $component),
-                'post'
-            );
+            if (has_capability('local/catquizlab:export', \context_system::instance())) {
+                $content .= $OUTPUT->single_button(
+                    new \moodle_url('/local/catquizlab/results.php', [
+                        'experimentid' => $experimentid, 'action' => 'package', 'sesskey' => sesskey(),
+                    ]),
+                    get_string('repro:download', $component),
+                    'post'
+                );
+            }
         }
 
         return $content;
@@ -1688,7 +1690,7 @@ class results_page {
             'for'   => 'catlablevel',
             'class' => 'me-2',
         ]);
-        $out .= \html_writer::select($options, 'level', $level, false, [
+        $out .= menu::select($options, 'level', $level, false, [
             'class' => bs::select() . ' me-2',
             'id'    => 'catlablevel',
         ]);
@@ -1850,7 +1852,7 @@ class results_page {
             'for'   => 'catlabattempt',
             'class' => 'me-2',
         ]);
-        $out .= \html_writer::select($options, 'attemptid', (string) $selected, false, [
+        $out .= menu::select($options, 'attemptid', (string) $selected, false, [
             'class' => bs::select() . ' me-2',
             'id'    => 'catlabattempt',
         ]);
@@ -1983,7 +1985,7 @@ class results_page {
             $profiles[$profilename] = \local_catquizlab\local\axis_profiles::label((string) $profilename);
         }
         $fields = \html_writer::start_div('d-flex flex-wrap align-items-end');
-        $fields .= $control(get_string('axes:mode', $component), 'mode', \html_writer::select([
+        $fields .= $control(get_string('axes:mode', $component), 'mode', menu::select([
             'auto' => get_string('axes:auto', $component),
             'shared' => get_string('axes:shared', $component),
             'manual' => get_string('axes:manual', $component),
@@ -2001,7 +2003,7 @@ class results_page {
         foreach (['xmin', 'xmax', 'ymin', 'ymax', 'xtick', 'ytick'] as $field) {
             $fields .= $control(get_string('axes:' . $field, $component), $field, $number($field));
         }
-        $fields .= $control(get_string('axes:profile', $component), 'profile', \html_writer::select(
+        $fields .= $control(get_string('axes:profile', $component), 'profile', menu::select(
             $profiles,
             $name('profile'),
             $profile,
@@ -2382,7 +2384,7 @@ class results_page {
         $out .= $field(
             'cmp_twin',
             get_string('compare:twinfamily', $component),
-            \html_writer::select(
+            menu::select(
                 $familyoptions,
                 'cmp_twin',
                 $twin,
@@ -2393,7 +2395,7 @@ class results_page {
         $out .= $field(
             'cmp_attempts',
             get_string('compare:orattempts', $component),
-            \html_writer::select(
+            menu::select(
                 $attemptoptions,
                 'cmp_attempts[]',
                 $picked,
@@ -2401,11 +2403,11 @@ class results_page {
                 ['class' => bs::select(), 'multiple' => 'multiple', 'size' => 4, 'id' => 'cmp_attempts']
             )
         );
-        $out .= $field('cmp_group', get_string('compare:group', $component), \html_writer::select([
+        $out .= $field('cmp_group', get_string('compare:group', $component), menu::select([
             'twin' => get_string('compare:bytwin', $component), 'strategy' => get_string('form:strategy', $component),
             'run' => get_string('flow:runid', $component), 'replication' => get_string('compare:byreplication', $component),
         ], 'cmp_group', $group, false, ['class' => bs::select(), 'id' => 'cmp_group']));
-        $out .= $field('cmp_metric', get_string('compare:metric', $component), \html_writer::select([
+        $out .= $field('cmp_metric', get_string('compare:metric', $component), menu::select([
             'ability' => get_string('axis:esttheta', $component), 'se' => get_string('flow:se', $component),
             'ti' => get_string('flow:ti', $component), 'tiatn' => get_string('flow:tiatn', $component),
             'tiremainingmin' => get_string('flow:tiremainingmin', $component),
@@ -2416,7 +2418,7 @@ class results_page {
         $out .= $field(
             'cmp_scale',
             get_string('compare:selectedscale', $component),
-            \html_writer::select(
+            menu::select(
                 $scaleoptions,
                 'cmp_scale',
                 (string) $scaleid,
@@ -2430,12 +2432,12 @@ class results_page {
                 'value' => $fixed[$key] === null ? '' : format_float((float) $fixed[$key], 2),
             ]));
         }
-        $out .= $field('cmp_layout', get_string('compare:layout', $component), \html_writer::select([
+        $out .= $field('cmp_layout', get_string('compare:layout', $component), menu::select([
             'overlay' => get_string('compare:overlay', $component),
             'multiples' => get_string('compare:multiples', $component),
         ], 'cmp_layout', $layout, false, ['class' => bs::select(), 'id' => 'cmp_layout']));
         $templatenames = array_keys(\local_catquizlab\local\compare_templates::mine());
-        $out .= $field('cmp_template', get_string('compare:template', $component), \html_writer::select(
+        $out .= $field('cmp_template', get_string('compare:template', $component), menu::select(
             array_combine($templatenames, $templatenames) ?: [],
             'cmp_template',
             $template,
@@ -4510,7 +4512,7 @@ class results_page {
                 'for' => 'catlabfilter_' . $name,
                 'class' => 'small text-muted d-block mb-0',
             ])
-            . \html_writer::select($options, $name, $current, false, [
+            . menu::select($options, $name, $current, false, [
                 'class' => bs::select(true),
                 'id'    => 'catlabfilter_' . $name,
             ]),

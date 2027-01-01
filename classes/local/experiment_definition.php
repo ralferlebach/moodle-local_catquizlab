@@ -58,6 +58,9 @@ class experiment_definition {
     /** @var int The current schema version. */
     public const SCHEMAVERSION = 2;
 
+    /** @var int The most runs a definition can plan: every preview lays them out. */
+    public const MAX_RUNS = 50000;
+
     /** @var string[] Allowed experiment tiers. */
     public const TIERS = ['baseline', 'main', 'robustness', 'operational'];
 
@@ -160,6 +163,7 @@ class experiment_definition {
         self::require_enum($def, 'tier', self::TIERS, $errors);
         self::require_positive_int($def, 'replications', $errors);
         self::require_int($def, 'seed', $errors);
+        self::validate_size($def, $errors);
 
         self::validate_schema($this->definition, $errors);
         self::validate_model($def, $errors, $warnings);
@@ -185,6 +189,42 @@ class experiment_definition {
         self::require_nonempty_list($def, 'tests', $errors);
 
         return ['valid' => count($errors) === 0, 'errors' => $errors, 'warnings' => $warnings];
+    }
+
+    /**
+     * What no plan can mean: more runs than a site can hold, and numbers that are none (#223).
+     *
+     * Every preview lays all planned runs out in memory; a file that asked for a billion ended the request instead of being
+     * refused. JSON knows numbers beyond what PHP can count (1e999): they arrive as infinite and cannot be written back.
+     *
+     * @param mixed[] $def The normalised definition.
+     * @param string[] $errors Error accumulator (by reference).
+     * @return void
+     */
+    protected static function validate_size(array $def, array &$errors): void {
+        $cells = 1.0;
+        foreach ((array) ($def['sweep']['factors'] ?? []) as $levels) {
+            $cells *= max(1, is_countable($levels) ? count($levels) : 1);
+        }
+        $most = $def['sweep']['maxcells'] ?? null;
+        $planned = (is_numeric($most) && $most > 0 ? min($cells, (float) $most) : $cells)
+            * (is_numeric($def['replications'] ?? null) ? (float) $def['replications'] : 1.0);
+        // The combinations are laid out before a cap on the cells takes some of them.
+        if (max($planned, $cells) > self::MAX_RUNS) {
+            $errors[] = get_string('def:toomanyruns', 'local_catquizlab', (object) [
+                'planned' => number_format(max($planned, $cells), 0, '', ' '),
+                'most' => number_format(self::MAX_RUNS, 0, '', ' ')]);
+        }
+        $finite = static function (array $part, string $path) use (&$finite, &$errors): void {
+            foreach ($part as $key => $value) {
+                if (is_array($value)) {
+                    $finite($value, $path . $key . '.');
+                } else if (is_float($value) && !is_finite($value)) {
+                    $errors[] = self::msg('def:numeric', $path . $key);
+                }
+            }
+        };
+        $finite($def, '');
     }
 
     /**
@@ -550,6 +590,23 @@ class experiment_definition {
         // classical test, accepting a minimum above its maximum.
         if (strategy_parameters::any_uses($def, 'standarderror')) {
             self::validate_se_bounds($budgets['se'] ?? null, $errors);
+        }
+
+        // A value the strategy does not read has to be a number all the same: a text here came out again wherever a budget
+        // is shown (#223).
+        $numbers = ['budgets.subscale.minitems' => $budgets['subscale']['minitems'] ?? null,
+            'budgets.subscale.maxitems' => $budgets['subscale']['maxitems'] ?? null,
+            'budgets.se.min' => $budgets['se']['min'] ?? null,
+            'budgets.se.max' => $budgets['se']['max'] ?? null, 'timing.spacingseconds' => $def['timing']['spacingseconds'] ?? null,
+            'timing.faildelay' => $def['timing']['faildelay'] ?? null];
+        foreach ($numbers as $path => $value) {
+            $message = self::msg('def:numeric', $path);
+            if (
+                !in_array($value, [null, ''], true) && !is_numeric($value) && !self::is_unlimited($value)
+                    && !in_array($message, $errors, true)
+            ) {
+                $errors[] = $message;
+            }
         }
 
         // A definition may still carry the flat schema-1 keys. They are part of

@@ -129,9 +129,15 @@ class attempt_history {
      */
     public const BIND_REFUSED = 'bindrefused';
 
+    /**
+     * @var string The server repeated the question selection of a failing execution (#222, attempt_replay): once per
+     *     execution, with what the engine threw and where. Nothing of it was kept in the engine.
+     */
+    public const REPLAYED = 'replayed';
+
     /** @var string[] Outcomes that note something about a sitting: their code says no reason why an execution ended. */
     public const NOTES = [self::RECOVERED, self::STALE, self::BOUND, self::AUDITED, self::DECIDED, self::HYGIENE_KEPT,
-        self::HYGIENE_HANDED, self::BIND_REFUSED, attempt_collector::CLEANUP_EVENT];
+        self::HYGIENE_HANDED, self::BIND_REFUSED, self::REPLAYED, attempt_collector::CLEANUP_EVENT];
 
     /**
      * Ends found before their collected row was written: sitting id => reason code (#134).
@@ -225,6 +231,63 @@ class attempt_history {
         }
 
         return $id;
+    }
+
+    /**
+     * Whether an execution of a sitting was this worker's: handed out to it by a claim, now or earlier (#222).
+     *
+     * @param int $attemptid The sitting.
+     * @param string $workerid The worker.
+     * @param int $execution The execution's identity: the id of the row that says it started.
+     * @return bool
+     */
+    public static function was_execution_of(int $attemptid, string $workerid, int $execution): bool {
+        global $DB;
+
+        return $workerid !== '' && $execution > 0 && $DB->record_exists('local_catquizlab_attemptlog', ['id' => $execution,
+            'attemptid' => $attemptid, 'workerid' => $workerid, 'outcome' => self::STARTED]);
+    }
+
+    /**
+     * Note a call of an execution that no longer holds the sitting: once per execution and kind of call (#222, #223).
+     *
+     * Only for an execution that was this worker's. Anybody with the worker's right can name any sitting, and the history of
+     * a sitting is evidence: a call about somebody else's leaves nothing in it.
+     *
+     * @param int $attemptid The sitting, its lock held.
+     * @param string $workerid The calling worker.
+     * @param int $execution The execution it names.
+     * @param mixed[] $detail As for record(), with the reason code that says which call it was.
+     * @return bool Whether the execution was this worker's.
+     */
+    public static function late(int $attemptid, string $workerid, int $execution, array $detail): bool {
+        global $DB;
+
+        if (!self::was_execution_of($attemptid, $workerid, $execution)) {
+            return false;
+        }
+        $known = $DB->record_exists('local_catquizlab_attemptlog', ['attemptid' => $attemptid, 'executionid' => $execution,
+            'outcome' => self::STALE, 'reasoncode' => (string) $detail['reasoncode']]);
+        if (!$known) {
+            self::record($attemptid, self::STALE, ['workerid' => $workerid, 'executionid' => $execution] + $detail);
+        }
+
+        return true;
+    }
+
+    /**
+     * Write what a replay found into the row that counted it (#222).
+     *
+     * @param int $id The row, as record() gave it.
+     * @param mixed[] $found ok, reason, class, detail, file, line, trace.
+     * @return void
+     */
+    public static function replayed(int $id, array $found): void {
+        global $DB;
+
+        $detail = self::redact((string) $found['detail']);
+        $DB->update_record('local_catquizlab_attemptlog', (object) ['id' => $id, 'detail' => $detail !== '' ? $detail : null,
+            'diagnosis' => self::diagnosis_json(['detail' => $detail, 'extra' => ['replay' => $found]])]);
     }
 
     /**
@@ -394,7 +457,9 @@ class attempt_history {
             // A global stop's interruption (#194): its sequence number and the fingerprint of the generation it fenced.
             'global',
             // The activity the execution was bound to when it was handed out (#187): course module and course, no names.
-            'binding'];
+            'binding',
+            // What a replay of the question selection found (#222).
+            'replay'];
         foreach ($keys as $key) {
             if (!empty($extra[$key])) {
                 $diagnosis[$key] = json_decode(self::redact((string) json_encode($extra[$key], JSON_UNESCAPED_SLASHES)), true);
@@ -537,7 +602,7 @@ class attempt_history {
                 'runtimems'       => (int) ($row->runtimems ?? 0),
                 'detail'          => (string) ($row->detail ?? ''),
                 'text'            => stored_text::say((string) ($row->detail ?? '')),
-                'diagnosis'       => json_decode((string) ($row->diagnosis ?? ''), true) ?: [],
+                'diagnosis'       => worker_report::within((array) (json_decode((string) ($row->diagnosis ?? ''), true) ?: [])),
                 'correlationid'   => (string) ($row->correlationid ?? ''),
                 'reasoncode'      => (string) ($row->reasoncode ?? ''),
                 'reasonlabel'     => ($row->reasoncode ?? '') !== '' ? reason_catalog::label((string) $row->reasoncode) : '',

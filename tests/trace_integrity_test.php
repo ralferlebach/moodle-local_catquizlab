@@ -147,6 +147,7 @@ final class trace_integrity_test extends \advanced_testcase {
         $this->setAdminUser();
         [$attemptid, $engine] = $this->finished_without_data();
 
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->hand_out($attemptid, 'w-1');
         job_complete::execute($attemptid, 'finished', 3000, $engine, '', '{}', 'w-1', '', 1);
         $second = job_complete::execute($attemptid, 'finished', 3000, $engine, '', '{}', 'w-1', '', 1);
         $this->assertFalse($second['acknowledged']);
@@ -155,7 +156,10 @@ final class trace_integrity_test extends \advanced_testcase {
             'status',
             ['id' => $attemptid]
         ));
-        $this->assertSame([attempt_history::TRACE_PENDING, attempt_history::STALE], $this->outcomes($attemptid));
+        $this->assertSame(
+            [attempt_history::STARTED, attempt_history::TRACE_PENDING, attempt_history::STALE],
+            $this->outcomes($attemptid)
+        );
     }
 
     /**

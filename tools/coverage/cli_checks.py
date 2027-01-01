@@ -284,13 +284,12 @@ def main():
     c.run('hub_transfer', exits=(2,))
     for asked in ('--submit=', '--fetch='):
         c.run('hub_transfer', asked + run2, exits=(1,), says='switched off|ausgeschaltet', reads=True)
-    offer = [args.php, os.path.dirname(args.config) + '/admin/cli/cfg.php', '--component=local_catquizlab', '--name=hub_offered']
-    subprocess.run([*offer, '--set=1'], check=True)
+    site.run('setting.php hub_offered 1')
     c.run('hub_transfer', '--submit=' + run2, exits=(1,), says='address|adresse')
     c.run('hub_transfer', '--fetch=' + run2, exits=(1,))
     c.run('hub_transfer', '--list', says='0 received', reads=True)
     c.run('hub_transfer', '--remove=' + nothing, exits=(1,), says='no such')
-    subprocess.run([*offer, '--set=0'], check=True)
+    site.run('setting.php hub_offered 0')
 
     # Stopped only when it is said twice; deleted whole, and the record of it outlives it.
     c.run('stop_experiment', exits=(2,))

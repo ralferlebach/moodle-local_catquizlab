@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/catquizlab/db" VERSION="2027010100" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
+<XMLDB PATH="local/catquizlab/db" VERSION="2027010101" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >

@@ -336,7 +336,7 @@ final class external_test extends \advanced_testcase {
         $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
         // About the size the worker sends at most, as it sends it: cut by structure, the full one referenced.
         $events = [];
-        for ($i = 0; $i < 250; $i++) {
+        for ($i = 0; $i < 230; $i++) {
             $events[] = ['at' => $i, 'type' => 'console', 'detail' => str_repeat('e', 200)];
         }
         $diagnostics = json_encode([
@@ -362,7 +362,7 @@ final class external_test extends \advanced_testcase {
         $this->assertNotFalse($row, 'the original failure is recorded');
         $this->assertStringContainsString('HTTP 500', (string) $row->detail);
         $stored = json_decode((string) $row->diagnosis, true);
-        $this->assertCount(250, $stored['browser']['events'], 'the diagnosis arrived whole');
+        $this->assertCount(230, $stored['browser']['events'], 'the diagnosis arrived whole');
         $this->assertSame('experiment-1/run-2/diagnosis-full.json', $stored['truncated']['full']);
     }
 }

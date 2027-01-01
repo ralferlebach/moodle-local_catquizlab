@@ -29,6 +29,7 @@ defined('MOODLE_INTERNAL') || die();
 
 global $CFG;
 require_once($CFG->dirroot . '/webservice/tests/helpers.php');
+require_once(__DIR__ . '/fixtures/engine_world.php');
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\reason_catalog::class)]
@@ -52,6 +53,8 @@ require_once($CFG->dirroot . '/webservice/tests/helpers.php');
  * @covers     \local_catquizlab\external\job_complete
  */
 final class primary_error_test extends \externallib_advanced_testcase {
+    use \local_catquizlab\tests\engine_world;
+
     /** @var int[] The execution identity of each sitting, by sitting. */
     protected array $exec = [];
 
@@ -170,8 +173,9 @@ final class primary_error_test extends \externallib_advanced_testcase {
             0,
             '[nav:no-continue] Back at the activity, engine attempt 7 was in '
             . 'progress and the page offers none to continue.',
+            // The worker's own word about the server is not taken: the server reads its state itself (#223).
             '{"server":{"found":true,"reason":"","engineattemptid":7,"qubaid":9,'
-            . '"bound":true,"state":"inprogress","questionsattempted":4,"slots":5}}',
+            . '"bound":true,"state":"inprogress","questionsattempted":99,"slots":100}}',
             'w1',
             '',
             $this->exec[$sitting]
@@ -448,6 +452,8 @@ final class primary_error_test extends \externallib_advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
         [$runid, [$sitting]] = $this->run_with_sittings(1);
+        $this->world_activity($runid);
+        $this->world_engine($sitting, 4, 'inprogress', 5);
         request_trace::note_primary($this->line($sitting, 500, ['class' => 'moodle_exception',
             'errorcode' => 'generalexceptionmessage', 'message' => 'Error: password=hunter2 not allowed', 'file' => 'x.php',
             'line' => 3], '/mod/adaptivequiz/view.php?id=7', $this->person_user($sitting)));
@@ -481,7 +487,7 @@ final class primary_error_test extends \externallib_advanced_testcase {
         $this->assertStringNotContainsString('hunter2', $parts['primary'], 'no secret');
         $this->assertSame('capacity', $parts['category']);
         $this->assertSame(get_string('failure:nextcapacity', 'local_catquizlab'), $parts['next']);
-        $this->assertStringContainsString('4', $parts['server'], 'the answers the server had stored');
+        $this->assertStringContainsString(', 4 answer(s) stored', $parts['server'], 'the answers the server had stored');
         $this->assertFalse(run_lifecycle::is_paused($runid));
 
         // The lifecycle export carries both, the primary error and the class (#176/#187).
