@@ -48,7 +48,7 @@ class question_template {
     /**
      * Default single-choice (dichotomous) template: 1 correct of 4.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function default_dichotomous(): array {
         return [
@@ -68,7 +68,7 @@ class question_template {
      * Default ordered-category (polytomous) template.
      *
      * @param int $categories The number of response categories the model declares.
-     * @return array
+     * @return array<mixed>
      */
     public static function default_polytomous(int $categories = 4): array {
         $categories = max(2, $categories);
@@ -107,11 +107,12 @@ class question_template {
     /**
      * Render a question from an item spec and a template.
      *
-     * @param array $item The item spec (scalename, scalenumber, itemname, itemnumber,
+     * @param mixed[] $item The item spec (scalename, scalenumber, itemname, itemnumber,
      *                    itemid, difficulty, discrimination, guessing).
-     * @param array|null $template The template; defaults to dichotomous, or polytomous
+     * @param mixed[]|null $template The template; defaults to dichotomous, or polytomous
      *                    when $item['polytomous'] is truthy.
-     * @return array{name: string, questiontext: string, single: bool, answers: array}
+     * @return array{name: string, questiontext: string, single: bool, idnumber: string,
+     *     answers: list<array{fraction: float, text: string}>}
      */
     public static function render(array $item, ?array $template = null): array {
         if ($template === null) {
@@ -159,7 +160,7 @@ class question_template {
      * The run id is part of it because several runs share one question
      * category and an ID number has to be unique within it.
      *
-     * @param array $item The item spec.
+     * @param mixed[] $item The item spec.
      * @return string Empty when the item has no name to identify it by.
      */
     public static function idnumber(array $item): string {
@@ -176,7 +177,7 @@ class question_template {
      * Replace {placeholder} tokens in a string from the item spec.
      *
      * @param string $text The template text.
-     * @param array $item The item spec.
+     * @param mixed[] $item The item spec.
      * @return string
      */
     protected static function substitute(string $text, array $item): string {

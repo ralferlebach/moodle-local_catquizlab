@@ -71,6 +71,8 @@ class reason_catalog {
     /**
      * The engine's own end codes, as it stores them in local_catquiz_attempts.status
      * (\local_catquiz\local\status::$mapping): language-independent, unlike its stop text.
+     *
+     * @var array<int, string>
      */
     public const ENGINE_STATUS = [
         -1 => 'statusundefined', 0 => 'statusok', 1 => 'noremainingquestions', 2 => 'testiteminrelatedscale',
@@ -125,7 +127,7 @@ class reason_catalog {
     public static function engine_code(string $stopreason, ?int $status = null, ?string $hostcode = null): ?string {
         // The engine's number first: it tells "before the minimum" apart, the host's code does not.
         // A status of 0 is the engine's "ok" — it says nothing about the end, the host's code may.
-        if ($status !== null && isset(self::ENGINE_STATUS[$status]) && $status > 0) {
+        if ($status !== null && $status > 0 && array_key_exists($status, self::ENGINE_STATUS)) {
             return self::ENGINE_STATUS[$status];
         }
         if ($hostcode !== null && isset(self::HOST_STOPCODES[$hostcode])) {
@@ -178,6 +180,9 @@ class reason_catalog {
         'worker_timeout',
         'circuit_breaker_pause',
         'manual_stop',
+        'sitting_stopped',
+        // A page that failed on the server and opened when the worker tried again (#216): the sitting went on.
+        'page_reopened',
         // What an answer submission ended in, each cause its own (#134).
         'submit_http_404',
         'submit_http_4xx',
@@ -201,6 +206,13 @@ class reason_catalog {
         'invalid_course_module',
         'unknown_failure',
     ];
+
+    /**
+     * @var string[] Holds of all execution by the global control (#194, #175): its own reasons, apart from an operator's
+     *     stop of one experiment, a lease, a navigation error or the breaker — never a failure, never counted by the
+     *     breaker, never a used try; a global resume releases no breaker hold and keeps backoff and jitter.
+     */
+    public const GLOBAL_HOLDS = [global_control::REASON, 'global_paused'];
 
     /** @var string[] The codes a worker may report itself (#175); the rest are the server's to decide. */
     public const WORKER_REASONS = ['budget_violation', 'no_progress', 'identity_mismatch', 'state_unavailable', 'lease_lost'];
@@ -257,18 +269,31 @@ class reason_catalog {
      * @return string
      */
     public static function label(string $code): string {
-        $key = 'reason:' . $code;
+        $manager = get_string_manager();
+        $component = 'local_catquizlab';
+        if ($manager->string_exists('reason:' . $code, $component)) {
+            return get_string('reason:' . $code, $component);
+        }
+        // What the history notes beside the ends (attempt_history::NOTES): the group in words, then the finding.
+        if (preg_match('/^hygiene_(?:kept_)?(.+)$/', $code, $m)) {
+            return get_string('reason:hygiene', $component, stored_text::value($m[1]));
+        }
+        if ($code === 'done' || preg_match('/^(deferred|blocked|nothing|artefact):/', $code)) {
+            return get_string('reason:paramcleanup', $component, stored_text::value($code));
+        }
+        if (preg_match('/^(reconcile-|late-report)/', $code)) {
+            return get_string('reason:hostreconciled', $component);
+        }
+        $said = stored_text::value($code);
 
-        return get_string_manager()->string_exists($key, 'local_catquizlab')
-            ? get_string($key, 'local_catquizlab')
-            : $code;
+        return $said !== $code ? get_string('reason:usagerefused', $component, $said) : $code;
     }
 
     /**
      * The code of a technical failure, from what was reported about it.
      *
      * @param string $message The reported failure.
-     * @param array $diagnosis The stored diagnosis (transport, browser events …).
+     * @param mixed[] $diagnosis The stored diagnosis (transport, browser events …).
      * @return string One of FAILURES.
      */
     public static function failure(string $message, array $diagnosis = []): string {
@@ -355,7 +380,7 @@ class reason_catalog {
      * code stands.
      *
      * @param string $code The code from the worker's tag.
-     * @param array $primary request_trace::primary(), or [].
+     * @param mixed[] $primary request_trace::primary(), or [].
      * @return string
      */
     public static function primary_cause(string $code, array $primary): string {
@@ -382,7 +407,7 @@ class reason_catalog {
      *
      * @param string $reason The code the worker sent, '' from workers before 0.7.84.
      * @param string $message The reported failure.
-     * @param array $diagnosis The worker's diagnosis.
+     * @param mixed[] $diagnosis The worker's diagnosis.
      * @return string One of FAILURES.
      */
     public static function reported(string $reason, string $message, array $diagnosis = []): string {
@@ -391,6 +416,40 @@ class reason_catalog {
         }
 
         return self::failure($message, $diagnosis);
+    }
+
+    /**
+     * A reported failure, held against the site where the site can tell.
+     *
+     * "The course module is not there" is permanent: the sitting is held at once and the run soon after. Moodle also says
+     * it about an activity that is there — for a page that came upon the course while another activity was being added to
+     * it (CLARA, runs 110 and 111), or about any other record it did not find. So it stands only when the run's activity
+     * is really gone. Otherwise the server failed, for now, and the sitting is tried again.
+     *
+     * @param string $code The code as reported().
+     * @param int $runid The sitting's run.
+     * @return string One of FAILURES.
+     */
+    public static function confirmed(string $code, int $runid): string {
+        global $DB;
+
+        if ($code !== 'invalid_course_module') {
+            return $code;
+        }
+        $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $runid]);
+        $cmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
+        // Gone, being deleted, of another course or another instance: it will not come back by itself (#217).
+        $there = $cmid > 0 && $DB->record_exists('course_modules', ['id' => $cmid]) && !in_array(
+            \local_catquizlab\external\job_claim::activity_binding($runid)['why'],
+            ['being-deleted', 'other-course', 'other-instance', 'no-instance'],
+            true
+        );
+        if ($there && $courseid > 0 && !course_gate::seen($courseid, [])['ok']) {
+            // There, and still not what the pages are shown: the structure they share is read anew by the next one.
+            core_compat::forget_course_structure($courseid);
+        }
+
+        return $there ? 'http_error' : $code;
     }
 
     /**
@@ -407,7 +466,7 @@ class reason_catalog {
      * record, so that end is not claimed.
      *
      * @param string $stopreason The engine's stop reason.
-     * @param array $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
+     * @param mixed[] $facts strategy, finalse, semin, dropped (count), played (count), poolsize.
      * @return string One of OUTCOMES.
      */
     public static function outcome(string $stopreason, array $facts = []): string {
@@ -553,7 +612,7 @@ class reason_catalog {
         if (!$manager->string_exists($key, $component)) {
             return $reason;
         }
-        $detail = trim((string) (($m[2] ?? '') !== '' ? $m[2] : ($m[3] ?? '')));
+        $detail = trim((($m[2] ?? '') !== '' ? $m[2] : ($m[3] ?? '')));
 
         return get_string($key, $component, $detail);
     }

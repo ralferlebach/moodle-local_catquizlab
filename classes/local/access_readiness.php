@@ -67,6 +67,9 @@ class access_readiness {
     /** @var string There are no people to check. */
     public const NO_PEOPLE = 'no-people';
 
+    /** @var string Moodle could not build the structure of the course just now: whether the test is visible was not seen. */
+    public const STRUCTURE_LOCKED = course_structure::REASON;
+
     /**
      * Check one run, through one of its simulated people.
      *
@@ -75,7 +78,7 @@ class access_readiness {
      * first did not.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, checks: array[], code: string, summary: string}
+     * @return array{ok: bool, checks: array<array<mixed>>, code: string, summary: string}
      */
     public static function check(int $runid): array {
         global $DB, $CFG;
@@ -105,14 +108,20 @@ class access_readiness {
         }
 
         $course = $DB->get_record('course', ['id' => $cm->course]);
+        if (!$course) {
+            // An activity whose course is gone is no activity to reach.
+            return self::verdict(false, [], self::NO_ACTIVITY, $component);
+        }
         $checks = [];
         $code = '';
 
-        // The account itself.
-        $active = (int) $user->suspended === 0 && (int) $user->confirmed === 1 && (int) $user->deleted === 0;
+        // The account itself. A simulated person's is closed until its sitting is claimed, and the claim opens it.
+        $active = ((int) $user->suspended === 0 || simulated_account::is($user))
+            && (int) $user->confirmed === 1 && (int) $user->deleted === 0;
         $checks[] = self::check_row('user', get_string('access:useractive', $component), $active);
         if (!$active) {
-            $code = $code ?: self::USER_INACTIVE;
+            // The first check: nothing failed before it.
+            $code = self::USER_INACTIVE;
         }
 
         // The course, as this user sees it. `visible = 0` is checked on its own
@@ -145,11 +154,14 @@ class access_readiness {
         $uservisible = false;
         $availability = '';
         try {
-            $modinfo = get_fast_modinfo($course, $user->id);
-            $cminfo = $modinfo->get_cm($cm->id);
+            $cminfo = course_structure::of((int) $course->id, (int) $user->id)->get_cm($cm->id);
             $uservisible = (bool) $cminfo->uservisible;
             $availability = (string) $cminfo->availableinfo;
         } catch (\Throwable $e) {
+            if (course_structure::is_only_locked($e)) {
+                // Nobody could look: that is not the answer that the activity is hidden (#217).
+                $code = $code ?: self::STRUCTURE_LOCKED;
+            }
             $uservisible = false;
         }
 
@@ -208,18 +220,22 @@ class access_readiness {
             // The course this plugin created, hidden. It was hidden on purpose
             // once, and that purpose was wrong.
             $course = $DB->get_record('course', ['id' => $cm->course]);
-            if ($course && (int) $course->visible === 0) {
-                $DB->set_field('course', 'visible', 1, ['id' => $course->id]);
-                $DB->set_field('course', 'visibleold', 1, ['id' => $course->id]);
-                rebuild_course_cache((int) $course->id, true);
-                $fixed[] = self::COURSE_HIDDEN;
-            }
-
-            // The activity, likewise.
-            if ((int) $cm->visible === 0) {
-                set_coursemodule_visible($cm->id, 1);
-                rebuild_course_cache((int) $cm->course, true);
-                $fixed[] = self::ACTIVITY_NOT_VISIBLE;
+            $hidden = $course && (int) $course->visible === 0;
+            if ($hidden || (int) $cm->visible === 0) {
+                // The course's structure changes for everybody in it (#217).
+                course_gate::change((int) $cm->course, 'visibility', static function () use ($hidden, $cm, &$fixed): void {
+                    if ($hidden) {
+                        // Moodle's own way: the column, the course cache and the event of an updated course (#209).
+                        course_change_visibility((int) $cm->course, true);
+                        $fixed[] = self::COURSE_HIDDEN;
+                    }
+                    // The activity, likewise.
+                    if ((int) $cm->visible === 0) {
+                        set_coursemodule_visible($cm->id, 1);
+                        rebuild_course_cache((int) $cm->course, true);
+                        $fixed[] = self::ACTIVITY_NOT_VISIBLE;
+                    }
+                }, $runid, static fn(): array => [(int) $cm->id]);
             }
         }
 
@@ -247,10 +263,10 @@ class access_readiness {
      * Assemble the verdict.
      *
      * @param bool $ok Whether access holds.
-     * @param array[] $checks The individual checks.
+     * @param mixed[][] $checks The individual checks.
      * @param string $code The first failing code.
      * @param string $component For the strings.
-     * @return array
+     * @return array{ok: bool, checks: array<array<mixed>>, code: string, summary: string}
      */
     protected static function verdict(bool $ok, array $checks, string $code, string $component): array {
         return [
@@ -270,7 +286,7 @@ class access_readiness {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail Extra information, where there is any.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_row(string $id, string $label, bool $ok, string $detail = ''): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'failed' => !$ok, 'detail' => $detail];

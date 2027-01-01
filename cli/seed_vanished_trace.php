@@ -52,7 +52,7 @@ if ($options['help']) {
 
 global $DB;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
     cli_error('mod_adaptivequiz is not installed.');
 }
@@ -76,11 +76,17 @@ $personid = (int) $DB->insert_record('local_catquizlab_person', (object) [
 // A hidden course of its own holds the stand-in, so that no page of a real course lists it.
 $course = create_course((object) ['fullname' => 'CatQuizLab trace seed ' . $runid, 'shortname' => 'cqltrace' . $runid,
     'category' => \core_course_category::get_default()->id, 'visible' => 0]);
+if (!$course instanceof \stdClass) {
+    cli_error('create_course() returned no course.');
+}
 $instance = 900000000 + $runid;
 $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
     'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']), 'instance' => $instance, 'section' => 0,
     'visible' => 0, 'added' => time()]);
+// The full binding the claim checks (#187): course module, its course and the instance recorded with the run.
 $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'courseid', (int) $course->id, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
 // Complete, twelve answered — and no question usage behind it: the trace is gone.
 $engine = (int) $DB->insert_record('adaptivequiz_attempt', (object) [
     'instance' => $instance, 'userid' => $user->id, 'uniqueid' => 0, 'attemptstate' => 'complete',
@@ -92,7 +98,7 @@ $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
     'leaseowner' => $worker, 'leaseexpires' => time() + 600, 'timecreated' => time(), 'timemodified' => time(),
 ]);
 // As job_claim hands it out (#173): the STARTED row's id is the execution, and every report names it.
-$execution = (int) attempt_history::record(
+$execution = attempt_history::record(
     $attemptid,
     attempt_history::STARTED,
     ['workerid' => $worker, 'tryno' => 1, 'executionid' => 0]
@@ -100,8 +106,15 @@ $execution = (int) attempt_history::record(
 $DB->set_field('local_catquizlab_attempt', 'executionid', $execution, ['id' => $attemptid]);
 $DB->set_field('local_catquizlab_attemptlog', 'executionid', $execution, ['id' => $execution]);
 
-// The worker's report, through the worker's own function.
+// The worker's report, through the worker's own function — as a registered process (#184, re-audit 08.12.2026: a report
+// of an unknown worker is fenced), in slot 0, which no launcher hands out; removed right after, so that it holds nothing.
+$DB->delete_records('local_catquizlab_worker', ['workerid' => $worker]);
+$DB->insert_record('local_catquizlab_worker', (object) ['workerid' => $worker, 'slot' => 0,
+    'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'hostname' => 'seed_vanished_trace', 'jobsdone' => 0,
+    'stoprequested' => 0, 'currentattempt' => $attemptid, 'workerstate' => 'working', 'heartbeat' => time(),
+    'timestarted' => time(), 'startsat' => 0, 'timecreated' => time(), 'timemodified' => time()]);
 $result = job_complete::execute($attemptid, 'finished', 4200, $engine, '', '', $worker, '', $execution);
+$DB->delete_records('local_catquizlab_worker', ['workerid' => $worker]);
 $status = (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $attemptid]);
 if ($status !== attempt_scheduler::STATUS_TRACEPENDING) {
     cli_error("Expected the sitting to wait for its trace, found status {$status}: " . $result['message']);

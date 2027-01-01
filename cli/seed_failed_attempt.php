@@ -38,7 +38,7 @@ use local_catquizlab\local\registry;
 
 global $DB;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 $definition = experiment_definition::example_baseline();
 $definition['name'] = 'Recovery test ' . time();

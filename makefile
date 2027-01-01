@@ -12,7 +12,12 @@
 # direct-tool equivalent where one exists, or prints how to enable the full
 # check, so `make check` still runs a meaningful suite.
 #
+# The mandatory local QS before every code delivery is `make qs` (tools/qs.sh): the fixed list of checks the CI
+# runs, fail closed, with a matrix bound to tool versions, scope, freeze and engine pins. `make check` below is the
+# quick everyday loop and is no evidence for a delivery.
+#
 # Targets:
+#   make qs            — mandatory local QS (tools/qs.sh; QS_OUT, MOODLE, MOODLE53, SA_TOOLS from the environment)
 #   make check         — full suite (static + PHPUnit); the default via `make`
 #   make check-static  — static suite only, no PHPUnit/Behat (fast)
 #   make ci            — check + Behat (the whole GitHub Actions equivalent)
@@ -52,7 +57,7 @@ WORKER_DIR  ?= $(PLUGIN_DIR)/worker
 # moodle-plugin-ci is the tool CI uses; prefer it for the structure/doc checks.
 MPCI        := $(shell command -v moodle-plugin-ci 2>/dev/null)
 
-.PHONY: all fix check check-static ci clear \
+.PHONY: all fix check check-static ci clear qs \
         worker-check worker-setup \
         phpcs fix-lint-php phpmd mustache grunt phpdoc validate savepoints \
         phpunit behat lint-cpd
@@ -75,6 +80,10 @@ check-static: clear worker-check phpcs phpmd mustache grunt phpdoc validate save
 
 # Everything, including Behat.
 ci: clear check behat
+
+# Mandatory local QS (fail closed, see tools/qs.sh for the variables).
+qs:
+	bash $(PLUGIN_DIR)/tools/qs.sh
 
 clear:
 	@clear || true

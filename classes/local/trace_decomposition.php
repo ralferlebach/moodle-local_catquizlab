@@ -73,7 +73,7 @@ final class trace_decomposition {
      * @param int $from Unix time.
      * @param int $until Unix time.
      * @param bool $tracing Whether the engine traced in the window.
-     * @return array{persistence: array, server: array, client: array, verdict: string, missing: string[]}
+     * @return array{persistence: array<mixed>, server: array<mixed>, client: array<mixed>, verdict: string, missing: string[]}
      */
     public static function build(int $from, int $until, bool $tracing): array {
         $lines = iterator_to_array(request_trace::each($from, $until), false);
@@ -94,7 +94,7 @@ final class trace_decomposition {
     /**
      * The verdict over the parts: measured only when every part that applies was measured whole.
      *
-     * @param array $parts persistence, server, client.
+     * @param mixed[] $parts persistence, server, client.
      * @return array{verdict: string, missing: string[]}
      */
     public static function verdict(array $parts): array {
@@ -112,8 +112,8 @@ final class trace_decomposition {
      * The engine trace INSERTs against the traces: every trace's own INSERT time, or why not.
      *
      * @param string[] $requestids The request ids of the traces of the window.
-     * @param array $inserts The logged INSERTs.
-     * @return array status, why, traces, matched, stats (ms), unmatched (a few request ids)
+     * @param mixed[] $inserts The logged INSERTs.
+     * @return array<mixed> status, why, traces, matched, stats (ms), unmatched (a few request ids)
      */
     public static function persistence(array $requestids, array $inserts): array {
         $byrequest = [];
@@ -150,8 +150,8 @@ final class trace_decomposition {
     /**
      * The server's side of every request line: all of them with the edge counters, or why not.
      *
-     * @param array[] $lines request_trace lines.
-     * @return array status, why, lines, counted, and stats of durationms, dbms, lockwaitms, lockheldms, otherms
+     * @param mixed[][] $lines request_trace lines.
+     * @return array<mixed> status, why, lines, counted, and stats of durationms, dbms, lockwaitms, lockheldms, otherms
      */
     public static function server(array $lines): array {
         $series = ['durationms' => [], 'dbms' => [], 'lockwaitms' => [], 'lockheldms' => [], 'otherms' => []];
@@ -187,9 +187,9 @@ final class trace_decomposition {
     /**
      * The client's side of every sitting: its runtime less the server's busy time for it.
      *
-     * @param array[] $lines request_trace lines.
-     * @param array $runtimes Sitting id => the worker's runtime of it, ms (only finished sittings).
-     * @return array status, why, sittings, measured, stats (ms of client wait), negative (sitting ids)
+     * @param mixed[][] $lines request_trace lines.
+     * @param mixed[] $runtimes Sitting id => the worker's runtime of it, ms (only finished sittings).
+     * @return array<mixed> status, why, sittings, measured, stats (ms of client wait), negative (sitting ids)
      */
     public static function client(array $lines, array $runtimes): array {
         $intervals = [];
@@ -233,7 +233,7 @@ final class trace_decomposition {
     /**
      * The length of the union of intervals.
      *
-     * @param array $intervals [start, end] each.
+     * @param mixed[] $intervals [start, end] each.
      * @return float
      */
     public static function union(array $intervals): float {

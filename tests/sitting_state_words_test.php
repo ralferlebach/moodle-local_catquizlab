@@ -20,6 +20,7 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 
 #[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\attempt_scheduler::class, 'state_in_words')]
+#[\PHPUnit\Framework\Attributes\CoversMethod(\local_catquizlab\local\attempt_scheduler::class, 'state_in_words')]
 /**
  * A sitting's state in words (#175 AK05, #179): on hold apart from failed for good, a technical end apart from a
  * regular one — in English and German.

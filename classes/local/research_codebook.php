@@ -103,7 +103,54 @@ class research_codebook {
                     . 'subscale, also where the engine gave that subscale no estimate.',
                 'de' => 'Welche Engine-Skala welche Skala des Designs ist, je Lauf: verbindet ein gestelltes Item mit '
                     . 'seiner Subskala, auch wo die Engine für die Subskala keine Schätzung gab.'],
+            'remeasurements' => ['key' => ['attemptid', 'number'], 'joins' => ['attemptid' => 'attempts.attemptid',
+                'runid, personid' => 'twins.runid, twins.personid'],
+                'en' => 'Sittings without a result that were measured again from the first question, one row per new '
+                    . 'measurement: how the one before ended, when and why it was approved, what came of it. The one before is '
+                    . 'in no other table. Empty where nothing was measured again.',
+                'de' => 'Testbearbeitungen ohne Ergebnis, die ab der ersten Frage neu gemessen wurden, eine Zeile je '
+                    . 'Nachmessung: wie die vorige endete, wann und warum sie freigegeben wurde, was daraus wurde. Die vorige '
+                    . 'steht in keiner anderen Tabelle. Leer, wo nichts neu gemessen wurde.'],
+            // The CLASSIC reference from another campaign (#198), when one is assigned (else the tables are empty).
+            'classic_reference' => ['key' => ['assignmentid'], 'joins' => ['targetexperimentid' =>
+                'experiments.experimentid'],
+                'en' => 'The CLASSIC reference of another experiment assigned to this one: which source, when, and the '
+                    . 'fingerprint of what its compatibility was checked on. Empty without an assignment.',
+                'de' => 'Die diesem Experiment zugeordnete CLASSIC-Referenz eines anderen Experiments: welche Quelle, '
+                    . 'wann, und der Fingerprint dessen, worauf die Kompatibilität geprüft wurde. Leer ohne Zuordnung.'],
+            'classic_reference_pairs' => ['key' => ['assignmentid', 'pairstatus', 'targetattemptid', 'twinid', 'pairreason'],
+                'joins' => ['assignmentid' => 'classic_reference.assignmentid', 'targetattemptid' => 'attempts.attemptid',
+                    'referenceattemptid' => 'reference_attempts.attemptid'],
+                'en' => 'The pair list: every targeted-mode sitting of this experiment with the CLASSIC sitting of the '
+                    . 'reference it is compared with, or why it is not; then every sitting, twin or cell of the source '
+                    . 'that is out, with why. One contrast per target experiment: the same reference sitting may appear '
+                    . 'in the pair list of another experiment, never twice in one figure.',
+                'de' => 'Die Paarliste: jede Testbearbeitung eines zielgerichteten Modus dieses Experiments mit der '
+                    . 'CLASSIC-Testbearbeitung der Referenz, mit der sie verglichen wird, oder warum nicht; danach jede '
+                    . 'Testbearbeitung, jeder Zwilling und jede Zelle der Quelle, die ausgeschlossen ist, mit Grund. Ein '
+                    . 'Kontrast je Zielexperiment: dieselbe Referenzbearbeitung kann in der Paarliste eines anderen '
+                    . 'Experiments stehen, nie zweimal in einer Kennzahl.'],
         ];
+    }
+
+    /**
+     * The tables and, for a CLASSIC reference of another campaign (#198), their reference_ counterparts: the same
+     * columns, restricted to the reference sittings the pair list names and to their runs; empty without one.
+     *
+     * @return array<string, array{key: string[], joins: array<string, string>, en: string, de: string}>
+     */
+    public static function all_tables(): array {
+        $out = self::tables();
+        foreach (research_package::REFERENCE_TABLES as $table) {
+            $meta = $out[$table];
+            $out['reference_' . $table] = ['key' => $meta['key'], 'joins' => ['runid' => 'reference_runs.runid'],
+                'en' => 'As ' . $table . ', for the CLASSIC reference sittings of another experiment that '
+                    . 'classic_reference_pairs names (read from that experiment, not copied there).',
+                'de' => 'Wie ' . $table . ', für die CLASSIC-Referenzbearbeitungen eines anderen Experiments, die '
+                    . 'classic_reference_pairs nennt (aus jenem Experiment gelesen, dort nicht kopiert).'];
+        }
+
+        return $out;
     }
 
     /**
@@ -120,6 +167,55 @@ class research_codebook {
             // Keys.
             'experimentid' => $c('integer', 'Experiment id.', 'Experiment-ID.'),
             'runid' => $c('integer', 'Run id.', 'Lauf-ID.'),
+            'assignmentid' => $c('integer', 'The CLASSIC reference assignment (#198).', 'Die Zuordnung der '
+                . 'CLASSIC-Referenz (#198).'),
+            'compathash' => $c('string', 'SHA-256 of the identities the compatibility was checked on (runs, pools, scale '
+                . 'maps, profiles, seeds, engine).', 'SHA-256 der Identitäten, auf die die Kompatibilität geprüft wurde '
+                . '(Läufe, Pools, Skalenkarten, Profile, Seeds, Engine).'),
+            'assignmentstatus' => $c('string', 'active, or revoked (the row stays, with who and why).', 'active oder '
+                . 'revoked (die Zeile bleibt, mit wer und warum).'),
+            'pairstatus' => $c('string', 'paired; excluded (a target sitting without a valid pair, see pairreason); '
+                . 'reference-excluded (a sitting, twin or cell of the source that is out).', 'paired; excluded (eine '
+                . 'Zielbearbeitung ohne gültiges Paar, siehe pairreason); reference-excluded (eine Bearbeitung, ein '
+                . 'Zwilling oder eine Zelle der Quelle, die ausgeschlossen ist).'),
+            'pairreason' => $c('string', 'Why there is no pair (a code: no-reference-for-twin, target-invalid, '
+                . 'twin-profile-differs, score-differs-from-oracle:ITEM, common-item-score-differs:ITEM, '
+                . 'no-collected-sitting, cell: …); empty for a pair.', 'Warum es kein Paar gibt (ein Code: '
+                . 'no-reference-for-twin, target-invalid, twin-profile-differs, score-differs-from-oracle:ITEM, '
+                . 'common-item-score-differs:ITEM, no-collected-sitting, cell: …); leer bei einem Paar.'),
+            'targetengine' => $c('string', 'The engine the target run was played under: the versions of local_catquiz, '
+                . 'mod_adaptivequiz and adaptivequizcatmodel_catquiz and the git commit; - for an engine installed without git, '
+                . '? for what is not proven', 'Die Engine, unter der der Ziellauf gespielt wurde: Versionen von local_catquiz, '
+                . 'mod_adaptivequiz und adaptivequizcatmodel_catquiz und der Git-Commit; - bei Installation ohne Git, ? für '
+                . 'nicht Belegtes'),
+            'targetengineproof' => $c('string', 'What proves it: history (recorded by every execution), upgrade-log (Moodle\'s '
+                . 'upgrade log over the time played), or both', 'Was es belegt: history (von jeder Ausführung aufgezeichnet), '
+                . 'upgrade-log (Moodles Upgrade-Protokoll über die Spielzeit) oder beides'),
+            'referenceengine' => $c('string', 'The same of the reference run', 'Dasselbe für den Referenzlauf'),
+            'referenceengineproof' => $c('string', 'What proves it', 'Was es belegt'),
+            'targetexperimentid' => $c('integer', 'The experiment compared with the reference.', 'Das Experiment, das '
+                . 'mit der Referenz verglichen wird.'),
+            'sourceexperimentid' => $c('integer', 'The experiment whose CLASSIC sittings are the reference.', 'Das '
+                . 'Experiment, dessen CLASSIC-Bearbeitungen die Referenz sind.'),
+            'contrast' => $c(
+                'string',
+                'The targeted mode compared with the reference (deficit, strength, relevant).',
+                'Der zielgerichtete Modus, der mit der Referenz verglichen wird (deficit, strength, relevant).'
+            ),
+            'targetrunid' => $c('integer', 'The run of the target sitting.', 'Der Lauf der Zielbearbeitung.'),
+            'targetattemptid' => $c('integer', 'The target sitting.', 'Die Zielbearbeitung.'),
+            'referenceexperimentid' => $c('integer', 'The experiment of the reference sitting.', 'Das Experiment der '
+                . 'Referenzbearbeitung.'),
+            'referencerunid' => $c('integer', 'The run of the reference sitting.', 'Der Lauf der Referenzbearbeitung.'),
+            'referenceattemptid' => $c('integer', 'The reference sitting (a CLASSIC sitting of the source); empty where '
+                . 'there is none.', 'Die Referenzbearbeitung (eine CLASSIC-Bearbeitung der Quelle); leer, wo es keine '
+                . 'gibt.'),
+            'timecreated' => $c(
+                'timestamp',
+                'When it was made (Unix time).',
+                'Wann es angelegt wurde (Unix-Zeit).',
+                's'
+            ),
             'personid' => $c(
                 'integer',
                 'Person row of the run: the twin as the run materialised it.',
@@ -293,8 +389,10 @@ class research_codebook {
             'nitems' => $c('integer', 'Questions answered in the sitting.', 'In der Testbearbeitung beantwortete Fragen.'),
             'se' => $c(
                 'number',
-                'Standard error (attempts: final; steps: after the step, from the test information).',
-                'Standardfehler (attempts: final; steps: nach dem Schritt, aus der Testinformation).',
+                'Standard error (attempts: final, the engine\'s of the root scale of the same attempt, see sesource; steps: '
+                    . 'after the step, from the test information).',
+                'Standardfehler (attempts: final, der der Engine zur Wurzelskala desselben Versuchs, siehe sesource; steps: '
+                    . 'nach dem Schritt, aus der Testinformation).',
                 $theta
             ),
             'stopreason' => $c('string', 'Stop reason as the engine reported it.', 'Stoppgrund, wie die Engine ihn meldete.'),
@@ -345,6 +443,58 @@ class research_codebook {
             'recoveredevents' => $c('integer', 'Answer submissions reconciled with the server and continued.', 'Mit dem Server '
                 . 'abgeglichene und fortgesetzte Antwortübermittlungen.'),
             'executions' => $c('integer', 'Executions it took.', 'Benötigte Ausführungen.'),
+            // Where the global standard error comes from (#197).
+            'sestored' => $c('number', 'Global standard error as the sitting stored it, unchanged (before rule 2 possibly a '
+                . 'subscale\'s).', 'Globaler Standardfehler, wie die Bearbeitung ihn gespeichert hat, unverändert (vor Regel 2 '
+                . 'womöglich der einer Subskala).'),
+            'sesource' => $c('string', 'Provenance of se: engine-root, verified-root, corrected-root (stored value replaced by the '
+                . 'root scale\'s error of the same attempt), stored-unverified, missing, ambiguous.', 'Herkunft von se: '
+                . 'engine-root, verified-root, corrected-root (gespeicherter Wert durch den Fehler der Wurzelskala desselben '
+                . 'Versuchs ersetzt), stored-unverified, missing, ambiguous.'),
+            'serule' => $c('integer', 'Version of the standard-error rule applied (se_source).', 'Version der angewandten '
+                . 'Standardfehler-Regel (se_source).'),
+            // Measured again (#215).
+            'remeasurements' => $c(
+                'integer',
+                'New measurements of this sitting from the first question; 0 for nearly all.',
+                'Nachmessungen dieser Bearbeitung ab der ersten Frage; bei fast allen 0.'
+            ),
+            'originalend' => $c('string', 'How its first measurement ended (reason code); empty without a new one.', 'Wie ihre '
+                . 'erste Messung endete (Grundcode); leer ohne Nachmessung.'),
+            'itemsequence' => $c('string', 'Order of the items against the measurement before: same, prefix (one goes on where '
+                . 'the other ended), different.', 'Reihenfolge der Items gegenüber der vorigen Messung: same, prefix (die eine '
+                . 'geht weiter, wo die andere endete), different.'),
+            'number' => $c('integer', 'Which new measurement of the sitting: 1 for the first.', 'Die wievielte Nachmessung der '
+                . 'Bearbeitung: 1 für die erste.'),
+            'kind' => $c(
+                'string',
+                'exhausted (failed for good) or technical (closed by the time limit or an engine error).',
+                'exhausted (endgültig fehlgeschlagen) oder technical (durch Zeitlimit oder Engine-Fehler geschlossen).'
+            ),
+            'previousend' => $c('string', 'How the measurement before ended (reason code).', 'Wie die vorige Messung endete '
+                . '(Grundcode).'),
+            'state' => $c('string', 'approved (its turn has not come), requeued (measured again) or refused (something had '
+                . 'changed; the sitting is as it was).', 'approved (noch nicht an der Reihe), requeued (neu gemessen) oder '
+                . 'refused (etwas hatte sich geändert; die Bearbeitung ist unverändert).'),
+            'refusal' => $c('string', 'Why it was refused.', 'Warum abgelehnt.'),
+            'note' => $c('string', 'Why it was approved, as written.', 'Warum freigegeben, wie eingegeben.'),
+            'approvedat' => $c('string', 'When it was approved (ISO 8601).', 'Wann freigegeben (ISO 8601).'),
+            'doneat' => $c('string', 'When it was put back or refused (ISO 8601).', 'Wann neu eingereiht oder abgelehnt '
+                . '(ISO 8601).'),
+            'previousengineattemptid' => $c('integer', 'Engine attempt of the measurement before.', 'Engine-Versuch der vorigen '
+                . 'Messung.'),
+            'previousexecutionid' => $c('integer', 'Its last execution.', 'Deren letzte Ausführung.'),
+            'previousruntimems' => $c('integer', 'Its running time.', 'Deren Laufzeit.', 'ms'),
+            'previousitems' => $c('integer', 'Items it had played.', 'Darin gespielte Items.'),
+            'followingstatus' => $c('integer', 'Status of the sitting after it: 0 queued, 10 running, 20 collected, 30 '
+                . 'validated, 40 failed.', 'Status der Bearbeitung danach: 0 wartet, 10 läuft, 20 eingesammelt, 30 validiert, 40 '
+                . 'fehlgeschlagen.'),
+            'followingend' => $c('string', 'How the new measurement ended (reason code).', 'Wie die Nachmessung endete '
+                . '(Grundcode).'),
+            'followingitems' => $c('integer', 'Items it played.', 'Darin gespielte Items.'),
+            'commonitems' => $c('integer', 'Items both measurements answered.', 'Von beiden Messungen beantwortete Items.'),
+            'sameanswers' => $c('integer', 'Of these, answered alike; must be all.', 'Davon gleich beantwortet; müssen alle '
+                . 'sein.'),
             // Steps.
             'subscaleid' => $c('integer', 'Engine scale the question was played on.', 'Engine-Skala, auf der die Frage gespielt '
                 . 'wurde.'),
@@ -393,6 +543,10 @@ class research_codebook {
             ),
             'items' => $c('integer', 'Items administered on the subscale; empty where not known, 0 only where certain.', 'Auf '
                 . 'der Subskala gestellte Items; leer, wenn unbekannt, 0 nur, wenn sicher.'),
+            'referencereason' => $c('string', 'Why estdelta, error and within1se/2se are empty: the sitting\'s global reference '
+                . 'is not known (theta_conflict, no_final_theta); empty where it is.', 'Warum estdelta, error und '
+                . 'within1se/2se leer sind: die globale Referenz der Sitzung ist unbekannt (theta_conflict, no_final_theta); '
+                . 'leer, wenn bekannt.'),
             'within1se' => $c('boolean', '|error| ≤ 1 standard error.', '|error| ≤ 1 Standardfehler.'),
             'within2se' => $c('boolean', '|error| ≤ 2 standard errors.', '|error| ≤ 2 Standardfehler.'),
             'scalevalid' => $c('boolean', 'Scale result valid by the engine\'s definitions.', 'Skalenergebnis gültig nach den '

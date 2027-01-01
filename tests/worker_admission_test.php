@@ -92,7 +92,27 @@ final class worker_admission_test extends \advanced_testcase {
 
         $this->assertFalse($claim['hasjob']);
         $this->assertSame('unknown', $claim['refusal']);
+        $this->assertSame(get_string('job:unknownworker', 'local_catquizlab'), $claim['message']);
         $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING]));
+    }
+
+    /**
+     * An unknown worker while no runtime is released for the worker code (#196, E2E of 16.12.2026): refused as before,
+     * and told why — every slot was free, and the message said none was.
+     *
+     * @return void
+     */
+    public function test_an_unknown_worker_is_told_the_runtime_is_not_released(): void {
+        $this->work();
+        set_config('worker_concurrency', 2, 'local_catquizlab');
+        \local_catquizlab\local\runtime_generation::release('another-runtime');
+        $this->assertTrue(\local_catquizlab\local\runtime_generation::switch_pending());
+
+        $claim = job_claim::execute('w-stranger', job_claim::WORKER_CONTRACT, '');
+
+        $this->assertFalse($claim['hasjob']);
+        $this->assertSame('unknown', $claim['refusal']);
+        $this->assertSame(get_string('job:unknownworker_runtime', 'local_catquizlab'), $claim['message']);
     }
 
     /**
@@ -259,9 +279,12 @@ final class worker_admission_test extends \advanced_testcase {
         global $DB;
         $this->work();
         set_config('worker_concurrency', 40, 'local_catquizlab');
-        $this->worker('w-1', 1, time() - 10);
-        $this->worker('w-2', 2, time() + 120);
-        $this->worker('w-3', 3, time() + 240);
+        // One moment for what is written and for what is expected (#205): with a time() at each place the minute could change
+        // between the two, and the page then named the minute before.
+        $now = time();
+        $this->worker('w-1', 1, $now - 10);
+        $this->worker('w-2', 2, $now + 120);
+        $this->worker('w-3', 3, $now + 240);
         $DB->set_field('local_catquizlab_worker', 'heartbeat', time() - 7, ['workerid' => 'w-1']);
         $claimed = job_claim::execute(
             'w-1',
@@ -274,11 +297,12 @@ final class worker_admission_test extends \advanced_testcase {
         $this->assertSame(2, $summary['waiting']);
         $text = \local_catquizlab\local\live_progress::admission_text($summary);
         $this->assertStringContainsString('40 slot(s) in force, set by the configured concurrency', $text);
-        $this->assertStringContainsString(userdate(time() + 240, get_string('strftimedatetimeshort', 'langconfig')), $text);
+        $this->assertStringContainsString(userdate($now + 240, get_string('strftimedatetimeshort', 'langconfig')), $text);
         $this->assertMatchesRegularExpression('/oldest heartbeat [0-9]+ s ago/', $text);
         $this->assertStringNotContainsString('none in the last 24 hours', $text, 'the claim just handed out');
 
         \local_catquizlab\local\live_progress::reset_caches();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\local\live_progress::admission_text(worker_registry::summary());
         $three = $DB->perf_get_reads() - $before;
@@ -286,6 +310,7 @@ final class worker_admission_test extends \advanced_testcase {
             $this->worker('w-' . $i, $i, time() + 20 * $i);
         }
         \local_catquizlab\local\live_progress::reset_caches();
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         \local_catquizlab\local\live_progress::admission_text(worker_registry::summary());
         $this->assertSame($three, $DB->perf_get_reads() - $before, 'no query per worker');
@@ -294,6 +319,30 @@ final class worker_admission_test extends \advanced_testcase {
         $before = $DB->perf_get_reads();
         \local_catquizlab\local\live_progress::admission_text($again);
         $this->assertSame(0, $DB->perf_get_reads() - $before);
+    }
+
+    /**
+     * The planned start is said as it is written, on both sides of a change of the minute (#205): the last second of a
+     * minute and the first of the next are two texts, whatever the time is when the page is asked.
+     *
+     * @return void
+     */
+    public function test_the_planned_start_is_right_on_both_sides_of_a_minute(): void {
+        global $DB;
+        $this->work();
+        $format = get_string('strftimedatetimeshort', 'langconfig');
+        $minute = (intdiv(time(), MINSECS) + 5) * MINSECS;
+        $this->worker('w-1', 1, $minute - 1);
+        $said = [];
+        foreach ([$minute - 1, $minute] as $start) {
+            $DB->set_field('local_catquizlab_worker', 'startsat', $start, ['workerid' => 'w-1']);
+            \local_catquizlab\local\live_progress::reset_caches();
+            $text = \local_catquizlab\local\live_progress::admission_text(worker_registry::summary());
+            $this->assertStringContainsString(userdate($start, $format), $text);
+            $said[] = userdate($start, $format);
+        }
+        $this->assertNotSame($said[0], $said[1], 'the two moments lie in two minutes');
+        $this->assertStringNotContainsString($said[0], $text, 'the minute before is not said any more');
     }
 
     /**
@@ -374,6 +423,8 @@ final class worker_admission_test extends \advanced_testcase {
      */
     protected function tearDown(): void {
         job_claim::$beforelock = null;
+        job_claim::$afterrecheck = null;
+        worker_registry::simulate('registerwait', null);
         parent::tearDown();
     }
 
@@ -382,9 +433,6 @@ final class worker_admission_test extends \advanced_testcase {
      * of the same worker id changes nothing (#184, re-audit 05.12.2026): the new registration voids its sitting, and
      * the current process goes on.
      *
-     * @covers \local_catquizlab\local\worker_registry::fenced
-     * @covers \local_catquizlab\external\worker_heartbeat::execute
-     * @covers \local_catquizlab\external\job_complete::execute
      * @return void
      */
     public function test_a_process_of_an_earlier_generation_changes_nothing(): void {
@@ -455,7 +503,6 @@ final class worker_admission_test extends \advanced_testcase {
      * The admission is asked again under the claim lock (#184, re-audit 05.12.2026): a process replaced between the
      * first answer and the lock is not handed a sitting.
      *
-     * @covers \local_catquizlab\external\job_claim::execute
      * @return void
      */
     public function test_the_admission_is_asked_again_under_the_claim_lock(): void {
@@ -471,9 +518,65 @@ final class worker_admission_test extends \advanced_testcase {
     }
 
     /**
+     * The window that was left (0.8.0, #184 AK01/AK02/DoD02, re-audit 0.7.99): a new process registers under the worker
+     * id after the old process's claim asked its admission again under the claim lock and before the claim is committed.
+     * The registration now waits for the claim lock: it does not get it while the claim runs (two holders in one
+     * process need the file lock factory), so it is refused and asked again; registered after the claim, it voids the
+     * old process's sitting. The old process's report is refused, the new process claims under its own generation, and
+     * no sitting stays leased under the worker id for a process that never claimed it. RED with worker_registry.php of
+     * 0.7.99: the registration went through in that window, the old process's claim was committed under the new
+     * generation and its sitting stayed running, renewed by the new process's heartbeat.
+     *
+     * @return void
+     */
+    public function test_a_registration_between_recheck_and_claim_leaves_no_foreign_lease(): void {
+        global $CFG, $DB;
+        $this->work();
+        $this->worker('w-1', 1, time() - 10);
+        $old = worker_registry::generation_of('w-1');
+        $CFG->lock_factory = '\core\lock\file_lock_factory';
+        worker_registry::simulate('registerwait', static fn(): int => 1);
+        $during = null;
+        job_claim::$afterrecheck = static function (string $workerid) use (&$during): void {
+            job_claim::$afterrecheck = null;
+            $during = worker_registry::acquire_slot(1, $workerid);
+        };
+        $claim = job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old);
+        $this->assertTrue($claim['hasjob'], 'the old process was admitted before the registration');
+        $this->assertNull($during, 'no registration while the claim holds the claim lock');
+        $this->assertSame($old, worker_registry::generation_of('w-1'), 'the claim was committed under its own generation');
+
+        // The new process asks again, now that the claim lock is free: registered, and the old process's sitting voided.
+        $this->assertNotNull(worker_registry::acquire_slot(1, 'w-1'));
+        $new = worker_registry::generation_of('w-1');
+        $this->assertNotSame($old, $new);
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $claim['attemptid']]);
+        $this->assertNotSame(attempt_scheduler::STATUS_RUNNING, (int) $sitting->status, 'the old lease is not kept');
+        $this->assertSame(0, $DB->count_records('local_catquizlab_attempt', ['status' => attempt_scheduler::STATUS_RUNNING,
+            'leaseowner' => 'w-1']), 'nothing leased under the worker id that the new process did not claim');
+        $done = \local_catquizlab\external\job_complete::execute(
+            (int) $claim['attemptid'],
+            'finished',
+            0,
+            0,
+            '',
+            '',
+            'w-1',
+            '',
+            (int) $claim['executionid'],
+            $old
+        );
+        $this->assertFalse($done['acknowledged'], 'the old process reports nothing');
+
+        // The new process claims under its generation; the old one is stale.
+        worker_registry::heartbeat('w-1', 0, $new);
+        $this->assertSame('stale', job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $old)['refusal']);
+        $this->assertTrue(job_claim::execute('w-1', job_claim::WORKER_CONTRACT, $new)['hasjob']);
+    }
+
+    /**
      * Nothing of an experiment whose deletion was accepted is handed out, before its purge runs (#161, P08).
      *
-     * @covers \local_catquizlab\external\job_claim::execute
      * @return void
      */
     public function test_nothing_of_an_experiment_being_deleted_is_handed_out(): void {

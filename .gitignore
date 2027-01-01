@@ -27,7 +27,7 @@ moodle/
 # PHPUnit / coverage
 .phpunit.result.cache
 .phpunit.cache/
-coverage/
+/coverage/
 *.clover
 
 # Behat screenshots
@@ -53,6 +53,12 @@ tests/screenreader/out/
 
 # The deep deletion run of the interface E2E (tests/playwright/deep_delete.spec.js)
 tests/playwright/artifacts-deep-delete/
+tests/playwright/artifacts-actions/
 # The engine migration test's session between its two phases (acceptance.yml): cookies, never committed.
 tests/playwright/engine-migration/
 tests/playwright/report-deep-delete/
+tests/playwright/report-actions/
+
+# Python bytecode caches (written by the self-tests; never versioned)
+__pycache__/
+*.pyc

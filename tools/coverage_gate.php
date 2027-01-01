@@ -61,7 +61,7 @@ $versionfile = dirname(__DIR__) . '/version.php';
 if (is_readable($versionfile)) {
     // Read it as text: a Moodle version.php starts with defined('MOODLE_INTERNAL') || die(), so
     // including it outside Moodle terminates the script silently.
-    if (preg_match('/\$plugin->component\s*=\s*\'([^\']+)\'/', file_get_contents($versionfile), $m)) {
+    if (preg_match('/\$plugin->component\s*=\s*\'([^\']+)\'/', (string) file_get_contents($versionfile), $m)) {
         $component = $m[1];
     }
 }
@@ -79,7 +79,8 @@ echo "Komponente: $component (Pfadfilter: $needle)\n";
 
 $covered = 0;
 $total = 0;
-foreach ($xml->xpath('//file') as $file) {
+$xmlfiles = $xml->xpath('//file');
+foreach (is_array($xmlfiles) ? $xmlfiles : [] as $file) {
     $name = (string) $file['name'];
     // Restricted to this plugin: the three sibling plugins are installed alongside it, but their
     // tests do not run in this job. Counting their statements would put uncovered code in the

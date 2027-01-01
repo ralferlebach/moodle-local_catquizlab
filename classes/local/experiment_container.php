@@ -44,6 +44,9 @@ namespace local_catquizlab\local;
  * a person has to resolve, not a reason to invent one.
  */
 class experiment_container {
+    /** @var array<string, \Closure> Test hooks: 'aftersection' runs after the section and its assignment, before their commit. */
+    public static array $faults = [];
+
     /** @var string The plugin setting holding the shared course id. */
     public const SETTING_COURSE = 'experimentcourseid';
 
@@ -55,6 +58,9 @@ class experiment_container {
 
     /** @var string The section could not be created. */
     public const REASON_NO_SECTION = 'experiment-section-failed';
+
+    /** @var string Another process is creating a section in the course right now: retried, nothing created twice. */
+    public const REASON_BUSY = 'experiment-section-busy';
 
     /**
      * The configured shared course id, or 0 when none is set.
@@ -132,6 +138,9 @@ class experiment_container {
             'enablecompletion' => 0,
         ]);
 
+        if (!$course instanceof \stdClass) {
+            throw new \coding_exception('create_course() returned no course');
+        }
         set_config(self::SETTING_COURSE, (int) $course->id, 'local_catquizlab');
 
         return (int) $course->id;
@@ -190,7 +199,8 @@ class experiment_container {
      * Resolve the container of an experiment, creating its section if needed.
      *
      * Idempotent: an experiment that already has a section keeps it, so
-     * provisioning the same sweep twice does not leave two sections behind.
+     * provisioning the same sweep twice does not leave two sections behind —
+     * also when two runs are set up at once (one lock per course).
      *
      * @param int $experimentid The experiment.
      * @return array{ok: bool, courseid: int, sectionid: int, sectionnum: int, reason: ?string}
@@ -211,39 +221,102 @@ class experiment_container {
             return $failure(self::REASON_COURSE_MISSING);
         }
 
-        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
-
-        // An existing section is reused, as long as it is still there and still
-        // belongs to the configured course.
-        if (!empty($experiment->sectionid)) {
-            $section = $DB->get_record('course_sections', [
-                'id'     => $experiment->sectionid,
-                'course' => $courseid,
-            ]);
-            if ($section) {
-                return [
-                    'ok'         => true,
-                    'courseid'   => $courseid,
-                    'sectionid'  => (int) $section->id,
-                    'sectionnum' => (int) $section->section,
-                    'reason'     => null,
-                ];
-            }
+        // The check and the creation under one lock per course (#186, finding of 09.12.2026): two runs of one experiment
+        // set up at once found no section and created two; two experiments at once took the same section number. The
+        // experiment's row is read again under the lock; a section that exists is reused, nothing is deleted.
+        // An existing section needs no change of the course: found without closing it to the sittings played in it (#217).
+        $there = self::section_of($experimentid, $courseid);
+        if ($there !== null) {
+            return $there;
         }
+        try {
+            return course_gate::change($courseid, 'addsection', static function () use ($experimentid, $course, $failure): array {
+                return self::add_section($experimentid, $course, $failure);
+            });
+        } catch (\moodle_exception $e) {
+            if (in_array($e->errorcode, course_gate::PASSING, true)) {
+                return $failure(self::REASON_BUSY);
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * The experiment's section, where it is still there and still belongs to the course.
+     *
+     * @param int $experimentid The experiment.
+     * @param int $courseid The configured course.
+     * @return array{ok: bool, courseid: int, sectionid: int, sectionnum: int, reason: ?string}|null
+     */
+    protected static function section_of(int $experimentid, int $courseid): ?array {
+        global $DB;
+
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, sectionid', MUST_EXIST);
+        $section = empty($experiment->sectionid) ? false : $DB->get_record('course_sections', [
+            'id'     => $experiment->sectionid,
+            'course' => $courseid,
+        ]);
+
+        return $section ? [
+            'ok'         => true,
+            'courseid'   => $courseid,
+            'sectionid'  => (int) $section->id,
+            'sectionnum' => (int) $section->section,
+            'reason'     => null,
+        ] : null;
+    }
+
+    /**
+     * Create the experiment's section, called while the course is this process's alone.
+     *
+     * @param int $experimentid The experiment.
+     * @param \stdClass $course The course.
+     * @param \Closure $failure The answer for a reason.
+     * @return array{ok: bool, courseid: int, sectionid: int, sectionnum: int, reason: ?string}
+     */
+    protected static function add_section(int $experimentid, \stdClass $course, \Closure $failure): array {
+        global $CFG, $DB;
+
+        $courseid = (int) $course->id;
+        // Asked again: another setup may have made it meanwhile.
+        $there = self::section_of($experimentid, $courseid);
+        if ($there !== null) {
+            return $there;
+        }
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], '*', MUST_EXIST);
 
         require_once($CFG->dirroot . '/course/lib.php');
 
-        $section = self::create_section($course, self::section_name($experiment));
-        if ($section === null) {
-            return $failure(self::REASON_NO_SECTION);
-        }
+        // The section and its assignment to the experiment in one commit (re-audit 11.12.2026, #186): a crash between
+        // the two left a section nobody owned, and the next setup created another. Now either both are there or
+        // neither; the next setup finds the assignment or creates the one section.
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            $section = self::create_section($course, self::section_name($experiment));
+            if ($section === null) {
+                $transaction->allow_commit();
 
-        $DB->update_record('local_catquizlab_experiment', (object) [
-            'id'           => $experimentid,
-            'courseid'     => $courseid,
-            'sectionid'    => (int) $section->id,
-            'timemodified' => time(),
-        ]);
+                return $failure(self::REASON_NO_SECTION);
+            }
+            $DB->update_record('local_catquizlab_experiment', (object) [
+                'id'           => $experimentid,
+                'courseid'     => $courseid,
+                'sectionid'    => (int) $section->id,
+                'timemodified' => time(),
+            ]);
+            if (isset(self::$faults['aftersection'])) {
+                (self::$faults['aftersection'])((int) $section->id);
+            }
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            // Neither the section nor its assignment stays; rollback() rethrows, said here for the reader.
+            try {
+                $transaction->rollback($e);
+            } finally {
+                core_compat::forget_course_structure($courseid);
+            }
+            throw $e;
+        }
 
         return [
             'ok'         => true,
@@ -292,8 +365,7 @@ class experiment_container {
      * @return int The category id, or 0 when there is no container to put it in.
      */
     public static function question_category(int $experimentid): int {
-        global $DB, $CFG;
-        require_once($CFG->libdir . '/questionlib.php');
+        global $DB;
 
         $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid]);
         if (!$experiment) {
@@ -327,7 +399,8 @@ class experiment_container {
             return (int) $existing->id;
         }
 
-        $parent = $DB->get_record('question_categories', ['contextid' => $context->id, 'parent' => 0]);
+        // Under the context's top category, made where there is none yet: every other category has a parent.
+        $parent = core_compat::top_question_category((int) $context->id);
 
         return (int) $DB->insert_record('question_categories', (object) [
             'name'         => $name,
@@ -335,7 +408,7 @@ class experiment_container {
             'info'         => get_string('container:questioncategoryinfo', 'local_catquizlab'),
             'infoformat'   => FORMAT_HTML,
             'stamp'        => make_unique_id_code(),
-            'parent'       => $parent ? (int) $parent->id : 0,
+            'parent'       => $parent,
             'sortorder'    => 999,
             'idnumber'     => null,
         ]);
@@ -382,6 +455,17 @@ class experiment_container {
     }
 
     /**
+     * Whether the course cache does not know a section that is in the database.
+     *
+     * @param int $courseid The course.
+     * @param int $sectionid The section.
+     * @return bool
+     */
+    protected static function is_unknown(int $courseid, int $sectionid): bool {
+        return course_structure::of($courseid)->get_section_info_by_id($sectionid) === null;
+    }
+
+    /**
      * Append a section to a course and give it a name.
      *
      * @param \stdClass $course The course.
@@ -397,31 +481,14 @@ class experiment_container {
         );
         $number = $last + 1;
 
-        // The helper course_create_section() exists in every supported release;
-        // the fallback keeps this working if a future one renames it rather than
-        // failing the whole provisioning over a helper.
-        if (function_exists('course_create_section')) {
-            $section = course_create_section($course, $number);
-        } else {
-            $sectionid = $DB->insert_record('course_sections', (object) [
-                'course'        => $course->id,
-                'section'       => $number,
-                'name'          => null,
-                'summary'       => '',
-                'summaryformat' => FORMAT_HTML,
-                'sequence'      => '',
-                'visible'       => 1,
-                'timemodified'  => time(),
-            ]);
-            $section = $DB->get_record('course_sections', ['id' => $sectionid]);
+        // Moodle's own functions (#209): the section, its place in the course format, the cache and the event.
+        $section = course_create_section($course, $number);
+        // A provisioning that broke off here moments ago was rolled back, the course cache was not: what it kept has a
+        // revision, a time counted up, that is ahead of the course's. Counted on until the database is read again.
+        for ($i = 0; $i < 10 && self::is_unknown((int) $course->id, (int) $section->id); $i++) {
+            rebuild_course_cache((int) $course->id, true);
         }
-
-        if (!$section) {
-            return null;
-        }
-
-        $DB->set_field('course_sections', 'name', $name, ['id' => $section->id]);
-        rebuild_course_cache((int) $course->id, true);
+        course_update_section((int) $course->id, $section, ['name' => $name]);
 
         return $DB->get_record('course_sections', ['id' => $section->id]);
     }
@@ -437,6 +504,8 @@ class experiment_container {
             self::REASON_NO_COURSE      => 'container:nocourse',
             self::REASON_COURSE_MISSING => 'container:coursemissing',
             self::REASON_NO_SECTION     => 'container:nosection',
+            self::REASON_BUSY           => 'container:sectionbusy',
+            course_structure::REASON    => 'container:structurelocked',
         ];
 
         return isset($keys[$reason]) ? get_string($keys[$reason], 'local_catquizlab') : $reason;

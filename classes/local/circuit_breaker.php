@@ -148,7 +148,10 @@ class circuit_breaker {
             return 'capacity';
         }
 
-        return in_array($cause, self::DETERMINISTIC_CAUSES, true) ? 'deterministic' : 'unknown';
+        // The permission causes and an identity mismatch are deterministic too, said above by their own category.
+        $deterministic = array_diff(self::DETERMINISTIC_CAUSES, self::PERMISSION_CAUSES, ['identity_mismatch']);
+
+        return in_array($cause, $deterministic, true) ? 'deterministic' : 'unknown';
     }
 
     /**
@@ -181,7 +184,7 @@ class circuit_breaker {
      * The condition for held runs in SQL: failed, or paused by the breaker.
      *
      * @param string $alias The run table's alias, with its dot, or ''.
-     * @return array [string $sql, array $params]
+     * @return array<mixed> [string $sql, array $params]
      */
     public static function held_sql(string $alias = ''): array {
         global $DB;
@@ -208,10 +211,13 @@ class circuit_breaker {
     public static function failure_streak(int $runid): array {
         global $DB;
 
+        // One a person stopped neither counts towards the streak nor ends it.
         $recent = $DB->get_records_select(
             'local_catquizlab_attempt',
-            'runid = :runid AND status IN (:failed, :collected)',
+            'runid = :runid AND status IN (:failed, :collected) AND (lasterror IS NULL OR '
+                . $DB->sql_like('lasterror', ':stopped', true, true, true) . ')',
             [
+                'stopped'   => $DB->sql_like_escape(sitting_control::MARK) . '%',
                 'runid'     => $runid,
                 'failed'    => attempt_scheduler::STATUS_FAILED,
                 'collected' => attempt_scheduler::STATUS_COLLECTED,
@@ -288,7 +294,7 @@ class circuit_breaker {
      * needs under nine copies of itself.
      *
      * @param int $runid The run.
-     * @return array[] Each with reason and count, commonest first.
+     * @return array<array<mixed>> Each with reason and count, commonest first.
      */
     public static function causes(int $runid): array {
         global $DB;
@@ -327,17 +333,21 @@ class circuit_breaker {
      * @return string
      */
     public static function normalise(string $error): string {
+        global $CFG;
+
         $error = trim($error);
         if ($error === '') {
             return get_string('circuit:nomessage', 'local_catquizlab');
         }
 
-        $error = preg_replace('/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*/', '<time>', $error);
-        $error = preg_replace('/\battempt\s*#?\d+/i', 'attempt <n>', $error);
-        $error = preg_replace('/\b(id|runid|questionid|userid|slot)\s*[=:]\s*\d+/i', '$1=<n>', $error);
-        $error = preg_replace('#(/[\w./-]+){2,}#', '<path>', $error);
-        $error = preg_replace('/\b[0-9a-f]{16,}\b/i', '<hash>', $error);
-        $error = preg_replace('/\s+/', ' ', $error);
+        $error = (string) preg_replace('/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}\S*/', '<time>', $error);
+        $error = (string) preg_replace('/\battempt\s*#?\d+/i', 'attempt <n>', $error);
+        $error = (string) preg_replace('/\b(id|runid|questionid|userid|slot)\s*[=:]\s*\d+/i', '$1=<n>', $error);
+        // A page of this site by its place in it, which is the same in every report; a file of the server without its path.
+        $error = str_replace($CFG->wwwroot . '/', '', $error);
+        $error = (string) preg_replace('#(?<![\w.:/])(/[\w./-]+){2,}#', '<path>', $error);
+        $error = (string) preg_replace('/\b[0-9a-f]{16,}\b/i', '<hash>', $error);
+        $error = (string) preg_replace('/\s+/', ' ', $error);
 
         return trim(\core_text::substr($error, 0, 300));
     }
@@ -360,6 +370,11 @@ class circuit_breaker {
         $run = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
         if (!$run) {
             return ['ok' => false, 'released' => 0, 'reason' => 'no-run'];
+        }
+        // A recovery entry like any start (#194 AK05): refused while all execution is stopped or blocked.
+        // Releasing held sittings is a recovery with effects (#194): not while all execution is held, paused included.
+        if (!global_control::allows_new_work()) {
+            return ['ok' => false, 'released' => 0, 'reason' => global_control::hold_reason()];
         }
         $failed = (int) $run->status === registry::STATUS_FAILED;
         if (!$failed && !run_lifecycle::is_paused($runid)) {
@@ -401,21 +416,10 @@ class circuit_breaker {
         // The failed sittings go back in the queue with their counters cleared;
         // the ones that were held were never touched and need nothing. Each
         // gets a history row: what was cleared is said where it happened.
-        $released = 0;
-        foreach (
-            $DB->get_records('local_catquizlab_attempt', [
-                'runid' => $runid, 'status' => attempt_scheduler::STATUS_FAILED,
-            ], 'id ASC', 'id, tries') as $attempt
-        ) {
-            $DB->update_record('local_catquizlab_attempt', (object) [
-                'id' => $attempt->id, 'status' => attempt_scheduler::STATUS_QUEUED, 'tries' => 0, 'lasterror' => null,
-                'nextruntime' => 0, 'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => time(),
-            ]);
-            attempt_history::record((int) $attempt->id, attempt_history::REQUEUED, [
-                'tryno' => (int) $attempt->tries,
-                'detail' => get_string('history:breakerreleased', 'local_catquizlab'),
-            ]);
-            $released++;
+        $released = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid,
+            'status' => attempt_scheduler::STATUS_FAILED]);
+        if ($released > 0) {
+            mass_chain::begin(sitting_packets::RELEASE, 'run:' . $runid, '', ['runids' => [$runid]], $runid, $released);
         }
 
         run_lifecycle::set_paused($runid, false, '', ['released' => $released, 'by' => 'operator']);
@@ -427,6 +431,8 @@ class circuit_breaker {
         } else {
             $DB->set_field('local_catquizlab_run', 'lasterror', null, ['id' => $runid]);
         }
+
+        run_revision::bump($runid);
 
         return ['ok' => true, 'released' => $released];
     }

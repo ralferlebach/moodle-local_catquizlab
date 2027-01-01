@@ -37,8 +37,8 @@ class manifest {
     /**
      * Build the manifest for a run.
      *
-     * @param array $config Experiment/run configuration to record (seeds live under the 'seeds' key by convention).
-     * @return array The manifest as a nested associative array.
+     * @param mixed[] $config Experiment/run configuration to record (seeds live under the 'seeds' key by convention).
+     * @return array<mixed> The manifest as a nested associative array.
      */
     public static function build(array $config = []): array {
         global $CFG, $DB;
@@ -49,7 +49,7 @@ class manifest {
             'plugins'     => self::plugin_versions(),
             'engine'      => [
                 'available' => environment::engine_available(),
-                'githash'   => self::engine_git_hash(),
+                'githash'   => self::engine_commit(),
             ],
             'environment' => [
                 'moodleversion' => $CFG->version ?? null,
@@ -70,9 +70,9 @@ class manifest {
      * model and its engine key, the pool variant with its recipe, the person
      * stratum and severity, and which factors each seed depends on.
      *
-     * @param array $definition The normalised experiment definition.
-     * @param array $extra Run-level facts: runid, cellkey, replication, seeds.
-     * @return array The manifest.
+     * @param mixed[] $definition The normalised experiment definition.
+     * @param mixed[] $extra Run-level facts: runid, cellkey, replication, seeds.
+     * @return array<mixed> The manifest.
      */
     public static function build_for_run(array $definition, array $extra = []): array {
         $model = (string) ($definition['model'] ?? '2pl');
@@ -138,20 +138,21 @@ class manifest {
     /**
      * Build the manifest and encode it as a JSON string for storage.
      *
-     * @param array $config Experiment/run configuration to record.
+     * @param mixed[] $config Experiment/run configuration to record.
      * @return string JSON-encoded manifest.
      */
     public static function build_json(array $config = []): string {
-        return json_encode(self::build($config), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        return json_encode(self::build($config), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     /**
      * Collect the installed versions of this plugin and the engine plugins.
      *
-     * @return array Map of component name to version string (or null when absent).
+     * @return array<mixed> Map of component name to version string (or null when absent).
      */
     protected static function plugin_versions(): array {
-        $components = ['local_catquizlab', 'local_catquiz', 'mod_adaptivequiz', 'local_wunderbyte_table'];
+        $components = ['local_catquizlab', 'local_catquiz', 'mod_adaptivequiz', 'adaptivequizcatmodel_catquiz',
+            'local_wunderbyte_table'];
         $versions = [];
         foreach ($components as $component) {
             $version = get_config($component, 'version');
@@ -170,27 +171,50 @@ class manifest {
      *
      * @return string|null The 40-character commit hash, or null if unavailable.
      */
-    protected static function engine_git_hash(): ?string {
-        $dir = \core_component::get_component_directory('local_catquiz');
-        if ($dir === null) {
+    public static function engine_commit(): ?string {
+        $commit = self::engine_checkout();
+
+        return is_string($commit) ? $commit : null;
+    }
+
+    /**
+     * The commit of the engine's checkout, told apart from an engine that is none (#198 AK02).
+     *
+     * @param string|null $dir The engine's directory; null for the installed one.
+     * @return string|null|false The commit; null where the engine is installed without git; false where it is a checkout
+     *     whose commit cannot be read — which says nothing of the kind "no git here".
+     */
+    public static function engine_checkout(?string $dir = null): string|null|false {
+        $dir ??= \core_component::get_component_directory('local_catquiz');
+        if ($dir === null || !file_exists($dir . '/.git')) {
             return null;
         }
-
-        $headfile = $dir . '/.git/HEAD';
-        if (!is_readable($headfile)) {
-            return null;
-        }
-
-        $head = trim((string) file_get_contents($headfile));
-        if (strpos($head, 'ref:') === 0) {
-            $ref = trim(substr($head, 4));
-            $reffile = $dir . '/.git/' . $ref;
-            if (!is_readable($reffile)) {
-                return null;
+        $git = $dir . '/.git';
+        if (is_file($git)) {
+            // A submodule or a worktree: the file names the directory.
+            if (preg_match('/^gitdir: (.+)$/m', (string) @file_get_contents($git), $m) !== 1) {
+                return false;
             }
-            $head = trim((string) file_get_contents($reffile));
+            $git = str_starts_with(trim($m[1]), '/') ? trim($m[1]) : $dir . '/' . trim($m[1]);
+        }
+        // A worktree keeps its own HEAD and shares the references.
+        $common = trim((string) @file_get_contents($git . '/commondir'));
+        $shared = $common === '' ? $git : (str_starts_with($common, '/') ? $common : $git . '/' . $common);
+        $head = trim((string) @file_get_contents($git . '/HEAD'));
+        if (str_starts_with($head, 'ref:')) {
+            $ref = trim(substr($head, 4));
+            $head = trim((string) @file_get_contents($git . '/' . $ref)) ?: trim((string) @file_get_contents($shared . '/' . $ref));
+            if (
+                $head === '' && preg_match(
+                    '/^([0-9a-f]{40}) ' . preg_quote($ref, '/') . '$/m',
+                    (string) @file_get_contents($shared . '/packed-refs'),
+                    $m
+                ) === 1
+            ) {
+                $head = $m[1];
+            }
         }
 
-        return preg_match('/^[0-9a-f]{40}$/', $head) === 1 ? $head : null;
+        return preg_match('/^[0-9a-f]{40}$/', $head) === 1 ? $head : false;
     }
 }

@@ -34,8 +34,8 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class acceptance_client {
-    /** @var \CurlHandle|resource One connection, with its cookies in memory, for every request of this user. */
-    protected $ch;
+    /** @var \CurlHandle One connection, with its cookies in memory, for every request of this user. */
+    protected \CurlHandle $ch;
 
     /** @var bool Whether to skip TLS verification (a self-signed test server). */
     protected bool $insecure;
@@ -58,7 +58,11 @@ final class acceptance_client {
         $user->id = core_compat::create_user($user, true, false);
         if ($manager) {
             $roles = get_archetype_roles('manager');
-            role_assign((int) $roles[array_key_first($roles)]->id, $user->id, \context_system::instance()->id);
+            $role = reset($roles);
+            if ($role === false) {
+                throw new \coding_exception('No role of the manager archetype to give the acceptance user');
+            }
+            role_assign((int) $role->id, $user->id, \context_system::instance()->id);
         }
 
         return [$user, $password];
@@ -88,7 +92,11 @@ final class acceptance_client {
     public function __construct(string $username, string $password, bool $insecure) {
         global $CFG;
         $this->insecure = $insecure;
-        $this->ch = curl_init();
+        $ch = curl_init();
+        if ($ch === false) {
+            throw new \coding_exception('curl could not be initialised');
+        }
+        $this->ch = $ch;
         // An empty cookie file switches on curl's cookie engine without writing a file. A browser's user agent: Moodle
         // gives a request without one no session, and the login token then never matches.
         curl_setopt($this->ch, CURLOPT_COOKIEFILE, '');
@@ -105,7 +113,7 @@ final class acceptance_client {
      * Moodle sets arg_separator.output to "&amp;" for its pages; a request built with it loses every parameter after the
      * first — the login, for one, then fails on its token.
      *
-     * @param array $params The parameters.
+     * @param mixed[] $params The parameters.
      * @return string
      */
     public static function query(array $params): string {
@@ -116,20 +124,23 @@ final class acceptance_client {
      * Fetch a URL, GET or POST.
      *
      * @param string $url The URL.
-     * @param array|null $post Fields to post.
+     * @param mixed[]|null $post Fields to post.
      * @param string[] $headers Extra request headers, "Name: value".
-     * @return array{status: int, type: string, disposition: string, body: string, seconds: float}
+     * @return array{status: int, type: string, disposition: string, body: string, seconds: float, ttfb: float}
      */
     public function get(string $url, ?array $post = null, array $headers = []): array {
+        if ($url === '') {
+            throw new \coding_exception('acceptance_client::get() without a URL');
+        }
         $received = [];
         $ch = $this->ch;
         curl_setopt_array($ch, [CURLOPT_URL => $url, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_MAXREDIRS => 5, CURLOPT_TIMEOUT => 900, CURLOPT_HTTPGET => true, CURLOPT_HTTPHEADER => $headers,
             CURLOPT_SSL_VERIFYPEER => !$this->insecure, CURLOPT_SSL_VERIFYHOST => $this->insecure ? 0 : 2,
-            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$received): int {
-                if (strpos($line, ':') !== false) {
-                    [$name, $value] = explode(':', $line, 2);
-                    $received[strtolower(trim($name))] = trim($value);
+            CURLOPT_HEADERFUNCTION => static function (\CurlHandle $ch, string $line) use (&$received): int {
+                $at = strpos($line, ':');
+                if ($at !== false) {
+                    $received[strtolower(trim(substr($line, 0, $at)))] = trim(substr($line, $at + 1));
                 }
                 return strlen($line);
             }]);
@@ -143,7 +154,88 @@ final class acceptance_client {
 
         return ['status' => $status, 'type' => (string) ($received['content-type'] ?? ''),
             'disposition' => (string) ($received['content-disposition'] ?? ''), 'body' => $body,
-            'seconds' => round(microtime(true) - $start, 2)];
+            'seconds' => round(microtime(true) - $start, 2),
+            // To the first byte, in milliseconds (the UI benchmark, #199).
+            'ttfb' => round((float) curl_getinfo($ch, CURLINFO_STARTTRANSFER_TIME) * 1000, 1)];
+    }
+
+    /**
+     * Call a web service as a page does: JSON by POST.
+     *
+     * @param string $url The service's address with the session key.
+     * @param string $body The calls.
+     * @return array{status: int, type: string, disposition: string, body: string, seconds: float, ttfb: float}
+     */
+    public function post_json(string $url, string $body): array {
+        $start = microtime(true);
+        $ch = $this->json_handle($url, $body);
+        $answer = (string) curl_exec($ch);
+
+        return ['status' => (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE), 'type' => 'application/json', 'disposition' => '',
+            'body' => $answer, 'seconds' => round(microtime(true) - $start, 2),
+            'ttfb' => round((float) curl_getinfo($ch, CURLINFO_STARTTRANSFER_TIME) * 1000, 1)];
+    }
+
+    /**
+     * Several readers calling a service at once, each asking again when it has its answer.
+     *
+     * @param string $url The address.
+     * @param string $body The calls.
+     * @param int $readers How many.
+     * @param int $rounds How often each asks.
+     * @return float[] Milliseconds of every answer.
+     */
+    public function parallel(string $url, string $body, int $readers, int $rounds): array {
+        $times = [];
+        for ($round = 0; $round < $rounds; $round++) {
+            $multi = curl_multi_init();
+            $handles = [];
+            for ($i = 0; $i < $readers; $i++) {
+                $handles[$i] = $this->json_handle($url, $body);
+                curl_multi_add_handle($multi, $handles[$i]);
+            }
+            do {
+                curl_multi_exec($multi, $running);
+                curl_multi_select($multi, 0.05);
+            } while ($running > 0);
+            foreach ($handles as $ch) {
+                $times[] = round((float) curl_getinfo($ch, CURLINFO_TOTAL_TIME) * 1000, 1);
+                curl_multi_remove_handle($multi, $ch);
+            }
+            curl_multi_close($multi);
+        }
+
+        return $times;
+    }
+
+    /**
+     * A request of its own with this session's cookies.
+     *
+     * @param string $url The address.
+     * @param string $body The JSON.
+     * @return \CurlHandle
+     */
+    protected function json_handle(string $url, string $body): \CurlHandle {
+        $ch = $url === '' ? false : curl_init($url);
+        if ($ch === false || $url === '') {
+            throw new \coding_exception('curl could not be initialised');
+        }
+        $cookies = [];
+        foreach ((array) curl_getinfo($this->ch, CURLINFO_COOKIELIST) as $line) {
+            $fields = explode("\t", (string) $line);
+            $cookies[] = ($fields[5] ?? '') . '=' . ($fields[6] ?? '');
+        }
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 900, CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body, CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_SSL_VERIFYPEER => !$this->insecure,
+            CURLOPT_SSL_VERIFYHOST => $this->insecure ? 0 : 2,
+            CURLOPT_USERAGENT => 'Mozilla/5.0 (compatible; local_catquizlab acceptance)']);
+        $cookie = implode('; ', $cookies);
+        if ($cookie !== '') {
+            curl_setopt($ch, CURLOPT_COOKIE, $cookie);
+        }
+
+        return $ch;
     }
 
     /**

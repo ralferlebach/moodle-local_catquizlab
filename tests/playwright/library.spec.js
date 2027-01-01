@@ -18,6 +18,7 @@
  */
 
 const {test, expect} = require('@playwright/test');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -27,8 +28,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 const row = (page, name) => page.locator('[data-region="catquizlab-library"] tbody tr')
@@ -206,7 +206,8 @@ test('the one main action follows the phase; a running experiment shows its prog
     await expect(line.locator('[data-region="catquizlab-library-main"]')).toHaveText('View progress');
     await expect(line.locator('[data-region="catquizlab-library-main"]'))
         .toHaveAttribute('href', new RegExp('/local/catquizlab/runs\\.php\\?experimentid=' + running + '$'));
-    await expect(line.locator('td').first().locator('.small')).toContainText(/\d+\s*\/\s*\d+|\d+ of \d+/);
+    // By its region: with the batch start (#195) the row's first cell is the selection box.
+    await expect(line.locator('[data-region="catquizlab-library-progress"]')).toContainText(/\d+\s*\/\s*\d+|\d+ of \d+/);
     // One main action, not two.
     await expect(line.locator('.btn-primary')).toHaveCount(1);
     await line.locator('[data-region="catquizlab-library-main"]').click();

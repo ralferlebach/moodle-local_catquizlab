@@ -88,10 +88,11 @@ class worker_heartbeat extends external_api {
      * @param string $workerid The worker instance.
      * @param int $attemptid The attempt being played, or 0.
      * @param string $state What the worker is doing.
-     * @param string $reason Why it is stopping, when it is: queue-empty, max-jobs, stop-requested or fatal-error.
+     * @param string $reason Why it is stopping, when it is: queue-empty, max-jobs, stop-requested, fatal-error or refused-<refusal>
+     *     (not admitted by the claim: contract, unknown, stale, draining, runtime).
      * @param int $execution The execution's identity it was handed the sitting with.
      * @param string $generation The process's generation (#184); '' for a process that has none yet.
-     * @return array
+     * @return array<mixed>
      */
     public static function execute(
         string $workerid,
@@ -116,16 +117,19 @@ class worker_heartbeat extends external_api {
 
         $generation = (string) $params['generation'];
         $stopping = in_array((string) $params['state'], ['stopping', 'stopped'], true);
+        $adopted = null;
         if ($generation === '' && (string) $params['state'] === 'starting') {
             // A process without a generation reporting its start: started by hand, or by a CI job, rather than by the
             // launcher. Telling it to stop made every such worker play exactly nothing. It is registered as a new
             // process of its worker id instead — a free slot within the limit, and a generation of its own, given
             // back below; only when no slot is free does it stop, since the slot count is the one limit that has to
             // hold. A process before it under the same id is refused from now on (#184).
-            $known = worker_registry::adopt((string) $params['workerid']);
+            $adopted = worker_registry::adopt_generation((string) $params['workerid']);
+            $known = $adopted !== null;
         } else if ($generation === '' && !$stopping && !worker_registry::exists((string) $params['workerid'])) {
             // Not registered at all (its row reaped and removed, or never written): as above.
-            $known = worker_registry::adopt((string) $params['workerid']);
+            $adopted = worker_registry::adopt_generation((string) $params['workerid']);
+            $known = $adopted !== null;
         } else {
             // Its report, applied only for the process the registry holds now (#184): a process of the same id
             // before it changes nothing and is told to stop.
@@ -136,7 +140,8 @@ class worker_heartbeat extends external_api {
                 $generation
             );
         }
-        $current = $known ? worker_registry::generation_of((string) $params['workerid']) : '';
+        // An adopted process gets the generation written with its admission (2026120900, #184), not one read again later.
+        $current = $adopted ?? ($known ? worker_registry::generation_of((string) $params['workerid']) : '');
 
         // The lease of the sitting it is playing, renewed while it holds it
         // (#133). A worker told it has lost it stops playing: the sitting has
@@ -147,7 +152,7 @@ class worker_heartbeat extends external_api {
         $leasefate = '';
         if ((int) $params['attemptid'] > 0 && !$known) {
             $leaselost = true;
-            $leasefate = self::lease_fate((int) $params['attemptid']);
+            $leasefate = self::lease_fate($params);
         } else if ((int) $params['attemptid'] > 0) {
             $leaselost = !attempt_scheduler::renew_lease(
                 (string) $params['workerid'],
@@ -155,17 +160,18 @@ class worker_heartbeat extends external_api {
                 (int) $params['executionid']
             );
             if ($leaselost) {
-                $leasefate = self::lease_fate((int) $params['attemptid']);
+                $leasefate = self::lease_fate($params);
             }
         }
 
         $why = (string) $params['reason'];
 
-        // Above the limit in force — lowered, capped or throttled — and not
-        // yet asked: drain now, which asks every worker above it once (#124).
+        // Above the operator's limit — the configured concurrency lowered or a safety cap — and not yet asked: drain
+        // now, which asks every worker above it once (#124). Not above a throttle of the load guard (#184, re-audit
+        // 08.12.2026): those wait for it to lift (admission "guard"); a temporary throttle is no stop.
         if (
             $known && !$stopping && !worker_registry::stop_requested((string) $params['workerid'])
-                && !\local_catquizlab\local\worker_capacity::may_claim((string) $params['workerid'])
+                && \local_catquizlab\local\worker_capacity::above_static_limit((string) $params['workerid'])
         ) {
             \local_catquizlab\local\worker_capacity::drain();
         }
@@ -202,12 +208,25 @@ class worker_heartbeat extends external_api {
      * The worker's log said "went back to the queue" for every lost lease; after a stop the sitting is closed,
      * and the line was wrong.
      *
-     * @param int $attemptid The sitting.
+     * Said only about a sitting that was this worker's in the execution it names (#222); of any other it learns nothing.
+     *
+     * @param mixed[] $params The call: workerid, attemptid, executionid.
      * @return string requeued (waiting again), taken (another execution holds it), expired (its lease ran out, not
-     *     handed back yet), closed (stopped, failed or done) or gone (deleted).
+     *     handed back yet), closed (stopped, failed or done) or gone (deleted, or never
+     *     its own).
      */
-    protected static function lease_fate(int $attemptid): string {
+    protected static function lease_fate(array $params): string {
         global $DB;
+
+        $attemptid = (int) $params['attemptid'];
+        $was = \local_catquizlab\local\attempt_history::was_execution_of(
+            $attemptid,
+            (string) $params['workerid'],
+            (int) $params['executionid']
+        );
+        if (!$was) {
+            return 'gone';
+        }
 
         $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, status, leaseexpires');
         if (!$sitting) {

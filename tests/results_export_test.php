@@ -90,7 +90,7 @@ final class results_export_test extends \advanced_testcase {
                     'status'       => 30,
                     'tracejson'    => json_encode([
                         'finaltheta' => $ability + 0.1,
-                        'finalse'    => 0.32,
+                        'finalse'    => 0.32, 'finalsesource' => 'engine-root',
                         'items'      => [101, 102],
                         'responses'  => [101 => 1.0, 102 => 0.0],
                         'nitems'     => 2,
@@ -186,6 +186,28 @@ final class results_export_test extends \advanced_testcase {
                 foreach ($row as $value) {
                     $this->assertFalse(is_array($value), 'Level ' . $level . ' contains a nested value.');
                 }
+            }
+        }
+    }
+
+    /**
+     * Every level says what it is and what a row of it is, in both languages: the tab lists them all.
+     *
+     * @return void
+     */
+    public function test_every_level_has_its_words(): void {
+        global $CFG;
+        $words = [];
+        foreach (['en', 'de'] as $lang) {
+            $string = [];
+            require($CFG->dirroot . "/local/catquizlab/lang/{$lang}/local_catquizlab.php");
+            $words[$lang] = $string;
+        }
+        foreach (results_export::levels() as $level => $key) {
+            foreach ([$key, $key . '_desc'] as $name) {
+                $this->assertNotEmpty($words['en'][$name] ?? '', "{$level}: {$name}");
+                $this->assertNotEmpty($words['de'][$name] ?? '', "{$level}: {$name}");
+                $this->assertNotSame($words['en'][$name], $words['de'][$name], "{$level}: {$name}");
             }
         }
     }

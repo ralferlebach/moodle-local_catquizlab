@@ -48,41 +48,66 @@ class person_integrity {
      *
      * @param int $runid The run.
      * @param int|null $expected The planned number of people, or null to check uniqueness only.
-     * @return array{ok: bool, rows: int, distinct: int, untwinned: int, expected: ?int, duplicates: array[]}
+     * @return array{ok: bool, rows: int, distinct: int, untwinned: int, expected: ?int, duplicates: array<array<mixed>>}
      */
     public static function check_run(int $runid, ?int $expected = null): array {
+        return self::check_runs([$runid], [$runid => $expected])[$runid];
+    }
+
+    /**
+     * Several runs' people against their plans, in two grouped queries whatever their number (#199 AK02, re-audit
+     * 2026122200: four queries a run, five with the sittings, on the progress page and in every analysis).
+     *
+     * @param int[] $runids The runs.
+     * @param mixed[] $expected Run => planned people (int), or null to check uniqueness only.
+     * @return array<int, array{ok: bool, rows: int, distinct: int, untwinned: int, expected: ?int,
+     *     duplicates: array<array<mixed>>}> By run.
+     */
+    public static function check_runs(array $runids, array $expected = []): array {
         global $DB;
 
-        $rows = $DB->count_records('local_catquizlab_person', ['runid' => $runid]);
-        $untwinned = $DB->count_records_select(
-            'local_catquizlab_person',
-            "runid = :runid AND (twinid IS NULL OR twinid = '')",
-            ['runid' => $runid]
-        );
-        $distinct = (int) $DB->count_records_sql(
-            "SELECT COUNT(DISTINCT twinid) FROM {local_catquizlab_person}
-              WHERE runid = :runid AND twinid IS NOT NULL AND twinid <> ''",
-            ['runid' => $runid]
-        );
+        $runids = array_values(array_unique(array_map('intval', $runids)));
+        $counts = [];
         $duplicates = [];
-        $groups = $DB->get_records_sql(
-            "SELECT twinid, COUNT(1) AS n FROM {local_catquizlab_person}
-              WHERE runid = :runid AND twinid IS NOT NULL AND twinid <> ''
-           GROUP BY twinid HAVING COUNT(1) > 1 ORDER BY twinid",
-            ['runid' => $runid]
-        );
-        foreach ($groups as $group) {
-            $duplicates[] = ['twinid' => (string) $group->twinid, 'rows' => (int) $group->n];
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_recordset_sql(
+                "SELECT runid, COUNT(1) AS n,
+                        SUM(CASE WHEN twinid IS NULL OR twinid = '' THEN 1 ELSE 0 END) AS untwinned,
+                        COUNT(DISTINCT CASE WHEN twinid IS NOT NULL AND twinid <> '' THEN twinid ELSE NULL END) AS dist
+                   FROM {local_catquizlab_person}
+                  WHERE runid {$in}
+               GROUP BY runid",
+                $params
+            );
+            foreach ($rows as $row) {
+                $counts[(int) $row->runid] = [(int) $row->n, (int) $row->dist, (int) $row->untwinned];
+            }
+            $rows->close();
+            $groups = $DB->get_recordset_sql(
+                "SELECT runid, twinid, COUNT(1) AS n FROM {local_catquizlab_person}
+                  WHERE runid {$in} AND twinid IS NOT NULL AND twinid <> ''
+               GROUP BY runid, twinid HAVING COUNT(1) > 1 ORDER BY runid, twinid",
+                $params
+            );
+            foreach ($groups as $group) {
+                $duplicates[(int) $group->runid][] = ['twinid' => (string) $group->twinid, 'rows' => (int) $group->n];
+            }
+            $groups->close();
         }
-        // People from before twins (no twin id) cannot be checked for doubles;
-        // they are counted, and a plan is compared with all rows.
-        $ok = $duplicates === []
-            && ($expected === null || ($rows === $expected && ($untwinned > 0 || $distinct === $expected)));
+        $out = [];
+        foreach ($runids as $runid) {
+            [$rows, $distinct, $untwinned] = $counts[$runid] ?? [0, 0, 0];
+            $want = $expected[$runid] ?? null;
+            // People from before twins (no twin id) cannot be checked for doubles;
+            // they are counted, and a plan is compared with all rows.
+            $ok = ($duplicates[$runid] ?? []) === []
+                && ($want === null || ($rows === $want && ($untwinned > 0 || $distinct === $want)));
+            $out[$runid] = ['ok' => $ok, 'rows' => $rows, 'distinct' => $distinct, 'untwinned' => $untwinned,
+                'expected' => $want, 'duplicates' => $duplicates[$runid] ?? []];
+        }
 
-        return [
-            'ok' => $ok, 'rows' => $rows, 'distinct' => $distinct, 'untwinned' => $untwinned,
-            'expected' => $expected, 'duplicates' => $duplicates,
-        ];
+        return $out;
     }
 
     /**
@@ -109,7 +134,7 @@ class person_integrity {
      * an operator's decision, and their sittings may already hold results.
      *
      * @param int $experimentid Restrict to one experiment, 0 for all.
-     * @return array[] Per run: runid, experimentid, groups, extrarows, sittings on the extra rows.
+     * @return array<array<mixed>> Per run: runid, experimentid, groups, extrarows, sittings on the extra rows.
      */
     public static function runs_with_duplicates(int $experimentid = 0): array {
         global $DB;

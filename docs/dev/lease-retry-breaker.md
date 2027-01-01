@@ -84,7 +84,8 @@ Navigationsfehler entscheidet der Primärfehler (`reason_catalog::primary_cause(
 |---|---|---|---|
 | HTTP 5xx oder PHP-Fatal | `http_error` | `capacity` | Wiederholung mit Backoff |
 | 401/403, `nopermissions`, `requireloginerror` … | `permission_denied` | `permission` | sofort angehalten, Lauf nach drei in Folge |
-| `invalidcoursemodule`, HTTP 404 der Aktivität | `invalid_course_module` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| `invalidcoursemodule`, HTTP 404 der Aktivität, und die Aktivität des Laufs fehlt wirklich (`confirmed()`, seit 2026123000) | `invalid_course_module` | `permission` | sofort angehalten, Lauf nach drei in Folge |
+| dasselbe, die Aktivität ist aber da | `http_error` | `capacity` | Wiederholung mit Backoff ([Einrichtung im Betrieb](einrichtung-im-betrieb.md)) |
 | keiner | Code des Worker-Tags | wie bisher | wie bisher |
 
 Der Worker unterscheidet Moodles Fehlerseite nach ihrem Fehlercode (`[nav:invalid-cm]`, `[nav:no-permission]`,
@@ -112,3 +113,26 @@ zählt solche Antworten getrennt (`injected`), nicht als 5xx des Servers.
 **Tests:** `primary_error_test` (PHP), `start_resume_contract.test.js` (Fehlerseiten, 403, Anmeldeseite),
 Worker-E2E-Schritt „Issue 187“ (vier Bearbeitungen, Server-500 vor dem Speichern einer Antwort und vor der Seite der
 fortgesetzten Bearbeitung).
+
+## Globale Steuerung (#194, #175, seit 0.8.1)
+
+Eine globale Pause oder ein globaler Stopp ist ein eigener Haltegrund (`reason_catalog::GLOBAL_HOLDS`: `global_stop`,
+`global_paused`), getrennt vom Operator-Stopp eines Experiments, vom Lease, von Navigationsfehlern und vom Breaker:
+
+- Eine durch den globalen Stopp unterbrochene Ausführung (Historie `interrupted`, Grund `global_stop`) ist kein
+  Fehlschlag: der Breaker zählt sie nicht, und sie verbraucht keinen der Versuche der Bearbeitung
+  (`attempt_scheduler::stopped_executions()` zieht sie wie Operator-Stopps ab). Die Versuchsnummer bleibt die der
+  Ausführung in der Historie.
+- Das globale Fortsetzen hebt keinen Breaker-HOLD und keine einzeln pausierten Runs auf; Backoff und Streuung bereits
+  geplanter Wiederholungen bleiben, wie sie waren.
+- Eine unterbrochene Bearbeitung wird erst nach der Host-Abstimmung (`host_reconciliation::before_retry()`) wieder
+  ausgegeben; eine vollständige Engine-Ausführung wird eingesammelt statt erneut gespielt.
+
+## Kurssperre und Seitenaufrufe (2026123100, #217, #218)
+
+Während ein Kurs geändert wird, öffnet kein Worker eine Seite darin. Der Versuch hält vor seiner nächsten Frage, behält die
+Lease und verbraucht keine Wiederholung. Wie lange höchstens gewartet wird und was bei einem Absturz geschieht, steht in
+[kurssperre-kapazitaet-pakete.md](kurssperre-kapazitaet-pakete.md). Eine Seite, die mit einem Serverfehler antwortet, öffnet
+der Worker bis zu viermal erneut; das steht als `page_reopened` im Verlauf und zählt nicht als Fehlversuch (#216). Dasselbe gilt für
+eine Seite, für die Moodle seinen Strukturcache gerade nicht sperren konnte (`ex_unabletolock`, HTTP 404); der Verlauf nennt den
+Fehlercode (#217).

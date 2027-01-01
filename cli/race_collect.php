@@ -62,7 +62,7 @@ if ($options['help']) {
         . "--seconds --delay --json --restore=FILE\n";
     exit(0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 global $DB, $CFG;
 
 $worker = 'race-worker';
@@ -79,7 +79,7 @@ if ($options['child'] !== '') {
                 if ($role === 'reader') {
                     $row = $DB->get_record_sql('SELECT status, engineattemptid, CASE WHEN tracejson IS NULL THEN 0 ELSE 1 END
                         AS traced FROM {local_catquizlab_attempt} WHERE id = ?', [$id]);
-                    if ($row && (int) $row->status === attempt_scheduler::STATUS_COLLECTED) {
+                    if ($row !== false && (int) $row->status === attempt_scheduler::STATUS_COLLECTED) {
                         echo json_encode(['role' => $role, 'id' => $id, 'at' => microtime(true), 'status' => 'collected',
                             'traced' => (int) $row->traced, 'engine' => (int) $row->engineattemptid]) . "\n";
                     }
@@ -126,11 +126,14 @@ if ($options['child'] !== '') {
 }
 
 $dir = make_writable_directory($CFG->dataroot . '/temp/catquizlab_race');
+if ($dir === false) {
+    cli_error('The directory for the snapshots cannot be written: ' . $CFG->dataroot . '/temp/catquizlab_race');
+}
 
 /**
  * Put the sittings and engine attempts back as the snapshot has them.
  *
- * @param array $snapshot The snapshot.
+ * @param mixed[] $snapshot The snapshot.
  * @return void
  */
 function local_catquizlab_race_restore(array $snapshot): void {
@@ -181,7 +184,7 @@ $snapshot = ['lab' => [], 'engine' => [], 'history' => [], 'reference' => [], 'e
     'lastlog' => (int) $DB->get_field_sql('SELECT COALESCE(MAX(id), 0) FROM {local_catquizlab_attemptlog}')];
 foreach ($rows as $row) {
     $snapshot['lab'][] = (array) $row;
-    $engine = $DB->get_record('adaptivequiz_attempt', ['id' => $row->engineattemptid]);
+    $engine = $DB->get_record('adaptivequiz_attempt', ['id' => $row->engineattemptid], '*', MUST_EXIST);
     $snapshot['engine'][] = (array) $engine;
     $snapshot['history'][(int) $row->id] = $DB->count_records(
         'local_catquizlab_attemptlog',
@@ -207,7 +210,7 @@ try {
             'tracejson' => null, 'tracebytes' => null, 'digestjson' => null, 'digestbytes' => null, 'leaseowner' => $worker,
             'leaseexpires' => time() + 3600, 'nextruntime' => 0]);
         // Handed to the racing worker as job_claim hands a sitting out (#173): a new execution, the STARTED row's id.
-        $execution = (int) attempt_history::record(
+        $execution = attempt_history::record(
             (int) $row->id,
             attempt_history::STARTED,
             ['workerid' => $worker, 'tryno' => (int) $row->tries + 1, 'executionid' => 0]
@@ -217,6 +220,13 @@ try {
         $DB->set_field('adaptivequiz_attempt', 'uniqueid', 0, ['id' => $row->engineattemptid]);
     }
 
+    // The racing worker as a registered process (#184, re-audit 08.12.2026: a report of an unknown worker is fenced): a
+    // row of its own in slot 0, which no launcher hands out, so no real worker's slot is held; removed afterwards.
+    $DB->delete_records('local_catquizlab_worker', ['workerid' => $worker]);
+    $DB->insert_record('local_catquizlab_worker', (object) ['workerid' => $worker, 'slot' => 0,
+        'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'hostname' => 'race_collect', 'jobsdone' => 0,
+        'stoprequested' => 0, 'currentattempt' => 0, 'workerstate' => 'working', 'heartbeat' => time(),
+        'timestarted' => time(), 'startsat' => 0, 'timecreated' => time(), 'timemodified' => time()]);
     $until = microtime(true) + (int) $options['seconds'];
     $roles = array_merge(
         array_fill(0, (int) $options['reporters'], 'reporter'),
@@ -230,6 +240,9 @@ try {
         $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' --child=' . $role
             . ' --ids=' . implode(',', $index % 2 ? array_reverse($ids) : $ids) . ' --until=' . $until;
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $_ENV ?: null);
+        if (!is_resource($process)) {
+            cli_error('The ' . $role . ' child could not be started; put the sittings back with --restore=' . $file);
+        }
         stream_set_blocking($pipes[1], false);
         $children[] = [$process, $pipes, $role];
     }
@@ -276,12 +289,14 @@ try {
     }
     $count = static fn(callable $f): int => count(array_filter($events, $f));
     $report['events'] = [
-        'reports' => $count(static fn($e) => ($e['role'] ?? '') === 'reporter'),
-        'reportsacknowledged' => $count(static fn($e) => ($e['role'] ?? '') === 'reporter' && !empty($e['acknowledged'])),
-        'ticks' => $count(static fn($e) => ($e['role'] ?? '') === 'tick'),
-        'recollections' => $count(static fn($e) => ($e['role'] ?? '') === 'recollect'),
-        'recoveries' => $count(static fn($e) => ($e['role'] ?? '') === 'recover'),
-        'observations' => $count(static fn($e) => ($e['role'] ?? '') === 'reader'),
+        'reports' => $count(static fn(array $e): bool => ($e['role'] ?? '') === 'reporter'),
+        'reportsacknowledged' => $count(
+            static fn(array $e): bool => ($e['role'] ?? '') === 'reporter' && !empty($e['acknowledged'])
+        ),
+        'ticks' => $count(static fn(array $e): bool => ($e['role'] ?? '') === 'tick'),
+        'recollections' => $count(static fn(array $e): bool => ($e['role'] ?? '') === 'recollect'),
+        'recoveries' => $count(static fn(array $e): bool => ($e['role'] ?? '') === 'recover'),
+        'observations' => $count(static fn(array $e): bool => ($e['role'] ?? '') === 'reader'),
         'exceptions' => array_values(array_unique(array_column(
             array_filter($events, static fn($e) => isset($e['exception'])),
             'exception'
@@ -297,10 +312,14 @@ try {
     attempt_scheduler::retry_pending_traces(time() + 7200);
 
     foreach ($ids as $id) {
-        $after = $DB->get_record('local_catquizlab_attempt', ['id' => $id]);
+        $after = $DB->get_record('local_catquizlab_attempt', ['id' => $id], '*', MUST_EXIST);
         $trace = json_decode((string) $after->tracejson, true) ?: [];
         $seen = array_filter($events, static fn($e) => ($e['role'] ?? '') === 'reader' && (int) ($e['id'] ?? 0) === $id);
-        $engine = $snapshot['engine'][array_search($id, array_map(static fn($r) => (int) $r['id'], $snapshot['lab']), true)];
+        $position = array_search($id, array_map(static fn(array $r): int => (int) $r['id'], $snapshot['lab']), true);
+        if ($position === false) {
+            cli_error('Sitting ' . $id . ' is not in the snapshot ' . $file);
+        }
+        $engine = $snapshot['engine'][$position];
         $report['checks'][$id] = [
             'nevercollectedbeforetheengine' => !array_filter($seen, static fn($e) => $e['at'] < $restored),
             'nevercollectedwithouttrace' => !array_filter($seen, static fn($e) => empty($e['traced']) || empty($e['engine'])),
@@ -327,6 +346,7 @@ try {
         ];
     }
 } finally {
+    $DB->delete_records('local_catquizlab_worker', ['workerid' => $worker]);
     // Back as they were, whatever happened.
     local_catquizlab_race_restore($snapshot);
 }

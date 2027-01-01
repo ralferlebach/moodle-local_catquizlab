@@ -34,7 +34,7 @@ namespace local_catquizlab\local;
  * plus catmodel = catquiz and the catquiz_* settings — and calling
  * add_moduleinfo. The scale-selection settings are built by the pure, testable
  * {@see self::build_quizsettings()}; {@see self::create()} needs the engine and
- * host activity and is a no-op without them (CI and stand-alone stay green).
+ * host activity and is a no-op without them (a unit test needs no engine).
  */
 class test_provisioner {
     /**
@@ -48,6 +48,12 @@ class test_provisioner {
      */
     public const DEFAULT_STRATEGY = 4;
 
+    /** @var int The host activity's grading mode for "no grade" (result_service::GRADING_OFF of mod_adaptivequiz). */
+    public const GRADING_OFF = 0;
+
+    /** @var int How long, in seconds, a setup waits for another one that is adding its activity to the same course. */
+    public static int $busywait = 60;
+
     /**
      * Translate a normalised experiment definition into provisioning options.
      *
@@ -56,9 +62,9 @@ class test_provisioner {
      * rather than from defaults in this class. Anything the definition does not
      * fix (the naming of the activity, the timing penalty) may still default.
      *
-     * @param array $definition The normalised experiment definition.
-     * @param array $extra Options that are not part of the definition, e.g. 'name'.
-     * @return array Options for {@see self::build_quizsettings()} and {@see self::create()}.
+     * @param mixed[] $definition The normalised experiment definition.
+     * @param mixed[] $extra Options that are not part of the definition, e.g. 'name'.
+     * @return array<mixed> Options for {@see self::build_quizsettings()} and {@see self::create()}.
      */
     public static function options_from_definition(array $definition, array $extra = []): array {
         $budgets = (array) ($definition['budgets'] ?? []);
@@ -106,8 +112,8 @@ class test_provisioner {
      * applies it; the lab only has to hand over the right SE bounds and record
      * what it handed over, which is what this returns.
      *
-     * @param array $definition The normalised experiment definition.
-     * @return array The effective parameters, ready to be serialised.
+     * @param mixed[] $definition The normalised experiment definition.
+     * @return array<mixed> The effective parameters, ready to be serialised.
      */
     public static function effective_parameters(array $definition): array {
         $options = self::options_from_definition($definition);
@@ -143,10 +149,10 @@ class test_provisioner {
                         'maxitems' => $options['maxquestionspersubscale'],
                     ],
             ],
-            'se'               => !empty($options['na']['standarderror'])
+            'se'               => (bool) ($options['na']['standarderror'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : ['min' => $semin, 'max' => $semax],
-            'targetinformation' => !empty($options['na']['standarderror'])
+            'targetinformation' => (bool) ($options['na']['standarderror'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : [
                     'min' => $semax > 0 ? round(1.0 / ($semax * $semax), 5) : null,
@@ -168,7 +174,7 @@ class test_provisioner {
                     'explicit'           => $d['explicit'],
                 ];
             })(ability_distribution::of($definition)),
-            'firstquestion'    => !empty($options['na']['firstquestion'])
+            'firstquestion'    => (bool) ($options['na']['firstquestion'] ?? false)
                 ? strategy_parameters::NEUTRALISED
                 : (string) ($options['selectfirstquestion'] ?? '0'),
         ];
@@ -180,8 +186,8 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array $options min/max questions, se bounds, per-subscale bounds, strategy.
-     * @return array The catquiz_* settings (nested groups included).
+     * @param mixed[] $options min/max questions, se bounds, per-subscale bounds, strategy.
+     * @return array<mixed> The catquiz_* settings (nested groups included).
      */
     public static function build_quizsettings(string $name, int $catscaleid, array $subscaleids, array $options = []): array {
         $settings = [
@@ -213,7 +219,7 @@ class test_provisioner {
             ],
             // PF(t): the last-time-played penalty. Default 1 (active) per the design;
             // set 'timepenalty' => false to switch it off for a baseline/operative run.
-            'catquiz_lasttimeplayedpenalty'          => (($options['timepenalty'] ?? true) ? '1' : '0'),
+            'catquiz_lasttimeplayedpenalty'          => ((bool) ($options['timepenalty'] ?? true) ? '1' : '0'),
         ];
 
         // Activate the root scale and each requested subscale.
@@ -250,8 +256,8 @@ class test_provisioner {
      * not made.
      *
      * @param int[] $scaleids Every scale of the test, root first.
-     * @param array $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
-     * @return array The feedback settings.
+     * @param mixed[] $options Optional 'feedbackranges', 'scalemin', 'scalemax'.
+     * @return array<mixed> The feedback settings.
      */
     protected static function feedback_settings(array $scaleids, array $options = []): array {
         $ranges = max(2, (int) ($options['feedbackranges'] ?? 2));
@@ -321,7 +327,7 @@ class test_provisioner {
      * @param int $runid The run to create the test for.
      * @param int $catscaleid The root CAT scale id.
      * @param int[] $subscaleids Subscale ids to activate.
-     * @param array $options Optional settings (see build_quizsettings) plus 'name'.
+     * @param mixed[] $options Optional settings (see build_quizsettings) plus 'name'.
      * @return int|null The new course-module id, or null when unavailable.
      */
     public static function create(int $runid, int $catscaleid, array $subscaleids, array $options = []): ?int {
@@ -352,10 +358,94 @@ class test_provisioner {
             $options
         );
 
-        $created = add_moduleinfo($moduleinfo, $course);
-        $DB->set_field('local_catquizlab_run', 'testcmid', $created->coursemodule, ['id' => $runid]);
+        $moduleinfo->cmidnumber = self::mark($runid);
+        $created = self::add_activity($moduleinfo, $course, $runid, static function (\stdClass $created) use ($runid): void {
+            run_registry::bind_activity($runid, (int) $created->coursemodule);
+        });
 
         return (int) $created->coursemodule;
+    }
+
+    /**
+     * What names a run's activity in the course (#219): the ID number of its course module.
+     *
+     * @param int $runid The run.
+     * @return string
+     */
+    public static function mark(int $runid): string {
+        return 'catquizlab-run-' . $runid;
+    }
+
+    /**
+     * The activity a setup added to the course before it was cut off, and which the run does not know of (#219).
+     *
+     * @param int $runid The run.
+     * @param int $courseid Its course.
+     * @return int The course module, or 0 where there is none or more than one.
+     */
+    public static function unbound(int $runid, int $courseid): int {
+        global $DB;
+
+        $found = $DB->get_fieldset_sql(
+            'SELECT cm.id
+               FROM {course_modules} cm
+               JOIN {modules} m ON m.id = cm.module AND m.name = :name
+          LEFT JOIN {local_catquizlab_run} r ON r.testcmid = cm.id
+              WHERE cm.course = :courseid AND cm.idnumber = :mark AND cm.deletioninprogress = 0 AND r.id IS NULL',
+            ['name' => 'adaptivequiz', 'courseid' => $courseid, 'mark' => self::mark($runid)]
+        );
+
+        return count($found) === 1 ? (int) reset($found) : 0;
+    }
+
+    /**
+     * Add an activity to the lab's course while sittings of other runs are played in it.
+     *
+     * Moodle adds an activity in one transaction and, inside it, works out every final grade of the course again. That
+     * recalculation reads the course structure, which puts it into the cache all processes share — with an activity only
+     * this transaction can see. Until the commit every page of the course then ended with "Invalid course module ID" and
+     * HTTP 500, for everybody; after a rollback until something else in the course changed. With some ten thousand graded
+     * people in the course the recalculation took minutes (133 s for 5,000 people and 30 activities, MariaDB), and as
+     * long the course's row was locked, for which other setups waited 50 s and then failed. CLARA on 29.12.2026: each
+     * setup of the runs 110 to 113 took 400 to 575 s, runs 110 and 111 were stopped by it and 14 setups failed.
+     *
+     * So: the grades are not recalculated here but when somebody opens the gradebook, as Moodle does for its own form;
+     * one setup at a time adds an activity to a course, while no sitting of the lab has a request under way in it
+     * (course_gate, #217); and a failed one leaves nothing of itself in the cache.
+     *
+     * @param \stdClass $moduleinfo The activity.
+     * @param \stdClass $course The course.
+     * @param int $runid The run it is for, or 0.
+     * @param callable|null $after Called with the created module before the course is opened again.
+     * @return \stdClass What add_moduleinfo() returned.
+     * @throws \moodle_exception 'container:sectionbusy' when another setup keeps the course for too long.
+     */
+    public static function add_activity(
+        \stdClass $moduleinfo,
+        \stdClass $course,
+        int $runid = 0,
+        ?callable $after = null
+    ): \stdClass {
+        // The mark of Moodle's own form: a recalculation that takes long is put off.
+        $moduleinfo->frontend = true;
+
+        return course_gate::change(
+            (int) $course->id,
+            'addactivity',
+            static function () use ($moduleinfo, $course, $after): \stdClass {
+                $created = add_moduleinfo($moduleinfo, $course);
+                if (!$created instanceof \stdClass) {
+                    throw new \coding_exception('add_moduleinfo() returned no module');
+                }
+                if ($after !== null) {
+                    $after($created);
+                }
+
+                return $created;
+            },
+            $runid,
+            static fn(\stdClass $created): array => [(int) $created->coursemodule]
+        );
     }
 
     /**
@@ -364,8 +454,8 @@ class test_provisioner {
      * @param string $name The test name.
      * @param int $moduleid The adaptivequiz module id.
      * @param \stdClass $course The target course.
-     * @param array $quizsettings The catquiz settings from build_quizsettings().
-     * @param array $options Optional overrides (minquestions, maxquestions, ...).
+     * @param mixed[] $quizsettings The catquiz settings from build_quizsettings().
+     * @param mixed[] $options Optional overrides (minquestions, maxquestions, ...).
      * @return \stdClass
      */
     protected static function build_moduleinfo(
@@ -404,6 +494,9 @@ class test_provisioner {
             'maximumquestions' => $quizsettings['maxquestionsgroup']['catquiz_maxquestions'],
             'standarderror'   => 0,
             'grademethod'     => 1,
+            // A simulated test gives no grade: the gradebook would keep an entry and its history for every synthetic
+            // person, and nothing of the lab reads one. An engine that does not know the field ignores it.
+            'gradingmode'     => self::GRADING_OFF,
         ];
 
         foreach ($quizsettings as $key => $value) {

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/catquizlab/db" VERSION="20260810" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
+<XMLDB PATH="local/catquizlab/db" VERSION="2027010101" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -40,6 +40,7 @@
         <FIELD NAME="manifestjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Reproducibility manifest (plugin/engine versions, engine git hash, environment, seeds) — see classes/local/manifest.php."/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course the run's simulated users are enrolled in. Null until provisioned (E2.4)."/>
         <FIELD NAME="testcmid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Course-module id of the adaptivequiz CAT test for this run. Null until the engine-side test is created."/>
+        <FIELD NAME="testinstance" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The adaptivequiz instance of testcmid, persisted when the activity is bound (#161): the run's own activity, also after its course module is gone."/>
         <FIELD NAME="usermodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -212,6 +213,7 @@
         <INDEX NAME="personid-status" UNIQUE="false" FIELDS="personid, status"/>
         <INDEX NAME="status-leaseexpires" UNIQUE="false" FIELDS="status, leaseexpires"/>
         <INDEX NAME="status-runid" UNIQUE="false" FIELDS="status, runid"/>
+        <INDEX NAME="engineattemptid" UNIQUE="false" FIELDS="engineattemptid"/>
         <INDEX NAME="paramcleanup" UNIQUE="false" FIELDS="paramcleanup"/>
       </INDEXES>
     </TABLE>
@@ -254,14 +256,20 @@
       </KEYS>
     </TABLE>
 
-    <TABLE NAME="local_catquizlab_transfer" COMMENT="Log of run-package transfers between a node and the central hub (submit/fetch), with integrity hash and status.">
+    <TABLE NAME="local_catquizlab_transfer" COMMENT="Runs handed between an installation and the central hub (#203): one entry per run and counterpart. On the hub it holds the figures computed from the package, which lies in the file area hubpackage.">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
-        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Local run involved in the transfer (null on the hub side before mapping)."/>
-        <FIELD NAME="direction" TYPE="char" LENGTH="16" NOTNULL="true" SEQUENCE="false" COMMENT="submit (node to hub) or fetch (hub to node)."/>
-        <FIELD NAME="remotehost" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="Counterpart host URL."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The run here that was sent; null on the hub, where a received run is no run of this site."/>
+        <FIELD NAME="direction" TYPE="char" LENGTH="16" NOTNULL="true" SEQUENCE="false" COMMENT="submit (sent to a hub) or receive (on the hub)."/>
+        <FIELD NAME="remotehost" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="The address of the hub; on the hub the name the sender gives itself, which is told and not trusted."/>
         <FIELD NAME="payloadhash" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="Integrity hash of the run package (SHA-256)."/>
-        <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="0=pending, 10=sent, 20=acknowledged, 40=failed."/>
+        <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="0=pending, 20=accepted by the hub or, on the hub, figures ready, 40=failed."/>
+        <FIELD NAME="sourcekey" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="The counterpart: on the hub a hash of the account that sends, one per installation; on the sender a hash of the hub's address."/>
+        <FIELD NAME="runref" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="What the run is called between the two (run_package::runref())."/>
+        <FIELD NAME="sourceuserid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="On the hub: the account that sent it."/>
+        <FIELD NAME="bytes" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The size of the package."/>
+        <FIELD NAME="resultjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="On the hub: the figures computed from the package and where they differ from those it came with."/>
+        <FIELD NAME="error" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why it failed."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
       </FIELDS>
@@ -270,6 +278,7 @@
         <KEY NAME="runid" TYPE="foreign" FIELDS="runid" REFTABLE="local_catquizlab_run" REFFIELDS="id"/>
       </KEYS>
       <INDEXES>
+        <INDEX NAME="direction-sourcekey-runref" UNIQUE="true" FIELDS="direction, sourcekey, runref"/>
         <INDEX NAME="direction-status" UNIQUE="false" FIELDS="direction, status"/>
       </INDEXES>
     </TABLE>
@@ -315,6 +324,7 @@
         <FIELD NAME="heartbeat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Last sign of life. A worker that stops reporting is crashed, not merely slow."/>
         <FIELD NAME="startsat" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When a staggered worker begins to claim work; 0 for at once (#120)."/>
         <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When the current process took its slot. The row is reused across restarts, so timecreated is the identity's age, not the process's uptime (#124)."/>
+        <FIELD NAME="runtimefp" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="The runtime the current process runs on, bound by the server at registration (#196): worker code, Node, Puppeteer, browser and API contract. A process of another runtime than the released one gets no work."/>
         <FIELD NAME="generation" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="The current process's generation, new with every registration: every claim, heartbeat, report, stop and release names it, and one of an earlier process is refused (#184)."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
@@ -331,7 +341,7 @@
     <TABLE NAME="local_catquizlab_runlog" COMMENT="An append-only record of what happened to a run and why. Survives a reset: what went wrong on the second execution attempt is exactly what somebody needs while looking at the third.">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
-        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The run. Not a foreign key: the log outlives the run it describes."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The run. Not a foreign key: the log outlives the run it describes."/>
         <FIELD NAME="attemptno" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="Which execution attempt of this run. A reset starts a new one rather than overwriting the last."/>
         <FIELD NAME="event" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="What happened, from a fixed vocabulary."/>
         <FIELD NAME="stage" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Which provisioning stage, where one applies."/>
@@ -342,7 +352,7 @@
         <FIELD NAME="taskid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The ad-hoc task that was running, where one was."/>
         <FIELD NAME="taskclassname" TYPE="char" LENGTH="120" NOTNULL="false" SEQUENCE="false" COMMENT="Which task class, so a failure names the thing that failed."/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who caused it, where a person did."/>
-        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timecreatedms" TYPE="int" LENGTH="13" NOTNULL="false" SEQUENCE="false" COMMENT="When, in milliseconds: two entries of one second are ordered by this."/>
       </FIELDS>
       <KEYS>
@@ -350,6 +360,7 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="runattempt" UNIQUE="false" FIELDS="runid, attemptno"/>
+        <INDEX NAME="runid-id" UNIQUE="false" FIELDS="runid, id" COMMENT="The newest line of a run at the end of its index (#199): 100 runs with 50 000 lines, 111 ms without."/>
       </INDEXES>
     </TABLE>
     <TABLE NAME="local_catquizlab_debug" COMMENT="Operator and execution events while the debug mode is on. A ring buffer: it answers what just happened, not what happened last month.">
@@ -365,7 +376,7 @@
         <FIELD NAME="correlationid" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="One click, one id, carried through service, lifecycle, task and worker. Without it the entries are a list of things that happened near each other."/>
         <FIELD NAME="taskclassname" TYPE="char" LENGTH="120" NOTNULL="false" SEQUENCE="false" COMMENT="The task that was running, where one was."/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
-        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timecreatedms" TYPE="int" LENGTH="13" NOTNULL="false" SEQUENCE="false" COMMENT="When, in milliseconds: two entries of one second are ordered by this."/>
         <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The sitting, where the entry is about one."/>
         <FIELD NAME="workerid" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="The worker, where the entry is about one."/>
@@ -377,19 +388,28 @@
       <INDEXES>
         <INDEX NAME="timecreated" UNIQUE="false" FIELDS="timecreated"/>
         <INDEX NAME="correlationid" UNIQUE="false" FIELDS="correlationid"/>
+        <INDEX NAME="workerid" UNIQUE="false" FIELDS="workerid"/>
+        <INDEX NAME="attemptid" UNIQUE="false" FIELDS="attemptid"/>
       </INDEXES>
     </TABLE>
     <TABLE NAME="local_catquizlab_execqueue" COMMENT="Experiments waiting to be run, in the order they were asked for. Persistent because a queue held in a task's memory forgets everything the moment cron restarts.">
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
-        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment to run."/>
-        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="waiting, running, finished or cancelled."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The experiment to run."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="waiting" SEQUENCE="false" COMMENT="waiting, running, finished or cancelled."/>
         <FIELD NAME="position" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Where in the line it stands; the order somebody asked for is the order they get."/>
         <FIELD NAME="reason" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why it stopped, where it did."/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who queued it."/>
-        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timestarted" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
         <FIELD NAME="timefinished" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="intent" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false" COMMENT="The execution order's pending lifecycle intent (#186): prepare, continue or resume; null when nothing is pending. The authoritative order; a task only carries it out."/>
+        <FIELD NAME="intentrun" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="For a resume or continue intent: the one run it concerns, 0 for all."/>
+        <FIELD NAME="generation" TYPE="char" LENGTH="32" NOTNULL="false" SEQUENCE="false" COMMENT="The order's generation: new with every acceptance; a task of an earlier generation does nothing (#186)."/>
+        <FIELD NAME="planned" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="How many runs the order's plan has (the expanded sweep), fixed at acceptance (#186)."/>
+        <FIELD NAME="planhash" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Fingerprint of the planned cells (cellkey and replication), fixed at acceptance (#186)."/>
+        <FIELD NAME="confirmed" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The artefacts confirmed so far (JSON: runs created, section, activities), written where they are created (#186)."/>
+        <FIELD NAME="stopped" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The runs an operator's stop of this experiment cancelled (JSON list): what its resume continues, and nothing else (#194)."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -415,6 +435,7 @@
         <FIELD NAME="diagnosis" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The reported error taken apart: phase, url, errorcode, exception, file, line, answers, slot. JSON."/>
         <FIELD NAME="correlationid" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="The request this execution was reported in, to find it in the log."/>
         <FIELD NAME="reasoncode" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Normalised reason the execution ended: a technical failure or the test's own end."/>
+        <FIELD NAME="engine" TYPE="char" LENGTH="120" NOTNULL="false" SEQUENCE="false" COMMENT="The engine the execution began or went on under: versions of local_catquiz, mod_adaptivequiz and the adapter, and the commit (#198). Null: not recorded."/>
       </FIELDS>
       <KEYS>
         <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
@@ -422,6 +443,7 @@
       <INDEXES>
         <INDEX NAME="attemptid-id" UNIQUE="false" FIELDS="attemptid, id"/>
         <INDEX NAME="runid-outcome" UNIQUE="false" FIELDS="runid, outcome"/>
+        <INDEX NAME="runid-id" UNIQUE="false" FIELDS="runid, id" COMMENT="The newest event of a run at the end of its index (#199)."/>
         <INDEX NAME="runid-reasoncode" UNIQUE="false" FIELDS="runid, reasoncode"/>
         <INDEX NAME="timecreated-outcome" UNIQUE="false" FIELDS="timecreated, outcome" COMMENT="The load guard's window over the whole installation (#124)."/>
       </INDEXES>
@@ -467,6 +489,264 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="attemptid-engineattemptid" UNIQUE="true" FIELDS="attemptid, engineattemptid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_remeasure" COMMENT="Sittings approved to be measured again from the first question (#215): one row per sitting and generation, with what the sitting held before.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="Its run."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment."/>
+        <FIELD NAME="generation" TYPE="int" LENGTH="4" NOTNULL="true" SEQUENCE="false" COMMENT="1 for the first new measurement of the sitting, then counting on."/>
+        <FIELD NAME="batch" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="The confirmation it was approved with; a confirmation sent twice has the same."/>
+        <FIELD NAME="kind" TYPE="char" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="exhausted (failed for good) or technical (collected with a technical end)."/>
+        <FIELD NAME="reasoncode" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="How the measurement before ended."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="approved, requeued or refused."/>
+        <FIELD NAME="refusal" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="Why it was refused when its turn came."/>
+        <FIELD NAME="note" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="Why, as the person wrote it."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who approved it."/>
+        <FIELD NAME="oldstatus" TYPE="int" LENGTH="2" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting's status when approved; another one since refuses it."/>
+        <FIELD NAME="oldexecutionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Its last execution when approved."/>
+        <FIELD NAME="oldengineattemptid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The engine attempt it was bound to."/>
+        <FIELD NAME="oldtries" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="oldruntimems" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="tracejson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The trace it held."/>
+        <FIELD NAME="digestjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Its digest."/>
+        <FIELD NAME="completionjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The verdict on its end."/>
+        <FIELD NAME="lasterror" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timedone" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When it was put back or refused."/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="attemptid-generation" UNIQUE="true" FIELDS="attemptid, generation"/>
+        <INDEX NAME="runid-state" UNIQUE="false" FIELDS="runid, state"/>
+        <INDEX NAME="experimentid-state" UNIQUE="false" FIELDS="experimentid, state"/>
+        <INDEX NAME="batch" UNIQUE="false" FIELDS="batch"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_recovery" COMMENT="Incomplete sittings a person confirmed to be put back (#221): one row per confirmation and sitting, with how it stood when it was shown and what became of it.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The run."/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting."/>
+        <FIELD NAME="batch" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="The confirmation; one sent twice has the same."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who confirmed it."/>
+        <FIELD NAME="oldstatus" TYPE="int" LENGTH="2" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting's status when shown."/>
+        <FIELD NAME="oldexecutionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Its last execution when shown."/>
+        <FIELD NAME="oldleaseexpires" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When its lease had run out."/>
+        <FIELD NAME="mark" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="The start of a SHA-256 over its status, tries, execution, lease, due time, error, engine attempt, last change and account: another one leaves it as it is."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="approved, changed or left."/>
+        <FIELD NAME="outcome" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false" COMMENT="How it was changed, or why it was left."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timedone" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="batch-attemptid" UNIQUE="true" FIELDS="batch, attemptid"/>
+        <INDEX NAME="runid-state" UNIQUE="false" FIELDS="runid, state"/>
+        <INDEX NAME="attemptid" UNIQUE="false" FIELDS="attemptid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_coursegate" COMMENT="Who may be in a course while its structure is changed (#217): one row per course, compared and set at every step.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="open" SEQUENCE="false" COMMENT="open, closing, changing or checking."/>
+        <FIELD NAME="generation" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Counted up by every closing."/>
+        <FIELD NAME="owner" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="The process that closed it: host, process number, random part."/>
+        <FIELD NAME="what" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="What is changed."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The run it is changed for, or 0."/>
+        <FIELD NAME="detail" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The last change's time line, as JSON: numbers only."/>
+        <FIELD NAME="timechanged" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="courseid" UNIQUE="true" FIELDS="courseid"/>
+        <INDEX NAME="state" UNIQUE="false" FIELDS="state"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_gatehold" COMMENT="The sittings that hold while their course is changed (#217): one row per execution and closing, gone when the course is open again.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="generation" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The closing it answers."/>
+        <FIELD NAME="executionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="course-generation-execution" UNIQUE="true" FIELDS="courseid, generation, executionid"/>
+        <INDEX NAME="attemptid" UNIQUE="false" FIELDS="attemptid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_globalop" COMMENT="The operations of the global execution control (#194): one row per pause, stop or resume — who, when, why, how it went. The audit; the mode itself is one configuration value.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="seq" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The control's sequence number this operation set."/>
+        <FIELD NAME="kind" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="pause, stop or resume."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="open, done or superseded."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The operator."/>
+        <FIELD NAME="reason" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why, as the operator wrote it."/>
+        <FIELD NAME="result" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Counts, as JSON; no content, no personal data."/>
+        <FIELD NAME="error" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the operation is not finished yet, where it is not."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timefinished" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="seq" UNIQUE="false" FIELDS="seq"/>
+        <INDEX NAME="state" UNIQUE="false" FIELDS="state"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_importlog" COMMENT="What an archive import stored (#195): one row per entry, keyed by the import's token and the entry's content hash — a resubmitted or retried import stores nothing twice. The import's audit; no content of the definitions.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="token" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="The import's token, the same on a resubmission."/>
+        <FIELD NAME="entryhash" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-1 of the entry's bytes."/>
+        <FIELD NAME="path" TYPE="char" LENGTH="255" NOTNULL="true" SEQUENCE="false" COMMENT="The entry's path in the archive, normalised."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment it was stored as."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who imported it."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="tokenhash" UNIQUE="true" FIELDS="token, entryhash"/>
+        <INDEX NAME="experimentid" UNIQUE="false" FIELDS="experimentid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_classicref" COMMENT="Explicit CLASSIC references across campaigns (#198): one row per assignment of a source experiment's CLASSIC sittings to a target experiment, kept when revoked. Neither experiment's own data is changed or copied; pairing without an active row stays within the experiment.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="targetexperimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment whose targeted modes are compared with the reference."/>
+        <FIELD NAME="sourceexperimentid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The experiment whose CLASSIC sittings are the reference; read, never written."/>
+        <FIELD NAME="status" TYPE="int" LENGTH="2" NOTNULL="true" DEFAULT="1" SEQUENCE="false" COMMENT="1 active, 0 revoked. At most one active row per target."/>
+        <FIELD NAME="compatjson" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="The compatibility verdict at assignment: per cell the source and target runs, what was compared and why a cell is out (classic_reference::compatibility())."/>
+        <FIELD NAME="compathash" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of the identities compared (runs, pools, scale maps, profiles, seeds, engine): a later check that differs says the source or the target changed."/>
+        <FIELD NAME="note" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the reference was assigned, as the operator wrote it."/>
+        <FIELD NAME="usercreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="userrevoked" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timerevoked" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="revokereason" TYPE="text" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="activetarget" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="The target experiment while the row is active, null once revoked: its unique index is the database's guarantee of at most one active reference per target (two concurrent assigns cannot both be stored)."/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="targetexperimentid" TYPE="foreign" FIELDS="targetexperimentid" REFTABLE="local_catquizlab_experiment" REFFIELDS="id"/>
+        <KEY NAME="sourceexperimentid" TYPE="foreign" FIELDS="sourceexperimentid" REFTABLE="local_catquizlab_experiment" REFFIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="targetstatus" UNIQUE="false" FIELDS="targetexperimentid, status"/>
+        <INDEX NAME="activetarget" UNIQUE="true" FIELDS="activetarget"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_revision" COMMENT="The revision of each run's stored data (#199): a counter raised in the transaction of every change of what its results are made of.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="revision" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="1" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+        <KEY NAME="runid" TYPE="foreign-unique" FIELDS="runid" REFTABLE="local_catquizlab_run" REFFIELDS="id"/>
+      </KEYS>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_snapshot" COMMENT="Derived results of finished runs and experiments (#199), each of one revision; can be deleted at any time and is built again.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="entrykey" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of what the entry is of: run or experiment, name, normalised selection, language."/>
+        <FIELD NAME="experimentid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The run of a block of observations, 0 for a view."/>
+        <FIELD NAME="name" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="revision" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="SHA-256 of the run revisions, reference, settings, versions and format it was read at; served for no other."/>
+        <FIELD NAME="checksum" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="bytes" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="buildms" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="entries" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="For the head of a run's blocks: how many there are."/>
+        <FIELD NAME="payload" TYPE="text" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timeused" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="entrykey" UNIQUE="true" FIELDS="entrykey"/>
+        <INDEX NAME="experimentid" UNIQUE="false" FIELDS="experimentid"/>
+        <INDEX NAME="runid" UNIQUE="false" FIELDS="runid"/>
+        <INDEX NAME="timeused" UNIQUE="false" FIELDS="timeused"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_budget" COMMENT="What work holds a share of the site&apos;s capacity, and what waits for one (#218).">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="kind" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="setup" SEQUENCE="false" COMMENT="setup or bulk."/>
+        <FIELD NAME="object" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="What the work is for, such as run:12."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="10" NOTNULL="true" DEFAULT="waiting" SEQUENCE="false" COMMENT="waiting or held."/>
+        <FIELD NAME="slot" TYPE="int" LENGTH="4" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The numbered lock that proves the holder is there."/>
+        <FIELD NAME="owner" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="The process: host, process number, random part."/>
+        <FIELD NAME="reason" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="Why it waits."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="taskid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The task that asks again."/>
+        <FIELD NAME="checks" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="How often it was asked for in vain."/>
+        <FIELD NAME="nextcheck" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When it was first asked for: its place among those that wait."/>
+        <FIELD NAME="timechanged" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="kindobject" UNIQUE="true" FIELDS="kind, object"/>
+        <INDEX NAME="state" UNIQUE="false" FIELDS="state, kind, timecreated"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_chain" COMMENT="Mass work done packet by packet (#219): one row per object, phase and generation.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="object" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="What it is done to, such as run:12."/>
+        <FIELD NAME="phase" TYPE="char" LENGTH="40" NOTNULL="true" DEFAULT="work" SEQUENCE="false" COMMENT="Which mass work."/>
+        <FIELD NAME="generation" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="Which occasion: another one is another chain."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="12" NOTNULL="true" DEFAULT="running" SEQUENCE="false" COMMENT="running, done, failed or superseded."/>
+        <FIELD NAME="packet" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Packets confirmed; the next one has this number."/>
+        <FIELD NAME="lastid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The cursor: the last record confirmed."/>
+        <FIELD NAME="done" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Records confirmed."/>
+        <FIELD NAME="total" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="Records in all, or null where it is not known."/>
+        <FIELD NAME="unit" TYPE="char" LENGTH="20" NOTNULL="true" DEFAULT="records" SEQUENCE="false"/>
+        <FIELD NAME="tries" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Failures of the packet that is next."/>
+        <FIELD NAME="taskid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The task of the next packet."/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="data" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="What the work needs, as JSON."/>
+        <FIELD NAME="carry" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="What a packet hands to the next one, as JSON."/>
+        <FIELD NAME="error" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="Why the last try failed."/>
+        <FIELD NAME="maxms" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The longest packet."/>
+        <FIELD NAME="maxqueries" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The most queries of a packet."/>
+        <FIELD NAME="maxmemory" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="The most memory a packet added, in bytes."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who asked for it."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timechanged" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="what" UNIQUE="true" FIELDS="object, phase, generation"/>
+        <INDEX NAME="state" UNIQUE="false" FIELDS="state, timechanged"/>
+        <INDEX NAME="runid" UNIQUE="false" FIELDS="runid"/>
       </INDEXES>
     </TABLE>
   </TABLES>

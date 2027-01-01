@@ -212,21 +212,26 @@ vendor/bin/behat --config ~/moodledata_behat/behatrun/behat/behat.yml \
     --tags @local_catquizlab
 ```
 
+Die lokale Pflicht-QS vor jeder Lieferung ist `tools/qs.sh` (`make qs`, siehe `release-gate.md` Abschnitt 5).
 `make check` im Plugin-Verzeichnis bündelt die statischen Prüfungen, sofern
 `moodle-plugin-ci` verfügbar ist; die Einzelaufrufe oben decken dieselben Gates
 auch ohne es ab.
 
 ## 11. Engine-Plugins
 
-Die Suite erkennt `local_catquiz` und `mod_adaptivequiz` zur Laufzeit
-(`classes/local/environment.php`) und schaltet ohne sie sauber ab — deshalb ist
-sie in dieser Umgebung ohne Engine installierbar und die Tests bleiben grün.
-Für einen echten Durchlauf werden zusätzlich gebraucht:
+`version.php` erklärt die drei Engine-Plugins zu harten Abhängigkeiten: Ohne sie
+(oder mit älteren Versionen) verweigert Moodle Installation und Upgrade. Sie
+gehören also vor oder zusammen mit der Suite in die Umgebung:
 
 - `local_catquiz` (CAT-Engine, liefert die Strategiekonstanten und die
   catmodel-Subplugins),
 - `mod_adaptivequiz` (Trägeraktivität),
 - `adaptivequizcatmodel_catquiz` (Brücke zwischen beiden).
+
+`local_catquiz` braucht seinerseits `local_wunderbyte_table`. Die Mindestversionen
+stehen in `version.php`, die in der CI verwendeten Stände in `.github/engine-pins.env`.
+Zusätzlich prüft die Suite die Engine zur Laufzeit (`classes/local/environment.php`)
+und meldet auf der Einstellungsseite, was fehlt oder nicht passt.
 
 Beim Aktualisieren dieser Plugins gilt: Engine-Interna nie raten, sondern im
 Quellcode nachsehen. Die Strategiekonstanten stehen in `local_catquiz/lib.php`,

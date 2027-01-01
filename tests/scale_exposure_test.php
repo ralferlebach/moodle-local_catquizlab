@@ -214,9 +214,11 @@ final class scale_exposure_test extends \advanced_testcase {
                 'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
                 'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
                 'tracejson' => json_encode($trace + ['finaltheta' => $global + 0.1, 'finalse' => 0.4,
+                    'finalsesource' => 'engine-root',
                     'stopreason' => 'se', 'scaleabilities' => array_fill_keys($scales, $global + 0.2),
                     // Each scale's standard error, as the engine stores it: the run's rules ask for one (#112).
-                    'scalestandarderrors' => array_fill_keys($scales, 0.4)]),
+                    'scalestandarderrors' => array_fill_keys($scales, 0.4),
+                        'scalesesource' => array_fill_keys(array_keys(array_fill_keys($scales, 0.4)), 'engine-scale')]),
             ]);
         }
 
@@ -299,7 +301,8 @@ final class scale_exposure_test extends \advanced_testcase {
         $this->setAdminUser();
         $runid = $this->run_with(['items' => [1, 2, 3, 4, 5, 6], 'nitems' => 6,
             'responses' => [1 => 1.0, 2 => 0.0, 3 => 1.0, 4 => 0.0, 5 => 1.0, 6 => 1.0],
-            'scalestandarderrors' => [2001 => 0.42, 2002 => 0.95]]);
+            'scalestandarderrors' => [2001 => 0.42, 2002 => 0.95],
+                'scalesesource' => array_fill_keys(array_keys([2001 => 0.42, 2002 => 0.95]), 'engine-scale')]);
         $filter = ['runid' => $runid, 'validity' => 'all'];
 
         $html = (new results_page(new results_query($filter), 'subscales', $filter))->render_tab();

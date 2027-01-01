@@ -62,7 +62,7 @@ class collect_attempts extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         $data = $this->get_custom_data();
@@ -71,10 +71,19 @@ class collect_attempts extends \core\task\adhoc_task {
             return;
         }
 
-        $result = attempt_collector::collect_run($runid);
+        // A packet here, the rest in the background (#219). The task is the occasion: run again, it goes on with its chain.
+        $chain = \local_catquizlab\local\mass_chain::begin(
+            \local_catquizlab\local\run_packets::COLLECT,
+            'run:' . $runid,
+            (int) $this->get_id() > 0 ? 'task' . (int) $this->get_id() : '',
+            [],
+            $runid,
+            \local_catquizlab\local\attempt_collector::collectable($runid)
+        );
+        $carry = (array) json_decode((string) $chain->carry, true);
         mtrace(
-            "local_catquizlab: collected {$result['collected']}/{$result['candidates']} attempt(s) "
-            . "for run {$runid} in {$result['runtimems']} ms."
+            'local_catquizlab: collected ' . (int) ($carry['collected'] ?? 0) . '/' . (int) $chain->total
+            . " attempt(s) for run {$runid}" . ($chain->state === \local_catquizlab\local\mass_chain::DONE ? '.' : ' so far.')
         );
     }
 }

@@ -134,7 +134,7 @@ Der Backlog E0–E7 ist vollständig umgesetzt. Kernkomponenten (Klassen unter `
 
 **Auswertung (E4):** `metrics` (Bias/RMSE/MAE/Korrelation/Testlänge/SE/Exposition), `diagnostics` (Spearman/Top-k/nDCG/Konfusion/Precision-Recall, SE-Toleranz), `subscale_evaluator` (per-Subskala-DPF gegen Ground Truth), `trend_analysis` (Stabilität/Trend/Konvergenz), `result_aggregator` + Task `aggregate_results` (global + Stratum + DPF), Report-UI `report.php`/`report_builder` (Tabellen + Moodle-Charts).
 
-**Hub-Modus (E5):** `transfer_package` (Paketbau, SHA-256-Integrität, Ingest, Cross-Instance-Aggregation), WS `hub_submit_run`/`hub_fetch_results`, Hub-Settings.
+**Hub-Modus (E5, seit #203 neu):** `run_package` (Paket und Vertrag), `hub` (Annahme, Neuberechnung, Vergleich), `hub_client` und `cli/hub_transfer.php` (Senden), Vertrag in `docs/dev/hub-vertrag.md`, WS `hub_submit_run`/`hub_fetch_results`, Hub-Settings.
 
 **Export (E6):** `exporter` (csv/json/XML-Writer + xlsx/ods über Dataformat), `answer_matrix` (Personen×Items, Nachfolger getit-horst), `export_dataset` (Ebenen raw/groundtruth/metrics × Umfang run/experiment/tier), `run_exporter` + Task `export_run`, `local_catquizlab_pluginfile` (Auslieferung).
 
@@ -150,7 +150,7 @@ Der Backlog E0–E7 ist vollständig umgesetzt. Kernkomponenten (Klassen unter `
 - `local_catquiz_items` (`componentname='question'`, `componentid=questionid`, `catscaleid`, `contextid`, `activeparamid`) + `local_catquiz_itemparams` (`model`, `difficulty`, `discrimination`, `guessing`); Item-Skalen-Verknüpfung über `catscale::add_or_update_testitem_to_scale`.
 - `local_catquiz_personparams` der Live-Instanz trägt `attemptid` + `standarderror` (die gebündelte install.xml war älter).
 
-**Test-/CI-Strategie:** Reine Logik (Statistik, Planung, Templating, Paketbau) ist per PHPUnit abgedeckt; engine-berührende Pfade sind über `environment`-Guards gekapselt (ohne Engine No-op/`skipped`), sodass das Plugin stand-alone installiert und die CI (phpcs/phpmd `|| true`/PHPUnit/Behat über MOODLE_405/502) grün bleibt. Die engine-abhängigen Pfade werden in der Ziel-Instanz verifiziert.
+**Test-/CI-Strategie:** Reine Logik (Statistik, Planung, Templating, Paketbau) ist per PHPUnit abgedeckt; engine-berührende Pfade sind über `environment`-Guards gekapselt (fehlt eine Engine-Funktion: No-op/`skipped`). Seit den harten Abhängigkeiten in `version.php` (`local_catquiz`, `mod_adaptivequiz`, `adaptivequizcatmodel_catquiz`) installiert Moodle das Plugin nur noch mit der Engine; die CI bringt sie in PHPUnit-, Behat-, Oberflächen- und Worker-Jobs mit, die Worker-Pipeline spielt echte Bearbeitungen.
 
 ---
 

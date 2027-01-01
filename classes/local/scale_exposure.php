@@ -88,7 +88,7 @@ class scale_exposure {
     /** @var string The direct counts do not add up to the assigned items. */
     public const CHECKSUM = 'checksum';
 
-    /** @var array[] The diagnostic classes of an item count: key, lowest, highest (null for open). */
+    /** @var array<array<mixed>> The diagnostic classes of an item count: key, lowest, highest (null for open). */
     public const CLASSES = [
         ['key' => '0', 'min' => 0, 'max' => 0],
         ['key' => '1', 'min' => 1, 'max' => 1],
@@ -103,12 +103,12 @@ class scale_exposure {
     /**
      * The items administered per scale in one sitting.
      *
-     * @param array $trace The sitting's trace: items (the question ids administered, in order),
+     * @param mixed[] $trace The sitting's trace: items (the question ids administered, in order),
      *      responses, and what the engine counted (enginevalidity, questionsperscale).
      * @param int $runid The run, for the item-to-scale mapping.
-     * @param array|null $map Question id => the scale it is filed under and its ancestors;
+     * @param mixed[]|null $map Question id => the scale it is filed under and its ancestors;
      *      the run's own mapping by default.
-     * @return array source, reason ('' where known), administered, assigned, unmapped (question ids),
+     * @return array<mixed> source, reason ('' where known), administered, assigned, unmapped (question ids),
      *      direct and cumulative (scale id => n), checksum (bool), diagnosis (codes),
      *      differences (scale id => [steps, engine]).
      */
@@ -172,15 +172,17 @@ class scale_exposure {
         }
         $exposure['source'] = self::SOURCE_STEPS;
 
-        // The engine's counts beside them: a difference is said, not settled.
+        // The engine's counts beside them: a difference is said, not settled — each kind once.
+        $said = [];
         foreach ($engine as $scaleid => $n) {
-            $steps = (int) ($cumulative[$scaleid] ?? 0);
+            $steps = ($cumulative[$scaleid] ?? 0);
             if ($n === $steps) {
                 continue;
             }
             $exposure['differences'][$scaleid] = ['steps' => $steps, 'engine' => $n];
             $code = $n < $steps ? self::ENGINE_LOWER : self::ENGINE_HIGHER;
-            if (!in_array($code, $exposure['diagnosis'], true)) {
+            if (!isset($said[$code])) {
+                $said[$code] = true;
                 $exposure['diagnosis'][] = $code;
             }
         }
@@ -191,10 +193,10 @@ class scale_exposure {
     /**
      * Without steps: the engine's counts where they are consistent, unknown otherwise.
      *
-     * @param array $exposure The exposure so far.
-     * @param array $engine Scale id => the engine's count.
-     * @param array $map Question id => scale chain, to tell the scales nothing is filed under directly.
-     * @return array
+     * @param mixed[] $exposure The exposure so far.
+     * @param mixed[] $engine Scale id => the engine's count.
+     * @param mixed[] $map Question id => scale chain, to tell the scales nothing is filed under directly.
+     * @return array<mixed>
      */
     protected static function without_steps(array $exposure, array $engine, array $map): array {
         $exposure['reason'] = self::NO_STEPS;
@@ -233,7 +235,7 @@ class scale_exposure {
     /**
      * What the engine counted per scale: its progress where the trace keeps it, its debug context otherwise.
      *
-     * @param array $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @return array<int, int> Scale id => items.
      */
     protected static function engine_counts(array $trace): array {
@@ -261,7 +263,7 @@ class scale_exposure {
     /**
      * The items administered on one scale: a number, zero included, or null where it is not known.
      *
-     * @param array $exposure From reconstruct().
+     * @param mixed[] $exposure From reconstruct().
      * @param int $scaleid The scale.
      * @return int|null Null for unknown; 0 only where it is certain that none was administered.
      */

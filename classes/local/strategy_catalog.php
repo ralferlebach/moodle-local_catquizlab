@@ -41,7 +41,7 @@ namespace local_catquizlab\local;
  *
  * The engine's numeric ids are read from its constants at runtime. The values
  * listed here are the documented contract used when the engine is absent — in
- * CI and stand-alone installs — so the settings builder stays testable. They
+ * unit tests — so the settings builder stays testable. They
  * are never used to override a constant the engine actually defines.
  */
 class strategy_catalog {
@@ -50,7 +50,7 @@ class strategy_catalog {
      *
      * Names and descriptions are language strings: strategycat:<key> and strategycat:<key>_desc.
      *
-     * @var array<string, array{constant: string, contractid: int}>
+     * @var array<string, array{constant: string, contractid: int, enforcespersubscaleminimum?: bool}>
      */
     protected const CATALOG = [
         'fastest'    => [
@@ -137,7 +137,7 @@ class strategy_catalog {
     /**
      * All descriptors, keyed by strategy key.
      *
-     * @return array<string, array>
+     * @return array<string, array<mixed>>
      */
     public static function all(): array {
         $out = [];
@@ -183,7 +183,7 @@ class strategy_catalog {
             throw new \moodle_exception('strategy:engineincompatible', 'local_catquizlab', '', $constant);
         }
 
-        return (int) self::CATALOG[$key]['contractid'];
+        return self::CATALOG[$key]['contractid'];
     }
 
     /**
@@ -535,7 +535,7 @@ class strategy_catalog {
      */
     public const REFERENCE_ENGINE = [1, 3, 4, 5, 7, 8];
 
-    /** @var array|null The engine's strategies as read in this request. */
+    /** @var array<mixed>|null The engine's strategies as read in this request. */
     protected static ?array $enginestrategies = null;
 
     /**
@@ -589,7 +589,7 @@ class strategy_catalog {
             return '';
         }
 
-        return trim((string) ($info->release ?? '') . ' (' . (string) ($info->versiondisk ?? '') . ')');
+        return trim((string) ($info->release ?? '') . ' (' . (string) $info->versiondisk . ')');
     }
 
     /**
@@ -628,6 +628,8 @@ class strategy_catalog {
             $kept->set('strategies', $fingerprint);
         }
 
+        // What the engine says its strategies are; checked one by one below.
+        /** @var array<mixed> $objects */
         $objects = [];
         try {
             if (class_exists('\local_catquiz\teststrategy\info')) {
@@ -642,6 +644,9 @@ class strategy_catalog {
         // Without the API, the classes as the engine itself reads them.
         if ($objects === []) {
             foreach ($current as $classname) {
+                if (!class_exists($classname)) {
+                    continue;
+                }
                 try {
                     $objects[] = new $classname();
                 } catch (\Throwable $ignored) {
@@ -684,7 +689,7 @@ class strategy_catalog {
      * not be chosen), when this plugin would offer one the engine does not
      * play (it could only fail), or when there is nothing to compare.
      *
-     * @return array{ok: bool, engineversion: string, engine: array, unknown: int[], phantom: string[]}
+     * @return array{ok: bool, engineversion: string, engine: array<mixed>, unknown: int[], phantom: string[]}
      */
     public static function catalogue_check(): array {
         $engine = self::engine_strategies();

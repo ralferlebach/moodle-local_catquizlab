@@ -147,7 +147,40 @@ final class experiment_definition_test extends \advanced_testcase {
             'no tests'            => [function (array &$d): void {
                 unset($d['tests']);
             }],
+            'text as a budget the strategy does not read' => [function (array &$d): void {
+                $d['budgets']['subscale']['minitems'] = 'three';
+            }],
+            'text as an error bound' => [function (array &$d): void {
+                $d['budgets']['se']['max'] = 'one';
+            }],
+            'text as a delay'     => [function (array &$d): void {
+                $d['timing']['faildelay'] = 'soon';
+            }],
+            'a number without end' => [function (array &$d): void {
+                $d['budgets']['se']['min'] = INF;
+            }],
+            'more runs than can be' => [function (array &$d): void {
+                $d['replications'] = experiment_definition::MAX_RUNS + 1;
+            }],
+            'more cells than can be' => [function (array &$d): void {
+                $d['sweep'] = ['maxcells' => 1, 'factors' => array_fill_keys(
+                    ['stratum', 'severity', 'variant', 'model'],
+                    range(1, 20)
+                )];
+            }],
         ];
+    }
+
+    /**
+     * The largest plan there can be is taken, with an unlimited maximum and values left empty.
+     *
+     * @return void
+     */
+    public function test_the_largest_plan(): void {
+        $data = experiment_definition::example_baseline();
+        $data['replications'] = experiment_definition::MAX_RUNS;
+        $data['budgets']['subscale'] = ['minitems' => '', 'maxitems' => experiment_definition::UNLIMITED];
+        $this->assertSame([], (new experiment_definition($data))->validate()['errors']);
     }
 
     /**

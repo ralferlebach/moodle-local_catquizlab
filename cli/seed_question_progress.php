@@ -49,7 +49,7 @@ if ($options['help']) {
 
 global $DB;
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 if (!$DB->get_manager()->table_exists('adaptivequiz_attempt')) {
     cli_error('mod_adaptivequiz is not installed.');
 }
@@ -87,7 +87,10 @@ $module = (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']);
 $instance = 900000 + $runid;
 $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => SITEID, 'module' => $module,
     'instance' => $instance, 'section' => 0, 'visible' => 0, 'added' => time()]);
+// The full binding the claim checks (#187): course module, its course and the instance recorded with the run.
 $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'courseid', SITEID, ['id' => $runid]);
+$DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
 
 $user = create_user_record('catquizlab_qprogress_' . $runid, random_string(16));
 $personid = (int) $DB->insert_record('local_catquizlab_person', (object) [
@@ -112,7 +115,7 @@ $attemptid = (int) $DB->insert_record('local_catquizlab_attempt', (object) [
     'leaseowner' => $worker, 'leaseexpires' => time() + 3600, 'timecreated' => time(), 'timemodified' => time(),
 ]);
 // As job_claim hands it out (#173): the STARTED row's id is the execution.
-$execution = (int) attempt_history::record(
+$execution = attempt_history::record(
     $attemptid,
     attempt_history::STARTED,
     ['workerid' => $worker, 'tryno' => 1, 'executionid' => 0]

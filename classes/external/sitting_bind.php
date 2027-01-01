@@ -20,6 +20,8 @@ use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
+use local_catquizlab\local\engine_identity;
+use local_catquizlab\local\lease_fence;
 
 /**
  * Bind the activity attempt the browser is in to its sitting, and say where it stands (#173).
@@ -54,6 +56,12 @@ class sitting_bind extends external_api {
                 VALUE_DEFAULT,
                 0
             ),
+            'generation' => new external_value(
+                PARAM_ALPHANUMEXT,
+                'The calling process\'s generation (#184, #222): only the process that was handed the sitting binds.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -64,14 +72,22 @@ class sitting_bind extends external_api {
      * @param int $qubaid The question usage the browser shows.
      * @param string $workerid The calling worker.
      * @param int $execution The execution's identity it was handed the sitting with.
-     * @return array
+     * @param string|null $generation The calling process's generation; null for a caller within PHP that is no worker process.
+     * @return array<mixed>
      */
-    public static function execute(int $attemptid, int $qubaid, string $workerid, int $execution = 0): array {
+    public static function execute(
+        int $attemptid,
+        int $qubaid,
+        string $workerid,
+        int $execution = 0,
+        ?string $generation = null
+    ): array {
         $params = self::validate_parameters(self::execute_parameters(), [
             'attemptid' => $attemptid,
             'qubaid' => $qubaid,
             'workerid' => $workerid,
             'executionid' => $execution,
+            'generation' => $generation ?? '',
         ]);
         $context = \context_system::instance();
         self::validate_context($context);
@@ -82,13 +98,24 @@ class sitting_bind extends external_api {
         [$had, $answer] = \local_catquizlab\local\sitting_lock::run(
             (int) $params['attemptid'],
             \local_catquizlab\local\sitting_lock::REPORT_WAIT,
-            static function () use ($params): array {
-                $answer = \local_catquizlab\local\engine_identity::bind(
+            static function () use ($params, $generation): array {
+                $fence = lease_fence::caller(
                     (int) $params['attemptid'],
-                    (int) $params['qubaid'],
                     (string) $params['workerid'],
-                    (int) $params['executionid']
-                );
+                    (int) $params['executionid'],
+                    $generation
+                )[1];
+                // The right worker id and execution from another process (#222): refused like any other that holds no lease.
+                $answer = $fence === lease_fence::OTHER_PROCESS
+                    ? ['found' => false, 'reason' => engine_identity::NOT_LEASE_HOLDER, 'engineattemptid' => 0, 'qubaid' => 0,
+                        'bound' => false, 'state' => '', 'questionsattempted' => 0, 'slots' => 0, 'timemodified' => 0,
+                        'newly' => false, 'fence' => $fence]
+                    : engine_identity::bind(
+                        (int) $params['attemptid'],
+                        (int) $params['qubaid'],
+                        (string) $params['workerid'],
+                        (int) $params['executionid']
+                    );
                 self::record_answer($params, $answer);
 
                 return $answer;
@@ -108,36 +135,38 @@ class sitting_bind extends external_api {
      * The history rows of a bind call, written with the sitting's lock held: a fence, a refusal once per execution and
      * reason, the baseline once per execution.
      *
-     * @param array $params The validated parameters.
-     * @param array $answer engine_identity::bind()'s answer.
+     * @param mixed[] $params The validated parameters.
+     * @param mixed[] $answer engine_identity::bind()'s answer.
      * @return void
      */
     protected static function record_answer(array $params, array $answer): void {
         global $DB;
 
-        if ((string) $answer['fence'] !== '') {
-            // A call of an execution that does not hold the lease (#173): said in the history, nothing bound.
-            $history = \local_catquizlab\local\attempt_history::class;
-            $history::record((int) $params['attemptid'], $history::STALE, [
-                'workerid' => (string) $params['workerid'] !== '' ? (string) $params['workerid'] : null,
-                'executionid' => (int) $params['executionid'],
-                'detail' => sprintf(
-                    'bind of usage %d by %s, execution #%d, fenced (%s): nothing bound',
-                    (int) $params['qubaid'],
-                    (string) $params['workerid'] !== '' ? (string) $params['workerid'] : '?',
-                    (int) $params['executionid'],
-                    (string) $answer['fence']
-                ),
-            ]);
+        // Another process under the same names leaves nothing, as with a report (#222).
+        if (!in_array((string) $answer['fence'], ['', lease_fence::OTHER_PROCESS], true)) {
+            // A call of an execution that does not hold the lease any more (#173): said in the history, nothing bound.
+            \local_catquizlab\local\attempt_history::late(
+                (int) $params['attemptid'],
+                (string) $params['workerid'],
+                (int) $params['executionid'],
+                // Not an end of the execution (#194 AK01): it was starting something.
+                ['reasoncode' => 'bind_fenced', 'detail' => \local_catquizlab\local\stored_text::to_store('bindfenced', (object) [
+                    'usage' => (int) $params['qubaid'],
+                    'worker' => (string) $params['workerid'],
+                    'execution' => (int) $params['executionid'],
+                    'fence' => (string) $answer['fence'],
+                ])]
+            );
         }
         // A refusal about the identity (R2-P0-1): kept in the history with its reason, once per execution and reason.
         // Busy and a fence are said above; a database that could not be asked decided nothing and leaves no row.
-        $transient = [\local_catquizlab\local\engine_identity::LOOKUP_FAILED,
-            \local_catquizlab\local\engine_identity::BIND_WRITE_UNKNOWN];
+        $transient = [engine_identity::LOOKUP_FAILED,
+            engine_identity::BIND_WRITE_UNKNOWN];
         $refused = empty($answer['found']) && (string) $answer['fence'] === '';
         if ($refused && !in_array((string) $answer['reason'], $transient, true)) {
             $history = \local_catquizlab\local\attempt_history::class;
-            $note = sprintf('bind of usage %d refused: %s', (int) $params['qubaid'], (string) $answer['reason']);
+            $note = \local_catquizlab\local\stored_text::to_store('bindrefused', (object) [
+                'usage' => (int) $params['qubaid'], 'why' => (string) $answer['reason']]);
             $already = $DB->record_exists_select(
                 'local_catquizlab_attemptlog',
                 'attemptid = :attemptid AND executionid = :executionid AND outcome = :outcome AND '
@@ -167,9 +196,12 @@ class sitting_bind extends external_api {
                 $history::record((int) $params['attemptid'], $history::BOUND, [
                     'workerid' => (string) $params['workerid'],
                     'engineattemptid' => (int) $answer['engineattemptid'],
-                    'detail' => (!empty($answer['newly']) ? 'bound' : 'confirmed') . ': usage ' . (int) $answer['qubaid']
-                        . ', ' . (int) $answer['questionsattempted'] . ' answered, ' . (int) $answer['slots'] . ' presented',
-                    'extra' => ['server' => \local_catquizlab\local\engine_identity::snapshot(
+                    'detail' => \local_catquizlab\local\stored_text::to_store(
+                        !empty($answer['newly']) ? 'bound' : 'confirmed',
+                        (object) ['usage' => (int) $answer['qubaid'], 'answered' => (int) $answer['questionsattempted'],
+                            'presented' => (int) $answer['slots']]
+                    ),
+                    'extra' => ['server' => engine_identity::snapshot(
                         (int) $params['attemptid'],
                         'sitting_bind'
                     )],
@@ -198,7 +230,7 @@ class sitting_bind extends external_api {
             'fence' => new external_value(
                 PARAM_ALPHANUMEXT,
                 'Why the caller does not hold the lease (no-identity, not-running, other-owner, other-execution, '
-                    . 'lease-expired); empty when it does.',
+                    . 'lease-expired, other-process); empty when it does.',
                 VALUE_DEFAULT,
                 ''
             ),

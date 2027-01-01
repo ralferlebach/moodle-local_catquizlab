@@ -60,16 +60,16 @@ class budget_feasibility {
      * What one strategy's budgets cannot do with this pool.
      *
      * @param string $strategy The strategy key.
-     * @param array $budgets 'globalmin', 'globalmax', 'subscalemin', 'subscalemax': int, or null for none or unlimited.
+     * @param mixed[] $budgets 'globalmin', 'globalmax', 'subscalemin', 'subscalemax': int, or null for none or unlimited.
      * @param int $leaves The number of subscales (leaf scales) of the pool.
      * @param int $itemspersubscale Items in each subscale.
-     * @return array[] Each: code, field (the budget to change), a (the string's parameters).
+     * @return array<array<mixed>> Each: code, field (the budget to change), a (the string's parameters).
      */
     public static function check(string $strategy, array $budgets, int $leaves, int $itemspersubscale): array {
         if (!strategy_catalog::has($strategy) || !strategy_catalog::uses($strategy, 'globalmax')) {
             return [];
         }
-        $num = static fn($v): ?int => ($v === null || $v === '' || experiment_definition::is_unlimited($v)) ? null : (int) $v;
+        $num = static fn(mixed $v): ?int => ($v === null || $v === '' || experiment_definition::is_unlimited($v)) ? null : (int) $v;
         $gmin = $num($budgets['globalmin'] ?? null);
         $gmax = $num($budgets['globalmax'] ?? null);
         $subscales = strategy_catalog::uses_subscales($strategy);
@@ -107,7 +107,7 @@ class budget_feasibility {
     /**
      * A problem as a sentence.
      *
-     * @param array $problem One of check()'s problems.
+     * @param mixed[] $problem One of check()'s problems.
      * @return string
      */
     public static function message(array $problem): string {
@@ -117,7 +117,7 @@ class budget_feasibility {
     /**
      * What the browser needs to apply the same rules while the form is filled in.
      *
-     * @return array strategies (key => label and what it uses) and messages (code => string with {$a->…} placeholders).
+     * @return array<mixed> strategies (key => label and what it uses) and messages (code => string with {$a->…} placeholders).
      */
     public static function client_rules(): array {
         $strategies = [];

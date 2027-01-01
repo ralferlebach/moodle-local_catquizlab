@@ -35,14 +35,14 @@ class research_reference {
     /** @var string[] Statistics of a described field. */
     public const STATS = ['n', 'mean', 'sd', 'se', 'ci95lo', 'ci95hi', 'median', 'q1', 'q3', 'min', 'max', 'units'];
 
-    /** @var array[] The rows while they are collected. */
+    /** @var array<array<mixed>> The rows while they are collected. */
     protected static array $rows = [];
 
     /**
      * The dashboard's figures for a filter.
      *
-     * @param array $filter The results filter.
-     * @return array[] Rows by COLUMNS.
+     * @param mixed[] $filter The results filter.
+     * @return array<array<mixed>> Rows by COLUMNS.
      */
     public static function figures(array $filter): array {
         self::$rows = [];
@@ -112,7 +112,8 @@ class research_reference {
         unset($rows);
         // What went in of what there was: the counting chain and the spread per strategy (#112, #157).
         $coverage = $query->scale_coverage();
-        $counts = ['sittings', 'measured', 'included', 'frominvalid', 'unestimated', 'unknownitems', 'withoutitems'];
+        $counts = ['sittings', 'measured', 'included', 'frominvalid', 'unestimated', 'unknownitems', 'unknownreference',
+            'withoutitems'];
         foreach ($counts as $count) {
             self::add('subscales', 'coverage', '', '', $count, 'count', $coverage[$count] ?? 0);
         }
@@ -259,7 +260,7 @@ class research_reference {
      * @param string $section The section.
      * @param string $groupby The grouping.
      * @param string $group The group.
-     * @param array $summary From local_analysis::summarise() or group().
+     * @param mixed[] $summary From local_analysis::summarise() or group().
      * @return void
      */
     protected static function local(string $tab, string $section, string $groupby, string $group, array $summary): void {
@@ -298,7 +299,7 @@ class research_reference {
      * A run's CAT parameters, as the test flow tab reads them.
      *
      * @param int $runid The run.
-     * @return array
+     * @return array<mixed>
      */
     protected static function cat_parameters(int $runid): array {
         global $DB;

@@ -123,4 +123,90 @@ final class test_provisioner_test extends \advanced_testcase {
         $off = test_provisioner::build_quizsettings('T', 1, [2, 3], ['timepenalty' => false]);
         $this->assertSame('0', $off['catquiz_lasttimeplayedpenalty']);
     }
+
+    /**
+     * An activity of the course, ready to be added once more.
+     *
+     * @param int $people How many people have a grade on it.
+     * @return array{0: \stdClass, 1: \stdClass} The module info and the course.
+     */
+    protected function another_activity(int $people): array {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/course/lib.php');
+        require_once($CFG->dirroot . '/course/modlib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $course = $this->getDataGenerator()->create_course();
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id, 'grade' => 100]);
+        grade_regrade_final_grades($course->id);
+        $itemid = $DB->get_field('grade_items', 'id', ['itemmodule' => 'quiz', 'iteminstance' => $quiz->id]);
+        $grades = [];
+        for ($i = 1; $i <= $people; $i++) {
+            $grades[] = (object) ['itemid' => $itemid, 'userid' => 900000 + $i, 'rawgrade' => 50, 'finalgrade' => 50];
+        }
+        $DB->insert_records('grade_grades', $grades);
+        [$course, $cm] = get_course_and_cm_from_cmid($quiz->cmid);
+        [, , , $info] = get_moduleinfo_data($cm->get_course_module_record(true), $course);
+        unset($info->id, $info->instance, $info->coursemodule, $info->update);
+        $info->section = 0;
+        $info->quizpassword = '';
+
+        return [$info, $course];
+    }
+
+    /**
+     * With many graded people in the course, adding an activity does not work out their grades again: that took minutes
+     * inside one transaction, in which every other page of the course failed (CLARA, 29.12.2026).
+     *
+     * @return void
+     */
+    public function test_an_activity_is_added_without_working_out_every_grade_again(): void {
+        [$info, $course] = $this->another_activity(101);
+
+        $made = test_provisioner::add_activity($info, $course);
+
+        $this->assertArrayHasKey((int) $made->coursemodule, get_fast_modinfo($course->id)->get_cms());
+        $this->assertSame(
+            1,
+            (int) \grade_item::fetch_course_item($course->id)->needsupdate,
+            'left to whoever opens the gradebook'
+        );
+    }
+
+    /**
+     * A course structure of a change that was rolled back does not stay in the cache all processes share.
+     *
+     * @return void
+     */
+    public function test_a_failed_addition_leaves_nothing_of_itself_in_the_course(): void {
+        global $DB;
+
+        [$info, $course] = $this->another_activity(1);
+        // As it is left behind: a revision ahead of the course's, with an activity that never came to be.
+        $known = get_fast_modinfo($course->id);
+        $ghost = clone $known->get_cms()[array_key_first($known->get_cms())]->get_course_module_record(true);
+        $cache = \cache::make('core', 'coursemodinfo');
+        $revision = (int) $DB->get_field('course', 'cacherev', ['id' => $course->id]);
+        $structure = $cache->get_versioned($course->id, $revision);
+        $ghost->cm = $ghost->id = 987654;
+        $ghost->mod = $ghost->modname;
+        $structure->modinfo[$ghost->cm] = $ghost;
+        $structure->cacherev = $revision + 20;
+        $cache->acquire_lock($course->id);
+        $cache->set_versioned($course->id, $revision + 20, $structure);
+        $cache->release_lock($course->id);
+        get_fast_modinfo($course->id, 0, true);
+        $this->assertArrayHasKey(987654, get_fast_modinfo($course->id)->get_cms(), 'taken for the course as it is');
+        $info->modulename = 'nosuchmodule';
+
+        try {
+            test_provisioner::add_activity($info, $course);
+            $said = 'added';
+        } catch (\moodle_exception $e) {
+            $said = $e->errorcode;
+        }
+        $this->assertSame('modulemissingcode', $said, 'the cause itself, not a second error');
+
+        $this->assertArrayNotHasKey(987654, get_fast_modinfo($course->id)->get_cms());
+    }
 }

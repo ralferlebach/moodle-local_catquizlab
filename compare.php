@@ -29,12 +29,12 @@ use local_catquizlab\local\export_dataset;
 use local_catquizlab\local\metrics;
 use local_catquizlab\local\run_registry;
 
-$experimentid = required_param('experimentid', PARAM_INT);
 $groupby = optional_param('groupby', 'strategy', PARAM_ALPHA);
 $metric = optional_param('metric', 'rmse', PARAM_ALPHANUMEXT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
 admin_externalpage_setup('local_catquizlab_manage');
+$experimentid = required_param('experimentid', PARAM_INT);
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
@@ -74,7 +74,7 @@ if ($action === 'export') {
     foreach ($dataset['rows'] as $row) {
         $cells = [];
         foreach ($dataset['columns'] as $column) {
-            $value = (string) ($row[$column] ?? '');
+            $value = (string) \local_catquizlab\local\spreadsheet_csv::cell((string) ($row[$column] ?? ''));
             $cells[] = '"' . str_replace('"', '""', $value) . '"';
         }
         $lines[] = implode(',', $cells);
@@ -103,7 +103,7 @@ echo \local_catquizlab\output\shell::render('results', optional_param('experimen
 echo $OUTPUT->heading(get_string('heading:compare', $component, format_string($experiment->name)));
 
 // Choosing what to compare and on which metric.
-$selector = html_writer::start_tag('form', ['method' => 'get', 'class' => 'form-inline mb-3']);
+$selector = html_writer::start_tag('form', ['method' => 'get', 'class' => 'd-flex flex-wrap align-items-center mb-3']);
 $selector .= html_writer::empty_tag('input', [
     'type' => 'hidden', 'name' => 'experimentid', 'value' => $experimentid,
 ]);
@@ -111,15 +111,15 @@ $groupmenu = [];
 foreach ($groupfactors as $factor) {
     $groupmenu[$factor] = get_string('form:' . $factor, $component);
 }
-$selector .= html_writer::select($groupmenu, 'groupby', $groupby, false, [
-    'class' => 'custom-select mr-2', 'aria-label' => get_string('compare:groupby', $component),
+$selector .= \local_catquizlab\output\menu::select($groupmenu, 'groupby', $groupby, false, [
+    'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:groupby', $component),
 ]);
 $metricmenu = [];
 foreach ($comparablemetrics as $name) {
     $metricmenu[$name] = $name;
 }
-$selector .= html_writer::select($metricmenu, 'metric', $metric, false, [
-    'class' => 'custom-select mr-2', 'aria-label' => get_string('compare:metric', $component),
+$selector .= \local_catquizlab\output\menu::select($metricmenu, 'metric', $metric, false, [
+    'class' => \local_catquizlab\output\bs::select() . ' me-2', 'aria-label' => get_string('compare:metric', $component),
 ]);
 $selector .= html_writer::empty_tag('input', [
     'type' => 'submit', 'class' => 'btn btn-secondary', 'value' => get_string('filter:apply', $component),

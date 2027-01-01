@@ -16,6 +16,20 @@ CI: `moodle-ci.yml` und `moodle-release.yml`, Job PHPUnit, R 4.3.3 gepinnt, `CAT
    (`R/plots.R`), Abdeckungsmatrix (`R/coverage.R`).
 5. Exit 0 ohne FAIL, sonst 1.
 
+## Zwei Arten von CSV
+
+| CSV | Für | Text, der wie eine Formel beginnt (`=`, `+`, `-`, `@`, auch hinter Leerzeichen) |
+|---|---|---|
+| Tabellen des Forschungsdatenpakets | R und andere Programme | unverändert, wie gespeichert; in eine Tabellenkalkulation als Text importieren |
+| Downloads der Seiten (Ergebnisse, Diagramme, Vergleich, CLASSIC-Paare) | Menschen, auch in einer Tabellenkalkulation | mit einem Apostroph davor, also Text; ohne das erste Zeichen steht das Original da |
+
+Zahlen bleiben in beiden unverändert, auch negative; ebenso jeder andere Text. Der JSON-Download enthält jeden Wert, wie er
+gespeichert ist. Code: `classes/local/spreadsheet_csv.php`, Test: `tests/spreadsheet_csv_test.php`.
+
+*English:* tables of the research package hold every value as stored, for programs; import them as text into a spreadsheet.
+CSV downloads of the pages are for people: text that begins like a formula gets an apostrophe in front, numbers and all other
+text are never changed, and the JSON download holds the original.
+
 ## Kennzahleninventur (DoD1)
 
 Jede Anzeige der sechs Tabs, ihre Definition, die Spalten, aus denen R sie rechnet, und ob sie verglichen wird.

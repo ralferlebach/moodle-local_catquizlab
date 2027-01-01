@@ -57,7 +57,7 @@ NO_LOAD = 5
 def load(path):
     """A JSON object from a file, or None when it is missing, unreadable or not an object."""
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             value = json.load(f)
     except (OSError, ValueError):
         return None
@@ -122,16 +122,16 @@ def resent_note(executions):
             'response') if n else ''
 
 
-def verdict(smoke, requests, smoke_exit, workers):
+def verdict(smoke, requestreport, smoke_exit, workers):
     """(result, reasons) of one step."""
     reasons = []
     if smoke is None:
         return 'FAIL', ['smoke.php left no summary: it did not get to define the experiment, or crashed']
-    if requests is None:
+    if requestreport is None:
         return 'FAIL', ['no request report for the step']
-    h5 = int(requests.get('http5xx') or 0)
-    fatals = int(requests.get('fatals') or 0)
-    nreq = int(requests.get('requests') or 0)
+    h5 = int(requestreport.get('http5xx') or 0)
+    fatals = int(requestreport.get('fatals') or 0)
+    nreq = int(requestreport.get('requests') or 0)
     if nreq <= 0:
         reasons.append('the server traced no request in the step')
     if h5:
@@ -191,9 +191,9 @@ def verdict(smoke, requests, smoke_exit, workers):
         if reasons:
             return 'FAIL', reasons
         idle = [s.get('idleseconds') for s in limit.get('sittings') or [] if s.get('idleseconds') is not None]
-        return 'CAPACITY', [f'NOT SUSTAINABLE at {workers} workers: '
-                            f'{late} of {queued} sitting(s) still answering at the limit (last answer at most '
-                            f'{max(idle) if idle else "?"} s before it), all {collected} collected '
+        return 'CAPACITY', [f'NOT SUSTAINABLE at {workers} workers: ' +
+                            f'{late} of {queued} sitting(s) still answering at the limit (last answer at most ' +
+                            f'{max(idle) if idle else "?"} s before it), all {collected} collected ' +
                             f'{after.get("seconds", "?")} s later, {valid} valid'
                             + (f', {json.dumps(others)}' if others else '') + '; no 5xx, no fatal, none failed']
     if said in ('overload', 'navigation'):
@@ -290,7 +290,7 @@ def safe_load(matrix, required=0):
     """
     rows = []
     try:
-        for line in open(matrix):
+        for line in open(matrix, encoding='utf-8'):
             try:
                 rows.append(json.loads(line))
             except ValueError:
@@ -417,8 +417,8 @@ def self_test():
          'FAIL'),
     ]
     bad = 0
-    for label, smoke, requests, code, workers, expected in cases:
-        got, why = verdict(smoke, requests, code, workers)
+    for label, smoke, requestreport, code, workers, expected in cases:
+        got, why = verdict(smoke, requestreport, code, workers)
         ok = got == expected
         bad += not ok
         print(('ok   ' if ok else 'FAIL ') + f'{label}: {got} (expected {expected}) — {"; ".join(why)}')
@@ -490,8 +490,8 @@ def main(argv):
         for problem in problems:
             print(problem)
         return 1 if problems else 0
-    smoke, requests = load(argv[1]), load(argv[2])
-    result, reasons = verdict(smoke, requests, int(argv[3]), int(argv[5]))
+    smoke, requestreport = load(argv[1]), load(argv[2])
+    result, reasons = verdict(smoke, requestreport, int(argv[3]), int(argv[5]))
     print(result)
     for reason in reasons:
         print(f'{result}: {reason}', file=sys.stderr)

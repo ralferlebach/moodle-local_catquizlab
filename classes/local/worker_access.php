@@ -61,9 +61,27 @@ class worker_access {
      * Read-only: this runs on page loads, and a check that changes the site is
      * not a check.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
+        // A page says it in several places and asked eight queries for each (#199 AK02); a view changes nothing of it.
+        if (!request_mode::read_only()) {
+            self::$verified = [];
+            return self::check();
+        }
+
+        return self::$verified[current_language()] ??= self::check();
+    }
+
+    /** @var array<string, array{ok: bool, steps: array<array<mixed>>, missing: string[]}> verify() of this view. */
+    protected static array $verified = [];
+
+    /**
+     * verify(), asked.
+     *
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
+     */
+    protected static function check(): array {
         global $DB;
 
         $component = 'local_catquizlab';
@@ -126,13 +144,13 @@ class worker_access {
         $assigned = $role && $user && $DB->record_exists('role_assignments', [
             'roleid' => $role->id, 'userid' => $user->id, 'contextid' => $context->id,
         ]);
-        $steps[] = self::step('assignment', get_string('access:assignment', $component), (bool) $assigned);
+        $steps[] = self::step('assignment', get_string('access:assignment', $component), $assigned);
 
         $authorised = $service && $user && ((int) $service->restrictedusers !== 1
             || $DB->record_exists('external_services_users', [
                 'externalserviceid' => $service->id, 'userid' => $user->id,
             ]));
-        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), (bool) $authorised);
+        $steps[] = self::step('authorisation', get_string('access:authorisation', $component), $authorised);
 
         // The token has to belong to this user *and* this service. A token for
         // the right service and the wrong account fails with the same silence
@@ -171,10 +189,12 @@ class worker_access {
      * it twice is the same as running it once, and running it after a partial
      * manual setup completes that setup rather than duplicating it.
      *
-     * @return array{ok: bool, changed: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $DB, $CFG;
+
+        page_guard::require_site();
         require_once($CFG->dirroot . '/webservice/lib.php');
         require_once($CFG->dirroot . '/user/lib.php');
         require_once($CFG->libdir . '/accesslib.php');
@@ -183,14 +203,14 @@ class worker_access {
         $context = \context_system::instance();
 
         if ((int) get_config('core', 'enablewebservices') !== 1) {
-            set_config('enablewebservices', 1);
+            self::set_site_config('enablewebservices', '1');
             $changed[] = 'webservices';
         }
 
         $protocols = array_filter(explode(',', (string) get_config('core', 'webserviceprotocols')));
         if (!in_array('rest', $protocols, true)) {
             $protocols[] = 'rest';
-            set_config('webserviceprotocols', implode(',', $protocols));
+            self::set_site_config('webserviceprotocols', implode(',', $protocols));
             $changed[] = 'rest';
         }
 
@@ -199,7 +219,7 @@ class worker_access {
         $auths = array_filter(explode(',', (string) get_config('core', 'auth')));
         if (!in_array('webservice', $auths, true)) {
             $auths[] = 'webservice';
-            set_config('auth', implode(',', $auths));
+            self::set_site_config('auth', implode(',', $auths));
             \core\session\manager::gc();
             $changed[] = 'authplugin';
         }
@@ -208,11 +228,13 @@ class worker_access {
         if (!$service) {
             // Declared in db/services.php, so its absence means the plugin is
             // not installed properly — nothing here can repair that.
+            self::told($changed);
+
             return ['ok' => false, 'changed' => $changed, 'steps' => self::verify()['steps']];
         }
         if ((int) $service->enabled !== 1) {
-            $DB->set_field('external_services', 'enabled', 1, ['id' => $service->id]);
             $service->enabled = 1;
+            (new \webservice())->update_external_service($service);
             $changed[] = 'service';
         }
 
@@ -233,10 +255,9 @@ class worker_access {
             'externalserviceid' => $service->id, 'userid' => $user->id,
             ])
         ) {
-            $DB->insert_record('external_services_users', (object) [
+            (new \webservice())->add_ws_authorised_user((object) [
                 'externalserviceid' => $service->id,
                 'userid'            => $user->id,
-                'timecreated'       => time(),
             ]);
             $changed[] = 'authorisation';
         }
@@ -246,8 +267,35 @@ class worker_access {
         }
 
         $verified = self::verify();
+        self::told($changed);
 
         return ['ok' => $verified['ok'], 'changed' => $changed, 'steps' => $verified['steps']];
+    }
+
+    /**
+     * Change a setting of the site itself, and say so where Moodle says such changes.
+     *
+     * @param string $name The setting.
+     * @param string $value Its new value.
+     * @return void
+     */
+    protected static function set_site_config(string $name, string $value): void {
+        $old = get_config('core', $name);
+        set_config($name, $value);
+        add_to_config_log($name, (string) $old, $value, '');
+    }
+
+    /**
+     * Say in the site's log what of the worker's setup changed; nothing when nothing did.
+     *
+     * @param string[] $changed The parts.
+     * @return void
+     */
+    public static function told(array $changed): void {
+        if ($changed !== []) {
+            \local_catquizlab\event\setup_changed::create(['context' => \context_system::instance(),
+                'other' => ['changed' => array_values(array_unique($changed))]])->trigger();
+        }
     }
 
     /**
@@ -262,14 +310,14 @@ class worker_access {
         $user = $DB->get_record('user', ['username' => self::USERNAME, 'deleted' => 0]);
         if ($user) {
             if ((int) $user->suspended === 1) {
-                $DB->set_field('user', 'suspended', 0, ['id' => $user->id]);
+                core_compat::update_user((object) ['id' => $user->id, 'suspended' => 0], false);
                 $changed[] = 'user';
             }
 
             // An account created by an earlier version, or by hand, with an
             // authentication type web services refuse.
             if ($user->auth !== 'webservice') {
-                $DB->set_field('user', 'auth', 'webservice', ['id' => $user->id]);
+                core_compat::update_user((object) ['id' => $user->id, 'auth' => 'webservice'], false);
                 $user->auth = 'webservice';
                 $changed[] = 'user';
             }
@@ -298,7 +346,7 @@ class worker_access {
         $id = core_compat::create_user($new, false, false);
         $changed[] = 'user';
 
-        return $DB->get_record('user', ['id' => $id]);
+        return $DB->get_record('user', ['id' => $id]) ?: null;
     }
 
     /**
@@ -329,7 +377,7 @@ class worker_access {
             $existing = $DB->get_record('role_capabilities', [
                 'roleid' => $role->id, 'capability' => $capability, 'contextid' => $context->id,
             ]);
-            if (!$existing || (int) $existing->permission !== CAP_ALLOW) {
+            if ($existing === false || (int) $existing->permission !== CAP_ALLOW) {
                 assign_capability($capability, CAP_ALLOW, $role->id, $context->id, true);
                 $changed[] = 'capabilities';
             }
@@ -381,7 +429,7 @@ class worker_access {
             // The step most often forgotten in the manual sequence: a token
             // created correctly and never pasted back leaves everything looking
             // right and nothing working.
-            set_config('worker_token', $token, 'local_catquizlab');
+            kept_state::put('worker_token', $token);
             $changed[] = 'storedtoken';
         }
     }
@@ -392,7 +440,7 @@ class worker_access {
      * @param string $id Stable identifier.
      * @param string $label What it checks.
      * @param bool $ok Whether it holds.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok];

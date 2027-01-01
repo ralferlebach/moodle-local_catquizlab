@@ -25,6 +25,7 @@ const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
 const {execFileSync} = require('child_process');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -61,8 +62,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 // The order the server keeps: the language's collation, case ignored, accents not, numbers by value.
@@ -156,7 +156,7 @@ test('every run names its experiment and strategy, linked; one experiment shows 
         await expect(link).toHaveText(ov.overview_prefix + ' a running');
     }
     const first = page.locator('[data-region^="catquizlab-runlist-"][data-region$="-experiment"]').first()
-        .locator('xpath=ancestor::td[1]');
+        .locator('xpath=ancestor::tr[1]');
     await expect(first).toContainText(/Classical test|CAT|Klassischer Test/);
     // The run id is a link to the run.
     const runlink = first.locator('a[href*="runid="]').first();
@@ -266,7 +266,7 @@ test('renaming a running experiment: the new name everywhere, the design and its
     await page.goto('/local/catquizlab/runs.php?experimentid=' + id, {waitUntil: 'networkidle'});
     await expect(page.locator('#catquizlab-experiment option:checked')).toHaveText(after);
     for (const link of await page.locator('[data-region^="catquizlab-runlist-"][data-region$="-experiment"]').all()) {
-        await expect(link).toHaveAttribute('title', after);
+        await expect(link).toHaveText(after);
     }
 
     // The package: the present name, the same design hash; runs keep the name they were created under.

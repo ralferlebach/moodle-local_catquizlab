@@ -113,9 +113,11 @@ final class trace_digest_test extends \advanced_testcase {
                     $abilities[$scaleid] = round($global + 0.5 * cos($k + $twin), 4);
                     $path[] = ['step' => $k + 1, 'abilities' => $abilities];
                 }
-                $trace = ['finalse' => 0.31, 'information' => 10.4, 'items' => array_column($items, 0), 'nitems' => 80,
+                $trace = ['finalse' => 0.31,
+                    'finalsesource' => 'engine-root', 'information' => 10.4, 'items' => array_column($items, 0), 'nitems' => 80,
                     'stopreason' => 'Reached maximum number of questions', 'hoststopcode' => 'maximumquestions',
                     'scaleabilities' => $abilities, 'scalestandarderrors' => array_map(static fn() => 0.4, $abilities),
+                        'scalesesource' => array_fill_keys(array_keys(array_map(static fn() => 0.4, $abilities)), 'engine-scale'),
                     'abilitypath' => $path, 'responses' => $responses,
                     'progress' => ['playedquestions' => $played, 'responses' => [], 'activescales' => array_keys($abilities),
                         'droppedscales' => [], 'lockedscales' => [], 'scalestatetrace' => [['step' => 1, 'scale' => $base + 1,

@@ -1,0 +1,53 @@
+{{!
+    @template local_catquizlab/liveprocess
+
+    One process of the live overview (#220): what it is about, its state in a word, how far, and what comes next.
+
+    Classes required for JS: none.
+    Data attributes required for JS:
+    * data-process - its key; data-state - its state; data-say - what is said when the state changes
+
+    Context variables required for this template: the fields of a row of local_catquizlab\local\live_overview.
+
+    Example context (json):
+    {
+        "key": "chain4", "state": "running", "badge": "bg-info text-white", "statelabel": "Running", "scope": "experiment",
+        "scopelabel": "This experiment", "object": "Run 12, Pilot", "phase": "Collecting results",
+        "amount": "150 of 1000 sittings", "haspercent": true, "percent": 15, "packet": "Packet 4", "detail": "",
+        "resources": "", "reason": "", "next": "The next packet follows by itself.", "last": "Last sign 12:04:31", "goon": 0,
+        "gourl": "", "sesskey": "", "experimentid": 0
+    }
+}}
+<div role="group" aria-label="{{object}}, {{phase}}" class="border-top py-1" data-process="{{key}}" data-state="{{state}}" data-say="{{object}}, {{phase}}: {{statelabel}}">
+    <div class="d-flex flex-wrap align-items-baseline">
+        <span class="badge {{badge}} me-2">{{statelabel}}</span>
+        <strong class="me-2 text-break">{{object}}</strong>
+        <span class="me-2">{{phase}}</span>
+        <span class="small text-muted">{{scopelabel}}</span>
+    </div>
+    <div class="d-flex flex-wrap align-items-center small">
+        {{#haspercent}}
+            <div class="progress me-2 local-catquizlab-livebar" role="progressbar" aria-label="{{object}}, {{phase}}"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{percent}}" aria-valuetext="{{amount}}">
+                <div class="progress-bar" style="width: {{percent}}%"></div>
+            </div>
+        {{/haspercent}}
+        {{#amount}}<span class="me-3">{{amount}}</span>{{/amount}}
+        {{#packet}}<span class="me-3">{{packet}}</span>{{/packet}}
+        {{#detail}}<span class="me-3">{{detail}}</span>{{/detail}}
+        {{#resources}}<span class="me-3">{{resources}}</span>{{/resources}}
+        {{#last}}<span class="text-muted">{{last}}</span>{{/last}}
+    </div>
+    {{#reason}}<div class="small text-break">{{reason}}</div>{{/reason}}
+    {{#next}}<div class="small text-muted">{{next}}</div>{{/next}}
+    {{#goon}}
+        <form method="post" action="{{gourl}}" class="mt-1">
+            <input type="hidden" name="sesskey" value="{{sesskey}}">
+            <input type="hidden" name="action" value="goonchain">
+            <input type="hidden" name="chainid" value="{{goon}}">
+            <input type="hidden" name="experimentid" value="{{experimentid}}">
+            <button type="submit" class="btn btn-sm btn-outline-primary">{{#str}}live:goon, local_catquizlab{{/str}}<span
+                class="visually-hidden">: {{object}}, {{phase}}</span></button>
+        </form>
+    {{/goon}}
+</div>

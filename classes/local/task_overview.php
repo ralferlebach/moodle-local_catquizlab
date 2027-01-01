@@ -59,6 +59,7 @@ class task_overview {
     public const ADHOC = [
         '\local_catquizlab\task\orchestrate_run',
         '\local_catquizlab\task\aggregate_results',
+        '\local_catquizlab\task\work_packet',
         '\local_catquizlab\task\dispatch_worker',
         '\local_catquizlab\task\collect_attempts',
         '\local_catquizlab\task\schedule_attempts',
@@ -69,7 +70,7 @@ class task_overview {
     /**
      * Everything worth knowing about the tasks, for the interface.
      *
-     * @return array{scheduled: array[], adhoc: array[], cron: array, hasadhoc: bool}
+     * @return array{scheduled: array<array<mixed>>, adhoc: array<array<mixed>>, cron: array<mixed>, hasadhoc: bool}
      */
     public static function state(): array {
         return [
@@ -83,7 +84,7 @@ class task_overview {
     /**
      * The scheduled tasks, with when they last ran and when they are due.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function scheduled_tasks(): array {
         $component = 'local_catquizlab';
@@ -129,7 +130,7 @@ class task_overview {
     /**
      * The queued ad-hoc tasks, named after what they will do.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function adhoc_tasks(): array {
         global $DB;
@@ -197,7 +198,7 @@ class task_overview {
     /**
      * Turn a task's stored data into the object it is about.
      *
-     * @param array $data The task's custom data.
+     * @param mixed[] $data The task's custom data.
      * @return string
      */
     protected static function describe(array $data): string {
@@ -233,7 +234,7 @@ class task_overview {
      * @param string $classname The fully qualified class.
      * @return string
      */
-    protected static function short_name(string $classname): string {
+    public static function short_name(string $classname): string {
         $short = substr((string) strrchr($classname, '\\'), 1);
         $key = 'task:' . str_replace('_', '', $short);
 

@@ -117,7 +117,8 @@ class population_guard {
      *
      * @param int $runid The run.
      * @param int $exclude A sitting not to count among those being played (the one asked about).
-     * @return array{blocked: bool, admissible: int, running: int, threshold: ?int, unknown: string}
+     * @return array{blocked: bool, admissible: int, running: int, threshold: ?int, unknown: string, context: string,
+     *     policy: string, source: string}
      */
     public static function state(int $runid, int $exclude = 0): array {
         global $DB;
@@ -319,7 +320,7 @@ class population_guard {
      * newest admissible row per person, personparam_repository::admissible_sql()), for many pairs in one query. An
      * engine without that rule: one call of get_person_abilities() per pair.
      *
-     * @param array $pairs Pairs of context and scale ([contextid, catscaleid]).
+     * @param mixed[] $pairs Pairs of context and scale ([contextid, catscaleid]).
      * @return array<string, int> By "contextid:catscaleid".
      */
     protected static function admissible_counts(array $pairs): array {
@@ -332,7 +333,7 @@ class population_guard {
         if ($counts === []) {
             return $counts;
         }
-        $repository = '\\local_catquiz\\local\\result\\personparam_repository';
+        $repository = \local_catquiz\local\result\personparam_repository::class;
         if (!class_exists($repository) || !method_exists($repository, 'admissible_sql')) {
             foreach (array_keys($counts) as $key) {
                 [$contextid, $catscaleid] = array_map('intval', explode(':', $key));
@@ -397,7 +398,7 @@ class population_guard {
             return [[], 'none'];
         }
         $config = test_binder::read_test_config($testcmid);
-        if (!empty($config['contextid']) && !empty($config['catscaleid'])) {
+        if ($config !== null && (bool) ($config['contextid'] ?? false) && (bool) ($config['catscaleid'] ?? false)) {
             return [[(object) ['id' => 0, 'contextid' => (int) $config['contextid'],
                 'catscaleid' => (int) $config['catscaleid']]], 'test'];
         }

@@ -6,6 +6,1328 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.8.0] — 2027-01-01 — Version 2027010101. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+
+The release is 0.8.0. It is made of twenty-five builds, newest first: 2027010101 (this one), 2027010100, 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+2026120902, 2026120901, 2026120900 and 2026120802. Build
+2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
+taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
+development sites with another release string: the same number must not name two states (Moodle would neither run the
+upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
+version it was taken on.
+
+### Build 2027010101 — 2027-01-01 (what a caller may reach, checked on running sites)
+
+#### Security
+
+- Every call of a worker that reads or changes one sitting is accepted only from the process that holds the sitting now: worker id,
+  execution, generation of the process, and a lease that has not run out. Before, asking for the state of a sitting and for a
+  diagnosis needed the service key only. A diagnosis is made at most once per execution and no longer returns internal details to the
+  worker; they stay in the history on the server. (#222)
+- A worker's report is limited in size and to the fields a worker knows, and leaves nothing in the history of a sitting that was never
+  its own. (#222, #223)
+- What a report says in another form than a worker's is left out, also in rows written before. One such row could keep a run's page from
+  opening. (#223)
+- Requests that carry a key, to the hub and to the site itself, check who issued the other side's certificate. An authority of your own
+  has to be known to Moodle or to the server. (#223)
+- Names out of imported designs are put out as text in every select box and on the report page. (#223)
+- The reproducibility package needs the right to export, as the other downloads do. (#223)
+- A design is refused when it holds text or an infinite number where a number belongs, or when it stands for more than 50,000 runs. (#223)
+- [Trust boundaries](docs/dev/vertrauensgrenzen.en.md): what each service of the worker is bound to, and what a diagnosis returns. (#222)
+
+#### Changed
+
+- Worker contract 7. A worker of an earlier build that still runs during the upgrade is given no further sitting and ends; the ones
+  started next go on. (#222)
+- Queueing an export of a run that does not exist is refused instead of leaving a task that fails. (#223)
+
+#### Tests and CI
+
+- Two rules of the static analysis: a select box whose entries are not escaped, and a request that does not check certificates. (#223)
+- The checks of the commands start no process the static analysis objects to. (#190)
+- A place on the page is measured when the window stands still. From Moodle 5 on the theme scrolls smoothly, and the test of the way
+  back read where the element was in the middle of that movement. (#208)
+- A dump of a hanging test run no longer ends with "Broken pipe". (#212)
+
+### Build 2027010100 — 2027-01-01 (one round for the open issues)
+
+#### Changed
+
+- Handing runs to a central installation is switched off by default, and has a switch of its own in the site administration
+  (`hub_offered`). After the upgrade it is off everywhere, also where the role, the address, the key and the web service are still set:
+  nothing is sent, accepted or computed until somebody switches it on. What was received stays.
+  [Hub contract](docs/dev/hub-vertrag.en.md) (#203)
+
+#### Fixed
+
+- "Put all incomplete sittings back" changes only the sittings that the preview showed. Before, it chose them again when it was
+  carried out: a sitting whose worker had just reported its end, or had renewed its lease, could be put back or set to failed. Now the
+  selection is written down when it is confirmed, each sitting is read again under lock right before it is changed, and one that is no
+  longer as it was shown stays as it is. A sitting whose lease has run out is taken back only when its worker is known to have
+  ended. What was shown holds for the person it was shown to; somebody without the right to carry it out is told so. (#221)
+- The same work runs in packets of 500, at most 2,500 sittings per confirmation, and goes on after a crash where it was. (#219)
+- Creating simulated people: the account and its record in the plugin are one step. When the process died between the two, an account
+  without a record was left over, and the next try created one more. (#219)
+- When Moodle could not lock the structure cache of a course right after a change, a setup was set to failed and a sitting ended
+  with a page error, although nobody held that lock. Setup, course change and worker now look again after a moment, and a course whose
+  check has to wait no longer keeps other courses waiting. (#217)
+- Whoever comes back to a page keeps their place also when something arrives above it later. As soon as they scroll, type or click
+  themselves, the page no longer steps in. (#208)
+
+#### Tests and CI
+
+- The test of "Continue" from 1 of 6 runs to 6 of 6 waits for what the page says about the experiment, not for the network to be quiet.
+  Both ways in which a reload and a new address can overlap are forced, and the test prints what the pages and the background requests
+  did. (#212)
+- The browser of the tests asks no other site than the Moodle under test. (#212)
+- The course gate is tested with a cold and a warm cache, with the change committed and undone, and prints a time line of both
+  sittings and the change. (#217)
+- A run of 1,000 people whose works were killed again and again is compared with one that went through: the same people, answers,
+  figures and export. (#219)
+
+#### Documentation
+
+- [Course gate, capacity and packets](docs/dev/kurssperre-kapazitaet-pakete.en.md): the confirmed selection, its limits, and the
+  structure cache. [Accessibility](docs/dev/barrierefreiheit.en.md): the place on coming back, and what is still open.
+
+### Build 2026123101 — 2026-12-31 (follow-up of the CI of 2026123100)
+
+#### Fixed
+
+- Several setups that wanted the same course at the same moment: on MariaDB one of them ended with a database error (deadlock), and
+  its run was not set up. The course gate is now found by its number and no longer by the index on its state. The same comparison is
+  written that way for leases, stopped sittings, bindings, workers and global operations. (#217)
+- The lines under "Right now" on an experiment's page move with the figures beside them. After a stop "cancelled by an operator" stayed
+  at the first 500 until the page was loaded again. (#219, #220)
+- Whoever comes back to a page finds the element they left by at the same place in the window, also when something has begun or
+  ended above it meanwhile. Before, the page went to its old distance from the top, which could be other rows.
+
+#### Tests and CI
+
+- Closing the gate of one course from four processes at the same moment has a test of its own. A test that waits for other processes
+  says what those answered that ended early.
+- The matrix of all actions no longer depends on which test played last: after a stop every seeded worker reports its end. (#205)
+
+### Build 2026123100 — 2026-12-31 (levels and previews, course gate, packets, measuring again)
+
+#### Changed: the page "Execution & progress"
+
+- Four levels, each with its own line and its own actions: all experiments, one experiment, a run, a sitting. An action never reaches
+  further than its line. Rare actions stand behind "More", maintenance under "Operation & settings".
+  [Levels, actions and diagnosis](docs/dev/bedienebenen.en.md)
+- "Continue" for all experiments only releases the queue. It no longer starts planned experiments; several are started together by
+  choosing them under "Plan".
+- "Diagnosis & repair" is a preview that changes nothing: whom a repair concerns, why, what happens and what stays. It is carried
+  out only for the state that was shown. Earlier repair addresses lead to the same preview.
+- After runs are created or started, the page of the experiment opens instead of the library.
+- Somebody who may only look no longer sees buttons that would be refused.
+
+#### Added
+
+- Stop one sitting without holding its run; put back, it goes on where it was.
+- Sittings that ended without a result can be chosen and measured again from the first question, with the same person, seeds and answer
+  rule. What was there before stays in the history and the exports ([Measuring again](docs/dev/nachmessung.en.md)). (#215)
+- "At work now" below the selection: phase, amount, last sign, reason and next check of everything that is running. (#220)
+- Delete log entries of the simulation before a chosen date and time, by kind, after counting them
+  ([Deleting log entries](docs/dev/log-loeschen.en.md)). Nothing is deleted by itself.
+- Experiments can be marked as archived from the library.
+- The package for a central installation names sittings that were measured again. (#203)
+
+#### Changed
+
+- New tests are always created without a grade; the engine no longer needs one.
+- While a course is changed, no worker opens a page in it. The sitting waits before its next question, keeps its lease and uses no
+  try. (#217)
+- Setting up, evaluating, deleting and mass actions share a limited number of places in the background, given in order and taken back
+  from processes that ended. (#218)
+- Mass actions are done in packets that go on after a crash at the same point, each piece once. (#219)
+  [Course gate, capacity and packets](docs/dev/kurssperre-kapazitaet-pakete.en.md)
+- Buttons change their colours at once instead of fading through unreadable ones. (#208)
+
+#### Fixed
+
+- A page that failed once on the server and opened at the next try is recorded as such and not as a failed execution. (#216)
+- A stored state that is not valid is no longer handed out as if it were, and an installation name that is damaged is neither used nor
+  replaced in silence. (#213)
+- A research package asked for before its experiment was deleted ends with a line in the task log instead of failing again and again.
+- A deletion under the GDPR waits for a report that is being taken in; a late report brings nothing back. (#206)
+- The history names an interrupted execution in the reader's language. (#214)
+- Times that a page shows stay those of its data when the minute changes. (#199)
+
+#### Security
+
+- The worker's lock file takes `ws` 8.23.4 instead of 8.23.2. The older one let a peer stop the process with crafted WebSocket
+  frames (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525). The worker only speaks to its own browser over it. The runtime is
+  installed again with the worker of this build, as after each change of the worker.
+
+#### Tests and CI
+
+- Every action is tried the wrong way and the right way in the browser, for four roles; one that is not in the list fails the
+  test (`actions_matrix.spec.js`).
+- A pushed state is compared with the one that was checked: files, contents and executable bits
+  ([Handover](docs/dev/uebergabe.en.md)). (#210)
+- The coverage publisher checks which source its report belongs to. (#190)
+- The release archive is built from the checked commit and tried on both databases: installed, backed up, restored, removed, and as an
+  upgrade from 0.7.60 and from the last build. Packages, licences and known vulnerabilities are listed in
+  [Dependencies](docs/dev/abhaengigkeiten.en.md). (#204)
+- The new ways have tests for both outcomes of their decisions; the critical paths are listed in
+  [Critical paths](docs/dev/kritische-pfade.en.md). (#205)
+- Tests of the interface no longer compete with a page that is being left. (#212)
+- The check of several task runners at once finds its own lines in Moodle's task log by process. A failure of its own counts even
+  with exit code 0; somebody else's line does not. (#211)
+
+### Build 2026123000 — 2026-12-30 (runs stopped while others were set up, untranslated texts)
+
+#### Fixed
+
+- Setting a run up no longer stops the runs being played. Moodle worked out every grade of the lab's course again for each new activity;
+  with many simulated people that took minutes, in which every page of the course answered with HTTP 500 and other setups failed
+  waiting for the course. Causes, fix and measurement: [docs/dev/einrichtung-im-betrieb.en.md](docs/dev/einrichtung-im-betrieb.en.md)
+- "The course module of the activity is not there" is said, and a run stopped for it, only when the activity is really gone.
+- The worker opens a page again, up to four times, when the server answers with an error.
+- A run waiting for its setup says why the last try failed.
+- The history of a sitting and the log of a run are shown in the reader's language, also what was stored before in another one; every
+  code in them has words in English and German.
+- "Ended because" on a run's page lists only reasons why executions ended. Notes such as a cleanup stand on a line of their own, and
+  a sitting's end reason is no longer taken from them.
+- A page that refreshes itself no longer does so over a click: the start of an experiment could lose its confirmation, and a form could be
+  dropped.
+- The advice for stopped runs names only a cause that was found; the badge "Queued" is shown only while an experiment waits.
+
+### Build 2026122901 — 2026-12-29 (follow-up of the CI of 2026122800)
+
+#### Fixed
+
+- Two pipeline ticks at once on a new site: one of them ended with a database error, because both wrote "last dispatch" for the first
+  time in the same moment. What the plugin keeps for itself in its configuration is now written through one place that expects
+  this (`kept_state`); what is decided once, such as the installation's own name, is decided under a lock.
+- Two ticks no longer close the accounts of simulated people side by side, waiting for each other at each one.
+
+#### Tests and CI
+
+- The coverage cell takes the installed copy for what it is, also when it carries a `.git`.
+- The identity race prints a failed task's own words.
+- Browser tests wait for the page an action opens and for the end of a change of width, before they measure or click.
+
+### Build 2026122900 — 2026-12-29 (slow settings page)
+
+#### Fixed
+
+- The page with the number of workers loaded for ten seconds on a site with forty experiments in the queue, now 0.4. Below the form
+  it checks whether the database can carry the workers; for that it read the sittings of each experiment by itself and searched
+  the whole table for each sitting begun. The preview before a start and the batch start gain too.
+- A server without a way to the internet waited for the worker's download hosts on every page while packages or browser were missing.
+  Only the "Preparation" page asks now, and it keeps the answer.
+- Every page of the plugin counts the queue faster, and Moodle's administration pages no longer build all settings of the plugin for
+  their menu.
+
+The upgrade adds an index on the engine attempt of a sitting. Causes, fix and measurement:
+[docs/dev/ladezeit-seiten.en.md](docs/dev/ladezeit-seiten.en.md)
+
+### Build 2026122800 — 2026-12-28 (production readiness, closing order of 27.12.2026)
+
+#### After the upgrade
+
+- **Accounts of simulated persons** are open only while their sitting is played. The upgrade closes all others: suspended,
+  without a password, their sessions ended. A sitting in play keeps its account until it ends. No account is deleted.
+- **The worker's service key** is a new one. Workers of the build before are not admitted any more; pause or finish running
+  experiments before the upgrade.
+- **The central installation** (hub) is off unless the setting "role" says otherwise.
+
+#### Security
+
+- Rights, accounts and service keys are tightened.
+  [docs/dev/vertrauensgrenzen.en.md](docs/dev/vertrauensgrenzen.en.md) says who may do what, and what leaves the site.
+- CSV downloads: a text that begins like a formula stays a text in a spreadsheet. Numbers are unchanged. The research package
+  holds every value as stored. [docs/dev/r-reanalyse.md](docs/dev/r-reanalyse.md)
+
+#### Added
+
+- Test coverage (#190, #205): at least 90 % in each delivered layer and in all PHP, checked by the CI. Besides PHPUnit, a site of
+  its own measures every page, two runs by the real worker, all commands, the upgrade and the uninstallation.
+  [docs/dev/testabdeckung.en.md](docs/dev/testabdeckung.en.md), [docs/dev/kritische-pfade.en.md](docs/dev/kritische-pfade.en.md)
+- One release archive with manifest and bill of materials, installed, upgraded, restored and uninstalled on both databases
+  (#204). [docs/dev/sicherung-wiederherstellung.en.md](docs/dev/sicherung-wiederherstellung.en.md),
+  [docs/dev/abhaengigkeiten.en.md](docs/dev/abhaengigkeiten.en.md)
+- Handing a run to the central installation (#203): one versioned contract, the source identified, all or nothing, the same
+  transfer twice is one. [docs/dev/hub-vertrag.en.md](docs/dev/hub-vertrag.en.md)
+- Data requests (#206): what people did with the suite is found, exported and removed; research data of simulated persons stay.
+  [docs/dev/datenschutz.en.md](docs/dev/datenschutz.en.md)
+- Accessibility (#208): planning, acting and reading by keyboard, at 320 pixels, from right to left, and with a screen reader.
+  [docs/dev/barrierefreiheit.en.md](docs/dev/barrierefreiheit.en.md)
+- Every write to a table of Moodle or the engine is listed and checked (#209).
+  [docs/dev/schreibvertraege.en.md](docs/dev/schreibvertraege.en.md)
+
+#### Changed
+
+- Numeric settings have one set of limits, on the setup page and in Moodle's settings. A wrong value is refused at its field and
+  no longer corrected silently (#207).
+- Facts of finished runs are stored under one lock, against the revision of the moment. An older build never replaces a newer one
+  (#199).
+- The export tab names the number of subscale rows as "at most": sittings without an estimate have none.
+- Installed or upgraded, a site has the same tables. The upgrade adds two indexes and defaults that new installations lacked.
+
+#### Fixed
+
+- Upgrading from a version before 0.3 stopped at build 2026091604: the table was there in its present form already.
+- An error of the engine during a trial question before the start of a run left a database transaction open.
+- The export of a run deleted in the meantime failed and was tried again and again.
+
+### Build 2026122500 — 2026-12-25 (re-audit 2026122400, closing order of 24.12.2026)
+
+#### Fixed (red CI)
+
+- Progress (#199 AK07): a stored card said "as of", "ends" and "remaining" of the minute it was built in, in the time zone of
+  whoever caused the build. Times are kept as times now and said when the card is read, to the reader's clock and zone. The
+  test had found a real difference; it now also reads three minutes later and in another zone.
+- Checks that play (#201): `check_workers` could read a worker that had just started before the kernel had given it its
+  environment, and took the empty answer for "no fault set". It reads again for up to a second while the process lives. An
+  environment that stays unreadable is said and is not harmless: such a worker is asked to stop.
+- Coverage on Moodle 5.3 (#190): PHPUnit 11 takes its scope from `<source>` only, found none in `phpunit.xml` and wrote no
+  report. `phpunit-11.xml` is for Moodle 5; the gate measures with the CI's own command.
+- Five tests that compare numbers of queries depended on the clock: the load guard counts again every fifteen seconds, and what it
+  counted for a view is kept for one second. They settle it first now; the budget of an unchanged poll is the 12 queries a
+  request of its own takes.
+
+#### Fixed (#198: which commit was played)
+
+- A run whose executions recorded no engine kept the commit of its setup, as if it had been played under it. Three states
+  now: a commit the executions recorded; proven to be without git (a ZIP installation, where the component versions stand in);
+  not known. The last pairs with nothing (`engine-commit-unproven`). The commit of the setup is told as such, beside it.
+- **After the upgrade**: a run from before build 2026122400 that was set up with a git checkout of the engine has no proven
+  commit. It can neither be a CLASSIC reference nor have one until it is played again. Its own results stay as they are.
+- What proves each side is told in the same words on the assignment's page, in the pair list and in the research package (four
+  new columns); `detection.R` stops at a pair whose two engines are not proven to be the same.
+
+#### Changed (#199: what a CLASSIC reference costs)
+
+- The comparison with a reference was computed anew at every view, run by run, also where the figures below it were stored. It
+  is decided from facts of each run now, read for all runs together and kept for each that has ended. The number of queries
+  does not depend on the number of runs, computed or stored; with one run still playing, only that one is read.
+- Cron runs one build after another in one process. The second went on with the reference as the first had looked it up: a source
+  corrected in between was shown as compared before, under its new revision. Each build starts from the database now.
+- Deleting a person's data raises the revision of the runs it was in; stored figures of them went on being shown.
+
+#### Changed (#183 AK04, #181: probes)
+
+- `cli/phase_profile.php`: the parts of the REST call are timed inside one request and add up to it; before, they were
+  differences of medians of separate requests and could be negative. Rows fetched by index, met in a table read from end to end,
+  and returned are three figures. A small table read whole is said with its size and checked once more by index; a figure that
+  is missing is no pass; loading the whole history is the negative control and must be found to grow.
+- `cli/smoke.php`: 100 % of the questions is accepted while the last sitting is handed in, as for the single run. It stays an
+  error while a question is unanswered or a sitting waits.
+- `cli/seed_reference.php`: two finished experiments with a CLASSIC reference, for `cli/bench_http.php`.
+
+### Build 2026122400 — 2026-12-24 (re-audit 2026122301, closing order of 23.12.2026)
+
+#### Fixed (red CI)
+
+- PHPUnit on Moodle 5.3: `queue_adhoc_task($task, true)` returns the id of a task that is there already since 5.3, `false`
+  before. `build_snapshots::queue()` took that for "newly queued". `task_queue::once()` looks for a waiting task of the
+  same class and data itself, under a lock, and says the same on every Moodle version. There was no second task.
+- Worker CI, collection under concurrency (#201): a worker of the golden pairs step lived on with its injected fault
+  (`endexecution@15`) and played the next step's sittings, 65 s of hold and an ended execution each. A check that plays now
+  first sends away live workers of this host whose fault setting is not its own, and waits for them. No time budget was
+  changed.
+- Interface CI on Moodle 5.2: "Start accepted" was gone when the page reloaded itself at once. A reload by the page
+  itself keeps the messages that stand, for the same page and at most a minute. An accepted experiment without runs yet
+  counted as settled and was asked for only every 30 s; it no longer does.
+- The test classes carry PHPUnit's attributes beside the annotations (90 deprecations on Moodle 5.3).
+
+#### Fixed (#198: the engine a run was played under)
+
+- The reference compared the engine of the run's setup. It now compares the one played under: each execution writes the
+  engine's versions and commit into its history at its start and its binding (new column
+  `local_catquizlab_attemptlog.engine`); for older ones Moodle's upgrade log proves that nothing changed, or the pair is
+  refused by name. Nothing is filled in afterwards.
+- **After the upgrade** an assignment may be suspended until it is checked and assigned again.
+
+#### Changed (#199: progress and results)
+
+- An experiment that still plays: its ended runs are not read again. Overview, item use, exposure, provenance and scales go
+  on from a stored part of the ended runs and add the playing ones.
+- A large selection nobody has stored is not computed by every reader: the page says that the figures are being prepared and
+  shows none of them, one request computes them, the others wait for it and read. `snapshot_direct` (2000 sittings) is
+  the limit; without JavaScript a link computes them on the page.
+- Robustness of an experiment that still plays takes the scale results of its ended runs from what is stored of each run; it
+  read every sitting's digest and profile again. The deviations of the simulated people are stored with the view, and no
+  results tab asks once a run any more (designs, item pools, question limits).
+- "All experiments" cuts its page before it reads: of every ended experiment the few figures of the totals, a card only for
+  those shown. A run's page reads the traces of an ended run once, when it ends, not at every view.
+- Population and funnel are made when the analysis basis is opened; what is wrong stays above the figures.
+- The reference's revision covers everything the comparison reads. A damaged block is replaced from the traces behind it, of
+  the same revision. A change during a read ends it and it starts once more; CSV and JSON are sent when they are whole, the
+  step level ends with a line that says it is incomplete.
+- `profile=1` shows caches, snapshots and the normalised statements; `cli/bench_http.php` names its metrics for what they
+  are, keeps every cold sample and every fingerprint.
+
+#### Added (#183 AK04)
+
+- `cli/phase_profile.php` counts the rows read and returned per phase, by table, with tables read from end to end, and splits
+  the oracle's REST call into server and setup, token and rights, and the oracle.
+
+#### Fixed (#202: what the documents say)
+
+- README, docs and the CI's header say what `version.php` and the PHPUnit matrices say: three hard dependencies with their
+  minimum versions, the tested combinations of Moodle, PHP and databases. A static comparison in the gate and in both
+  workflows keeps it so.
+
+### Build 2026122301 — 2026-12-23 (re-audit 2026122201, closing order of 23.12.2026)
+
+#### Fixed (P0, #177/#183: the end of a D1 chain)
+
+- `d1_compare.py`: a segment is done only when its matrix row, its summary, the states of all sittings (lab status and
+  host state), `check.json` and `lifecycle.ndjson` say so together, about the same experiment, sittings and engine
+  attempts — also a chain that ends in segment 1, 2 or 3. A contradiction in either direction is a gap with its reason
+  and exit 1. The auditor's probe (row done, summary not, every sitting cancelled, no check, no lifecycle) was exit 0
+  with 2026122201 and is a regression test now. Request samples need their fields with finite values; the pins are
+  checked at their component. `long_run_check.php` names its experiment and attempts in the JSON.
+- Golden pairs: an end counts only when regular, valid, collected, with a stop reason, θ, SE and at least one item, none
+  twice; the manifest names the design it belongs to (seeds, definition, pool, people).
+
+#### Fixed (#197: the SE check)
+
+- `cli/se_check.php` of 2026122201 called the engine's SE of a design's category "a scale the design does not map": every
+  sitting of the paired regression would have been a mismatch. Categories are known now and compared engine against
+  trace. Every local SE is set against the Fisher information at the scale's own θ, as the root's was.
+- `cli/se_unanswered.sh`: the paired fixture with a presented question left unanswered (closed by the engine's time
+  limit), played by real workers; in the Worker CI.
+
+#### Fixed (#198: the CLASSIC reference)
+
+- One decision per target sitting (`classic_reference::decide()`) for the dashboard, the CSV, the pair list, the research
+  package and R: paired, paired within the run's own experiment, or excluded with its reason; the exclusions follow the
+  selection shown. New columns `baseline_classic_status` and `baseline_classic_assignment`.
+- Provenance: seed blocks are compared by the seeds they yield, an empty or invalid block is refused;
+  `adaptivequizcatmodel_catquiz` belongs to the engine set (older manifests: from Moodle's upgrade log, or refused); every
+  design field that matters is compared. A twin with several sittings and none with a trace is excluded by name.
+- Assigning, revoking, purging and deleting take the same locks: no assignment to an experiment being deleted.
+- **After the upgrade** an existing assignment may be suspended (`changed-since-assignment`): the comparison is stricter.
+  It pairs nothing until it is checked and assigned again; no data is changed.
+
+#### Added (#199: progress and results without repeated scans)
+
+- Snapshots of finished runs and of the views made of them (`local_catquizlab_snapshot`), bound to a counter per run
+  (`local_catquizlab_revision`) that every change raises. Built once by a task, never by a page view; a build that a
+  change overtook is discarded; bounded by `snapshot_maxmb`, the least used go first. A mixed experiment reads the
+  finished runs from their snapshots and the others live.
+- Folded parts (analysis basis, an ended experiment's runs, a worker's log) are read when they are opened, by a web
+  service with the page's capability and selection; without JavaScript by a link.
+- The live view of a settled experiment is answered by its revision ("unchanged"), from the first poll on. An ended
+  experiment's own page and the overview take its figures from the snapshot.
+- One stream of observations across runs; plans, run counts, provenance, access checks and listings read for the page,
+  not per run or experiment. Indexes (runid, id) on both logs.
+- `task/backfill_engine_measures` writes only where the trace is still the one it read.
+- What the plugin notes for itself among its settings (the reconciliation's cursor, the database's facts, telemetry) no
+  longer ends every snapshot of the site and no longer makes a settled view "changed": only settings a result or the live
+  view reads count.
+- The live view asks no process any more (Node's and PHP's versions once a day per file) and does not hash the worker's
+  runtime; the minute's tick and every worker start still check it. The condition for sittings on hold is decided for the
+  failed sittings first (PostgreSQL compiled the statement at every poll). Together, local fixtures: a poll of a finished
+  experiment of 10 000 sittings from 2.0 s to 0.1 s of server time.
+- A results tab and the basis above it share one pass over the sittings. Without snapshots a pass is as fast as before
+  this build, with about half the queries: the runs are walked in spans that are sorted once, settings and scales are
+  read for twenty runs ahead, and a sitting the filter drops is counted without building its row.
+- The raw data tab makes rows only for the page shown, and what the sittings' export needs of a run is read for twenty
+  runs together (nine queries a run before).
+
+#### Added (evidence tools)
+
+- `cli/hold_sitting_check.php` (#181 DoD04): a real sitting put on hold by a worker's report while others are played,
+  then decided and resumed in the same engine attempt; in the Worker CI. `cli/phase_profile.php` (#183 AK04): the cost of
+  an answer by phase and history. `cli/bench_http.php` (#199 AK01): every page as a request, cold, warm and with
+  snapshots.
+- The worker's JavaScript coverage counts productive scripts no test loads (#190 AK05).
+
+### Build 2026122201 — 2026-12-22 (re-audit 2026122200, closing order of 22.12.2026)
+
+#### Fixed (P0, #177/#183: the regular CI and the D1 comparison)
+
+- The regular CI step that called `d1_cells.py plan --cells missing` without `--expect` (run 50976247559, step 11)
+  calls `.github/scripts/ci-gate-selftest.sh`, which the local gate runs too: the workflow's commands and the gate's
+  are the same. The D1 plan of the open cells is `--expect 8` (pgsql labbase 625/30 is accepted, from D1 run
+  50507193371); without `--expect` and with a wrong count it is red.
+- `d1_compare.py` fails closed against a non-empty plan of the expected size and its design (`--expect`, `--design`)
+  and against the run and commit of the dispatch (`--run`, `--commit`). A leg must carry: a manifest per part (one
+  run and one commit for a leg, the engine set of the variant with the pins of this checkout, Moodle 4.5, its
+  database, `labbase.diff` for the lab before only), the same commit, Moodle, pins and database on both sides of a pair
+  measured now; one matrix row per part whose request count is the raw CSV's and the report's, valid durations and
+  samples (the matrix row's count); a job's smoke summary with W sittings collected and valid and exactly W × effective
+  oracle answers; a chain from segment 1 without a gap, one experiment, the same sittings and engine attempts in every
+  segment, each segment starting where the one before ended, `design.json` in segment 1, and an end with W sittings
+  collected at the effective answers, `check.json` without a problem and a complete `lifecycle.ndjson`. The two
+  probes of the re-audit (an empty cell string; two legs of one answer with a text "PASS") are red now and were exit 0
+  with 2026122200. A reference with two matrix rows of its step is a gap (the last one stood).
+- `d1-segment.sh` exports the lifecycle before the long run check, writes the check also as `check.json`, and a red
+  segment of `d1-attribution.yml` hands on its end (`ended.json`, `long_run_checkpoint.py end`): the later segments
+  name the segment the chain ended in instead of failing on a missing state artifact.
+
+#### Fixed (#198: the CLASSIC reference across campaigns)
+
+- At most one active reference per target, held by the database: `activetarget` (the target while the row is active,
+  null when revoked) under a unique index, set by `assign()` under a lock per target. Upgrade 2026122201 fills it for
+  the active rows; a target with two active rows keeps none filled and stays refused.
+- Provenance fails closed: two missing engine commits or versions are never the same, an engine commit on one side
+  only is no evidence; a lab version is required on both sides and another lab version is evaluated, not refused
+  (`lab-version-differs` in the cell; `docs/dev/classic-referenz-vertrag.md`). A pool with a key twice or an item
+  without its fingerprints, and a scale structure with an engine scale behind two keys, are not compared. Profiles are
+  compared exactly (no rounding to 9 decimals).
+- Twins are compatible per target run, not as the union of a cell's runs. A source sitting is a reference only when it
+  answered its whole pool, each item once; a twin's sittings are counted in the database (one without a trace counts).
+  A target sitting with an answer twice, and a twin that sat the same contrast twice, pair with neither (no
+  first-wins). One rule (`classic_reference::pair_problem()`, `PAIR_REASONS`) for the dashboard, the pair list, the
+  export (`baseline_classic`, new `baseline_classic_reason`) and the R re-analysis (`detection.R`); the pair list and
+  the research package are of exactly the selection shown, and the dashboard gets no reference sittings of twins it
+  does not show.
+- An assignment made before 2026122201 may be suspended after the upgrade (`changed-since-assignment`): the comparison
+  is stricter. It pairs nothing until checked and assigned again; no data is changed.
+
+#### Changed (#199: what the views cost)
+
+- A view writes nothing (`request_mode`): a GET, and the live poll, evaluate a stale load guard for the request only
+  (not stored, no throttle entry logged), keep no network preflight answer, and write no engine measure into an old
+  trace; the new task `backfill_engine_measures` (queued by the upgrade) writes those.
+- Per-run queries batched: `population_plan::actual()` and `person_integrity::check_runs()` (5 queries a run → 6 in
+  all), `analysis_population::funnel()`, the selection's run records, pool sizes and scale maps, the experiments'
+  definitions. `cli/bench_ui.php` measures the views on identical fixtures (1/10/100 runs, 1k/10k/50k sittings).
+- The live revision of a finished experiment is not moved by the workers (they serve others), and its groups are
+  ordered.
+
+#### Fixed (#183, #184, #197)
+
+- `cli/golden_pairs.php --compare` fails closed (`local\golden_pairs`): against each list's manifest of planned
+  sittings (`--list` writes `FILE.manifest.json`), a row of another width, a key twice, a planned sitting or end
+  missing on both sides, an end without its reason, a step gap, and two different designs are red.
+- `worker_registry::confirm_legacy_end()` writes its audit entry under the fence from the row it confirmed.
+- `se_check`: every subscale of the design is one local entry; values under two engine scales of one subscale are
+  ambiguous; a local SE of an unmapped scale is said; unknown local scales only are no pass.
+
+### Build 2026122200 — 2026-12-22 (re-audit 2026122100, closing order of 21.12.2026)
+
+#### Fixed (P0, #177/#183: the D1 comparison could report PASS with nothing measured)
+
+- `d1_compare.py` reads the reference where the CI puts it: a single artifact downloaded by id is extracted flat into
+  its path, several go below their names. The comparison looked only below the name, found no reference, and the
+  auditor's probe of 22418aa — two FAIL segments, done=false, one answer — still ended with exit 0. Every gap is now
+  named and none is a PASS: a failed or missing leg, missing samples, a sitting not terminal, an incomplete chain, a
+  missing or ambiguous reference (mixed layouts, two references, a duplicated cell). The summary says "N gap(s) — NOT
+  A PASS" or, only when every planned cell is measured, terminal and paired, PASS. Self-test 19/19; the regression
+  tests are red against the comparison of 22418aa (7 failures, the probe exit 0) and green now.
+- `d1_cells.py`: the selection is required (`--cells` has no default) and its size is stated (`--expect N`); every
+  cell carries its nominal and its effective answer count (25/36, 100/102, 625/624, 2500/2502: the pool is made of
+  whole subscales). `d1-segment.sh` checks in segment 1 that the prepared pool has the effective count before anything
+  is played, writes `design.json`, and checks the end against the effective count. A chain of 2500 that played 2502
+  answers per sitting is its design, not a deviation; the original CI status of earlier chains is left as it was.
+
+#### Changed (#172: the long run of twenty sittings in up to four segments)
+
+- `acceptance.yml` long-run-twenty-1 … -4; segment 3 hands over, segment 4 carries the final "finished within four
+  segments" error; the manifest job waits for all four; release policy: four jobs.
+
+#### Fixed (Moodle CI 50873200366 on 4.5/PHP 8.2)
+
+- `local_analysis`: the engine scale of a sitting is the one the sitting estimated, not the last of the run's scale
+  maps (`array_flip` kept whichever map came last; the maps are now read by id). New test with the maps in either order.
+- Worker lifecycle and audit tests used fixed pids (4242, 4343, 999999) that may exist on a runner; they use a pid
+  above pid_max.
+
+#### Added (#198: CLASSIC as a reference across campaigns)
+
+- Table `local_catquizlab_classicref` (upgrade step 2026122200): one active assignment of a CLASSIC source experiment
+  per target experiment, with its compatibility and a hash of it; revoked assignments are kept as history.
+- `classic_reference`: compatibility per condition (tier, model, variant, strength, stratum, severity, replication;
+  strategy and budget are the contrasts), runs (RNG schema 2, master seed and response seeds, engine and plugin
+  versions, the pool item by item, the scale keys one to one), twins (id and profile). Per sitting: one per twin,
+  valid, every stored score the drawn one, no item twice, the items both answered scored alike in the target.
+  Everything that does not fit is out with its reason. The reference is used only for a selection of exactly one
+  target experiment and is suspended when the compatibility changed since the assignment.
+- `classicref.php`: view, check, assign and revoke (local/catquizlab:edit, sesskey), pair list as CSV (export).
+  Results page: the provenance of the CLASSIC baseline, or why it is suspended.
+- `mode_detection`: reference sittings join the comparison; a twin with two baseline sittings is ambiguous and out,
+  not first-wins; the attempt CSV names the baseline's experiment.
+- Research package: `classic_reference`, `classic_reference_pairs` and the paired reference sittings as `reference_*`
+  tables; the R re-analysis builds the same comparison from them.
+- Purger: deleting the target deletes its assignments, deleting the source revokes them. Privacy provider: the
+  assigning and revoking users.
+- `classic_reference_test` (20 tests, PostgreSQL and MariaDB) and a real worker end-to-end step (`worker-e2e.yml`,
+  `cli/classic_reference_e2e.sh`): CLASSIC played once in a source, two targets of other budgets, one twin without
+  partner; pairs, pages, CSV, package, R and the SE check of #197 over the same sittings.
+
+#### Added (#184 DoD04: worker registrations of before 2026122100 without a pid)
+
+- A registration started by the launcher before `spawn()` recorded the process has a generation and no pid. No pid is
+  given to it afterwards: not from a process list, not by name. While its heartbeat is fresh it plays on untouched.
+  Once lost, its slot stays refused until its end is proven: by the host's boot after its last sign of life (the
+  reaper, automatically, also for a pid of before the boot that may now name another process), or by an operator who
+  confirms it with `cli/worker_legacy.php --confirm-ended` naming its generation fingerprint and a note (kept in the
+  run log). `--drain` asks a live one to finish its sitting and stop. The system status says how many there are.
+- `worker_legacy_test` (8 tests, PostgreSQL and MariaDB); red with the registry of 22418aa.
+
+#### Added (#183 DoD02: golden pairs of real sittings)
+
+- `cli/golden_pairs.php` lists an experiment's sittings canonically (each step's item, answer, θ and SE; each end) and
+  compares two lists exactly. Worker end-to-end step: the same design played one sitting at a time and undisturbed,
+  and four at once with a forced retry and a late completion in every sitting; both lists must be identical.
+
+#### Changed (#197 DoD02: the SE check of real sittings, re-audit 2026122100)
+
+- `se_check` checks exactly the sittings that must be there: every one of the runs collected or validated, also one
+  without a trace (a mismatch, until now left out), and a row shown for a sitting that has not ended is a mismatch.
+  "Unknown" is a verdict of its own only where it is unknown everywhere: the engine kept no root SE and no surface
+  shows a number. It passes only when every expected sitting was checked, none is a mismatch and at least one has the
+  engine's SE (until now: more than none checked).
+- Every local scale the engine estimated: its own SE in the engine's attempt record against the trace, the subscale
+  CSV and the research package (`estimated_profiles`).
+- `cli/se_check.php --rscript=…`: the package's R re-analysis must end without error, reproduce every figure of the
+  dashboard and contain its SE figures (global, coverage of the local SE, per step); used by the worker end-to-end
+  step of #197, with R installed before it. Locally on real sittings (#198 and #183 experiments, 21 sittings, 50
+  local scale results, R 490–825 figures each): all match; with R missing the check fails.
+- Not reached: real sittings with a question left unanswered (none of these runs had one).
+
+#### Changed (#199 AK06, first part: the live poll of the operations view)
+
+- One poll at a time (`amd/src/poller.js`, used by `livestatus.js`): the next request is planned when the one before
+  has ended, an answer for a scope or a moment no longer shown is discarded, failures back off (4 s, 8 s, then the
+  interruption notice with its reconnect button), a hidden tab is not polled, and coming back asks once — there were
+  two visibility listeners, and every return asked twice. Until now a fixed two-second interval sent requests whether
+  the one before had come back or not.
+- A settled scope (no sitting queued, playing or waiting for its trace, no run moving, no worker reporting in, no
+  deadline of the load guard ahead) is asked every 30 s with its revision, and `local_catquizlab_live_status` answers
+  "unchanged" for a few grouped counts instead of computing the whole view (`live_revision`). Any change of what the
+  view is drawn from — sittings, runs, run log, execution history, workers, experiments, settings — gives another
+  revision and the full answer; a scope in play is always answered in full, so forecasts, guard and recovery states
+  are not lost. The view's own caches (the load guard's last check, the preflight results) are not counted as a change.
+- Tests: `worker/test/livestatus_poller.test.js` (5, a clock and a server of the test's own; 0 of 5 with the schedule
+  of 2026122100) and `live_status_revision_test` (12; 11 errors against the endpoint of 2026122100).
+- Not yet done of #199: the profiling (AK01), the N+1 paths (AK02), lazy loading (AK03), the completion snapshots and
+  their invalidation (AK04/AK05), the benchmark (DoD01). Found on the way: computing the view writes the load guard's
+  state and the preflight results into the plugin's settings on every request — a write on a normal GET (AK05).
+
+#### Fixed (found by the gate of this build)
+
+- `local_catquizlab_classicref.compathash` was CHAR NOT NULL with an empty default, which XMLDB rejects (a debugging
+  message on every schema read); it has no default now (install.xml and the upgrade step).
+- Type and null safety in `classic_reference`, `worker_registry`, `results_page` and `classicref.php` (PHPStan,
+  Psalm); `classicref.php` in the coverage configuration; CSV written and read with the escape given (PHP 8.4).
+
+### Build 2026122100 — 2026-12-21 (Worker CI of 2026121800, Ralf's approvals)
+
+#### Fixed (#184 DoD04 and every worker end-to-end leg: the identity race prepared too few sittings)
+
+- The dispatched Worker CI of 2026121800 failed on all six legs at "R2-P0-1/P0-2/P1-2 and Issue 178": build 2026121600
+  had raised `identity_race.php` to 22 queued sittings (its cases 16 to 20), the step still prepared 16, and every step
+  after it did not run. The step prepares 22; the script's usage names 22.
+
+#### Fixed (#151, #184 DoD04, #196: a killed worker's slot was never given again — found by replaying the job locally)
+
+- Since 2026121700 the stable slot identity of a generation the heartbeat reaper marked lost goes to no new process
+  until its end is seen: its own stop report, or its pid found gone on its host. The launcher never recorded a pid, so
+  for the workers it starts no end could be seen: a worker killed without a stop report (out of memory, a kill) held
+  its slot for good, every later start was refused ("previous-generation-unconfirmed", the tick saying
+  "no-slot-acquired") and sittings stayed claimable with no worker. The worker E2E step "Issue 151 — one start, then
+  nobody" stalled there in a local replay of the job; in CI it was never reached (the identity race failed before it).
+- `worker_launcher::spawn()` says the started process (env execs Node, so it is the worker's own), and
+  `worker_registry::record_process()` records it for exactly that generation on this host, and only while none is
+  recorded. The rule itself is unchanged: while the lost process still runs, its slot stays refused.
+- `worker_registry::process_alive()`: a zombie has ended. Where the reaper of last resort does not collect orphans (a
+  container whose first process is no init) a killed worker stays a zombie, and signal 0 still answers it.
+- `worker_process_test`: spawn, record, heartbeat lost with the process alive (refused), killed (given again with a new
+  generation), and a zombie counted as ended. RED with the classes of 2026121800 (no pid could be recorded), and the
+  zombie case RED with signal 0 alone.
+- `check_fixture_sizes.py`: a workflow step prepares as many sittings as the script it runs states it needs ("needs at
+  least N queued sittings"); red otherwise. The worker end-to-end job only runs when dispatched, so the gate and Moodle
+  Plugin CI check this on every push (red on 2026121800, green now).
+
+#### Added (#183 AK03/DoD02: the oracle's decisions against a golden file, approved 21.12.2026)
+
+- `oracle_golden_test`: 112 decisions — seed, common random number, true probabilities, category and score — for both
+  RNG schemas, two master seeds, two replications, two twins, every model of the catalogue (1PL, 2PL, 3PL, PCM, GPCM,
+  GRM, GGRM) and a hierarchical ability profile, pinned in `tests/fixtures/oracle_golden.json`, the same on every Moodle
+  line and engine set PHPUnit runs on. Beside it the pairing and retry contract: a twin answers an item alike in every
+  run and strategy of its replication; asked again, in another order, between other people's draws, the oracle gives
+  the same answer (a retry, a reload or a late answer changes nothing); a repeated presentation and another replication
+  draw anew; schema 1 keeps its per-run seeds. A changed random number or seed derivation is red (checked).
+- `oracle_binding_test::test_a_and_b_find_the_same_question_in_every_slot`, the A/B golden the comment of 17.12.2026
+  asks for: in every slot of usages of different questions, a question shown twice and a newer version made midway, the
+  bounded lookup (B, since 0.7.88) finds the question version the whole usage loaded (A, until 0.7.88) has there. The
+  answer is a function of that question, the person and the seeds alone (pinned above); a strategy only decides which
+  question is shown, so this holds for every strategy. A lookup of the wrong slot is red (checked).
+
+#### Changed
+
+- The executable bits of five scripts were lost on the remote again; they are set again. Nothing relies on them: every
+  workflow and script calls them through `python3` or `bash`.
+
+### Build 2026121800 — 2026-12-18 (re-audit of 2026121703: 9 open issues)
+
+#### Fixed (#177, #183: D1 comparison with the accepted reference leg)
+
+- D1 would have measured `pgsql:labbase:625:30` and then failed it as unpaired: the comparison loaded only the
+  artefacts of its own run. The plan now names, for a leg paired with an accepted leg of an earlier run, the reference
+  itself — run, artefact id and name, step, commit, release engine set, design and the pages of a sitting's collection
+  (`d1_cells.py`, output `references`). The comparison job fetches those artefacts by id from their run
+  (`actions: read`), and `d1_compare.py` checks each one independently before it pairs: the manifest (run, commit,
+  release engine set, Moodle branch, database), the engine pins and design of the checkout, the step's whole telemetry
+  and matrix row (PASS), the raw request count against the step's report and row, and the SHA-256 of every file,
+  printed. A reference that is gone, altered or incompatible is a gap; nothing is measured again and the pair policy
+  is not relaxed. The collection pages, changed after the reference's commit (#197), are shown apart as a before/after
+  of the commits, never as the lab's optimisation.
+- Offline regression from plan to comparison through the command lines (`test_d1_reference.py`): a valid reference
+  gives a real comparison, a missing, altered (request count), other-commit, other-engine-set, other-design or failed
+  reference a named gap; the nine open cells plan exactly one reference. In the gate, in Moodle Plugin CI and in D1's
+  plan job.
+- The output, state and budget contract of a segment, played offline against stand-ins of Moodle and the database
+  (`test_d1_segment_contract.py`): an open segment hands on a fresh checkpoint before its reports; a report failing
+  after it is red and keeps it; a terminal segment whose report fails claims no end (no `done=true`, no `done.json`);
+  no progress, no checkpoint; too little time, nothing played. The phases are timed for the budget. `d1-segment.sh`
+  takes the services' directory from `INITD` for that test only.
+- `d1_attribution.py`: where the time of a long run goes, computed from the telemetry a step already wrote (endpoints,
+  the answer path by answers already given, a heartbeat control of the machine's drift, the engine's and host's
+  phases, outliers against CPU saturation, resource limits, trace integrity, SQL loads growing with the history, the
+  labbase/release pairs bucket by bucket). No measurement; applied to the eight historical segment-1 artefacts of
+  run 49918437499 (evidence of this build).
+
+#### Fixed (#172: the failure summary of a long run)
+
+- The summary of a failed sitting showed the last four lines of its history only; in M5 segment 2 of run 47519877490
+  those were three reconciled slow submits and "abandoned", and the line that ended the third try was not among them.
+  `attempt_history::story_of_failure()` gives how each try ended beside the last lines; `long_run_segment.php` prints
+  it (`failure_story_test`).
+
+#### Fixed (#197 DoD02: an empty group on both sides)
+
+- A strategy whose every scale result has no global reference was left out of the dashboard's spread, while the R
+  re-analysis showed it as an empty group: the comparison failed on figures one side did not have. The dashboard now
+  keeps the strategy as an empty group too (n 0, no figure), as R does — no precision made up, the denominators the
+  same (`research_package_test`, R re-analysis).
+
+#### Changed
+
+- `.github/scripts/d1_segment_row.py` and `cli/se_paired.sh` are executable again (the bits were lost on the remote).
+
+### Build 2026121703 — 2026-12-17 (re-audit of 2026121702: 10 open issues)
+
+#### Fixed (#177, #183: D1)
+
+- The cause of the eight red segment-1 jobs of D1 run 49918437499, as the auditor read it in the job logs: the matrix row
+  iterated the summary's sittings maps as lists — they are objects keyed by sitting id — and stopped with
+  `AttributeError: 'str' object has no attribute 'get'` (build 2026121701 had assumed the time limit). The row and
+  the hand-on state are read by `.github/scripts/d1_segment_row.py` now: the producer's counters `answeredbefore`/
+  `answeredafter`, checked against the maps (objects or empty lists; null answers 0); disagreement, a missing counter
+  or a malformed map is a problem of the segment, never an exception. Self-test on the producer's real format (local
+  segment summaries, minimised), the old loop's error reproduced, the CLI path; in the gate, in Moodle Plugin CI and
+  in D1's plan job.
+- The state of a segment is uploaded only when that segment wrote it (`checkpoint=written`, `done=true`) or carried a
+  finished cell on (`todo=false`) — no longer on whatever may still lie in `state/`. `SEGMENT_MIN` comes from the plan
+  (250); the script records the times of its phases (`seg*-phases.jsonl`) as the measured budget of checkpoint and
+  reports.
+- D1 plan of the nine open cells (D1 50053782633 refused `pgsql:labbase:625:30` as unpaired): a leg pairs with an
+  accepted leg of run 49918437499 when the release engine set (`engine-pins.env`) and the measuring design are the
+  same; the plan names the pairing. No `--allow-unpaired`, no replay of the accepted release cell. `plan --cells
+  missing` with the 55 accepted cells is a CI regression.
+
+#### Fixed (#197 AK03: local consumers)
+
+- A sitting whose global reference is not known (final θ contradicting the engine, or none) gave its subscale rows a
+  reference of 0. Now its rows keep their own estimate and the engine's verdict but have no deviation, no error and
+  no coverage (`referencereason`); they are in no summary, spread, ranking, chart or valid figure by either rule,
+  unknown in the filters, counted (`unknownreference`) on the results page, in the research package and in R. The
+  deficit evaluation leaves such a sitting out (`dpf_unknownreference`) instead of using the mean of its subscales;
+  that mean stays the reference of older traces without any final θ (`dpf_meanreference`).
+
+#### Fixed (#181: the running forecast in the interface CI on Moodle 5.3)
+
+- `progress_time.spec.js:74` saw "unreliable" for 30 s on Moodle 5.3. The seeded running experiment stood at the end
+  of the execution line, behind an experiment an earlier spec had started whose runs the population guard holds; the
+  forecast then rightly gives nothing behind it (`eta:whyguard`). The running seed now takes the front of the line for
+  two minutes, as the parallel seed has since 0.7.94. Reproduced locally on Moodle 5.3/PostgreSQL 17 with the guard
+  on and a held experiment holding the line: red with the old seed, the same message as in CI; green with the new one,
+  the whole spec file too. The assertion is unchanged.
+
+#### Fixed (#195 DoD03: batch start in the interface CI)
+
+- `batch_select.spec.js` was skipped on all three interface lines: the workflow set no `BATCH_NAMES`. The interface
+  CI now seeds two planned experiments before the interface run (`cli/seed_progress.php --state=batch`, new) and
+  hands their names and ids on; without them the step is red, not the test skipped. The test, unchanged in what it
+  checks (375 px, choice taken back and given again, preview, one confirmation, the withdrawn one not started),
+  stops what it started afterwards, so the specs after it find the line as it was.
+
+### Build 2026121702 — 2026-12-17 (re-audit of 2026121701: 15 open issues)
+
+#### Fixed (#197 AK03)
+
+- Every consumer reads the sitting's one decision. The validity rules took the root error from the engine's raw
+  measures first and the verified one after it; they now take the decision of `se_source::global()` alone — its root,
+  status and value — through `result_validity`. A contradicting, ambiguous or unverified error is `se_unverified`, an
+  unknown root `root_unknown`: neither valid nor invalid, *unknown*, and out of the valid figures. A fixed form, which
+  has no error bound, is not affected.
+- No root of the run stands in for a sitting's unknown root: the results page passed the run's newest root on to the
+  rules where the sitting's own was not known; it now passes none.
+- A final θ the engine's own root row contradicts (`finalthetasource` engine-conflict) is no estimate: empty in the
+  results row, exports and the global reference of the subscale figures (`se_source::theta()`), `theta_conflict`,
+  unknown.
+- New regression `se_consumers_test`: verified, re-provisioned, conflicting, missing, unknown-root and θ-conflict
+  sittings through rows, validity counts, the three filters and the attempt export, and the rule itself.
+
+#### Fixed (#172, #177, #183: D1 segments)
+
+- All eight segment-1 jobs of D1 run 49918437499 were red in "Play segment 1", and the follow-up jobs found no
+  checkpoint. A segment played 290 minutes inside the same 330-minute step that also prepared the pool (segment 1) or
+  restored the state (segments 2–4) and ran the reports of the engine tracing, and it wrote its checkpoint only after
+  those reports. `d1-segment.sh` now plays until the step's deadline less 45 minutes (`STEP_DEADLINE`, `POST_MIN`),
+  writes the checkpoint before the reports, and the workflow keeps the state once a checkpoint (or `done.json`) exists,
+  also when a report after it failed. `d1_cells.py` plans 250 minutes of play per segment.
+- `d1_cells.py` carries the 35 cells the re-audit of 17.12.2026 accepted from run 49918437499 (55 of 64 in all);
+  `--cells missing` is the nine open cells (`OPEN_20261217`). Self-tests of `d1_cells.py` and `d1_manifest.py`
+  adjusted.
+
+### Build 2026121701 — 2026-12-17 (re-audit of 2026121700: 18 open issues)
+
+#### Fixed (#197)
+
+- The CAT attempt of a sitting is the one of its own host attempt, user and instance: none → `missing`, several →
+  `ambiguous` (`engineattemptsource`); no first match among several.
+- One measurement tuple per scale from the engine's final result rows of that CAT attempt, user and context (θ, SE, N,
+  validity, status codes; provisional and prior rows left out); differing final rows → `ambiguous`. `finaltheta` keeps
+  the attempt row's full precision; the result row (stored by the engine at two decimals) is its check
+  (`finalthetasource`: `engine-root`, `engine-conflict`, `engine-attempt`).
+- Stored, unverified standard errors are shown and no longer used: `se_source::global()`/`scales()` give `se = null`
+  for them, so the result rows, the validity fallback, scatter and exports use only engine, verified or corrected root
+  values. A recorded `missing`/`ambiguous` per scale is not overwritten by the validity evidence; a contradicting engine
+  value is `engine-conflict`.
+- The root is the sitting's own (`se_source::root_of()`: recorded, else the single parentless scale of the trace in the
+  run's scale map of any generation, else unknown); the completion contract and the result page's validity thresholds
+  use it — not the run's newest generation, never a guessed root.
+- The lab's Fisher control leaves out the engine's pilots: the engine's played lists keep pilots, its SE does not
+  (experiment 160). The collector reads them from the engine's per-question record (`trace.pilots`); without it, without
+  a played list, with missing parameters or polytomous items the control is `partial`; true and stored parameters apart.
+
+#### Fixed (#172)
+
+- The long-run check (`cli/long_run_check.php`, the twenty-check of the segmented 20 × 2502 run) counted a resume one
+  answer above the stopped execution's last report as a problem (CI 47519877490: 15 of 20). At the operator's stop a
+  submission can be in flight: the engine stores it, the stopped worker never confirms it, its late report is fenced
+  as stale. The rule is one place now (`resume_baseline::verdict()`): one more after the operator's stop, for the same
+  engine attempt, with no snapshot or one read before the answer landed, is counted apart (`inflightatstop`), as the
+  in-flight answer at an execution's end already was; anything else stays a problem. Doubled or lost answers remain
+  the final counts' check.
+
+#### Added
+
+- `cli/se_check.php`: per sitting the engine's root θ and SE against trace, results row, attempt CSV and research
+  package, and 1/√I at the engine's θ over the productive root items; exit 1 on any mismatch. `cli/se_paired.php` and
+  `cli/se_paired.sh`: the paired fixture (CLASSIC, CAT fastest, ALLSUBS; same persons and seeded pool; four pilots per
+  run set before any worker), played by real workers. A new step of the Worker end-to-end CI runs it on both engine
+  sets.
+- `cli/se_audit.php`: reads through the result query at every validity level; per run manifest pins, the sittings' own
+  roots (unknown apart), verified and unknown denominators, all and valid (the result page's filter), and a SHA-256 of
+  the raw rows before and after.
+
+### Build 2026121700 — 2026-12-17 (re-audit rev2 of 16.12.2026: 18 open issues, #197 new)
+
+#### CI
+
+- Moodle Plugin CI 134729770895, Behat on Moodle 5.2/5.3: Moodle 5 paints Bootstrap 4 classes (`ml-*`, `mr-*`,
+  `badge-*`, `sr-only`, `custom-select`, `form-inline`, `font-weight-*`, `btn-block`, `text-left/right`) on Behat sites,
+  and axe read the painted background as a contrast failure. The plugin's pages, templates and AMD modules use the
+  Bootstrap 5 names that Moodle 4.5 bridges (`ms-/me-/ps-/pe-`, `text-start/end`); where 4.5 has no bridge, the class is
+  chosen by line (`output\bs::select()`: `custom-select` on 4.5, `form-select` on 5.x; the AMD select by
+  `--bs-body-bg`) or styled (`visually-hidden`, `fw-bold`, `fw-normal`). Badges are `bg-* text-white|text-dark`.
+- The direct-request steps cut the answer at 60,000 characters before the refusal on heavy Moodle 5 pages; they read the
+  page's main region now (`behat_local_catquizlab::ANSWER_TEXT`).
+- German scenarios failed in a run after other scenarios (on 5.3 always, in CI flaky): Moodle 5 cleans a new user's
+  language against the installed ones, and the runner kept the list from its first user. The step "the German language
+  is installed" decides by the file, empties the string and user-field caches, and runs before the users are made.
+  Moodle 5.3, PostgreSQL 17: 79/79 scenarios.
+- The code export stamped every file with one fixed date; version.php keeps its size, so tools comparing size and time
+  skipped it. Every file now carries the time of its last commit.
+
+#### Fixed (re-audit rev2)
+
+- #197 — the global standard error is the root scale's of the same CAT attempt, user and context (no local scale's,
+  missing/ambiguous said, never zero); per-scale errors by the internal CAT id; `finalse` is the engine's value only,
+  the lab's Fisher control separate (productive items, subtree, true parameters, polytomous items left out and said).
+  Older traces are read against their own engine evidence (`se_source`: verified, corrected, unverified, missing),
+  stored values unchanged; results, exports and the research package carry `sestored`, `sesource`, `serule`. New
+  read-only `cli/se_audit.php`.
+- #194 — a confirmed end outlives the worker row: `keep_confirmations()` skipped writing it after any later STALE row
+  (a fenced bind) although only an ending one confirms; maintenance then removed the only proof and the resume stayed
+  refused.
+- #184/#196 — the stable slot identity of a generation the heartbeat reaper presumes lost is given to no new process
+  (start or adoption) until its end is seen; its runtime stays in use. Runtime activation (in-use check, removal, rename,
+  release, cleanup) is one section under the claim lock; a damaged runtime is revoked only under that lock (busy: not
+  revoked, the start still refused).
+- #196 — the worker loads Puppeteer only from the released runtime (`CATQUIZLAB_RUNTIME`), not from a `node_modules`
+  beside the script; the installer compares the self-test's resolved Puppeteer, browser executable and version with
+  the pin and refuses a mismatch.
+- #195 — the archive import's second step stores only what the confirmed preview showed (signed: user, draft, token,
+  entries' content, targets, offered modes); otherwise a new confirmation. Replacing is offered only where `canreplace`
+  holds. An import token is one person's.
+- #188 — the development gate is judged cell by cell like the release gate (skipped or missing mandatory jobs and
+  manifests block); of two dispatches that see each other active, the earlier measures.
+- D1 (#177/#183/#172) — `d1_manifest.py` builds the 64-cell manifest from downloaded earlier and new artefacts (telemetry,
+  matrix row, manifest commit/pins, segments complete and terminal, sources hashed; missing and red cells said);
+  `d1_cells.py --manifest` plays only what it does not carry.
+
+### Build 2026121600 — 2026-12-16 (follow-up order of 16.12.2026, re-audit: 18 open issues)
+
+#### CI
+
+- D1 attribution (run 134224899386): the PostgreSQL cells set `pg_stat_statements.track` before the extension was
+  loaded ("unrecognized configuration parameter"); `d1-db.sh` now loads the library, restarts, sets the parameter and
+  reads it back. MariaDB segment 1 ended with exit 255 in `db_health.php`: it held the whole request trace of a
+  290-minute window in one array; `db_health::step()` now takes the trace as a stream. The classic-w30 cell at 625
+  answers had an empty trace report: `trace_report.php` kept every trace's spans (41 KB per trace, about 19,000
+  traces, peak 1018 MB of 1024 MB on PostgreSQL measured with 19,000 traces); it now reads in two passes and pages of
+  500 and keeps only the values the figures are computed from (`trace_span_summary`; peak 220 MB, same output byte for
+  byte). The reports' stderr no longer goes to /dev/null (`load_matrix.sh`: `<step>-*.err`, their last lines in the
+  verdict; `d1-segment.sh`: a failing report names itself and shows its output). `d1_compare.py` names a step without
+  `matrix.jsonl` as a gap instead of ending in FileNotFoundError.
+- Interface E2E (run 134225051027): the German cases of `cell_budgets.spec.js` saw "0.4" for "0,4" because the CI site
+  had no German language pack; `ui-e2e.yml` installs it for the Moodle line of the cell and checks that it is listed,
+  and the spec asserts the page language before it compares numbers.
+- D1 cells measured validly in run 134224899386 are kept (`d1_cells.py` COVERED): the 20 MariaDB cells whose step
+  passed in a green job, both legs of each pair (25 and 100 answers at 1–30 workers, 2500 at 1 and 5). A dispatch with
+  `cells=missing` plays the other 44 — PostgreSQL entire, MariaDB 625 and 2500 at 20/30 — not all 64 again.
+
+#### Fixed and changed (order of 16.12.2026)
+
+- **#194 AK01 — a reaped heartbeat is no end.** The heartbeat reaper still marks a silent worker crashed, now with the
+  state `lost:heartbeat` and the message that nobody saw the process end. `worker_registry::ended()` is the one answer
+  to "has this process ended": stopped, or crashed with an end someone saw (its own fatal-error report, its pid found
+  gone on its host). `global_control::confirmed()`, the purger (`kill_workers()`, which keeps such rows and counts them
+  as "unconfirmed") and the runtime's `in_use_by_live()` all read it. A stale history row confirms an end only with the
+  reason `report_fenced` (the execution's own completion report) or `worker_gone` (kept by the purger); a fenced bind
+  (`bind_fenced`) or a stale row without a reason does not. The process check of a host (`reap_dead_processes()`) now
+  also looks at lost rows: a pid gone confirms the end (`stopped:process-gone`), a pid alive keeps it unconfirmed.
+- **#194 AK01 — an end seen before the stop counts.** The frozen-worker E2E found a second execution whose worker had
+  ended by its own fatal error minutes before the stop (its sitting still playing until the lease ran out): the stop
+  counted it unsettled for good and no resume was possible, because the end had to be later than the interruption.
+  `global_control::confirmed()` takes the registry's seen end of that same generation whenever it was seen; a
+  generation is never given again. A lost row stays no end (`test_an_end_seen_before_the_stop_confirms_it`).
+- **#184 AK04 — the handshake is the planned generation's own.** `worker_registry::has_reported()` and
+  `worker_launcher::await_handshake()` take the generation of the plan; a report of another process under the same
+  worker id is no handshake, and the cleanup (`release()` by generation) leaves that process alone. `identity_race`
+  has a case "handshake" with two real processes.
+- **#196 AK02/AK03/AK05 — a runtime is intact only as installed.** `runtime_installer::intact()` checks the manifest and
+  lockfile byte for byte against the release, every package the lockfile resolves at its version, the `node_modules`
+  tree against the hash written at the installation (`.catquizlab-tree.sha256`), and the Chrome build Puppeteer pins as
+  an executable in the workers' cache — an empty cache directory or another build is no browser.
+  `verify_released()` (start, setup, status check; never per claim) revokes a damaged released runtime
+  (`runtime_generation::revoke()`): nothing matches it, no worker starts, the preparation is asked for once. Runtimes
+  prepared before this build have no tree hash and are prepared once more (on the development host 3 s, the browser
+  stays in its cache). A worker and the self-test no longer inherit `PUPPETEER_EXECUTABLE_PATH` (the self-test on the
+  development host started Chrome 158 from the system instead of the pinned 159). The self-test probes whether Chrome's
+  own sandbox could run (`sandbox available=yes|no`); the sandbox decision with its tested evidence and residual risk is
+  in `docs/dev/worker-runtime.md`.
+- **#191 AK03 — the causing cell named.** A budget problem names its cell — strategy, swept levels and, for a cell of
+  the saved sweep, its other factors — and where the value came from (this cell, the strategy, the swept level, the
+  shared field), the same sentence in the browser and on the server; two cells' problems are two sentences, not one
+  merged one; the causing cell's fields are marked invalid.
+- **#192 AK01 — no silent zero.** "1e-999" (below the float range) is refused by `decimal::parse()` and the editor's
+  parser alike, by a cell's own budget fields (which before stored it, PHP's `is_numeric()` taking it and `(float)`
+  making it 0) and by the definition's validation of an imported cell budget. Five more shared parser fixtures.
+- **#188 AK02/DoD02 — the dispatch judged by the policy.** `acceptance.yml` has the input `gate`: `release` judges the
+  gate workflows cell by cell by the release policy (`evaluate()`: cells, manifests, pins), fail closed without them;
+  `development` reads conclusions only and says the measurement is no release evidence. Every input is in the run's name
+  and read back (`run_name_inputs()`), so another `load_workers` is another measurement; the release report records every
+  input. A run whose own check found a duplicate or existing evidence measured nothing and counts as neither evidence
+  nor blocker (`decision=` in the pre-dispatch artifact).
+- **#190 AK05/AK06** — the external blocker documented with read-only evidence: both publishing workflows run only in
+  the trusted context of `main`, and `main` (0.7.98) does not contain them yet.
+- **#181 DoD06** — the one-shot runners record the code that ran by its content; the "commit 5cabd8f" of the D run came
+  from a stale `.git` in the development copy (the run's file hashes are those of 7fa7f96).
+- **#178 DoD02** — `identity_race` case "entrypoints": the scheduled tick through `admin/cli/scheduled_task.php` and two
+  ad hoc kicks through `admin/cli/adhoc_task.php` at once, while the host finishes one start and rolls another back;
+  exit codes and Moodle's task log checked. The CI run prepares 22 sittings for it.
+- **Behat** `operations_ui.feature`: forged global control and Continue requests (no session key, no capability) change
+  nothing; stop and resume in German on a phone's width with accessibility checks; the load guard for an operator and a
+  viewer, English and German; the Continue's database readiness, read again, English and German, refused while all is
+  stopped. `import_batch.feature`: a forged batch start or archive import (no or a wrong session key, no right to start)
+  changes nothing (#195 AK05). `db_readiness.feature`: the settings' readiness for the workers meets the accessibility
+  rules, in English and German, and is read again in German (#182 DoD03).
+- **Accessibility** — the target size of the pages' disclosure summaries and of links in tables is at least 24 px (WCAG
+  2.2 SC 2.5.8, found by the new Behat accessibility checks), on the plugin pages and its admin pages.
+- **#178/#184 `identity_race`** — the registry rounds free the identities of the round before and fail when a
+  registration is refused, so a round can no longer pass without having run ("not exercised" is an error, not a
+  warning).
+- **#184 AK06 — a refused worker says so.** A worker the claim does not admit (not registered, stale, draining, another
+  runtime, an older contract) ended with "reason=queue-empty" — found in the frozen-worker E2E, where three manually
+  started workers were refused and logged an empty queue beside twelve ready sittings. It now logs the server's refusal
+  and ends with `refused-<refusal>`; waiting states (busy, not yet, guard, held, empty line) are waited for as before
+  (`claim_end_reason.test.js`). A worker refused because no runtime is released for the plugin's worker code yet is
+  told so (`job:unknownworker_runtime`); the message said that no slot was free while every slot was.
+- **#186** — the load guard's contract in English (`docs/dev/load-guard-contract.en.md`), the German decision template
+  §6 cross-referenced.
+
+### Build 2026121500 — 2026-12-15 (follow-up order of 11.12.2026, E2E re-audit: 21 open issues)
+
+#### Changed
+
+- **#194 — quiet is confirmed, not timed out.** A missing fence row on a site that has the control, a held mode whose
+  operation is missing or of another sequence, and negative numbers are BLOCKED (fail closed). An interrupted execution
+  whose end is not confirmed (its fenced report, or its process found gone) stays unsettled: the phase stays STOPPING,
+  a resume is refused (`unsettled`), and the claim does not hand its sitting out even if the mode were forced back.
+  A parked task's key is stable (class, order, sequence): run again after a crash, it parks no second copy. Clearing
+  tasks and clearing workers are one boundary with the global check (the fence row held exclusively); only workers
+  confirmed gone are removed (their confirmations kept as history first) — a running idle worker is asked to end and
+  keeps its row. Planning runs (`create_sweep`, `create_missing_runs`, from page, task or command line) goes through
+  the admission in its own commit.
+- **#196 — a released runtime is checked on disk.** "Unchanged" only if the released runtime is the required one and is
+  intact (directory, lockfile, pinned Puppeteer, browser in the workers' cache); checked again under the installer's
+  lock; no runtime matches while a switch is pending; a runtime directory a live worker uses is not replaced under it.
+- **#184 — generations, not time.** The heartbeat reaper reads the exact lease set under the claim lock and marks a row
+  crashed only by id, heartbeat, start and generation; it releases exactly that set. A launch spawns only into the slot
+  its plan took, under the plan's generation.
+- **#186 — section and assignment in one commit.** The experiment's course section and its assignment are written in one
+  transaction: a crash leaves neither, and the next setup creates exactly one.
+- **#187 — full binding identity.** A sitting is handed out only for its run's course module, of the run's course (0 is
+  no course), with the instance recorded at binding and its module context, read under a shared lock on the run row;
+  the claim's answer and the STARTED history carry that validated binding.
+- **#195 — replacement and batch handoff.** An import replaces a definition only under the line's and the experiment's
+  locks, re-checked in its own commit, and never one with an order in the line; the batch start queues the line's move
+  in its acceptance commit (no reliance on the periodic tick), once.
+- **#189 — single flight with a fresh look.** The telemetry's age is checked again under its lock from the committed
+  row; the DB indicator is OK only with its values, UNKNOWN otherwise.
+- **#188 — pre-dispatch contract in the dispatch itself.** `acceptance.yml` starts with "Pre-dispatch check"
+  (`release_policy.py --dispatch-check`): every gate workflow green on the commit, pins complete, no duplicate, evidence
+  only with a verified PASS report of the same pins; otherwise nothing is measured or reported.
+  `test_release_policy.py` now runs all its classes when started as a script.
+- **#185 — C runner on Moodle 5.1+.** `cli/oneshot_c_suite.sh` finds core's `init.php` under `public/` and stops
+  before any run when a PHPUnit environment cannot be initialised (it went on to six empty runs). Moodle 5.3 itself
+  refuses PostgreSQL 16 ("version 17 is required"): C's PG16 leg cannot run on 5.3.
+- **#191/#192 — editor parity.** The browser applies a cell's own budgets as the server does; cell placeholders in the
+  language's decimal mark; a decimal with a space inside, or one beyond the float range, is not a number (PHP and JS).
+
+### Build 2026120902 — 2026-12-10 (follow-up order Rev. 5: 25 issues)
+
+#### Added
+
+- **Global execution control (#194).** Pause, stop and resume all execution at once (Verlauf page, capability
+  `local/catquizlab:operateglobal`). A fence row read with a shared lock inside every admitting transaction (start
+  order, claim, worker registration, setup stage, run start) and written under an exclusive lock: a mode change and an
+  admission serialise on PostgreSQL and MariaDB (two-process regression `tests/fence_race_test.php`). Operations are
+  durable (`local_catquizlab_globalop`, at most 500 kept, task `global_operation`), a newer one supersedes an older
+  open one. A stop interrupts every sitting being played by a CAS on its exact execution and cancels nothing; an
+  interrupted sitting is handed out again only through the host reconciliation; a resume waits for actual quiet
+  (requested / confirmed / unsettled) and brings parked tasks forward in the same commit as `running`. While paused,
+  start orders are accepted into the line and nothing of them is provisioned; while stopped they are refused.
+  `killpipeline` leads to this stop; "drop stuck setup tasks" and "clear worker registry" are maintenance allowed only
+  while stopped and quiet. Docs: `docs/dev/globale-steuerung.md`.
+- **ZIP import and batch start (#195).** An archive of several JSON definitions, checked as a whole before anything is
+  read (paths, links, encryption, nesting, entry count, sizes, compression ratio), each definition validated as in the
+  editor, previewed with conflicts and totals, the chosen ones stored once each (`local_catquizlab_importlog`: a
+  resubmission stores nothing twice). Several experiments chosen in the library (or the imported ones) previewed in
+  order and accepted with one confirmation under the line's lock and the fence; refused ones are named one by one.
+  Docs: `docs/dev/archiv-import.md`.
+- **Worker runtime switch (#196).** Puppeteer pinned to exactly 26.1.0 with its complete lockfile, installed only with
+  `npm ci`; Node 22.12.0 or newer, checked semantically everywhere (PHP, worker, setup, CI). Install and upgrade only
+  queue the task `runtime_upgrade`; it prepares the runtime beside the old one (Node, rights, disk, `npm ci`, pinned
+  version, browser through Puppeteer's own command line from its `bin`, self-test with a real browser), renames it into
+  place and releases it under the claim lock; until then no worker starts. External blockers (Node, rights, disk,
+  network) wait for the operator, other failures are retried a bounded number of times. Docs:
+  `docs/dev/worker-runtime.md` (with the sandbox decision).
+- **Prior population warning (#193).** Where experiments are started, prepared and followed: the engine's effective
+  minimum, what it can hold up, the recommendation 0 and the link to the engine's setting — read only.
+- Typed reasons `global_stop` and `global_paused` (#175); an interrupted execution uses none of the sitting's tries.
+- DB readiness on the batch start and the global resume, by the same plan rule as a single start (#182).
+- Pre-dispatch check for measurements: premature, duplicate, existing evidence (#188).
+
+#### Changed
+
+- A run's sweep and the experiment's section are created once also when several processes do it at once: under a lock
+  per experiment and per course, rows read again under it; nothing is deleted (#186). A section lock held is a bounded
+  transient retry.
+- A sitting is handed out only with its activity bound: the run's course module exists, is an adaptive quiz with its
+  instance, is not being deleted and is in the run's course; otherwise the run is paused with that cause and its
+  sittings stay as they are. The execution's history names the course module it was bound to (#187).
+- Decimals in the editor: a point or a comma read unambiguously (one mark at most; never silently 0), shown in the
+  person's language without rounding, locale neutral in JSON; new experiments default to μlog 0.1, σlog 0.3
+  (E(a) = exp(0.145)) and 1000 DigiTwins per replication; stored definitions keep their values (#192).
+- Every GitHub action is pinned by its commit SHA; the Scorecard workflow reads its published report back and checks
+  it is of this commit (#190).
+- The editor keeps the chosen base strategy with a sweep: the field stays operable (no longer disabled and therefore
+  no longer silently sent as `fastest`), a missing or unknown base strategy is an error (#191 AK01).
+- The editor's budget check uses the budgets each cell is run with — shared, swept level, the strategy's own, the
+  cell's own, then the strategy's neutralisation, as `sweep::apply_factors()` resolves them — on the server and, for
+  the swept levels and the strategy's own budgets, in the browser. A problem is reported on the field that set the
+  value, a swept level or a cell's own budget with the cell named (#191 AK03). Regressions
+  `tests/effective_budget_test.php`, `tests/base_strategy_test.php`, Playwright `sweep_levels.spec.js`.
+
+#### Fixed
+
+- A claim refused with a hyphenated code (`global-paused` …) failed the web service's response validation and ended
+  the worker instead of letting it wait (found by the parallel worker E2E).
+- Two starts of one experiment at once could fail one of them with a database error on MariaDB: the start's setup
+  check wrote the runtime preflight's cached answer with `set_config()`, which reads and then inserts, so two first
+  writes of the same key met on the unique key. The order itself was always accepted once. The cache is now written
+  so that the second writer updates (found by `concurrent_setup_test` under load: 3 of 30 runs failed before, 0 of 30 after).
+- The global control's check between two setup stages works inside a caller's transaction; the attempt scheduling
+  task skips only ended runs; `batch.php` is in the coverage scope.
+- Python bytecode caches were versioned by mistake in this build and are removed; `__pycache__/` is ignored. The local
+  gate neither copies nor counts the self-tests' `.pytest_cache` (it made the tested copy differ from the checkout).
+
+### Build 2026120901 — 2026-12-09
+
+#### Fixed
+- **The push of 2026120900 (568ff301) left out 11 changed files.** Taken over unchanged from the saved commit d684e9b1
+  (tree 7619c189, freeze b9f3c59f, 860 files), after a file-by-file comparison of the GitHub tree with that commit:
+  every other path, blob and mode was identical. The 11: `.github/scripts/fetch-engine.sh`,
+  `.github/scripts/test_release_policy.py`, `.github/scripts/test_static_analysis_gate.sh`,
+  `.github/static-analysis/gen-psalm-stubs.php`, `.github/static-analysis/phpstan.neon`,
+  `.github/static-analysis/psalm-report.php`, `.github/static-analysis/run.sh`,
+  `.github/static-analysis/semgrep-exceptions.json`, `.github/workflows/moodle-ci.yml`, `docs/dev/einmalaufruf-c-d.md`
+  (new) and `docs/dev/sperren-reihenfolge.md`. Among them the taint evaluation and the PHPStan exceptions without which
+  both static-analysis jobs of CI 48309211487 were red, and the "CI complete" condition of #188 AK02.
+- **#190 AK05 — the coverage cell measured the wrong files.** The plugin ships its own `phpunit.xml`, so
+  moodle-plugin-ci does not build it from `tests/coverage.php` (it builds a plugin's configuration only when there is
+  none), and Moodle's `init.php` builds only the top-level one. The shipped coverage section was Moodle's default:
+  `tests/generator` in, `cli/`, `db/` and the 15 pages at the top level out. The Clover report of the release CI's
+  coverage cell (5.3/8.3/pgsql) would have been refused by `coverage_check.py`, and the step "Issue 190 — PHP coverage
+  checked" would have failed in the first pull-request run; found by the local QS before any CI run of that cell.
+  The section is now the one Moodle generates from `tests/coverage.php`. `tests/coverage_scope_test.php` holds it there
+  (RED on the `phpunit.xml` of 2026120900, GREEN now) and checks that every productive file is in the denominator.
+- **Release string 0.8.0.** `version.php`, README, the C/D call and lock-order documents; source comments that named
+  the build "0.8.1" name it by its number, 2026120900.
+
+#### Added
+- **`tools/qs.sh` (`make qs`): the mandatory local QS as one portable, versionless entry point** (restart order §5).
+  It calls the existing tools only — moodle-plugin-ci as in the CI, `.github/static-analysis/run.sh` in both API
+  contexts, the self-tests under `.github/scripts`, PHPUnit, actionlint, shellcheck — and decides fail closed over a
+  fixed list of expected checks (21, plus one whole PHPUnit suite per configured database). What the local wrapper of build 2026120900 (`gate-081.sh`, kept only as historical
+  reference with its evidence) got wrong is corrected:
+  - `--only` checks a part and ends PARTIAL (exit 3), never PASS; a missing row, FAIL, unknown status (a skip), an N/A
+    without a reason, a duplicate row or a moved freeze is never PASS. Its own self-test covers these cases.
+  - A result of an earlier run is reused (`--reuse`) only for a check whose scope hash (SHA-256 over its files) and
+    tool/engine environment are unchanged.
+  - Node syntax covers `amd/src` (ES modules checked as modules), as its scope says.
+  - The database server of a PHPUnit row is the one Moodle's PHPUnit header reports for its connection, for
+    PostgreSQL and MariaDB alike, not a client's version.
+  - PHP syntax runs per installed context (8.2, 8.3, 8.4); a context not installed is EXTERN ("not checked locally",
+    CI obligation stays), not N/A. XMLDB (`db/install.xml` against Moodle's schema) is a check of its own.
+  - The whole PHPUnit suite per configured database with `--fail-on-skipped`, R required and a clean JUnit report;
+    with `QS_COVERAGE=1` the first run writes the Clover report (pcov) and `coverage_check.py` checks scope, commit and
+    aggregate, without a second test run.
+  - PHPUnit runs with the plugin's own `phpunit.xml`, as `moodle-plugin-ci phpunit` does in the CI.
+  - The worker tests pass only with a TAP summary of tests > 0 and no failure, cancellation, skip or todo
+    (`node --test` exits 0 with skipped tests).
+  - The copy tested must equal the checkout's versioned files (`git ls-files`), byte for byte.
+  No host paths: Moodle trees, tools and output come from the environment. `release-gate.md` §5,
+  `environment-setup.md` and the README point to it; `make check` stays the quick everyday loop.
+
+### Build 2026120900 — 2026-12-09, pushed to development as "0.8.1" (568ff301, without the 11 files taken over in build 2026120901). Re-audit of 0.8.0 (08.12.2026): the remaining code criteria of #184, #187, #188, #189, #190, the PHPDoc and taint findings of CI 48176487119, and the one-shot calls for C (#185) and D (#181)
+
+#### Fixed
+- **CI 48176487119.**
+  - **PHPDoc, 647 times "incomplete parameters list".** local_moodlecheck 1.3.2 accepts only certain @param types:
+    - for a native `array`, only `array` or a type ending in `[]`;
+    - for `iterable`, only `iterable`;
+    - and it reads a type only up to the first space.
+
+    Every generic @param type is rewritten to that notation:
+    - `array<V>`, `list<V>` → `V[]`;
+    - `array<array<V>>` → `V[][]`;
+    - shapes and other generics → `mixed[]`, with the form kept in the description;
+    - `iterable<…>` → `iterable`.
+
+    That is 824 by `release/0.8.1/analyse/phpdoc_param_types.py` (path in the evidence archive of build 2026120900) and two by hand. Return types stay precise.
+
+    The precision this took from PHPStan and Psalm is restored without casts:
+    - `resource_guard::mark()` returns its new start;
+    - `experiment_continue::continue_runs()` takes only the queue's answer;
+    - `resume_integrity::resumes()` makes its rows a list;
+    - `engine_hygiene::hand_over()` fails closed on a class that does not exist;
+    - the twelve `iterable` parameters have a narrow, counted PHPStan exception.
+  - **Taint, red on Moodle 4.5 and 5.3.** Psalm ended with 0, and its report held one `TaintedHtml` in Moodle core.
+    `psalm-report.php` took that for a contradiction. Exit status 0 is now a contradiction only with an error-level
+    issue of the plugin. `run.sh` writes why a step failed into the job's log.
+  - **PHPUnit (Moodle 5.3, PHP 8.4, PostgreSQL), `worker_capacity_test::test_the_load_guard`.** The order the test passed
+    to `get_fieldset_select()` was dropped, because that function takes no sort. It reads the events sorted in SQL now.
+    `run_recovery_test` had the same mistake and is fixed the same way.
+- **#188 AK02 — "CI complete" waits for every job of its workflow.** `lint-php` and `lint-structure` were missing.
+  `test_release_policy.py` checks both gate workflows, and the check fails on build 2026120802.
+- **#184 AK01/AK02/AK04 — a registration decides everything under the claim lock.** A registration or an adoption now
+  reads under the claim lock:
+  - the identity, the slot, and for an adoption whether a live process holds it;
+  - the exact executions the process before it holds (`attempt_scheduler::held_leases()`).
+
+  In the same write it records the new generation and, for an adoption, its admission. After the lock it releases
+  exactly those executions (`release_held()`), each under its sitting lock. A claim of the new process in the same second
+  is no longer among them. Two adoptions at once admit one; the other is refused. The generation an adopted process
+  gets is the one the registry holds. `cli/identity_race.php` adds five rounds of adoptions at once.
+- **#187 AK02/AK04 — a failure is bound to the sitting's active execution.** The headers are the client's to set. A
+  failure is bound only when what the server recorded of the execution matches:
+  - its start's row id;
+  - its try number;
+  - the correlation id the claim gave it.
+
+  The same account naming an earlier execution, or another worker with the worker capability, opens nothing; it is kept
+  apart for diagnosis. An open failure is closed only by a page that began after the failure had ended.
+- **#189 AK04 — the count on the operations view.**
+  - Kept under the release's own time, no longer under the guard's rolling window start, which made every view count
+    again.
+  - Read again from the database under the lock.
+  - Its last attempt and its last count are kept apart: a failure keeps the count before it, with its own time.
+  - No count is "unknown", not zero.
+  - A changed window says so (`loadguard:countchanged`, `eventsunknown`, `executionsunknown`, `notcountedfailed`,
+    EN/DE).
+
+- **#182 DoD03 — the readiness check on PostgreSQL 16 within its query budget.** The checkpoint counters are read from
+  the view of the server's version (`pg_stat_checkpointer` from 17, `pg_stat_bgwriter` before). A failed first try cost
+  PostgreSQL 16 a ninth query, one over the budget of 8. Found with `cli/readiness_adapters.php` on Moodle 5.3 against
+  PostgreSQL 16.15, PostgreSQL 17.12 and MariaDB 10.11: build 2026120802 fails on PG16 with 9 queries, build 2026120900 passes all three.
+
+- **Shell scripts pass shellcheck (warning level), which the local gate now runs.** `cli/load_matrix.sh` and
+  `cli/contract_matrix.sh` quote their comma arguments and split the extra arguments explicitly.
+  `.github/scripts/fetch-engine.sh` reads the engine's `version.php` list with `mapfile`. The arguments are the same;
+  the engine fetched by the changed script is file for file the one before.
+
+#### Added
+- **#185 C and #181 D on an isolated development site.**
+  - `cli/oneshot_c_suite.sh`: six full suite runs, PG16 and PG17.12 alternating, with `CATQUIZLAB_D2_ANALYZE=0`.
+  - `cli/oneshot_d_eta.sh`: the approved load comparison.
+  - The isolation preflight both scripts run before anything is written: `cli/isolation_check.php` and
+    `cli/isolation_site.php`.
+  - Documentation: `docs/dev/einmalaufruf-c-d.md`.
+  - `cli/eta_load_compare.sh` survives an interruption. It keeps the settings as they were in `OUT/settings-before.env`
+    and refuses a second start over them. `RESTORE_ONLY=1` puts them back and stops its processes and the experiment.
+
+### Build 2026120802 — 2026-12-08, delivered as 0.8.0. Re-audit of 0.7.99 (08.12.2026): the remaining code criteria of #161, #184, #187, #188, #189, #190, and the three red CI cells of 7351aca
+
+#### Fixed
+- **CI of 7351aca.**
+  - PHPUnit (Moodle 4.5, PHP 8.3, PostgreSQL): `host_reconciliation_test` read the cleanup decisions without an order.
+    It reads them by id now. Two more tests that read a history's last or first row are fixed the same way.
+  - Grunt (Structure/PHPDoc Lint): moodle-plugin-ci could not copy its backup back over the plugin's read-only git pack
+    files. A step makes only the plugin's `.git` writable for its owner first.
+  - Static analysis under Moodle 5.3:
+    - The core API guards are now marked per API context.
+    - A Composer package's test file is no longer scanned (it declared a global `s()`).
+    - `admin_root`, an alias under 5.3, is declared for Psalm.
+    - The parts of `lib/ddllib.php` are given to Psalm as stubs.
+    - Four places in `cli/` that could fetch a property of `false` or compare a mixed value loosely are fixed.
+
+    PHPStan, Psalm and the taint run are at 0 on Moodle 4.5 and 5.3.
+- **#184 AK01/AK02 — a restart cannot slip between the admission check and the claim.** A new process under a known
+  worker id now writes its generation under the claim lock (`worker_registry::REGISTER_LOCK_WAIT`). Before, the old
+  process's claim could be committed under the new generation after its admission was checked again. Its sitting then
+  stayed leased under the worker id, renewed by the new process. Now the lease is refused, or it is committed first and
+  released by the registration. A new worker id takes no lock. The lock order is in `docs/dev/sperren-reihenfolge.md`.
+- **#187 AK02/AK04 — the primary error is bound when it is written.**
+  - Only a request of the sitting's person, or a web service call of an account with the worker capability, opens a
+    failure, writes the execution's first failure, or recovers an open one by a served page.
+  - A failure of any other account, or of none, is kept apart (`request_trace::UNBOUND`) and shown as unbound. It no
+    longer takes the first writer's place.
+  - The AK03 closing document is delivered with the comments.
+- **#161 AK3 — one lock per adaptive quiz instance for every deletion of the lab.** Deep deletion, reset and the
+  cleanup of a run whose activity is gone take the same lock. Before, only the last of them did.
+  - `run.testcmid` and `run.testinstance` are written in one statement.
+  - The cleanup of a gone activity runs in one transaction. It reads its scope again right before the adapter and is
+    undone when a row of the instance is left.
+- **#189 AK04 — the guard's count for the view is taken centrally.** `guard_metrics::cached()` counts at most once a
+  minute, for everybody, through one reader at a time (single flight). The view says when the count was taken, how
+  long it took, how many queries it cost and whether it failed. Before, every operator view counted the window itself.
+- **#190 AK03 — two HTML outputs no rule saw.**
+  - `json_encode()` without `JSON_HEX_TAG` written into a page: rule `moodle-json-into-html`.
+  - `format_text()` with `noclean` or `trusted`: rule `moodle-format-text-noclean`.
+
+  Both had counted as sanitizers, but under `taint_assume_safe_functions` a function call ended the trace anyway. Each
+  rule has fixtures. The 7 JSON responses found are listed with their reason, and all 77 exceptions were reviewed in
+  context (`analyse/190-ak03-ausnahmen-review.md`).
+- **#190 AK04 — the analysis gate fails closed on the tool's exit status, not only on its report.**
+  - Every report is written fresh.
+  - Each tool's exit status is kept and checked against its report: PHPStan 0/1, Psalm 0/2, Semgrep 0.
+  - `psalm-report.php` checks Psalm's schema and refuses a finding of unknown location.
+  - `semgrep-report.php` checks the report's completeness and that every production file was scanned.
+  - The synthetic self-test now has 48 cases.
+- **#188 AK04 — the test web server is checked before a real test runs against it.** `preflight.sh --web` and
+  `cli/eta_load_compare.sh` end before they change anything when it does not answer.
+
+#### Changed
+- **#190 AK07:** README shows the Best Practices badge of project 17731 with its real state. The operator tasks no
+  longer ask for what is done: private reporting, the registration, the ruleset. Coveralls becomes an operator task
+  only after a refused upload.
+- **Documentation corrected:** Semgrep does not scan test code (its default ignore). Its Python rules have been in use
+  since 0.7.99.
+
+## [0.7.99] — 2026-12-08 — Version 2026120801. Re-audit of 0.7.98 (08.12.2026): the remaining code criteria of #161, #176–#190, static analysis at zero
+
+### Fixed
+- **#161 AK3, AK-CI-02/03 — deep deletion owns what it records, not what it derives.** A run now keeps the adaptive
+  quiz instance of its activity (`local_catquizlab_run.testinstance`, set together with `testcmid` by
+  `run_registry::bind_activity()`). The upgrade fills it for runs whose module still exists. Once the module is gone,
+  `purger` cleans only that instance through the adapter's `attempt_cleanup::delete_for_instance()`. Before, it derived
+  the instances from the CAT attempts of the run's accounts.
+  - `orphaned_scope()` checks every row the adapter would take for another account: host attempts and their trace, CAT
+    attempts of the instance and of those host attempts, person parameters, progress.
+  - Check and deletion hold one lock per instance.
+  - Blocked with the reason, never guessed: `instance-not-recorded` (CAT rows naming another gone activity, or a run
+    without a recorded instance), `instance-not-exclusive`, `adapter-without-instance-cleanup`.
+  - A deletion that finds the instance being cleaned is retried (`purge_incomplete`).
+  - The adapter's deletion scope is the same in all four pinned adapter states.
+- **#187 AK02/04/05 — the primary error is bound and still open.** The correlation headers are the client's own. A
+  failed request now counts as the primary error only if two things hold.
+  - It was made by the sitting's person or by the reporting worker. The account number is kept with the failure only
+    and dropped from the report.
+  - No served page followed it in the same execution: its "open" failure.
+
+  Otherwise:
+  - A failure the worker went on after is kept as `earlierfailure` (recovered, not the cause).
+  - An unbound one is kept as `primaryunbound`; it decides nothing.
+  - A `primary` sent in the worker's own diagnosis is discarded.
+
+  The history, `runs.php` and the lifecycle export show all of them apart.
+- **#186 AK05, #180 AK05 — the plan is the denominator before the first run row.** An experiment with a valid plan
+  and no run rows showed 0/0 in progress, status and preview. Progress, status (runs and sittings), the library, the
+  Continue preview, completeness, the results' "not created" and the database capacity need now count every planned
+  cell as planned and not created. `experiment_service::absent()` and `planned_without_rows()` provide this. Creating
+  runs still goes through `missing_runs()` and `create_sweep()`.
+- **#182 AK04/AK05.**
+  - Bytes per answer are calibrated on the site: every table an answer writes to (including the engine's progress
+    events) over the question attempts stored, with the index share apart. Before, two steps and two data rows were
+    assumed.
+  - Counter deltas need the same counter base. PostgreSQL `stats_reset`, MariaDB `FLUSH STATUS` and a counter that went
+    back within one server run give neither a rate nor a count "since start".
+- **#183 AK04 — the oracle row budget test.** The 202 rows read in one CI cell were a sequential scan of the test's tiny
+  table (2 × 101 rows). The test now measures on a table of realistic size. The product lookup is unchanged.
+- **#178 DoD02.** The pipeline tick's hygiene has one entry point, `engine_hygiene::tick()`. The scheduled tick, the
+  ad-hoc tick and `cli/identity_race.php` all use it. The race test now also checks the lifecycle export against the
+  history after the concurrent ticks (#176 DoD04).
+- **Static analysis (#190) found 17 defects, each fixed at its cause.** The list is in the release notes (`190-sa-defekte`).
+  - Run start without a warning shown as an error.
+  - xlsx/ods export failing.
+  - Silent empty JSON exports.
+  - The experiment report's empty rows.
+  - The blocker line without its stage.
+  - An unescaped filter value.
+  - The capacity callback not run with a warm cache.
+  - A missing question aborting `cli/export_pool.php`.
+  - Others.
+
+### Added
+- **#189 — native load indicators, diagnostic only.**
+  - `native_telemetry`: load average (raw, scope unknown, never a CPU share), PHP CPU time as a difference within a
+    request (a reset said as such), wall time, PHP memory (not the host's), this request's DML counts, and the DB
+    check's connections with scope.
+  - Taken centrally at most once a minute by one reader.
+  - `guard_metrics`: the load guard's count as events beside executions, labelled; the guard's semantics unchanged.
+  - Shown to operators in the load guard's panel (EN/DE).
+  - Decision template: `docs/dev/lastindikatoren-entscheidungsvorlage.md`. No new regulator.
+- **#184 AK05/AK06.**
+  - Test that page, forecast and snapshot count the same admitted workers.
+  - The cost of a waiting worker, measured with `scripts/waiting_worker_cost.js` and documented in
+    `docs/dev/worker-kapazitaet.md`: 0.04 % CPU, 74 MB, three heartbeats and one claim a minute, no browser, and
+    bounded server queries.
+- **#190** — PHPStan level 8, Psalm level 2 with taint analysis and Semgrep (Moodle rules), from 2151/1488 findings to
+  zero. Exceptions are listed per finding with a reason. `tests/coverage.php` covers every productive file.
+  `SECURITY.md`, Scorecard and the OpenSSF matrix are in place; the operator's registrations are listed apart.
+- **#172 DoD02** — the long-run checkpoint is verified before every restore (commit, run, line, segment, checksums,
+  progress), with a regression (19/33 → 33/33). **#177/#183** — the D1 workflow measures 2500 answers in the matrix,
+  compares `labbase` with `release` on the same commit, and is fail-closed.
+
+### Changed
+- `local_catquizlab_run.testinstance` (new column, upgrade 2026120801).
+
 ## [0.7.98] — 2026-12-07 — Version 2026120503. Re-audit of 0.7.97 with the architecture proposal (P01–P10): every transition hands over its next work under its own generation; #187 primary errors and failure classes; #184 process generation; the remaining criteria of #161, #172–#182, #186, #188
 
 One database change: `local_catquizlab_worker.generation` (char 32; upgrade step 2026120502, which also removes the
@@ -374,7 +1696,7 @@ sittings, and the experiment read "Complete, no problems" at 1000 of 1000 sittin
   - pauses are taken back;
   - cancelled runs are resumed as `experiment_resume` does;
   - a lost setup task is queued again.
-  
+
   The experiment then takes its place in the execution line.
 - Runs page action `continueexperiment` (sesskey, `local/catquizlab:execute`), one button on the runner card, the status
   bar's next step "Continue experiment" for a blocked experiment, and the library's "More" menu. "Prepare again" is not

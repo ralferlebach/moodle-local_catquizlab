@@ -40,7 +40,7 @@ class answer_matrix {
      * Build the response matrix of a run from the collected traces.
      *
      * @param int $runid The run.
-     * @return array{questionids: int[], rows: array[]}
+     * @return array{questionids: int[], rows: array<array<mixed>>}
      */
     public static function build(int $runid): array {
         // In batches bounded by bytes (#147): a whole run of long sittings at once was more than the memory of a
@@ -73,13 +73,13 @@ class answer_matrix {
      * One row of the matrix from one sitting.
      *
      * @param \stdClass $record The sitting with its person's profile and stratum.
-     * @param array $questionids The questions seen so far, extended.
-     * @return array
+     * @param mixed[] $questionids The questions seen so far, extended.
+     * @return array<mixed>
      */
     protected static function row(\stdClass $record, array &$questionids): array {
         // The responses are in the digest (#147).
         $trace = trace_digest::decode($record);
-        $responses = (is_array($trace) && isset($trace['responses']) && is_array($trace['responses']))
+        $responses = (isset($trace['responses']) && is_array($trace['responses']))
             ? $trace['responses']
             : [];
 
@@ -107,8 +107,8 @@ class answer_matrix {
     /**
      * Flatten a matrix into export rows (person, stratum, then one column per item).
      *
-     * @param array $matrix The matrix from {@see self::build()}.
-     * @return array{columns: string[], rows: array[]}
+     * @param mixed[] $matrix The matrix from {@see self::build()}.
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function to_rows(array $matrix): array {
         $questionids = $matrix['questionids'] ?? [];

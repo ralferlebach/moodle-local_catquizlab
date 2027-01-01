@@ -34,7 +34,15 @@
  *
  * Prints every step; exit 0 with PASS, 1 with FAIL.
  *
- *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5]
+ *     php local/catquizlab/cli/timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] [--no-recovery]
+ *
+ * With --no-recovery it ends after step 2: the closed attempt stays what the sitting is, with its last question presented
+ * and not answered — the unanswered case of the SE regression (#197, cli/se_unanswered.sh).
+ *
+ * With --remeasure step 3 is the choice of the page "Measure again" instead (#215): the preview shows this one sitting of the
+ * experiment, the confirmation puts it back, a late report of the old execution is refused, and what is played then is
+ * compared with what was: another engine attempt of the same person, every question met in both answered the same, the
+ * questions in the same order as far as the first attempt went, the control's sitting the same to the byte.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -50,16 +58,22 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\completion_contract;
 use local_catquizlab\local\execution_queue;
+use local_catquizlab\local\remeasure;
 use local_catquizlab\local\sitting_integrity;
 use local_catquizlab\local\sitting_recovery;
 
-[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5], ['h' => 'help']);
+[$options] = cli_get_params(['help' => false, 'experimentid' => 0, 'minutes' => 20, 'every' => 5,
+    'no-recovery' => false, 'remeasure' => false], ['h' => 'help']);
 $experimentid = (int) $options['experimentid'];
 if ($options['help'] || $experimentid <= 0) {
-    cli_writeln('php timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] (see the file header)');
+    cli_writeln('php timeout_recovery_check.php --experimentid=N [--minutes=20 --every=5] [--no-recovery | --remeasure]'
+        . ' (see the file header)');
     exit($options['help'] ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
+global $DB, $CFG;
 $t0 = time();
 $problems = [];
 $say = static function (string $what) use ($t0): void {
@@ -113,9 +127,15 @@ $say("runs: timed {$timed->id} ({$timed->cellkey}, sitting {$a->id}), control {$
     . "sitting {$b->id})");
 
 // The installation, ready to play, as continue_check.php makes it; the experiment in the line.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -144,7 +164,7 @@ $hostbefore = $DB->get_record('adaptivequiz_attempt', ['id' => $host]);
 $say("timed sitting {$a->id}: engine attempt {$host}, {$hostbefore->attemptstate}, {$hostbefore->questionsattempted} answered");
 
 // The engine's own clean-up closes it: a policy of one second for the run of its task, then "none" again.
-$policyclass = '\\local_catquiz\\local\\attempt\\expiry_policy';
+$policyclass = \local_catquiz\local\attempt\expiry_policy::class;
 $taskclass = '\\local_catquiz\\task\\cancel_expired_attempts';
 if (!class_exists($taskclass)) {
     cli_error('The engine has no cancel_expired_attempts task: the host\'s time limit cannot be tested here.');
@@ -165,8 +185,8 @@ if (class_exists($policyclass) && method_exists($policyclass, 'set_for_activity'
     $tasklog = ob_get_clean();
     set_config('maximum_attempt_duration_hours', $hours === false ? null : $hours, 'local_catquiz');
 }
-$say('engine task: ' . trim(preg_replace('/\s+/', ' ', (string) $tasklog)));
-$closed = $DB->get_record('adaptivequiz_attempt', ['id' => $host]);
+$say('engine task: ' . trim((string) preg_replace('/\s+/', ' ', (string) $tasklog)));
+$closed = $DB->get_record('adaptivequiz_attempt', ['id' => $host], '*', MUST_EXIST);
 if ($closed->attemptstate !== 'complete') {
     $problems[] = "the engine's task did not close engine attempt {$host} ({$closed->attemptstate})";
 }
@@ -206,23 +226,60 @@ if ((int) $counts['valid'] !== 0) {
     $problems[] = 'the technical end counts as a valid result';
 }
 
-// 3. A person's explicit recovery: a new generation, the sitting put back as the run page does.
-$decided = sitting_recovery::decide(
-    (int) $a->id,
-    sitting_recovery::NEW_GENERATION,
-    'closed by the time limit (#179)',
-    0,
-    (int) get_admin()->id
-);
-$say('decision: ' . json_encode(array_intersect_key($decided, array_flip(['ok', 'reason', 'retired']))));
-if (empty($decided['ok'])) {
-    $problems[] = 'the recovery decision was refused: ' . ($decided['reason'] ?? '');
+if ($options['no-recovery']) {
+    $check = sitting_integrity::check($host);
+    $say("engine attempt {$host}: {$check['answered']} answered, {$check['presented']} presented");
+    if ($check['presented'] !== $check['answered'] + 1) {
+        $problems[] = 'the closed attempt has no question left unanswered';
+    }
+    foreach ($problems as $problem) {
+        $say('PROBLEM: ' . $problem);
+    }
+    cli_writeln($problems === [] ? 'PASS (closed mid-question, not recovered)' : 'FAIL');
+    exit($problems === [] ? 0 : 1);
 }
-attempt_history::record((int) $a->id, attempt_history::REQUEUED, ['detail' => 'timeout_recovery_check']);
-$DB->update_record('local_catquizlab_attempt', (object) ['id' => (int) $a->id, 'status' => attempt_scheduler::STATUS_QUEUED,
-    'tries' => 0, 'nextruntime' => 0, 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
-    'timemodified' => time()]);
-\local_catquizlab\local\run_lifecycle::reopen_for_work((int) $timed->id);
+
+// 3. A person's explicit recovery: a new generation, the sitting put back as the run page does.
+$controlrow = json_encode($DB->get_record('local_catquizlab_attempt', ['id' => $b->id]));
+if ($options['remeasure']) {
+    $before = $DB->get_record('local_catquizlab_attempt', ['id' => $a->id]);
+    $choice = remeasure::choice($experimentid);
+    $shown = remeasure::assess($choice);
+    $say('preview: ' . json_encode(['eligible' => $shown['eligible'], 'totals' => array_filter($shown['totals']),
+        'why' => array_column($shown['runs'], 'why')]));
+    if (array_map('intval', array_keys($shown['rows'])) !== [(int) $a->id] || $shown['eligible'] !== 1) {
+        $problems[] = 'the preview does not show exactly the timed sitting';
+    }
+    $done = remeasure::accept($choice, $shown['fingerprint'], random_string(20), 'closed by the time limit (#215)', (int)
+        \local_catquizlab\local\cli_admin::user()->id);
+    $say('confirmation: ' . json_encode($done));
+    $queued = $DB->get_record('local_catquizlab_attempt', ['id' => $a->id]);
+    if (!$done['ok'] || (int) $queued->status !== attempt_scheduler::STATUS_QUEUED || $queued->tracejson !== null) {
+        $problems[] = 'the confirmed sitting is not back in the queue as new';
+    }
+    \local_catquizlab\external\job_complete::execute((int) $a->id, 'finished', 1, $host, '', '', 'late-worker', '', (int)
+        $before->executionid);
+    if (json_encode($queued) !== json_encode($DB->get_record('local_catquizlab_attempt', ['id' => $a->id]))) {
+        $problems[] = 'a late report of the old execution changed the sitting';
+    }
+} else {
+    $decided = sitting_recovery::decide(
+        (int) $a->id,
+        sitting_recovery::NEW_GENERATION,
+        'closed by the time limit (#179)',
+        0,
+        (int) \local_catquizlab\local\cli_admin::user()->id
+    );
+    $say('decision: ' . json_encode(array_intersect_key($decided, array_flip(['ok', 'reason', 'retired']))));
+    if (empty($decided['ok'])) {
+        $problems[] = 'the recovery decision was refused: ' . ($decided['reason'] ?? '');
+    }
+    attempt_history::record((int) $a->id, attempt_history::REQUEUED, ['detail' => 'timeout_recovery_check']);
+    $DB->update_record('local_catquizlab_attempt', (object) ['id' => (int) $a->id, 'status' => attempt_scheduler::STATUS_QUEUED,
+        'tries' => 0, 'nextruntime' => 0, 'lasterror' => null, 'leaseowner' => null, 'leaseexpires' => 0,
+        'timemodified' => time()]);
+    \local_catquizlab\local\run_lifecycle::reopen_for_work((int) $timed->id);
+}
 execution_queue::enqueue($experimentid);
 execution_queue::advance_now('timeout-recovery-check');
 $until(static fn(): bool => $terminal((int) $a->id), 'the recovered sitting ended');
@@ -266,6 +323,25 @@ if ((int) $counts['total'] !== 1) {
     $problems[] = 'the timed run is evaluated over ' . (int) $counts['total'] . ' sittings, not its one regular end';
 }
 $outcomes = $DB->get_fieldset_select('local_catquizlab_attemptlog', 'outcome', 'attemptid = ?', [(int) $a->id]);
+if (json_encode($DB->get_record('local_catquizlab_attempt', ['id' => $b->id])) !== $controlrow) {
+    $problems[] = "the control's sitting changed";
+}
+if ($options['remeasure']) {
+    $rows = remeasure::rows([(int) $timed->id]);
+    $row = (array) reset($rows);
+    $say('compared: ' . json_encode(array_intersect_key($row, array_flip(['previousitems', 'followingitems', 'commonitems',
+        'sameanswers', 'itemsequence', 'previousend', 'followingend', 'number']))));
+    if (count($rows) !== 1 || (int) $row['commonitems'] < 1 || $row['commonitems'] !== $row['sameanswers']) {
+        $problems[] = 'a question met in both measurements was not answered the same';
+    }
+    if ($row['itemsequence'] !== 'prefix') {
+        $problems[] = 'the questions did not come in the same order: ' . $row['itemsequence'];
+    }
+    $again = remeasure::assess(remeasure::choice($experimentid));
+    if ($again['eligible'] + $again['blocked'] !== 0) {
+        $problems[] = 'a sitting is still offered to be measured again';
+    }
+}
 foreach ([attempt_history::HOST_CLOSED, attempt_history::DECIDED] as $outcome) {
     if (!in_array($outcome, $outcomes, true)) {
         $problems[] = "the sitting's history has no {$outcome}";

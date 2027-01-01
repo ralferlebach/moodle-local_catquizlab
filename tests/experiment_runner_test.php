@@ -110,9 +110,15 @@ final class experiment_runner_test extends \advanced_testcase {
 
         // A bare "provisioning failed" for an experiment of thirty runs is
         // not something anybody can act on.
+        $this->assertNotEmpty($result['blockers'], 'the preparation is blocked here');
         foreach ($result['blockers'] as $blocker) {
             $this->assertArrayHasKey('reason', $blocker);
             $this->assertNotSame('', $blocker['reason']);
+            // The stage of a run that failed its setup (#190 AK01: found by the static analysis — it was always empty,
+            // and the page said "Run #5 (…) at : …").
+            if ((int) ($blocker['runid'] ?? 0) > 0) {
+                $this->assertNotSame('', $blocker['stage'], json_encode($blocker));
+            }
         }
     }
 

@@ -38,7 +38,7 @@ namespace local_catquizlab\local;
  */
 class engine_perf {
     /** @var string The engine's report class. */
-    protected const REPORT = '\\local_catquiz\\local\\monitoring\\trace_report';
+    protected const REPORT = \local_catquiz\local\monitoring\trace_report::class;
 
     /** @var string The engine's table. */
     protected const TABLE = 'local_catquiz_trace';
@@ -70,7 +70,7 @@ class engine_perf {
      * A sitting's engine requests in brief: count, first item, following items, queries, the slowest spans.
      *
      * @param int $engineattemptid The adaptivequiz attempt.
-     * @return array|null Null where the engine recorded nothing for it.
+     * @return array<mixed>|null Null where the engine recorded nothing for it.
      */
     public static function for_sitting(int $engineattemptid): ?array {
         if ($engineattemptid <= 0 || !self::available()) {
@@ -123,7 +123,7 @@ class engine_perf {
      * Percentiles over the run's sittings: request time and every span, first item and following items apart.
      *
      * @param int $runid The run.
-     * @return array{sittings: int, traced: int, kinds: array} kinds: kind => count, requestms, queries, spans.
+     * @return array{sittings: int, traced: int, kinds: array<mixed>} kinds: kind => count, requestms, queries, spans.
      */
     public static function for_run(int $runid): array {
         global $DB;
@@ -172,7 +172,7 @@ class engine_perf {
         }
         $out['traced'] = count($traced);
         foreach (array_unique(array_merge(array_keys($request), array_keys($spans))) as $kind) {
-            $byspan = array_map([$report, 'percentiles'], $spans[$kind] ?? []);
+            $byspan = array_map(static fn(array $values): array => $report::percentiles($values), $spans[$kind] ?? []);
             // Slowest first, by their 95th percentile.
             uasort($byspan, static fn(array $a, array $b): int => ($b['p95'] ?? 0) <=> ($a['p95'] ?? 0));
             $out['kinds'][$kind] = [

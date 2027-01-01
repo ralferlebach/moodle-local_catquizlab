@@ -23,6 +23,7 @@
  */
 
 const {test, expect} = require('@playwright/test');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || 'Admin#12345';
@@ -45,8 +46,7 @@ async function login(page) {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     // Checked, not assumed. The previous version swallowed the navigation error
     // and carried on, so a failed sign-in surfaced ten steps later as a page
@@ -283,17 +283,20 @@ test.describe('CatQuizLab, through the interface', () => {
         await expect(start, 'one start, nothing to prepare first').toHaveCount(1);
         const experimentid = await page.locator('[data-region="catquizlab-status-next"] input[name="experimentid"]')
             .getAttribute('value');
-        await start.click();
-        await page.waitForLoadState('networkidle');
+        await follows(page, () => start.click());
 
         // Accepted, and said as accepted — not as running (#151 AK9). No second start, no technical single step.
-        await expect(page.locator('body')).toContainText(/Start accepted|Start angenommen/);
+        // From the stored order, not only the message shown once (#212): it is there however the page came about.
+        const accepted = page.locator('[data-region="catquizlab-status-accepted"]');
+        await expect(accepted).toContainText(/Start accepted|Start angenommen/);
+        await page.reload({waitUntil: 'networkidle'});
+        await expect(accepted, 'still said after a reload').toContainText(/Start accepted|Start angenommen/);
         expect(posts).toEqual(['startexperiment']);
         await expect(page.locator('[data-region="catquizlab-status-next"] button', {
             hasText: /Start experiment|Experiment starten/,
         })).toHaveCount(0);
-        await expect(page.locator('input[name="action"][value="prepareexperiment"], input[name="action"][value="startruns"]'))
-            .toHaveCount(0);
+        await expect(page.locator('[data-action="catquizlab-startruns"]')).toHaveCount(0);
+        await expect(page.locator('[data-action="catquizlab-prepareexperiment"]:visible')).toHaveCount(0);
 
         // The person goes away (#151 AK3): signed out, the session ended on the server, the browser closed. What
         // follows is cron's, the line's and the workers' alone. Later somebody looks again, in a new session.
@@ -321,8 +324,10 @@ test.describe('CatQuizLab, through the interface', () => {
             await reloadPolled(page);
 
             // The page may reload itself between the two calls; then this
-            // round reads nothing and the next one reads the new page.
-            const text = await page.locator('body').innerText().catch(() => '');
+            // round reads nothing and the next one reads the new page. The
+            // experiment's own figure: other "n / m" stand on the page too.
+            const text = await page.locator('[data-region="catquizlab-experiment-progress"]').innerText({timeout: 5000})
+                .catch(() => '');
             const progress = text.match(/(\d+)\s*\/\s*(\d+)/);
             let total = 0;
             if (progress) {

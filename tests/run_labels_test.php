@@ -34,6 +34,16 @@ use local_catquizlab\local\run_labels;
  */
 final class run_labels_test extends \advanced_testcase {
     /**
+     * Snapshots are kept for one request; a test is a request of its own.
+     *
+     * @return void
+     */
+    protected function setUp(): void {
+        parent::setUp();
+        \local_catquizlab\local\experiment_status::reset();
+    }
+
+    /**
      * Two experiments with the same strategies.
      *
      * @param int $runs Runs each.
@@ -123,20 +133,30 @@ final class run_labels_test extends \advanced_testcase {
     }
 
     /**
-     * AK1, AK2: step 3's run list carries the label on every row.
+     * AK1, AK2: every run of step 3 stands under its experiment's name, with its number and its strategy: on the page of
+     * one experiment and on that of all.
      *
      * @return void
      */
     public function test_the_step_3_list_names_the_experiment(): void {
+        global $PAGE;
+
         $this->resetAfterTest();
         $this->setAdminUser();
-        $runs = $this->twins();
-        $rows = progress_view::context(0)['runs']['rows'];
-        $this->assertNotEmpty($rows);
-        foreach ($rows as $row) {
-            $this->assertNotNull($row['label']);
-            $this->assertSame($row['id'], $row['label']['runid']);
-            $this->assertNotSame('', $row['label']['experimentname']);
+        $PAGE->set_url('/local/catquizlab/runs.php');
+        $strategy = \local_catquizlab\local\strategy_catalog::display_label('classic');
+        foreach ($this->twins() as $name => $ids) {
+            $shown = format_string($name, true, ['escape' => false]);
+            $overview = array_column(progress_view::context(0)['overview']['experiments'], null, 'name')[$shown];
+            $id = (int) $overview['experimentid'];
+            $this->assertStringContainsString('experimentid=' . $id, $overview['url']);
+            foreach ([$overview, progress_view::context($id)['progress']] as $snapshot) {
+                $this->assertSame($ids, array_map('intval', array_column($snapshot['shownruns'], 'runid')));
+                foreach ($snapshot['shownruns'] as $run) {
+                    $this->assertStringContainsString('runid=' . $run['runid'], $run['url']);
+                    $this->assertSame($strategy, $run['strategylabel']);
+                }
+            }
         }
     }
 
@@ -180,7 +200,7 @@ final class run_labels_test extends \advanced_testcase {
             . $a[0] . '"/', $html);
         $this->assertStringContainsString('>Ärger &amp; Öl</a>', $html);
         $this->assertStringNotContainsString('&amp;amp;', $html);
-        $this->assertStringContainsString('<span class="sr-only">' . $byrun[$b[0]]['runlabel']['experimentfull'], $html);
+        $this->assertStringContainsString('<span class="visually-hidden">' . $byrun[$b[0]]['runlabel']['experimentfull'], $html);
         $this->assertStringContainsString('#999999', $html);
 
         // One query for the labels, whatever the number of entries.

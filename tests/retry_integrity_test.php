@@ -77,6 +77,8 @@ final class retry_integrity_test extends \advanced_testcase {
                 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_RUNNING, 'tries' => 1, 'executionid' => 1,
                 'leaseowner' => 'w1', 'leaseexpires' => time() + 600, 'timecreated' => time() - $n + $i,
                 'timemodified' => time() - $n + $i]);
+            // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
             $users[] = (int) $user->id;
         }
 
@@ -144,6 +146,8 @@ final class retry_integrity_test extends \advanced_testcase {
         $DB->update_record('local_catquizlab_attempt', (object) ['id' => $sitting, 'status' => attempt_scheduler::STATUS_RUNNING,
             'tries' => attempt_scheduler::MAX_TRIES, 'executionid' => attempt_scheduler::MAX_TRIES, 'leaseowner' => 'w1',
             'leaseexpires' => time() + 300]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w1');
         job_complete::execute(
             $sitting,
             'failed',

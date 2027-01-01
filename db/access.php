@@ -94,6 +94,17 @@ $capabilities = [
         ],
     ],
 
+    // Pausing, stopping and resuming all execution at once (#194 AK05): a global, administrative authority over every
+    // experiment and every operator's work — not the same as running one's own experiments.
+    'local/catquizlab:operateglobal' => [
+        'riskbitmask'  => RISK_DATALOSS | RISK_CONFIG,
+        'captype'      => 'write',
+        'contextlevel' => CONTEXT_SYSTEM,
+        'archetypes'   => [
+            'manager' => CAP_ALLOW,
+        ],
+    ],
+
     // Reading the debug trace is its own authority: it records what every
     // operator did, with parameters, and an operator who may run experiments
     // has no business reading a colleague's actions by default.

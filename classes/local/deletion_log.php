@@ -46,7 +46,7 @@ class deletion_log {
      *
      * @param int $experimentid The experiment.
      * @param string $event queued, started, engine-before, engine-after, failed or finished.
-     * @param array $data What belongs to it.
+     * @param mixed[] $data What belongs to it.
      * @return void
      */
     public static function event(int $experimentid, string $event, array $data = []): void {
@@ -72,7 +72,7 @@ class deletion_log {
      * The events of an experiment's deletion, oldest first.
      *
      * @param int $experimentid The experiment.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function events(int $experimentid): array {
         $file = self::file($experimentid);
@@ -80,7 +80,8 @@ class deletion_log {
             return [];
         }
         $out = [];
-        foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        foreach ($lines === false ? [] : $lines as $line) {
             $decoded = json_decode($line, true);
             if (is_array($decoded)) {
                 $out[] = $decoded;
@@ -91,11 +92,28 @@ class deletion_log {
     }
 
     /**
+     * Whether an experiment's deletion was asked for with its engine objects.
+     *
+     * @param int $experimentid The experiment.
+     * @return bool|null Null where the record does not say.
+     */
+    public static function asked_deep(int $experimentid): ?bool {
+        $deep = null;
+        foreach (self::events($experimentid) as $event) {
+            if (in_array($event['event'], ['queued', 'started'], true) && isset($event['deep'])) {
+                $deep = (bool) $event['deep'];
+            }
+        }
+
+        return $deep;
+    }
+
+    /**
      * Where an experiment's deletion stands, from its record: deleted (finished, nothing left), failed (the last
      * attempt failed), running (started, not ended), queued, or none.
      *
      * @param int $experimentid The experiment.
-     * @return array{state: string, events: int, lastevent: ?array}
+     * @return array{state: string, events: int, lastevent: ?array<mixed>}
      */
     public static function state(int $experimentid): array {
         $events = self::events($experimentid);
@@ -124,5 +142,59 @@ class deletion_log {
         global $CFG;
 
         return $CFG->dataroot . '/' . self::DIRECTORY . '/experiment-' . $experimentid . '.jsonl';
+    }
+
+    /**
+     * Say no longer who asked for a deletion, in every record of one.
+     *
+     * @param int $userid The account.
+     * @return void
+     */
+    public static function forget(int $userid): void {
+        global $CFG;
+
+        foreach (paths::glob($CFG->dataroot . '/' . self::DIRECTORY . '/experiment-*.jsonl') as $file) {
+            $lines = file($file, FILE_IGNORE_NEW_LINES);
+            if ($lines === false) {
+                continue;
+            }
+            $kept = [];
+            foreach ($lines as $line) {
+                $said = json_decode($line, true);
+                $notes = [];
+                $clean = is_array($said) ? self::without($said, $userid, $notes) : $said;
+                $kept[] = is_array($said) && $clean !== $said ? json_encode($clean, JSON_UNESCAPED_SLASHES) : $line;
+            }
+            if ($kept !== $lines) {
+                file_put_contents($file, implode("\n", $kept) . "\n", LOCK_EX);
+            }
+        }
+    }
+
+    /**
+     * An entry without an account: who did it is 0, the note given with it is gone.
+     *
+     * @param mixed[] $said The entry.
+     * @param int $userid The account.
+     * @param mixed[] $notes Filled with the notes taken out (texts).
+     * @return array<mixed>
+     */
+    public static function without(array $said, int $userid, array &$notes): array {
+        foreach (['userid', 'user'] as $name) {
+            if (is_int($said[$name] ?? null) && $said[$name] === $userid) {
+                $said[$name] = 0;
+                if (is_string($said['note'] ?? null) && $said['note'] !== '') {
+                    $notes[] = $said['note'];
+                    $said['note'] = '';
+                }
+            }
+        }
+        foreach ($said as $key => $value) {
+            if (is_array($value)) {
+                $said[$key] = self::without($value, $userid, $notes);
+            }
+        }
+
+        return $said;
     }
 }

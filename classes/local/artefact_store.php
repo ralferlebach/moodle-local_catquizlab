@@ -136,7 +136,7 @@ class artefact_store {
 
         $attempt = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, tries, executionid');
         $run = $attempt ? $DB->get_record('local_catquizlab_run', ['id' => $attempt->runid], 'id, experimentid') : false;
-        if (!$run) {
+        if ($attempt === false || $run === false) {
             return self::NOT_WRITTEN;
         }
         $file = self::run_dir((int) $run->experimentid, (int) $run->id) . '/reasons.jsonl';
@@ -293,7 +293,7 @@ class artefact_store {
      * The last lifecycle entries of a run.
      *
      * @param int $runid The run.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     protected static function log_excerpt(int $runid): array {
         global $DB;
@@ -317,7 +317,7 @@ class artefact_store {
      * The artefacts of one sitting, per execution, with when they were written.
      *
      * @param int $attemptid The sitting.
-     * @return array[] execution, path, files [{name, size, time}].
+     * @return array<array<mixed>> execution, path, files [{name, size, time}].
      */
     public static function list_for_attempt(int $attemptid): array {
         global $DB;
@@ -329,9 +329,9 @@ class artefact_store {
         }
         $base = self::run_dir((int) $run->experimentid, (int) $run->id) . '/attempt-' . $attemptid;
         $out = [];
-        foreach (glob($base . '/execution-*', GLOB_ONLYDIR) ?: [] as $dir) {
+        foreach (paths::glob($base . '/execution-*', true) as $dir) {
             $files = [];
-            foreach (glob($dir . '/*') ?: [] as $file) {
+            foreach (paths::glob($dir . '/*') as $file) {
                 $files[] = ['name' => basename($file), 'size' => filesize($file), 'time' => filemtime($file)];
             }
             $out[] = [
@@ -351,7 +351,7 @@ class artefact_store {
      * @param string $scope SCOPE_RUN, SCOPE_FAILED or SCOPE_ATTEMPT.
      * @param int $runid The run.
      * @param int $attemptid The sitting, for SCOPE_ATTEMPT.
-     * @return array [string $where, array $params]
+     * @return array<mixed> [string $where, array $params]
      */
     protected static function scope_select(string $scope, int $runid, int $attemptid = 0): array {
         $conditions = 'runid = :runid';
@@ -478,6 +478,9 @@ class artefact_store {
 
         $zipfile = make_request_directory() . '/catquizlab-run-' . $runid . '-' . $scope . '.zip';
         $packer = get_file_packer('application/zip');
+        if ($packer === false) {
+            throw new \coding_exception('No zip packer');
+        }
         $packer->archive_to_pathname($files, $zipfile);
 
         return is_file($zipfile) ? $zipfile : null;
@@ -507,7 +510,7 @@ class artefact_store {
     /**
      * JSON of a structure, redacted.
      *
-     * @param array $data The data.
+     * @param mixed[] $data The data.
      * @return string
      */
     protected static function redacted_json(array $data): string {
@@ -547,7 +550,7 @@ class artefact_store {
         }
         $limit = ($now ?? time()) - $days * DAYSECS;
         $removed = 0;
-        foreach (glob(self::root() . '/experiment-*/run-*/attempt-*/execution-*', GLOB_ONLYDIR) ?: [] as $dir) {
+        foreach (paths::glob(self::root() . '/experiment-*/run-*/attempt-*/execution-*', true) as $dir) {
             if (filemtime($dir) < $limit) {
                 remove_dir($dir);
                 $removed++;

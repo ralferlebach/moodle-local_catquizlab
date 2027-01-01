@@ -69,7 +69,7 @@ if ($options['help'] || !$files) {
 }
 
 $report = [
-    'version' => (string) \core_plugin_manager::instance()->get_plugin_info('local_catquizlab')->release,
+    'version' => (string) (\core_plugin_manager::instance()->get_plugin_info('local_catquizlab')->release ?? ''),
     'generated' => date('c'),
     'files' => [],
     'total' => ['files' => 0, 'lines' => 0, 'lineswithsecrets' => 0, 'categories' => [], 'first' => null, 'last' => null],

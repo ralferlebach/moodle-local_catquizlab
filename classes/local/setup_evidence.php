@@ -62,7 +62,7 @@ class setup_evidence {
     /**
      * How many sittings a run's cell definition plans: one per planned person (#117, #186 AK05).
      *
-     * @param array $manifest The run's decoded manifest.
+     * @param mixed[] $manifest The run's decoded manifest.
      * @return int 0 when the run has no cell definition of its own (before manifested cells): unknown.
      */
     public static function planned_sittings(array $manifest): int {
@@ -74,7 +74,7 @@ class setup_evidence {
             // The stored cell is the normalised definition (experiment_service::create_sweep()): its count is the plan.
             return max(0, (int) $cell['persons']['count']);
         }
-        $key = sha1(json_encode($cell));
+        $key = sha1((string) json_encode($cell));
         if (!array_key_exists($key, self::$planmemo)) {
             try {
                 self::$planmemo[$key] = person_generator::planned_count((new experiment_definition($cell))->get_normalised());
@@ -162,7 +162,7 @@ class setup_evidence {
             $runid = (int) $run->id;
             $manifest = json_decode((string) ($run->manifestjson ?? ''), true) ?: [];
             $planned = self::planned_sittings($manifest);
-            $n = (int) ($sittings[$runid] ?? 0);
+            $n = ($sittings[$runid] ?? 0);
             $p = (int) ($persons[$runid] ?? 0);
             $activity = (int) ($run->testcmid ?? 0) > 0 && isset($present[(int) $run->testcmid]);
             $missing = [];
@@ -200,7 +200,7 @@ class setup_evidence {
                 'planned' => $planned,
                 'sittings' => $n,
                 'persons' => $p,
-                'collected' => (int) ($collected[$runid] ?? 0),
+                'collected' => ($collected[$runid] ?? 0),
                 'activity' => $activity,
                 'unbuilt' => $unbuilt,
                 'missing' => $missing,
@@ -214,7 +214,7 @@ class setup_evidence {
      * The evidence of one run's setup.
      *
      * @param int $runid The run.
-     * @return array See of_runs(); state MISSING for a run that does not exist.
+     * @return array<mixed> See of_runs(); state MISSING for a run that does not exist.
      */
     public static function of_run(int $runid): array {
         global $DB;
@@ -243,7 +243,7 @@ class setup_evidence {
      *
      * @param int $status The run's status.
      * @param string[] $missing What a complete setup has and this one has not.
-     * @return string One of the state constants.
+     * @return 'cancelled'|'pending'|'complete'|'failed'|'missing' One of the state constants.
      */
     public static function classify(int $status, array $missing): string {
         if ($status === registry::STATUS_CANCELLED) {

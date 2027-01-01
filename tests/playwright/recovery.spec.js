@@ -23,6 +23,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -34,8 +35,7 @@ test('a failed sitting is diagnosed, retried, and its history kept', async({page
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     await page.goto('/local/catquizlab/runs.php?runid=' + RUNID, {waitUntil: 'networkidle'});
     const main = page.locator('#region-main');
@@ -48,9 +48,11 @@ test('a failed sitting is diagnosed, retried, and its history kept', async({page
     // A stored URL without its session key.
     await expect(main).not.toContainText('sesskey=abc123');
 
-    // Retry every incomplete sitting.
-    await main.getByRole('button', {name: /incomplete test sitting|unvollständigen Testbearbeitungen/}).click();
-    await page.waitForLoadState('networkidle');
+    // Retry every incomplete sitting: from the run to what the repair would do, then done.
+    await follows(page, () => main.locator('[data-region="catquizlab-run-actions"] [data-action="catquizlab-diagnosis"]').click());
+    const plan = page.locator('[data-finding="requeueincomplete"]');
+    await expect(plan.locator('[data-region="affected"]')).not.toBeEmpty();
+    await follows(page, () => plan.locator('form button').click());
     await expect(page.locator('body')).toContainText(/1 failed|1 fehlgeschlagene/);
 
     // The failure is still there, and so is the retry that followed it.

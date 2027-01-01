@@ -32,7 +32,7 @@ class operations_view {
     /**
      * The experiment course, as preparation needs to see it.
      *
-     * @return array
+     * @return array<mixed>
      */
     protected static function container_context(): array {
         $course = experiment_container::course();
@@ -52,13 +52,15 @@ class operations_view {
     /**
      * The template context for the preparation view.
      *
-     * @return array
+     * @return array<mixed>
      */
     public static function context(): array {
         global $DB, $SESSION;
 
         $pageurl = new \moodle_url('/local/catquizlab/index.php', ['tab' => 'setup']);
 
+        // This page is where somebody prepares the installation, so it asks the download hosts; the others show the answer.
+        worker_runtime::ask_network();
         $wizard = \local_catquizlab\local\setup_wizard::state();
         $runtime = \local_catquizlab\local\worker_runtime::verify();
         $health = system_health::health();
@@ -122,6 +124,8 @@ class operations_view {
         'canruntime' => !$runtime['ok'],
         'access'     => $access,
         'cansetup'   => !$access['ok'],
+        // Setting up changes the site: offered to who may.
+        'maysetup'   => has_capability('moodle/site:config', \context_system::instance()),
         'empty'      => (static function (): ?array {
             $rows = \local_catquizlab\local\engine_hygiene::list_empty_attempts();
 

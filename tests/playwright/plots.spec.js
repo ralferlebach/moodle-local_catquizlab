@@ -22,6 +22,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -45,8 +46,7 @@ test('plots follow the conventions: symmetric axes, 0 in the middle, a 45° diag
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 
     // Estimated against true ability.
     await page.goto('/local/catquizlab/results.php?experimentid=' + EXPERIMENT + '&tab=global', {waitUntil: 'networkidle'});

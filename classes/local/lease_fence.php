@@ -55,8 +55,59 @@ class lease_fence {
     /** @var string The lease has run out, whether or not the recovery has handed the sitting back yet. */
     public const EXPIRED = 'lease-expired';
 
+    /**
+     * @var string The worker id is right, the process is not (#222): the call does not name the generation the registry has
+     *     for it, or the registry has no such worker. Worker ids and executions can be guessed, a generation cannot.
+     */
+    public const OTHER_PROCESS = 'other-process';
+
     /** @var string[] Every reason a call can be fenced for. */
-    public const REASONS = [self::NO_IDENTITY, self::NOT_RUNNING, self::OTHER_OWNER, self::OTHER_EXECUTION, self::EXPIRED];
+    public const REASONS = [self::NO_IDENTITY, self::NOT_RUNNING, self::OTHER_OWNER, self::OTHER_EXECUTION, self::EXPIRED,
+        self::OTHER_PROCESS];
+
+    /**
+     * A sitting and whether the caller holds its lease, the calling process included (#222).
+     *
+     * The right to call the service says that the caller is a worker, not which sitting is its own. That is said here, for
+     * every call that reads or changes one sitting: this worker, this execution, a lease that has not run out, and the
+     * process the registry holds under the worker id now. One read.
+     *
+     * @param int $attemptid The sitting.
+     * @param string $workerid The calling worker.
+     * @param int $execution The execution it was handed the sitting with.
+     * @param string|null $generation The calling process's generation; null for a caller within PHP that is no worker process.
+     * @param int $runid The run the sitting has to be of, 0 for any.
+     * @return array{0: \stdClass|null, 1: string} The sitting, null when there is none; and HOLDS, or why not.
+     */
+    public static function caller(
+        int $attemptid,
+        string $workerid,
+        int $execution,
+        ?string $generation,
+        int $runid = 0
+    ): array {
+        global $DB;
+
+        $sitting = $DB->get_record_sql(
+            "SELECT a.id, a.runid, a.personid, a.engineattemptid, a.status, a.leaseowner, a.executionid, a.leaseexpires, a.tries,
+                    w.id AS process, w.generation
+               FROM {local_catquizlab_attempt} a
+          LEFT JOIN {local_catquizlab_worker} w ON w.workerid = a.leaseowner
+              WHERE a.id = :id" . ($runid > 0 ? ' AND a.runid = :runid' : ''),
+            ['id' => $attemptid] + ($runid > 0 ? ['runid' => $runid] : [])
+        );
+        if (!$sitting) {
+            return [null, self::NOT_RUNNING];
+        }
+        $fence = self::check($sitting, $workerid, $execution);
+        if ($fence === self::HOLDS && $generation !== null) {
+            $known = !empty($sitting->process) && hash_equals((string) ($sitting->generation ?? ''), $generation);
+            $fence = $known ? self::HOLDS : self::OTHER_PROCESS;
+        }
+        unset($sitting->process, $sitting->generation);
+
+        return [$sitting, $fence];
+    }
 
     /**
      * Whether the caller holds the sitting's lease.

@@ -191,6 +191,66 @@ final class oracle_binding_test extends \advanced_testcase {
     }
 
     /**
+     * A/B (#183 AK03, approved 21.12.2026): in every slot, the bounded lookup (B, since 0.7.88) finds the question
+     * version the whole usage loaded (A, until 0.7.88) has there — usages of different questions, the same question
+     * twice, and a newer version made in the bank midway, which slots added later play and earlier ones do not. The
+     * answer itself is a function of that question, the person and the seeds alone (oracle_golden_test); the strategy
+     * only decides which question is shown, so a slot found alike is an answer alike for every strategy.
+     *
+     * @return void
+     */
+    public function test_a_and_b_find_the_same_question_in_every_slot(): void {
+        global $CFG;
+        require_once($CFG->dirroot . '/question/engine/lib.php');
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        /** @var \core_question_generator $questions */
+        $questions = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $category = $questions->create_question_category();
+        $first = $questions->create_question('truefalse', null, ['category' => $category->id]);
+        $second = $questions->create_question('truefalse', null, ['category' => $category->id]);
+        // The order shown: first, second, first again, then — after a newer version of the first — that newer one.
+        $sequence = [(int) $first->id, (int) $second->id, (int) $first->id];
+        $compared = 0;
+        for ($length = 1; $length <= 4; $length++) {
+            if ($length === 4) {
+                $newer = $questions->update_question($first, null, ['name' => 'A newer version']);
+                $sequence[] = (int) $newer->id;
+            }
+            [$attemptid, $userid, $runid] = $this->sitting();
+            $quba = \question_engine::make_questions_usage_by_activity('mod_adaptivequiz', $this->context);
+            $quba->set_preferred_behaviour('deferredfeedback');
+            foreach (array_slice($sequence, 0, $length) as $questionid) {
+                $quba->add_question(\question_bank::load_question($questionid), 1);
+            }
+            $quba->start_all_questions();
+            \question_engine::save_questions_usage_by_activity($quba);
+            $usage = (int) $quba->get_id();
+            $this->engine($attemptid, $userid, $usage, $length - 1);
+
+            // A: the whole usage loaded, the slot's question read from it — as the oracle did until 0.7.88.
+            $loaded = \question_engine::load_questions_usage_by_activity($usage);
+            $a = (int) $loaded->get_question($length, false)->id;
+            // B: the bounded lookup of the slot shown, the newest.
+            $b = oracle_binding::presented($runid, $attemptid, $usage, $length, 0, 'w1', 7);
+            $this->assertTrue($b['ok'], $b['reason'] ?? '');
+            $this->assertSame($a, $b['questionid'], "slot $length: A and B find the same question version");
+            $this->assertSame($sequence[$length - 1], $b['questionid'], "slot $length: the version shown there");
+            // And a caller naming A's question is accepted by B, naming another refused.
+            $this->assertTrue(oracle_binding::presented($runid, $attemptid, $usage, $length, $a, 'w1', 7)['ok']);
+            $other = $a === (int) $first->id ? (int) $second->id : (int) $first->id;
+            $this->assertSame(
+                oracle_binding::QUESTION_MISMATCH,
+                oracle_binding::presented($runid, $attemptid, $usage, $length, $other, 'w1', 7)['reason']
+            );
+            $compared++;
+        }
+        $this->assertSame(4, $compared);
+        $this->assertNotSame((int) $first->id, $sequence[3], 'the newer version is another question id');
+    }
+
+    /**
      * Refused, with the reason, whatever is not the sitting's current question in an attempt it holds (#183 AK02,
      * #173 AK09); nothing is written.
      *
@@ -390,6 +450,21 @@ final class oracle_binding_test extends \advanced_testcase {
         $measured = [];
         foreach ([1, 100, 625, 2500, 10000] as $slots) {
             [$attemptid, $userid, $runid] = $this->sitting();
+            // A table of a site that has been used (re-audit 08.12.2026, #183 AK04: 202 rows read at 100 slots in one CI cell
+            // and in one of three local runs): with a hundred rows in all, the planner may read the whole table rather than
+            // its index — 101 rows for each of the two lookups —, which says nothing about a site. 5000 rows of another
+            // usage first, as on any server that has played a sitting; the lookups are then read through the unique index.
+            if ($slots === 1) {
+                [$filler] = $this->usage(1);
+                $questionid = (int) $DB->get_field('question_attempts', 'questionid', ['questionusageid' => $filler]);
+                $rows = [];
+                for ($slot = 2; $slot <= 5000; $slot++) {
+                    $rows[] = (object) ['questionusageid' => $filler, 'slot' => $slot, 'behaviour' => 'deferredfeedback',
+                        'questionid' => $questionid, 'variant' => 1, 'maxmark' => 1, 'minfraction' => 0, 'maxfraction' => 1,
+                        'flagged' => 0, 'timemodified' => time()];
+                }
+                $DB->insert_records('question_attempts', $rows);
+            }
             if ($slots <= 2500) {
                 [$usage] = $this->usage($slots);
             } else {

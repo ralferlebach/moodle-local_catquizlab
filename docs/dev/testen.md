@@ -15,9 +15,10 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
   PHPUnit vollständig abgedeckt und läuft ohne Engine.
 - **Engine-berührender Code** (Materialisierung, Test anlegen/binden, Kontext-/
   Skalen-Inserts, Trace-Collect, Teardown) ist über `\local_catquizlab\local\environment`
-  gekapselt: ohne Engine liefert er `null`/`[]`/„skipped", statt zu scheitern. So
-  installiert das Plugin stand-alone und die CI bleibt grün; die Tiefe dieser
-  Pfade wird in der Zielinstanz verifiziert.
+  gekapselt: Fehlt eine Funktion der Engine, liefert er `null`/`[]`/„skipped", statt
+  zu scheitern. Installieren lässt sich das Plugin nur mit der Engine (harte
+  Abhängigkeiten in `version.php`); die CI installiert sie deshalb in jedem Job, der
+  Moodle aufsetzt, und spielt in der Worker-Pipeline echte Bearbeitungen.
 - Der **Worker** (Node/Puppeteer) hat reine Hilfsfunktionen, die per Node-Test
   ohne Browser laufen; die DOM-Interaktion selbst wird in der Instanz erprobt.
 
@@ -27,7 +28,7 @@ Das Plugin trennt bewusst **reine Logik** von **engine-berührendem Code**:
 - Moodle Coding Standard (moodle-cs) über Composer:
   `export PATH=$PATH:~/.config/composer/vendor/bin`.
 - `phpmd` (informativ, siehe unten).
-- Node 20+ für die Worker-Tests.
+- Node 22.12.0 oder neuer für die Worker-Tests (Puppeteer 26.1.0, exakt gepinnt).
 - Für PHPUnit/Behat: eine vollständige Moodle-Installation (im reinen
   Container nicht vorhanden — diese laufen in der CI bzw. der Instanz).
 
@@ -69,6 +70,9 @@ wachsende `db/upgrade.php`-Funktion und die von Moodle vorgeschriebenen
 nicht flaggt. `@SuppressWarnings` ist **nicht** nutzbar, da Moodles phpcs es als
 ungültigen Docblock-Tag ablehnt.
 
+Wie viel davon ausgeführt wird, misst die CI: [testabdeckung.md](testabdeckung.md). Welche Entscheidungen beide Ausgänge
+getestet haben: [kritische-pfade.md](kritische-pfade.md).
+
 ## 4. PHPUnit (in Moodle bzw. CI)
 
 Init einmalig, dann die Suite des Plugins:
@@ -87,9 +91,9 @@ Abgedeckt sind u. a.: `experiment_definition`, `sweep`, `registry`, `naming`,
 `run_exporter`, `attempt_collector` (inkl. `parse_debug_info`), `test_binder`,
 `test_provisioner` (inkl. PF(t)-Toggle), `item_repository`, `item_registrar`,
 `scale_provisioner`, `question_template`, `materialiser`, `worker_launcher`
-(inkl. Pool-ids), `capacity`, `report_builder`, `transfer_package`,
+(inkl. Pool-ids), `capacity`, `report_builder`, `hub`,
 `tier_planner`, `run_orchestrator`, `run_cleanup` (inkl. Teardown), `events`,
-`privacy`, plus die externen Funktionen.
+`privacy/provider`, plus die externen Funktionen.
 
 ## 5. Behat (in Moodle bzw. CI)
 
@@ -149,6 +153,41 @@ Faktorfilter, CSV und JSON).
 Abgedeckt: Argument-Parsing, URL-Bau, Frage-/Attempt-ID-Parsing, Login-
 Konvention, die Login-URL-Vorlage und die Options-Wahl (`chooseOptionIndex`:
 polytome Kategorie → Option, dichotom → korrekt/Distraktor).
+
+### Konkurrierende Prozesse
+
+Diese Tests starten echte PHP-Prozesse mit eigener Datenbankverbindung (`tests/fixtures/concurrent_child.php`) und laufen auf
+PostgreSQL und MariaDB:
+
+| Test | Was gleichzeitig geschieht |
+|---|---|
+| `course_gate_test` | Umbau eines Kurses, während Versuche darin und in einem anderen Kurs spielen; Abbruch an jeder Stelle |
+| `work_budget_test` | mehrere Starter um den letzten Anteil, verlorene Prozesse |
+| `mass_chain_test`, `remeasure_race_test` | dasselbe Paket mehrfach, Abbruch vor und nach dem Commit, Stopp dazwischen |
+| `privacy_race_test`, `sitting_control_test` | Meldung eines Workers und Löschung oder Stopp |
+| `kept_state_test`, `concurrent_setup_test` | erstes Schreiben desselben Werts |
+
+`cli/identity_race.php` startet dazu den geplanten Tick und zwei Ad-hoc-Aufgaben zugleich (#211). Moodles Befehle enden auch dann mit 0,
+wenn eine Aufgabe gescheitert ist; der Fehler steht nur in `task_log`. `task_log_probe` ordnet die Zeilen deshalb nach Rechner, Prozess-ID
+und Zeitfenster zu:
+
+| Zeile im Task-Log | Folge |
+|---|---|
+| eigener Prozess, Ergebnis 0 | in Ordnung |
+| eigener Prozess, Ergebnis 1, auch bei Exit 0 | rot, mit der Ausgabe der Aufgabe |
+| fremder Prozess (Cron, früherer Lauf mit derselben ID) | wird genannt, entscheidet nichts |
+| Prozess-ID unbekannt | rot: nicht zuzuordnen |
+
+Unverändert gelten müssen danach: ein Engine-Versuch je Sitzung, aktive und fremde Versuche wie vorher, keine Reste nach einem Rollback.
+
+### Bedienung im Browser
+
+- `actions_matrix.spec.js`: jede Aktion aus `object_actions::INVENTORY` für vier Rollen, erst der falsche Weg (ohne oder mit falschem
+  Schlüssel, per Link, ohne Recht, ohne Bestätigung), dann der richtige mit dem Formular der Seite. Verglichen wird der Bestand der
+  Datenbank. Eine Aktion ohne Zeile macht den Test rot. Er greift in die ganze Site ein und läuft deshalb allein:
+  `CATQUIZLAB_ACTIONS=1 npx playwright test`.
+- `object_levels.spec.js`: Experiment, Lauf und Versuch mit ihren Aktionen, Vorschau, Weg zurück, schmale Ansicht.
+- `live_overview.spec.js`, `remeasure.spec.js`, `logcleanup.spec.js`: laufende Vorgänge, neu messen, Log-Einträge löschen.
 
 ## 7. Rauchtest in einer echten Instanz
 

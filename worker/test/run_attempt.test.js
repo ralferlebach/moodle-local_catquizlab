@@ -62,10 +62,8 @@ test('the faults of the tests: lost request, lost response, slow response (#134,
     assert.deepStrictEqual(worker.parseFaults(''), []);
 });
 
-test('username/password follow the naming convention', () => {
+test('the username of an old answer follows the naming convention', () => {
     assert.strictEqual(worker.usernameFor(9), 'catlab_user_9');
-    assert.strictEqual(worker.passwordFor(9, '!x'), '9!x');
-    assert.strictEqual(worker.passwordFor(9, ''), '9');
 });
 
 test('loginUrlFor substitutes {userid} everywhere', () => {

@@ -70,6 +70,7 @@ class oracle_binding {
         self::BUSY => 'transient', engine_identity::LOOKUP_FAILED => 'transient',
         lease_fence::NO_IDENTITY => 'lease', lease_fence::NOT_RUNNING => 'lease', lease_fence::OTHER_OWNER => 'lease',
         lease_fence::OTHER_EXECUTION => 'lease', lease_fence::EXPIRED => 'lease',
+        lease_fence::OTHER_PROCESS => 'lease',
         self::NO_SLOT => 'state', self::SLOT_NOT_FOUND => 'state', self::NOT_CURRENT_SLOT => 'state',
         self::NOT_IN_PROGRESS => 'state',
     ];
@@ -94,6 +95,7 @@ class oracle_binding {
      * @param int $supplied A question id the caller supplied, 0 for none.
      * @param string $workerid The calling worker.
      * @param int $execution The calling execution (the claim's executionid).
+     * @param string|null $generation The calling process's generation (#222); null for a caller within PHP.
      * @return array{ok: bool, reason: string, questionid: int, run: ?\stdClass, person: ?\stdClass}
      */
     public static function presented(
@@ -103,23 +105,19 @@ class oracle_binding {
         int $slot,
         int $supplied,
         string $workerid,
-        int $execution
+        int $execution,
+        ?string $generation = null
     ): array {
         global $DB;
 
         if ($qubaid <= 0 || $slot <= 0) {
             return self::refused(self::NO_SLOT);
         }
-        $sitting = $DB->get_record(
-            'local_catquizlab_attempt',
-            ['id' => $attemptid, 'runid' => $runid],
-            'id, runid, personid, engineattemptid, status, leaseowner, executionid, leaseexpires'
-        );
+        // Only the execution that holds the lease plays the sitting (#173), in the process it was handed to (#222).
+        [$sitting, $fence] = $runid > 0 ? lease_fence::caller($attemptid, $workerid, $execution, $generation, $runid) : [null, ''];
         if (!$sitting) {
             return self::refused(self::SITTING_NOT_FOUND);
         }
-        // Only the execution that holds the lease plays the sitting (#173).
-        $fence = lease_fence::check($sitting, $workerid, $execution);
         if ($fence !== lease_fence::HOLDS) {
             return self::refused($fence);
         }
@@ -169,7 +167,7 @@ class oracle_binding {
      * Refused, and why.
      *
      * @param string $reason The reason.
-     * @return array
+     * @return array{ok: false, reason: string, questionid: int, run: null, person: null}
      */
     protected static function refused(string $reason): array {
         return ['ok' => false, 'reason' => $reason, 'questionid' => 0, 'run' => null, 'person' => null];

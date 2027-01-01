@@ -80,6 +80,9 @@ class run_log {
     /** @var string Let go again by a person who dealt with the cause. */
     public const RUN_RESUMED = 'run_resumed';
 
+    /** @var string Sittings of it are to be measured again from the first question (#215): how many, and why. */
+    public const REMEASURE_APPROVED = 'remeasure_approved';
+
     /** @var string A setup was not run: another one holds or finished the run (#116). */
     public const SETUP_SKIPPED = 'setup_skipped';
 
@@ -141,6 +144,12 @@ class run_log {
      */
     public const WORKER_REFUSED = 'worker_refused';
 
+    /**
+     * @var string A worker process stopped (runid 0, #184 AK06, re-audit 08.12.2026): its identity, slot, process start and
+     *     generation fingerprint, the reason it gave, whether it was asked to, its uptime and the jobs it did.
+     */
+    public const WORKER_STOPPED = 'worker_stopped';
+
     /** @var string The load guard reduced the claims (runid 0, #124). */
     public const LOAD_THROTTLED = 'load_throttled';
 
@@ -175,14 +184,23 @@ class run_log {
      */
     public const RECONCILE_SWEEP = 'reconcile_sweep';
 
+    /** @var string One of the sweep's two anchors was missing or unusable and was made from the other (#213): what stood there. */
+    public const RECONCILE_ANCHOR = 'reconcile_anchor';
+
+    /** @var string The course was changed for the run while nobody of the lab was in it (#217): waiting, change, check, in ms. */
+    public const COURSE_CHANGED = 'course_changed';
+
+    /** @var string A share of the site's capacity taken back from a process that has died (#218). */
+    public const SHARE_TAKEN_BACK = 'share_taken_back';
+
     /**
      * Record one event.
      *
      * @param int $runid The run.
      * @param string $event One of the constants above.
-     * @param array $detail Reason, error or measurement.
+     * @param mixed[] $detail Reason, error or measurement.
      * @param string $stage The provisioning stage, where one applies.
-     * @param array $measure dbqueries and duration, where they were taken.
+     * @param mixed[] $measure dbqueries and duration, where they were taken.
      * @return int The log row id, or 0 when logging is impossible.
      */
     public static function record(
@@ -234,7 +252,7 @@ class run_log {
      *
      * @param int $runid The run.
      * @param string $stage The stage being measured.
-     * @return array A token for finish_step().
+     * @return array<mixed> A token for finish_step().
      */
     public static function start_step(int $runid, string $stage): array {
         global $DB;
@@ -252,9 +270,9 @@ class run_log {
     /**
      * Close a measured step.
      *
-     * @param array $token From start_step().
+     * @param mixed[] $token From start_step().
      * @param bool $ok Whether it succeeded.
-     * @param array $detail Reason or result.
+     * @param mixed[] $detail Reason or result.
      * @return void
      */
     public static function finish_step(array $token, bool $ok, array $detail = []): void {
@@ -326,7 +344,7 @@ class run_log {
      *
      * @param int $runid The run.
      * @param int|null $attemptno One execution attempt, or null for all.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function entries(int $runid, ?int $attemptno = null): array {
         global $DB;
@@ -378,7 +396,7 @@ class run_log {
      * What a step cost, per stage, for the newest attempt.
      *
      * @param int $runid The run.
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public static function cost_by_stage(int $runid): array {
         $costs = [];
@@ -456,7 +474,7 @@ class run_log {
     /**
      * A one-line rendering of a detail payload.
      *
-     * @param array $detail The stored detail.
+     * @param mixed[] $detail The stored detail.
      * @return string
      */
     protected static function summarise(array $detail): string {
@@ -465,17 +483,70 @@ class run_log {
         }
 
         if (isset($detail['reason']) && is_string($detail['reason'])) {
-            return $detail['reason'];
+            return reason_catalog::text($detail['reason']);
+        }
+        if (isset($detail['from'], $detail['to'], $detail['why'])) {
+            return get_string('runlog:statuschange', 'local_catquizlab', (object) [
+                'from' => self::words('status:', (string) $detail['from']),
+                'to' => self::words('status:', (string) $detail['to']),
+                'why' => self::why((string) $detail['why']),
+            ]);
         }
 
         $parts = [];
         foreach ($detail as $key => $value) {
             if (is_scalar($value)) {
-                $parts[] = $key . ': ' . $value;
+                $parts[] = self::words('runlog:key_', (string) $key) . ': '
+                    . (is_string($value) ? self::why($value) : (is_float($value) ? format_float($value, 2) : (int) $value));
             }
         }
 
         return implode(', ', $parts);
+    }
+
+    /**
+     * Why something happened to a run, in the reader's language.
+     *
+     * @param string $why The code, or what was written in words.
+     * @return string
+     */
+    protected static function why(string $why): string {
+        if (preg_match('/^failed: (.+)$/s', $why, $m)) {
+            return get_string('runwhy:failed', 'local_catquizlab', reason_catalog::text($m[1]));
+        }
+        if (preg_match('/^circuit_breaker:([a-z0-9_]+)$/', $why, $m)) {
+            return get_string('status:pausedbreaker', 'local_catquizlab', reason_catalog::label($m[1]));
+        }
+        $said = self::words('runwhy:', $why);
+
+        if ($said !== $why) {
+            return $said;
+        }
+        $said = reason_catalog::text($why);
+
+        return $said !== $why ? $said : stored_text::value($why);
+    }
+
+    /**
+     * A code in words, or the code where no words are known for it.
+     *
+     * @param string $kind What the string's name begins with.
+     * @param string $code The code.
+     * @return string
+     */
+    protected static function words(string $kind, string $code): string {
+        return preg_match('/^[a-z0-9_-]+$/', $code) && get_string_manager()->string_exists($kind . $code, 'local_catquizlab')
+            ? get_string($kind . $code, 'local_catquizlab') : $code;
+    }
+
+    /**
+     * A step of the setup in the reader's language.
+     *
+     * @param string $stage The step's code.
+     * @return string
+     */
+    public static function stage_label(string $stage): string {
+        return self::words('stage:', $stage);
     }
 
     /**
@@ -485,8 +556,6 @@ class run_log {
      * @return string
      */
     public static function event_label(string $event): string {
-        $key = 'runlog:event_' . $event;
-
-        return get_string_manager()->string_exists($key, 'local_catquizlab') ? get_string($key, 'local_catquizlab') : $event;
+        return self::words('runlog:event_', $event);
     }
 }

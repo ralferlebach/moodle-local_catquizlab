@@ -38,9 +38,9 @@
 
 require(__DIR__ . '/../../config.php');
 
-$cmid = required_param('cmid', PARAM_INT);
-
 require_login();
+
+$cmid = required_param('cmid', PARAM_INT);
 
 $cm = get_coursemodule_from_id('adaptivequiz', $cmid, 0, false, MUST_EXIST);
 require_login($cm->course, false, $cm);

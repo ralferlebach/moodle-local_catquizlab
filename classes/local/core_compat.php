@@ -49,7 +49,7 @@ final class core_compat {
     public static function create_user(\stdClass $user, bool $updatepassword = true, bool $triggerevent = true): int {
         global $CFG;
         if (method_exists(\core\user::class, 'create_user')) {
-            return (int) \core\user::create_user($user, $updatepassword, $triggerevent);
+            return \core\user::create_user($user, $updatepassword, $triggerevent);
         }
         require_once($CFG->dirroot . '/user/lib.php');
         return (int) user_create_user($user, $updatepassword, $triggerevent);
@@ -74,6 +74,50 @@ final class core_compat {
     }
 
     /**
+     * Change a user: \core\user::update_user() from Moodle 5.3, user_update_user() before.
+     *
+     * @param \stdClass $user The id and the fields to change.
+     * @param bool $updatepassword Whether a password given is set by the authentication plugin.
+     * @return void
+     */
+    public static function update_user(\stdClass $user, bool $updatepassword = true): void {
+        global $CFG;
+        if (method_exists(\core\user::class, 'update_user')) {
+            \core\user::update_user($user, $updatepassword);
+            return;
+        }
+        require_once($CFG->dirroot . '/user/lib.php');
+        user_update_user($user, $updatepassword);
+    }
+
+    /**
+     * The category above all question categories of a course's context, made where there is none.
+     *
+     * Moodle 4.5 has question_get_top_category() for it. From 5.0 that function serves activities only, because the
+     * question bank of a course became one; the engine still reads the questions of an experiment from the course's
+     * context, so there the category is looked up and made here, with the same fields.
+     *
+     * @param int $contextid The course's context.
+     * @return int The category.
+     */
+    public static function top_question_category(int $contextid): int {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/questionlib.php');
+        if ((int) $CFG->branch < 500) {
+            $top = question_get_top_category($contextid, true);
+            if (!is_object($top)) {
+                throw new \coding_exception('No top question category in context ' . $contextid);
+            }
+            return (int) $top->id;
+        }
+        $where = ['contextid' => $contextid, 'parent' => 0, 'name' => 'top'];
+        $id = $DB->get_field('question_categories', 'id', $where, IGNORE_MULTIPLE);
+
+        return (int) ($id ?: $DB->insert_record('question_categories', (object) ['name' => 'top', 'info' => '', 'infoformat' => 0,
+            'contextid' => $contextid, 'parent' => 0, 'sortorder' => 0, 'stamp' => make_unique_id_code()]));
+    }
+
+    /**
      * Delete a course module now, with the activity's own callbacks.
      *
      * From Moodle 5.2 through the course format's action (formatactions::cm()->delete()), before through
@@ -83,15 +127,44 @@ final class core_compat {
      * @param int $cmid The course module.
      */
     public static function delete_module(int $cmid): void {
-        global $CFG, $DB;
-        if (method_exists(\core_courseformat\local\cmactions::class, 'delete')) {
-            $courseid = $DB->get_field('course_modules', 'course', ['id' => $cmid]);
-            if ($courseid !== false) {
-                \core_courseformat\formatactions::cm((int) $courseid)->delete($cmid);
-            }
+        global $DB;
+
+        $courseid = (int) $DB->get_field('course_modules', 'course', ['id' => $cmid]);
+        if ($courseid === 0) {
             return;
         }
+        // The course's structure changes for everybody in it (#217).
+        course_gate::change($courseid, 'deleteactivity', static function () use ($cmid, $courseid): void {
+            global $CFG;
+            if (method_exists(\core_courseformat\local\cmactions::class, 'delete')) {
+                \core_courseformat\formatactions::cm($courseid)->delete($cmid);
+
+                return;
+            }
+            require_once($CFG->dirroot . '/course/lib.php');
+            course_delete_module($cmid);
+        }, 0, static fn(): array => [-$cmid]);
+    }
+
+    /**
+     * Have the course structure read from the database again after a change that was rolled back.
+     *
+     * The structure in the cache that all processes share carries the course's revision, a time that is counted up. What
+     * was read inside the rolled back transaction has a revision ahead of the course's own, and Moodle takes the newer
+     * one for the better: counting up once does not always get past it. So it is counted up until it does.
+     *
+     * @param int $courseid The course.
+     */
+    public static function forget_course_structure(int $courseid): void {
+        global $CFG, $DB;
         require_once($CFG->dirroot . '/course/lib.php');
-        course_delete_module($cmid);
+        $cache = \cache::make('core', 'coursemodinfo');
+        for ($i = 0; $i < 100; $i++) {
+            rebuild_course_cache($courseid, true);
+            $kept = $cache->get_versioned($courseid, 1);
+            if (!$kept || (int) $kept->cacherev < (int) $DB->get_field('course', 'cacherev', ['id' => $courseid])) {
+                return;
+            }
+        }
     }
 }

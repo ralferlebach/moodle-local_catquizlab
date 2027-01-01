@@ -79,7 +79,7 @@ final class progress_provenance {
     /**
      * The verdict for one stored trace.
      *
-     * @param array|null $trace The decoded trace; null when there is none.
+     * @param mixed[]|null $trace The decoded trace; null when there is none.
      * @param bool $digested The trace was reduced to its digest (the progress gone with it).
      * @return array{verdict: string, progress: int, items: int, overlap: int}
      */
@@ -113,7 +113,7 @@ final class progress_provenance {
     /**
      * The question ids of a trace's engine progress, in the order played.
      *
-     * @param array $trace The decoded trace.
+     * @param mixed[] $trace The decoded trace.
      * @return int[]
      */
     public static function played(array $trace): array {
@@ -205,7 +205,7 @@ final class progress_provenance {
      * recorded by the plugin: said so, not counted as none. Ids and counts only. Reads only.
      *
      * @param int[] $attemptids The sittings found.
-     * @return array{sittings: int, experiments: array, carried: int, unrecorded: string}
+     * @return array{sittings: int, experiments: array<mixed>, carried: int, unrecorded: string}
      */
     public static function exposure(array $attemptids): array {
         global $DB;
@@ -280,7 +280,7 @@ final class progress_provenance {
         );
         $p = $DB->get_manager()->table_exists(self::TABLE)
             ? $DB->get_record_sql('SELECT COUNT(1) AS n, MAX(id) AS lastid FROM {' . self::TABLE . '}') : null;
-        return hash('sha256', json_encode([(array) $a, $p ? (array) $p : null]));
+        return hash('sha256', (string) json_encode([(array) $a, $p ? (array) $p : null]));
     }
 
     /**
@@ -323,7 +323,7 @@ final class progress_provenance {
         if ($exists === null || (defined('PHPUNIT_TEST') && PHPUNIT_TEST)) {
             $exists = $DB->get_manager()->table_exists(self::TABLE);
         }
-        if (!$exists) {
+        if ($exists !== true) {
             return '1 = 1';
         }
         return 'NOT EXISTS (SELECT 1 FROM {' . self::TABLE . '} pv
@@ -352,6 +352,35 @@ final class progress_provenance {
     }
 
     /**
+     * The sittings left out of the analyses, by run, in one grouped query (#199 AK02).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, int> Run => sittings excluded (runs without one absent).
+     */
+    public static function excluded_counts(array $runids): array {
+        global $DB;
+        $runids = array_values(array_unique(array_map('intval', $runids)));
+        if ($runids === [] || !$DB->get_manager()->table_exists(self::TABLE)) {
+            return [];
+        }
+        $out = [];
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            foreach (
+                $DB->get_records_sql_menu(
+                    'SELECT a.runid, COUNT(1) FROM {local_catquizlab_attempt} a WHERE a.runid ' . $insql . ' AND NOT ('
+                        . self::included_sql('a') . ') GROUP BY a.runid',
+                    $params
+                ) as $runid => $n
+            ) {
+                $out[(int) $runid] = (int) $n;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Record a sitting's verdict, and a decision: recorded (nothing else), or excluded (left out of the analyses).
      * A row added, never one changed: the history of decisions is the table (#168 AK3).
      *
@@ -372,7 +401,7 @@ final class progress_provenance {
      * questions are the sitting's items. Null otherwise.
      *
      * @param int $attemptid The sitting.
-     * @return array|null The progress, as the collector stores it.
+     * @return array<mixed>|null The progress, as the collector stores it.
      */
     public static function own_progress(int $attemptid): ?array {
         global $DB;
@@ -415,11 +444,13 @@ final class progress_provenance {
         $row = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, tracejson', MUST_EXIST);
         $stored = json_decode((string) $row->tracejson, true);
         $trace = self::with_progress($stored, $own);
-        $json = json_encode($trace, JSON_UNESCAPED_SLASHES);
+        // A trace that cannot be encoded is not written: false would have replaced the stored trace with nothing.
+        $json = json_encode($trace, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $transaction = $DB->start_delegated_transaction();
         $id = self::add($attemptid, $verdict, self::REDERIVED, (string) $row->tracejson, $note);
         $DB->update_record('local_catquizlab_attempt', (object) (trace_digest::fields($json) + ['id' => $attemptid,
             'tracejson' => $json, 'tracebytes' => strlen($json), 'timemodified' => time()]));
+        run_revision::bump_attempts($attemptid);
         $transaction->allow_commit();
         return ['done' => true, 'reason' => 'progress replaced by the sitting\'s own', 'row' => $id];
     }
@@ -434,7 +465,7 @@ final class progress_provenance {
         global $DB;
         $latest = $DB->get_records(self::TABLE, ['attemptid' => $attemptid], 'id DESC', '*', 0, 1);
         $latest = reset($latest);
-        if (!$latest || $latest->decision !== self::REDERIVED || $latest->previoustrace === null) {
+        if ($latest === false || $latest->decision !== self::REDERIVED || $latest->previoustrace === null) {
             return false;
         }
         $transaction = $DB->start_delegated_transaction();
@@ -449,6 +480,7 @@ final class progress_provenance {
         $json = (string) $latest->previoustrace;
         $DB->update_record('local_catquizlab_attempt', (object) (trace_digest::fields($json) + ['id' => $attemptid,
             'tracejson' => $json, 'tracebytes' => strlen($json), 'timemodified' => time()]));
+        run_revision::bump_attempts($attemptid);
         $transaction->allow_commit();
         return true;
     }
@@ -456,9 +488,9 @@ final class progress_provenance {
     /**
      * A trace with another progress, and what the collector derives from the progress derived again.
      *
-     * @param array $trace The stored trace.
-     * @param array $progress The progress to put in.
-     * @return array
+     * @param mixed[] $trace The stored trace.
+     * @param mixed[] $progress The progress to put in.
+     * @return array<mixed>
      */
     public static function with_progress(array $trace, array $progress): array {
         $oldpath = attempt_collector::path_of((array) ($trace['progress']['abilitytrace'] ?? []));
@@ -477,7 +509,7 @@ final class progress_provenance {
      * Add a decision row.
      *
      * @param int $attemptid The sitting.
-     * @param array $verdict assess() of it.
+     * @param mixed[] $verdict assess() of it.
      * @param string $decision The decision.
      * @param string|null $previous The trace as it was, where it is replaced.
      * @param string $note Why.

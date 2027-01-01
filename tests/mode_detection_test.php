@@ -135,9 +135,11 @@ final class mode_detection_test extends \advanced_testcase {
                 $DB->insert_record('local_catquizlab_attempt', (object) [
                     'runid' => $run->id, 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
                     'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
-                    'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3, 'items' => $items,
+                    'tracejson' => json_encode(['finaltheta' => $global, 'finalse' => 0.3,
+                        'finalsesource' => 'engine-root', 'items' => $items,
                         'responses' => $responses, 'nitems' => count($items), 'stopreason' => 'se',
-                        'scaleabilities' => $abilities, 'scalestandarderrors' => $ses]),
+                        'scaleabilities' => $abilities, 'scalestandarderrors' => $ses,
+                            'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale')]),
                 ]);
             }
         }
@@ -523,7 +525,8 @@ final class mode_detection_test extends \advanced_testcase {
         set_config('coverage_warning', 80, 'local_catquizlab');
 
         // On the page: the loss above the figures, the population beneath it.
-        $html = (new results_page(new results_query($filter), 'overview', $filter))->render_provenance();
+        $page = new results_page(new results_query($filter), 'overview', $filter);
+        $html = $page->render_provenance() . $page->render_basis(0);
         $this->assertStringContainsString('data-region="catquizlab-designloss"', $html);
         $fastest = \local_catquizlab\local\strategy_catalog::label('fastest');
         $this->assertStringContainsString($fastest . ': none of 6 planned sittings was collected (6 failed technically)', $html);
@@ -538,7 +541,7 @@ final class mode_detection_test extends \advanced_testcase {
 
         // The subscales view is made of scale results: the chain from what there was to what went in.
         $page = new results_page(new results_query($filter), 'subscales', $filter);
-        $html = $page->render_provenance();
+        $html = $page->render_provenance() . $page->render_basis(0);
         // 12 + 12 + 24 + 24 scale results with an item; four of them from the invalid sitting.
         $this->assertMatchesRegularExpression('/Scale results with at least one administered item<\/td>\s*<td[^>]*>72</', $html);
         $this->assertStringContainsString('68 (94.4 %)', $html);
@@ -601,7 +604,8 @@ final class mode_detection_test extends \advanced_testcase {
             }
         }
 
-        $html = (new results_page(new results_query($filter), 'overview', $filter))->render_provenance();
+        $page = new results_page(new results_query($filter), 'overview', $filter);
+        $html = $page->render_provenance() . $page->render_basis(0);
         $this->assertStringContainsString('data-region="catquizlab-nonevalid"', $html);
         $this->assertStringContainsString('6 sitting(s) were collected under this filter, and none of them is valid', $html);
         $this->assertStringNotContainsString('No attempts match this filter yet', $html);
@@ -611,7 +615,8 @@ final class mode_detection_test extends \advanced_testcase {
 
         // A strategy that never ran: nothing collected, and the population still says what was planned.
         $never = ['experimentid' => $experimentid, 'strategy' => 'fastest'];
-        $html = (new results_page(new results_query($never), 'overview', $never))->render_provenance();
+        $page = new results_page(new results_query($never), 'overview', $never);
+        $html = $page->render_provenance() . $page->render_basis(0);
         $this->assertStringNotContainsString('data-region="catquizlab-nonevalid"', $html);
         $this->assertStringContainsString('Analysis population: 0 valid of 6 planned sittings', $html);
         $this->assertStringContainsString('none of 6 planned sittings was collected', $html);

@@ -17,7 +17,7 @@
  *
  * The token comes from the environment. `--token=<wstoken>` still works, but a
  * command line is visible to every user of the machine in a process listing.
- *                       [--max-jobs=<n>] [--login-suffix=<pw>]
+ *                       [--max-jobs=<n>]
  *
  * This is a reference implementation. The DOM interaction is written defensively
  * against theme variation (each interaction tries a list of selectors), but the
@@ -87,7 +87,6 @@ const PROTOCOL_TIMEOUT_S = Math.max(30, parseInt(args['protocol-timeout'] || pro
 // How long to wait after reporting in before claiming work (#120): the launcher
 // gives every worker its own, so that they do not all begin in the same second.
 const START_DELAY_MS = startDelayMs(args['start-delay']);
-const LOGIN_SUFFIX = args['login-suffix'] || '';
 const LOGIN_MODE = args['login-mode'] || 'password';
 const LOGIN_URL_TEMPLATE = args['login-url-template'] || '';
 
@@ -106,6 +105,8 @@ const CAPTURE = args.capture === 'all' ? 'all' : 'failure';
 const FAULTS = parseFaults(process.env.CATQUIZLAB_FAULTS || '');
 // Set by the "endexecution" fault: the answer loop ends the execution at its next turn (tests only).
 let faultEndExecution = false;
+const fs = require('fs');
+const path = require('path');
 const nav = require('./navigation.js');
 const watchModule = require('./sitting_watch.js');
 
@@ -116,14 +117,24 @@ const watchModule = require('./sitting_watch.js');
  * claim handed out (executionid: unique, never reused); the server applies it only for the execution that holds the
  * lease. Contract 3 (order of 01.12.2026, 0.7.93): the server holds this worker's planned start and answers a claim
  * before it with "admission" (seconds); every answer without a sitting carries its reason as a code ("refusal").
+ * Contract 6 (#217): told to hold when it asks for an answer, it stays on its question with no request under way until
+ * the server answers: the course is changed meanwhile.
+ *
+ * Contract 7 (#222): every call about a sitting names this worker, the execution and the generation, the ones that only
+ * ask included; the server answers only the process that holds the sitting's lease.
+ *
  * Contract 4 (#184, re-audit 05.12.2026, 0.7.98): every claim, heartbeat and report names this process's generation
  * (processGeneration); the server applies them only for the process registered under the worker id now.
  */
-const WORKER_CONTRACT = 4;
+const WORKER_CONTRACT = 7;
 
 /** The web service functions that name this process's generation (#184). */
 const GENERATION_FUNCTIONS = ['local_catquizlab_job_claim', 'local_catquizlab_worker_heartbeat',
-    'local_catquizlab_job_complete'];
+    'local_catquizlab_job_complete', 'local_catquizlab_sitting_state', 'local_catquizlab_sitting_bind',
+    'local_catquizlab_oracle_answer', 'local_catquizlab_diagnose_attempt'];
+
+/** The functions that ask about the sitting being played: callWs() adds who is asking (#222). */
+const LEASE_FUNCTIONS = ['local_catquizlab_sitting_state', 'local_catquizlab_diagnose_attempt'];
 
 /**
  * This process's generation (#184): given by the launcher that registered it (--generation), or — for a worker started
@@ -136,7 +147,7 @@ let processGeneration = String(args.generation || process.env.CATQUIZLAB_WORKER_
 const NO_CONTINUE = 'nocontinue';
 
 /** The fence reasons of a bind (lease_fence): the lease is not this execution's, whatever the identity. */
-const FENCE_REASONS = ['no-identity', 'not-running', 'other-owner', 'other-execution', 'lease-expired'];
+const FENCE_REASONS = ['no-identity', 'not-running', 'other-owner', 'other-execution', 'lease-expired', 'other-process'];
 
 /** How often the server is asked about a sitting before the execution ends without an answer (#173). */
 const STATE_TRIES = 3;
@@ -220,12 +231,16 @@ async function callWs(wsfunction, params) {
     if (GENERATION_FUNCTIONS.includes(wsfunction)) {
         params = {...params, generation: processGeneration};
     }
+    if (LEASE_FUNCTIONS.includes(wsfunction)) {
+        params = {...params, workerid: WORKER_ID, executionid: currentExecutionId};
+    }
     const {url, body, headers} = buildWsRequest(BASE_URL, TOKEN, wsfunction, params, currentTrace);
     const started = Date.now();
     let response = null;
     let data = null;
     try {
-        response = await postWs(url, {method: 'POST', headers, body}, wsfunction, fetch,
+        // The key is for this address: a redirect is an error, never followed with it.
+        response = await postWs(url, {method: 'POST', headers, body, redirect: 'error'}, wsfunction, fetch,
             (line) => console.log(`${line} Worker ${WORKER_ID}, sitting ${currentAttemptId}.`));
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
@@ -256,6 +271,8 @@ async function callWs(wsfunction, params) {
 
 /** @type {number} The attempt being played, for transport diagnoses. */
 let currentAttemptId = 0;
+/** @type {number} The execution it was handed out as (the claim's executionid). */
+let currentExecutionId = 0;
 // The sitting whose lease the server says this worker has lost (#133), or 0.
 let leaseLost = 0;
 
@@ -284,7 +301,14 @@ async function claimJob() {
     for (let round = 1; ; round++) {
         const job = await callWs('local_catquizlab_job_claim', {workerid: WORKER_ID, contract: WORKER_CONTRACT});
         if (job && job.hasjob) {
+            lastRefusal = '';
             return job;
+        }
+        if (claimEndReason(job) !== 'queue-empty') {
+            // Not admitted by the server: no waiting for due sittings, and not reported as an empty queue.
+            lastRefusal = claimEndReason(job);
+            console.log(`Worker ${WORKER_ID}: the server refuses it (${job.refusal}): ${job.message || ''}`);
+            return null;
         }
         if (job && job.retry && round < 6) {
             await new Promise((resolve) => setTimeout(resolve, 500 * round));
@@ -305,6 +329,15 @@ async function claimJob() {
         // Not due yet is not empty: wait for it, within MAX_IDLE_S in all, polling at most every 30 s.
         const due = job ? Number(job.nextdue || 0) : 0;
         const wait = nextIdleWait(due, idle, MAX_IDLE_S);
+        const hold = globalHold(job);
+        if (wait > 0 && hold) {
+            // The operator paused or stopped all execution (#194): nothing is handed out; waited for like any not-due
+            // sitting, and the worker leaves after MAX_IDLE_S in all. A resume starts workers again.
+            console.log(`Worker ${WORKER_ID}: execution is ${hold} by an operator; asking again in ${wait} s.`);
+            await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+            idle += wait;
+            continue;
+        }
         if (wait > 0) {
             console.log(`Worker ${WORKER_ID}: nothing due yet; the next sitting is due in ${due} s, asking again in ${wait} s.`);
             await new Promise((resolve) => setTimeout(resolve, wait * 1000));
@@ -313,6 +346,18 @@ async function claimJob() {
         }
         return null;
     }
+}
+
+/**
+ * Whether a claim was refused because an operator paused or stopped all execution (#194), and which: '' if not.
+ *
+ * @param {object|null} job The claim's answer.
+ * @returns {string} 'paused', 'stopped', 'resuming', 'blocked' or ''.
+ */
+function globalHold(job) {
+    const refusal = job && typeof job.refusal === 'string' ? job.refusal : '';
+    const match = /^global-(paused|stopped|resuming|blocked)$/.exec(refusal);
+    return match ? match[1] : '';
 }
 
 /**
@@ -370,8 +415,14 @@ async function askServerWith(wsfunction, params, ws, sleep, tries = STATE_TRIES)
  * @param {object} params Its parameters.
  * @returns {Promise<object>}
  */
-function askServer(wsfunction, params) {
-    return askServerWith(wsfunction, params, callWs, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+async function askServer(wsfunction, params) {
+    const answer = await askServerWith(wsfunction, params, callWs, (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    if (LEASE_FUNCTIONS.includes(wsfunction) && answer.reason === 'not-lease-holder') {
+        // Not the sitting's state but the caller's: this execution does not hold it any more (#222).
+        throw new Error(`[lease:lost] The server does not say where sitting ${params.attemptid} stands: execution `
+            + `#${currentExecutionId} does not hold its lease any more. Nothing more answered.`);
+    }
+    return answer;
 }
 
 /**
@@ -420,7 +471,11 @@ function identityTag(reason) {
 async function reenter(page, job, watch, recorder, deps = {}) {
     const ask = deps.askServer || askServer;
     const go = deps.gotoActivity || gotoActivity;
-    const start = deps.startAttempt || startAttempt;
+    const activity = `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`;
+    const start = deps.startAttempt || ((...args) => startSitting(...args, async() => {
+        await go(page, activity, Number(job.quizcmid));
+        return false;
+    }));
     const params = {attemptid: job.attemptid, qubaid: watch.qubaid};
     const first = await ask('local_catquizlab_sitting_state', params);
     if (!first.found) {
@@ -434,7 +489,7 @@ async function reenter(page, job, watch, recorder, deps = {}) {
         throw new Error(`[identity:state-${first.state}] Before going back in, engine attempt ${first.engineattemptid} is `
             + `${first.state}: nothing started, nothing answered.`);
     }
-    await go(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
+    await go(page, activity, Number(job.quizcmid));
     const state = await start(page, recorder, false);
     if (state !== NO_CONTINUE && state !== nav.STATE.FINISH) {
         return {finished: false, server: first, state, source: ''};
@@ -526,7 +581,9 @@ async function playAttempt(browser, job) {
     let artefacts = null;
     // Every uncertain submission and what the server said about it (#134).
     const reconciliations = [];
+    reopenings = [];
     currentAttemptId = job.attemptid;
+    currentExecutionId = Number(job.executionid) || 0;
     leaseLost = 0;
     leaseFate = '';
 
@@ -537,7 +594,7 @@ async function playAttempt(browser, job) {
             throw new Error(`[state:unavailable] The server speaks worker contract ${Number(job.contract || 0)}, this `
                 + `worker ${WORKER_CONTRACT}: nothing played. Update the plugin or start its own worker.`);
         }
-        await login(page, job.userid, job.username, recorder);
+        await login(page, job, recorder);
         await gotoActivity(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
         // Where the sitting stands before anything is clicked (#173): an engine attempt already complete is collected,
         // not started again — the activity would offer a new attempt, and a second attempt of the same person is a
@@ -559,7 +616,10 @@ async function playAttempt(browser, job) {
                 + `engine attempt (${before.reason}): nothing answered.`);
         } else {
             // A new attempt only where the sitting has none; one in progress is continued, never replaced (#173).
-            state = await startAttempt(page, recorder, !before.found);
+            state = await startSitting(page, recorder, !before.found, async() => {
+                await gotoActivity(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
+                return !(await askServer('local_catquizlab_sitting_state', {attemptid: job.attemptid})).found;
+            });
             if (state === NO_CONTINUE) {
                 const now = await askServer('local_catquizlab_sitting_state', {attemptid: job.attemptid});
                 if (now.found && now.state === 'complete') {
@@ -672,7 +732,9 @@ async function playAttempt(browser, job) {
                 // Only the lease holder is answered (#183): this worker, this execution.
                 workerid: WORKER_ID,
                 executionid: Number(job.executionid) || 0,
-            }), (ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+            }), (ms) => new Promise((resolve) => setTimeout(resolve, ms)), 4,
+            // The lease lost while it holds: the refusal is taken as it is, and the loop ends as for any lost lease.
+            () => leaseLost === job.attemptid);
             if (!decision.ready) {
                 throw new Error(oracleRefusal(decision, qubaid, slot));
             }
@@ -767,7 +829,7 @@ async function playAttempt(browser, job) {
                 recoveries = 0;
             }
             if (sessionlost) {
-                await login(page, job.userid, job.username, recorder);
+                await login(page, job, recorder);
             }
             // Back in through the activity page, to whatever the engine presents now: the next question when the
             // answer was stored, the same one again when it was not. Never the same answer twice — and never a new
@@ -910,14 +972,11 @@ async function playAttempt(browser, job) {
         if (/Fehler|Error|error=/.test(String(error.message))) {
             try {
                 const where = await callWs('local_catquizlab_diagnose_attempt', {attemptid: job.attemptid});
-                if (where && where.file) {
-                    failure += ` | server replay: ${where.class} at ${where.file}:${where.line}`;
-                    if (where.trace) {
-                        failure += ` | trace: ${String(where.trace).split('\n').slice(0, 4).join(' <- ')}`;
-                    }
-                    console.error(`Attempt ${job.attemptid} located: ${where.class} at ${where.file}:${where.line}`);
+                // Where it failed stays on the server, which adds it to the failure when this is reported (#222).
+                if (where && where.class) {
+                    console.error(`Attempt ${job.attemptid}: the server's replay met ${where.class}; where is in its history.`);
                 } else if (where && where.reason) {
-                    failure += ` | server replay: ${where.reason}`;
+                    console.error(`Attempt ${job.attemptid}: server replay: ${where.reason}.`);
                 }
             } catch (diagnoseError) {
                 failure += ` | (diagnosis unavailable: ${diagnoseError.message})`;
@@ -926,7 +985,8 @@ async function playAttempt(browser, job) {
     } finally {
         await page.close();
         await context.close();
-        const diagnosis = {browser: recorder.summary(), transport, artefacts, reconciliations, progress: watch.summary()};
+        const diagnosis = {browser: recorder.summary(), transport, artefacts, reconciliations, progress: watch.summary(),
+            reopenings: reopenings.slice(-10)};
         const fullpath = writeFullDiagnosis(diagnosis, job);
         // A report that fails must not hide what it was reporting (#111): an
         // exception thrown here replaced the attempt's own failure, and only
@@ -1086,6 +1146,20 @@ async function injectFaults(page, faults) {
 }
 
 /**
+ * That a page is of the site the worker was started for: its password goes nowhere else.
+ *
+ * @param {string} url Where the browser is.
+ * @param {string} base The site.
+ * @returns {void}
+ */
+function requireOrigin(url, base) {
+    const [here, site] = [new URL(url), new URL(base)];
+    if (here.origin !== site.origin) {
+        throw new Error(`[nav:foreign] The login led to ${here.origin}, not to ${site.origin}: nothing was entered.`);
+    }
+}
+
+/**
  * Log in as the simulated user.
  *
  * Two modes are supported. In 'urltemplate' mode the worker navigates to a
@@ -1098,14 +1172,18 @@ async function injectFaults(page, faults) {
  * @param {string} username The username the server supplied for this job.
  * @returns {Promise<void>}
  */
-async function login(page, userid, username, recorder = null, base = BASE_URL) {
+async function login(page, job, recorder = null, base = BASE_URL) {
+    const {userid, username, password} = job;
     if (LOGIN_MODE === 'urltemplate' && LOGIN_URL_TEMPLATE) {
         await gotoSettle(page, loginUrlFor(LOGIN_URL_TEMPLATE, userid));
+        requireOrigin(page.url(), base);
         return;
     }
 
     const name = username || usernameFor(userid);
-    const password = passwordFor(userid, LOGIN_SUFFIX);
+    if (!password) {
+        throw new Error('The claim carried no password: the account of this sitting is not one of a simulated person.');
+    }
 
     // Twice at most. Moodle answers "Invalid login" for a wrong password and
     // for a login token its session no longer holds. A second refusal is real
@@ -1118,6 +1196,8 @@ async function login(page, userid, username, recorder = null, base = BASE_URL) {
     // set before that is gone. So the form is waited for before it is filled.
     for (let round = 1; round <= 2; round++) {
         await gotoSettle(page, `${base}/login/index.php`);
+        // Before anything is entered: the form is this site's, wherever a redirect may have led.
+        requireOrigin(page.url(), base);
         const form = await loginFormReady(page);
         if (form === 'toggle missing' && recorder) {
             recorder.event('login-form', 'the password toggle did not appear within 20 s; filling anyway');
@@ -1563,14 +1643,134 @@ async function readEngineAttemptId(page) {
     return parseEngineAttemptId(page.url());
 }
 
+// How long to wait before a page that ended with a server error is opened again, in milliseconds. Opening a page changes
+// nothing, and what makes Moodle fail on one is often over a moment later — an activity being added to the course does
+// it (CLARA, 29.12.2026). Without this a passing error cost the sitting a try, and the run its streak.
+const REOPEN_WAITS = (process.env.CATQUIZLAB_REOPEN_WAITS || '2,5,10,20').split(',')
+    .map((seconds) => 1000 * Number(seconds)).filter((wait) => wait >= 0);
+// The pages of this execution that failed on the server and were opened again (#216): one entry a page, reported with the
+// diagnosis. An error the worker got over is still one the server sent; it was only a line on standard error before.
+let reopenings = [];
+
+// Moodle's own errors that say nothing about the page, only that it could not be built just now (#217): the lock for
+// building the structure of a course was not given — to two pages at once while the cache directory is new or was purged,
+// although nobody holds it. Moodle answers them with HTTP 404 like an error that stays, so the code on the page decides.
+const PASSING_CODES = ['ex_unabletolock'];
+
+/**
+ * Moodle's error code of the page shown, or '' where it is no error page or does not say.
+ *
+ * @param {object} page The Puppeteer page.
+ * @returns {Promise<string>}
+ */
+async function moodleErrorCode(page) {
+    return page.evaluate(() => {
+        if (!document.querySelector('.errorbox, [data-rel="fatalerror"], #page-error, body.path-error, .errorcode')) {
+            return '';
+        }
+        const more = document.querySelector('.errorcode a[href*="/error/"], a[href*="/error/"]');
+        const code = more ? (more.getAttribute('href') || '').split(/[?#]/)[0].split('/').pop() : '';
+        return /^[a-z0-9_]+$/i.test(code) ? code : '';
+    }).catch(() => '');
+}
+
+/**
+ * Note that a page failed on the server and is opened again (#216), or that it is open now.
+ *
+ * @param {?object} entry What was noted about this page before, or null.
+ * @param {string} url The page.
+ * @param {number} status Its HTTP status.
+ * @param {string} code Moodle's error code, or ''.
+ * @returns {object} The entry.
+ */
+function noteFailedPage(entry, url, status, code) {
+    if (!entry) {
+        entry = {verdict: 'failed', path: new URL(url).pathname, statuses: [], code: '', waitedms: 0, opened: 0,
+            firstat: new Date().toISOString()};
+        reopenings.push(entry);
+    }
+    entry.statuses.push(status);
+    entry.code = code || entry.code;
+    entry.opened = entry.statuses.length;
+    return entry;
+}
+
+/**
+ * Start or continue the sitting, again where the attempt's page could not be built just now (#217).
+ *
+ * The page is not loaded again: what was clicked may have started an attempt or not. The activity page is opened anew,
+ * the server is asked whether the sitting has an attempt, and only then is anything clicked.
+ *
+ * @param {object} page The Puppeteer page.
+ * @param {object} recorder The recorder.
+ * @param {boolean} mayStart Whether a new attempt may be started.
+ * @param {Function} again Opens the activity page and says whether a new attempt may be started now.
+ * @param {number[]} waits The waits before each further try.
+ * @returns {Promise<string>} The state reached, or NO_CONTINUE.
+ */
+async function startSitting(page, recorder, mayStart, again, waits = REOPEN_WAITS) {
+    let entry = null;
+    for (let round = 0; ; round++) {
+        const state = await startAttempt(page, recorder, mayStart);
+        const code = state === nav.STATE.ERROR ? await moodleErrorCode(page) : '';
+        if (!PASSING_CODES.includes(code)) {
+            if (entry && state !== nav.STATE.ERROR) {
+                Object.assign(entry, {verdict: 'reopened', opened: round + 1});
+            }
+            return state;
+        }
+        const status = await page.evaluate(() => (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0);
+        entry = noteFailedPage(entry, page.url(), status, code);
+        if (round >= waits.length) {
+            return state;
+        }
+        entry.waitedms += waits[round];
+        await new Promise((resolve) => setTimeout(resolve, waits[round]));
+        mayStart = await again();
+    }
+}
+
+/**
+ * Navigate to a URL, again after an error that passes (HTTP 5xx, PASSING_CODES), and wait for the network to settle.
+ *
+ * @param {object} page The Puppeteer page.
+ * @param {string} url The destination URL.
+ * @param {number[]} waits The waits before each further try.
+ * @returns {Promise<{status: number, url: string}>}
+ */
+async function gotoSettle(page, url, waits = REOPEN_WAITS) {
+    let entry = null;
+    for (let round = 0; ; round++) {
+        try {
+            const opened = await openOnce(page, url);
+            if (entry) {
+                Object.assign(entry, {verdict: 'reopened', opened: round + 1});
+            }
+            return opened;
+        } catch (error) {
+            const answered = Number((/^\[nav:http-(\d\d\d)\]/.exec(String(error.message)) || [])[1] || 0);
+            const passes = answered >= 500 || PASSING_CODES.includes(error.moodlecode || '');
+            if (passes) {
+                entry = noteFailedPage(entry, url, answered, error.moodlecode || '');
+            }
+            if (round >= waits.length || !passes) {
+                throw round === 0 ? error : new Error(`${error.message} Opened ${round + 1} times.`);
+            }
+            entry.waitedms += waits[round];
+            console.error(`${error.message} Opened again in ${waits[round] / 1000} s.`);
+            await new Promise((resolve) => setTimeout(resolve, waits[round]));
+        }
+    }
+}
+
 /**
  * Navigate to a URL and wait for the network to settle, tolerating slow idles.
  *
  * @param {object} page The Puppeteer page.
  * @param {string} url The destination URL.
- * @returns {Promise<void>}
+ * @returns {Promise<{status: number, url: string}>}
  */
-async function gotoSettle(page, url) {
+async function openOnce(page, url) {
     let firstError = null;
     let response = null;
 
@@ -1592,9 +1792,11 @@ async function gotoSettle(page, url) {
     // The answer counts, not only where it landed (#187): an HTTP error with the right URL was taken as the page, and
     // the missing controls on Moodle's error page then as an attempt that was not there.
     const status = response ? response.status() : 0;
-    if (status >= 400) {
-        throw new Error(`[nav:http-${status}] Opening ${url.split('?')[0]} answered HTTP ${status}`
-            + (firstError ? ` (first attempt: ${firstError.message})` : '') + '. Nothing clicked.');
+    const moodlecode = await moodleErrorCode(page);
+    if (status >= 400 || PASSING_CODES.includes(moodlecode)) {
+        throw Object.assign(new Error(`[nav:http-${status}] Opening ${url.split('?')[0]} answered HTTP ${status}`
+            + (moodlecode ? ` (${moodlecode})` : '')
+            + (firstError ? ` (first attempt: ${firstError.message})` : '') + '. Nothing clicked.'), {moodlecode});
     }
 
     // Arriving somewhere else is its own failure: a redirect to the login page
@@ -1697,7 +1899,7 @@ async function clickFirst(page, selectors) {
 async function saveArtefacts(recorder, job, error) {
     const relative = artefactPath(job);
     try {
-        const files = await recorder.save(require('path').join(ARTEFACT_DIR, relative), {
+        const files = await recorder.save(path.join(ARTEFACT_DIR, relative), {
             experimentid: job.experimentid || 0,
             runid: job.runid,
             attemptid: job.attemptid,
@@ -1754,6 +1956,26 @@ function normaliseBaseUrl(value) {
  */
 /** @type {object} The trace headers of the sitting being played, sent with every web service call too. */
 let currentTrace = {};
+
+// Why the last claim handed nothing out, when the server refused this worker (not registered, stale, draining, another
+// runtime: job_claim's "refusal"). A refused worker is not one that found the queue empty, and its log says so.
+let lastRefusal = '';
+
+// The claim refusals that end a worker at once: the server does not admit this process (job_claim). The others —
+// busy, not yet, guard, held, empty, unsettled — are waited for as before.
+const FINAL_REFUSALS = ['contract', 'unknown', 'stale', 'draining', 'runtime'];
+
+/**
+ * The reason a worker gives for ending after a claim that handed nothing out (#184 AK06, 16.12.2026).
+ *
+ * @param {Object|null} job The last answer of local_catquizlab_job_claim.
+ * @returns {string} 'queue-empty', or 'refused-<refusal>' (a reason the heartbeat takes) when the server does not
+ *     admit this worker.
+ */
+function claimEndReason(job) {
+    const refusal = job && typeof job.refusal === 'string' ? job.refusal : '';
+    return FINAL_REFUSALS.includes(refusal) ? `refused-${refusal}` : 'queue-empty';
+}
 
 /**
  * The headers that tie a request to its sitting on the server (#107, #110).
@@ -1870,6 +2092,10 @@ function fitDiagnostics(diagnosis, limit = DIAGNOSTICS_LIMIT, fullpath = null) {
     if (reconciliations.length > 0 && Buffer.byteLength(JSON.stringify({...kept, reconciliations})) <= limit) {
         kept.reconciliations = reconciliations;
     }
+    const pages = Array.isArray(diagnosis.reopenings) ? diagnosis.reopenings.slice(-10) : [];
+    if (pages.length > 0 && Buffer.byteLength(JSON.stringify({...kept, reopenings: pages})) <= limit) {
+        kept.reopenings = pages;
+    }
     return JSON.stringify(kept);
 }
 
@@ -1925,17 +2151,6 @@ function parseEngineAttemptId(url) {
  */
 function usernameFor(userid) {
     return `catlab_user_${userid}`;
-}
-
-/**
- * The simulated user's password for a Moodle user id (test convention).
- *
- * @param {number} userid The Moodle user id.
- * @param {string} suffix The configured login suffix.
- * @returns {string}
- */
-function passwordFor(userid, suffix) {
-    return `${userid}${suffix || ''}`;
 }
 
 /**
@@ -2085,6 +2300,12 @@ function startHeartbeat(attemptId, state, execution = 0) {
     };
 }
 
+/** @type {number} Milliseconds between two questions whether a held sitting may go on. */
+const HOLD_STEP = 1000;
+
+/** @type {number} Milliseconds a sitting is held at most: far beyond any change; the server opens a course by itself. */
+const HOLD_LIMIT = 1800000;
+
 /**
  * Ask the oracle, again after a pause while it refuses for a passing reason (contract 3, order of 01.12.2026 §2.3):
  * its lock held by another call, the server not reachable. At most ORACLE_TRIES times.
@@ -2092,12 +2313,27 @@ function startHeartbeat(attemptId, state, execution = 0) {
  * @param {Function} ask Calls the oracle; resolves to its answer.
  * @param {Function} sleep Waits the given milliseconds.
  * @param {number} tries How often in all.
+ * @param {Function} ended Whether to stop holding: the sitting is no longer this worker's.
  * @returns {Promise<object>} The last answer.
  */
-async function askOracle(ask, sleep, tries = 4) {
+async function askOracle(ask, sleep, tries = 4, ended = () => false) {
     let decision = await ask();
-    for (let round = 1; round < tries && decision && !decision.ready && decision.retryable; round++) {
-        await sleep(250 * round);
+    let held = 0;
+    for (let round = 1; decision && !decision.ready; round++) {
+        if (decision.kind === 'hold') {
+            // The course is being changed (contract 6, #217): this worker stays on its question, with nothing under way,
+            // until the server answers. Its heartbeat goes on, and with it the lease. Not counted as a try.
+            if (ended() || held >= HOLD_LIMIT) {
+                return decision;
+            }
+            held += HOLD_STEP;
+            await sleep(HOLD_STEP);
+            round--;
+        } else if (round < tries && decision.retryable) {
+            await sleep(250 * round);
+        } else {
+            return decision;
+        }
         decision = await ask();
     }
     return decision;
@@ -2119,6 +2355,7 @@ function oracleRefusal(decision, qubaid, slot) {
         case 'lease':
             return `[lease:lost] ${what}`;
         case 'transient':
+        case 'hold':
             return `[state:unavailable] ${what}`;
         case 'identity':
             return `[identity:${decision.refusal}] ${what}`;
@@ -2173,6 +2410,102 @@ async function waitForStart(delayMs, beat, sleep, every = 20000) {
     return true;
 }
 
+/** The minimum Node version, semantically (#196): Puppeteer 26 is an ES module loaded through require(). */
+const NODE_MIN = '22.12.0';
+
+/**
+ * Whether a Node version satisfies NODE_MIN, compared part by part — 22.11 has the major of 22.12 and fails.
+ *
+ * @param {string} version "v22.12.0" or "22.12.0".
+ * @returns {boolean}
+ */
+function nodeOk(version) {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || '').trim());
+    if (!m) {
+        return false;
+    }
+    const want = NODE_MIN.split('.').map(Number);
+    for (let i = 0; i < 3; i++) {
+        const have = Number(m[i + 1]);
+        if (have !== want[i]) {
+            return have > want[i];
+        }
+    }
+    return true;
+}
+
+/**
+ * Chrome's arguments. Without the sandbox by default: the worker runs as the web server's unprivileged account,
+ * where Chrome's own sandbox usually cannot start (no user namespaces, no setuid helper) — a documented residual risk
+ * (#196, docs/dev/worker-runtime.md). An installation whose account can run it sets CATQUIZLAB_CHROME_SANDBOX=1.
+ *
+ * @param {object} env The environment.
+ * @returns {string[]}
+ */
+function chromeArgs(env = process.env) {
+    return env.CATQUIZLAB_CHROME_SANDBOX === '1' ? [] : ['--no-sandbox'];
+}
+
+/**
+ * The Puppeteer version this worker's manifest pins, and the one installed.
+ *
+ * @returns {{pinned: string, installed: string}}
+ */
+/**
+ * Where Puppeteer is loaded from (re-audit rev2 16.12.2026, #196 AK02). With CATQUIZLAB_RUNTIME set — the launcher and
+ * the installer's self-test set it to the node_modules of the runtime the server released — only from there: Node itself
+ * looks beside the script first, and a node_modules next to run_attempt.js (a checkout, a test install, another version)
+ * won over the released runtime while the self-test reported the runtime as intact. Without it (a checkout run by hand,
+ * CI's own npm ci) Node's own lookup.
+ *
+ * @param {Object} env The environment.
+ * @returns {{path: string, package: string, root: string, inRuntime: boolean}}
+ */
+function resolvePuppeteer(env = process.env) {
+    const roots = String(env.CATQUIZLAB_RUNTIME || '').split(path.delimiter).filter(Boolean);
+    const options = roots.length > 0 ? {paths: roots} : undefined;
+    const real = fs.realpathSync(require.resolve('puppeteer', options));
+    const pkg = fs.realpathSync(require.resolve('puppeteer/package.json', options));
+    const inRuntime = roots.length === 0 || roots.some((root) => {
+        try {
+            return real.startsWith(fs.realpathSync(root) + path.sep);
+        } catch (e) {
+            return false;
+        }
+    });
+    return {path: real, package: pkg, root: roots.join(path.delimiter), inRuntime};
+}
+
+/**
+ * Puppeteer from the released runtime, or an error that says where it was found instead — never another copy.
+ *
+ * @param {Object} env The environment.
+ * @returns {Object} The module.
+ */
+function loadPuppeteer(env = process.env) {
+    const resolved = resolvePuppeteer(env);
+    if (!resolved.inRuntime) {
+        throw new Error(`puppeteer resolved outside the runtime: ${resolved.path} (CATQUIZLAB_RUNTIME ${resolved.root})`);
+    }
+    return require(resolved.path);
+}
+
+function puppeteerVersions(env = process.env) {
+    let pinned = '';
+    let installed = '';
+    try {
+        pinned = String(require('./package.json').dependencies.puppeteer || '');
+    } catch (e) {
+        pinned = '';
+    }
+    try {
+        installed = String(JSON.parse(fs.readFileSync(resolvePuppeteer(env).package, 'utf8')).version || '');
+    } catch (e) {
+        installed = '';
+    }
+    return {pinned, installed};
+}
+
 async function selfTest() {
     const failures = [];
     const check = (label, condition) => {
@@ -2193,12 +2526,15 @@ async function selfTest() {
     console.log(`info PUPPETEER_CACHE_DIR=${process.env.PUPPETEER_CACHE_DIR || '(unset)'}`);
     console.log(`info XDG_CONFIG_HOME=${process.env.XDG_CONFIG_HOME || '(unset)'}`);
 
-    check('node >= 20', parseInt(process.versions.node.split('.')[0], 10) >= 20);
+    check(`node >= ${NODE_MIN} (${process.versions.node})`, nodeOk(process.versions.node));
+    const versions = puppeteerVersions();
+    check(`puppeteer is the pinned ${versions.pinned} (installed ${versions.installed || 'none'})`,
+        versions.pinned !== '' && versions.installed === versions.pinned);
+    console.log(`info sandbox=${chromeArgs().includes('--no-sandbox') ? 'off' : 'on'}`);
     check('home is writable', (() => {
         // The failure this catches reads as EACCES on mkdir deep inside
         // Puppeteer, which looks like a plugin problem and is not.
         try {
-            const fs = require('fs');
             const home = process.env.HOME;
             if (!home) { return false; }
             fs.mkdirSync(home, {recursive: true});
@@ -2226,7 +2562,11 @@ async function selfTest() {
     // Puppeteer resolved and its Chromium download works on this runner.
     let puppeteer;
     try {
-        puppeteer = require('puppeteer');
+        const resolved = resolvePuppeteer();
+        // What the installer compares with the runtime it prepares (runtime_installer::steps(), #196 AK02).
+        console.log(`info puppeteer-resolved=${resolved.path}`);
+        check(`puppeteer resolves inside the runtime (${resolved.root || 'CATQUIZLAB_RUNTIME not set'})`, resolved.inRuntime);
+        puppeteer = loadPuppeteer();
         check('puppeteer loads', typeof puppeteer.launch === 'function');
     } catch (error) {
         check(`puppeteer loads (${error.message})`, false);
@@ -2234,12 +2574,25 @@ async function selfTest() {
 
     if (puppeteer && !args['no-browser']) {
         try {
-            const browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox']});
+            const browser = await puppeteer.launch({headless: true, args: chromeArgs()});
             const version = await browser.version();
+            const executable = browser.process() ? browser.process().spawnfile : puppeteer.executablePath();
             await browser.close();
+            console.log(`info browser-executable=${executable}`);
             check(`browser starts (${version})`, true);
         } catch (error) {
             check(`browser starts (${error.message})`, false);
+        }
+        // Whether Chrome's own sandbox could run here (re-audit 16.12.2026, #196 AK05): a probe, not a failure — the
+        // operator decides with CATQUIZLAB_CHROME_SANDBOX=1 (docs/dev/worker-runtime.md, "Sandbox").
+        if (chromeArgs().includes('--no-sandbox')) {
+            try {
+                const probe = await puppeteer.launch({headless: true, args: []});
+                await probe.close();
+                console.log('info sandbox available=yes (set CATQUIZLAB_CHROME_SANDBOX=1 to use it)');
+            } catch (error) {
+                console.log(`info sandbox available=no (${String(error.message).split('\n')[0].slice(0, 160)})`);
+            }
         }
     }
 
@@ -2282,14 +2635,15 @@ async function reportUnplayed(job, message) {
  * @returns {Promise<void>}
  */
 async function main() {
-    const puppeteer = require('puppeteer');
+    // From the released runtime only (#196 AK02): a copy beside the script is refused, not used.
+    const puppeteer = loadPuppeteer();
     // The browser is started when there is a sitting to play, not before (#184, re-audit 05.12.2026): a worker waiting
     // for its planned start, or finding nothing claimable, holds no browser — 250 workers live and 19 sittings in play
     // were 250 browsers. Started once, kept for the following sittings, closed when the worker ends.
     let browser = null;
     const ownBrowser = async() => {
         if (!browser) {
-            browser = await puppeteer.launch({headless: 'new', args: ['--no-sandbox'],
+            browser = await puppeteer.launch({headless: true, args: chromeArgs(),
                 protocolTimeout: PROTOCOL_TIMEOUT_S * 1000});
         }
         return browser;
@@ -2326,7 +2680,7 @@ async function main() {
             }
             const job = await claimJob();
             if (!job) {
-                reason = 'queue-empty';
+                reason = lastRefusal || 'queue-empty';
                 break;
             }
 
@@ -2390,6 +2744,11 @@ async function main() {
 }
 
 if (require.main === module) {
+    if (!SELF_TEST && !nodeOk(process.versions.node)) {
+        // Refused before anything is claimed: a worker that dies on loading Puppeteer would look like a served queue.
+        console.error(`Worker needs Node ${NODE_MIN} or newer; this is ${process.versions.node}.`);
+        process.exit(1);
+    }
     const entry = SELF_TEST ? selfTest : main;
     entry().catch(async (error) => {
         console.error(error);
@@ -2438,10 +2797,9 @@ function writeFullDiagnosis(diagnosis, job) {
         return null;
     }
     try {
-        const path = require('path');
         const relative = path.join(artefactPath(job), 'diagnosis-full.json');
-        require('fs').mkdirSync(path.dirname(path.join(ARTEFACT_DIR, relative)), {recursive: true});
-        require('fs').writeFileSync(path.join(ARTEFACT_DIR, relative), text);
+        fs.mkdirSync(path.dirname(path.join(ARTEFACT_DIR, relative)), {recursive: true});
+        fs.writeFileSync(path.join(ARTEFACT_DIR, relative), text);
         return relative;
     } catch (error) {
         console.error(`The full diagnosis of attempt ${job.attemptid} could not be written: ${error.message}`);
@@ -2475,21 +2833,22 @@ function keepUnreported(job, record) {
         return;
     }
     try {
-        const path = require('path');
         const file = path.join(ARTEFACT_DIR, artefactPath(job), 'report-failed.json');
-        require('fs').mkdirSync(path.dirname(file), {recursive: true});
-        require('fs').writeFileSync(file, JSON.stringify(record, null, 1));
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        fs.writeFileSync(file, JSON.stringify(record, null, 1));
     } catch (error) {
         console.error(`The unreported outcome of attempt ${job.attemptid} could not be kept: ${error.message}`);
     }
 }
 
 function artefactPath(job) {
+    // Integers only: the ids come from the server's job, and a path segment must never be more than a number.
+    const id = (value) => Math.max(0, Number.parseInt(value, 10) || 0);
     return [
-        `experiment-${job.experimentid || 0}`,
-        `run-${job.runid || 0}`,
-        `attempt-${job.attemptid || 0}`,
-        `execution-${job.execution || 0}`,
+        `experiment-${id(job.experimentid)}`,
+        `run-${id(job.runid)}`,
+        `attempt-${id(job.attemptid)}`,
+        `execution-${id(job.execution)}`,
     ].join('/');
 }
 
@@ -2563,7 +2922,16 @@ async function beginWork(ws, workerid, delayms, sleep) {
 }
 
 module.exports = {
+    NODE_MIN,
+    nodeOk,
+    chromeArgs,
+    requireOrigin,
+    puppeteerVersions,
+    resolvePuppeteer,
+    loadPuppeteer,
     beginWork,
+    claimEndReason,
+    globalHold,
     login,
     loginFormReady,
     startAttempt,
@@ -2591,7 +2959,6 @@ module.exports = {
     parseQuestionId,
     parseEngineAttemptId,
     usernameFor,
-    passwordFor,
     loginUrlFor,
     errorPageTag,
     chooseOptionIndex,
@@ -2602,6 +2969,10 @@ module.exports = {
     serverEnd,
     reenter,
     gotoActivity,
+    gotoSettle,
+    startSitting,
+    pageReopenings: () => reopenings,
+    injectFaults,
     activityOffer,
     NO_CONTINUE,
     FENCE_REASONS,

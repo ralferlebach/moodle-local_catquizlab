@@ -32,6 +32,7 @@ const assert = require('node:assert');
 const path = require('path');
 const {spawn} = require('child_process');
 const fake = require('../testlib/fake_moodle.js');
+const worker = require('../run_attempt.js');
 
 const SCRIPT = process.env.CATQUIZLAB_WORKER_SCRIPT || path.join(__dirname, '..', 'run_attempt.js');
 const LONG = process.env.CATQUIZLAB_LONG_RUN !== '0';
@@ -188,7 +189,7 @@ test('the same question back after every answer: no progress, stopped, the answe
 
 test('the worker sends its contract with every claim (#173)', async() => {
     const {moodle} = await sit({length: 3, budget: 3, strictcontract: true});
-    assert.ok(moodle.state.contracts.every((c) => Number(c) === 4), JSON.stringify(moodle.state.contracts));
+    assert.ok(moodle.state.contracts.every((c) => Number(c) === worker.WORKER_CONTRACT), JSON.stringify(moodle.state.contracts));
 });
 
 test('before its planned start the worker waits, reporting in, and claims after it (#184, contract 3)', async() => {

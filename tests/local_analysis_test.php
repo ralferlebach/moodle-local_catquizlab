@@ -92,7 +92,7 @@ final class local_analysis_test extends \advanced_testcase {
             'trace'     => [
                 'finaltheta'          => $estglobal,
                 'scaleabilities'      => $abilities,
-                'scalestandarderrors' => $ses,
+                'scalestandarderrors' => $ses, 'scalesesource' => array_fill_keys(array_keys($ses), 'engine-scale'),
                 'questionsperscale'   => [11 => 4, 12 => 3, 13 => 5, 14 => 2],
             ],
         ];

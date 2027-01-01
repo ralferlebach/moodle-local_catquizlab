@@ -85,7 +85,7 @@ $report = [
     'whynothing' => (int) $breakdown['claimable'] > 0 ? ''
         : worker_launcher::idle_text(worker_launcher::idle_reasons($breakdown, ($last['queue'] ?? []) + ['since' => 0])),
     'lastdispatch' => $last,
-    'executionqueue' => array_values(array_map(static function ($entry) use ($DB): array {
+    'executionqueue' => array_values(array_map(static function (\stdClass $entry) use ($DB): array {
         return [
             'experimentid' => (int) $entry->experimentid,
             'state' => $entry->state,
@@ -95,7 +95,7 @@ $report = [
                 ? execution_queue::orphaned((int) $entry->experimentid) : '',
         ];
     }, $DB->get_records_select('local_catquizlab_execqueue', "state IN ('waiting', 'running')", null, 'position'))),
-    'setuptasks' => array_values(array_map(static fn($task): array => [
+    'setuptasks' => array_values(array_map(static fn(\stdClass $task): array => [
         'run' => (int) (json_decode((string) $task->customdata, true)['runid'] ?? 0),
         'faildelay' => (int) $task->faildelay,
         'started' => $task->timestarted ? userdate((int) $task->timestarted) : '',

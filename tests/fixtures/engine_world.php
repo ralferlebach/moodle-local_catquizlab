@@ -60,7 +60,10 @@ trait engine_world {
         $cmid = (int) $DB->insert_record('course_modules', (object) ['course' => $course->id,
             'module' => (int) $DB->get_field('modules', 'id', ['name' => 'adaptivequiz']), 'instance' => $instance,
             'section' => 0, 'added' => time()]);
+        // The full binding the claim checks (#187): course module, its course, the instance recorded with the run.
         $DB->set_field('local_catquizlab_run', 'testcmid', $cmid, ['id' => $runid]);
+        $DB->set_field('local_catquizlab_run', 'courseid', (int) $course->id, ['id' => $runid]);
+        $DB->set_field('local_catquizlab_run', 'testinstance', $instance, ['id' => $runid]);
         // Its materialised pool, as a setup leaves it: one item, counted.
         if (!$DB->record_exists('local_catquizlab_pool', ['runid' => $runid])) {
             $experimentid = (int) $DB->get_field('local_catquizlab_run', 'experimentid', ['id' => $runid]);

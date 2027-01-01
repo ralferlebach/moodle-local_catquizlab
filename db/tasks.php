@@ -35,4 +35,16 @@ $tasks = [
         'dayofweek' => '*',
         'disabled'  => 0,
     ],
+    [
+        // The snapshots of finished results (#199): counters for runs without one, what is out of date or too much taken
+        // out, and finished experiments without theirs built while nothing is played.
+        'classname' => 'local_catquizlab\\task\\maintain_snapshots',
+        'blocking'  => 0,
+        'minute'    => 'R',
+        'hour'      => '*',
+        'day'       => '*',
+        'month'     => '*',
+        'dayofweek' => '*',
+        'disabled'  => 0,
+    ],
 ];

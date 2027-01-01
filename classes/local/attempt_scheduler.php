@@ -110,7 +110,7 @@ class attempt_scheduler {
      * a regular one. The status alone says "failed" or "collected" for both.
      *
      * @param \stdClass $sitting Its row: status, tries, lasterror, completionjson.
-     * @param array $history Its history (attempt_history::of_attempt()).
+     * @param mixed[] $history Its history (attempt_history::of_attempt()).
      * @return array{code: string, label: string}
      */
     public static function state_in_words(\stdClass $sitting, array $history): array {
@@ -198,6 +198,31 @@ class attempt_scheduler {
     }
 
     /**
+     * held_sql() for runs in hand, decided beforehand: the sittings of these runs on hold, by id.
+     *
+     * The condition itself looks into the history for each row. A planner prices that for every sitting, although only the
+     * failed ones ask: PostgreSQL then compiled the statement first (JIT), 0.6 s for a result of 10 ms, at every poll.
+     *
+     * @param string $alias The sitting's alias.
+     * @param int[] $runids The runs the statement is about.
+     * @return string
+     */
+    public static function held_of_sql(string $alias, array $runids): string {
+        global $DB;
+
+        $held = [];
+        foreach (array_chunk($runids, 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'held');
+            $held = array_merge($held, $DB->get_fieldset_sql(
+                "SELECT a.id FROM {local_catquizlab_attempt} a WHERE a.runid {$insql} AND " . self::held_sql('a'),
+                $params
+            ));
+        }
+
+        return $held === [] ? '1 = 0' : $alias . '.id IN (' . implode(', ', array_map('intval', $held)) . ')';
+    }
+
+    /**
      * How the queue breaks down for an operator, not for the database.
      *
      * `QUEUED` is a storage state and was being read as "waiting for a worker",
@@ -211,8 +236,10 @@ class attempt_scheduler {
      * "waitingturn", not as claimable, which would have workers started for work they may not take.
      *
      * @param int $experimentid Restrict to one experiment, or 0 for the installation.
-     * @return array{claimable: int, notdue: int, blocked: int, paused: int, waitingturn: int,
-     *               running: int, collected: int, failed: int, queued: int}
+     * @return array{experimentid: int, claimable: int, notdue: int, blocked: int, paused: int, waitingturn: int,
+     *     holder: int, running: int, collected: int, failed: int, heldsittings: int, cancelled: int, tracepending: int,
+     *     pausecauses: list<array<mixed>>, blockcauses: list<array{runid: int, cause: string, waiting: int, line: string}>,
+     *     queued: int}
      */
     public static function queue_breakdown(int $experimentid = 0): array {
         global $DB;
@@ -286,20 +313,20 @@ class attempt_scheduler {
         // attempt: a queue of 1600 would otherwise be 1600 lookups to draw one
         // line of text.
         $rows = $DB->get_records_sql(
-            'SELECT a.runid, r.experimentid, r.status AS runstatus, r.manifestjson,
-                    SUM(CASE WHEN a.nextruntime <= :now THEN 1 ELSE 0 END) AS due,
-                    COUNT(1) AS total
-               FROM {local_catquizlab_attempt} a
-               JOIN {local_catquizlab_run} r ON r.id = a.runid
-              WHERE a.status = :queued'
-              . ($experimentid > 0 ? ' AND r.experimentid = :experimentid' : '')
-              . ' GROUP BY a.runid, r.experimentid, r.status, r.manifestjson',
+            // Counted first, the runs joined to the counts: grouping by the manifest compared it for every sitting, a
+            // quarter of a second on each page of a site with 66,000 queued ones (2026122900).
+            'SELECT q.runid, r.experimentid, r.status AS runstatus, r.manifestjson, q.due, q.total
+               FROM (SELECT runid, SUM(CASE WHEN nextruntime <= :now THEN 1 ELSE 0 END) AS due, COUNT(1) AS total
+                       FROM {local_catquizlab_attempt}
+                      WHERE status = :queued' . $scope . '
+                   GROUP BY runid) q
+               JOIN {local_catquizlab_run} r ON r.id = q.runid',
             ['now' => $now, 'queued' => self::STATUS_QUEUED] + $scopeparams
         );
 
         // Which runs cannot hand out work for want of a single scale generation: one query for all of them, not
         // one per run (the poll of "All experiments" asked twice per run, #160 AK12).
-        $recovery = scale_inventory::recovery_required_many(array_keys($rows));
+        $recovery = scale_inventory::recovery_required_many(array_map('intval', array_keys($rows)));
         foreach ($rows as $row) {
             $total = (int) $row->total;
             $due = (int) $row->due;
@@ -387,16 +414,40 @@ class attempt_scheduler {
      * @return int How many sittings were released.
      */
     public static function release_lease(string $workerid, ?int $deadsince = null): int {
+        return self::release_held($workerid, self::held_leases($workerid), $deadsince);
+    }
 
+    /**
+     * The executions a worker id holds now: each sitting with its try and execution (2026120900, #184 AK04). Read under the
+     * claim lock by a registration, this is exactly what the process before it holds.
+     *
+     * @param string $workerid The worker id.
+     * @return \stdClass[] id, tries and executionid of each sitting held, by sitting id.
+     */
+    public static function held_leases(string $workerid): array {
         global $DB;
 
-        $held = $DB->get_records_select(
+        return $DB->get_records_select(
             'local_catquizlab_attempt',
             'status = :status AND leaseowner = :owner',
             ['status' => self::STATUS_RUNNING, 'owner' => $workerid],
-            '',
+            'id',
             'id, tries, executionid'
         );
+    }
+
+    /**
+     * Give back the executions that were read (held_leases()), each under its sitting's lock and only while that same
+     * execution of the worker id still holds it (2026120900, #184 AK04): a later claim — a new process's, even in the same
+     * second — is a different execution and stays.
+     *
+     * @param string $workerid The worker id.
+     * @param \stdClass[] $held What held_leases() read.
+     * @param int|null $deadsince The last heartbeat of the process that is gone; null: no such bound.
+     * @return int How many sittings were released.
+     */
+    public static function release_held(string $workerid, array $held, ?int $deadsince = null): int {
+        global $DB;
 
         $now = time();
         $released = 0;
@@ -548,11 +599,44 @@ class attempt_scheduler {
         $DB->set_field('local_catquizlab_attempt', 'leaseowner', null, ['id' => $attempt->id]);
         $DB->set_field('local_catquizlab_attempt', 'leaseexpires', 0, ['id' => $attempt->id]);
 
+        $state = \local_catquizlab\external\sitting_state::state((int) $attempt->id);
+        if (self::collect_ended($attempt, $state)) {
+            return;
+        }
+        // The code first, for whoever counts causes; what the engine knew in words.
+        $why = 'lease_expired ' . ($state['found']
+            ? get_string('history:leaseengine', 'local_catquizlab', (object) [
+                'worker' => (string) ($attempt->leaseowner ?? '?'), 'state' => $state['state'],
+                'answered' => (int) $state['questionsattempted'], 'presented' => (int) $state['slots'],
+            ])
+            : get_string('history:leasenoengine', 'local_catquizlab', (object) [
+                'worker' => (string) ($attempt->leaseowner ?? '?'), 'reason' => $state['reason'],
+            ]));
+        self::record_lost_execution(
+            (int) $attempt->id,
+            (int) $attempt->tries,
+            (string) ($attempt->leaseowner ?? ''),
+            self::LEASE_LAPSED
+        );
+        self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, $why);
+    }
+
+    /**
+     * Collect a sitting nobody plays any more, with its lock held, where the engine has completed it.
+     *
+     * @param \stdClass $attempt The sitting (id, tries, leaseowner, runid).
+     * @param mixed[] $state What the engine has of it now (sitting_state::state()).
+     * @return bool Whether it was complete: it is collected, or waits for its trace.
+     */
+    public static function collect_ended(\stdClass $attempt, array $state): bool {
+        global $DB;
+
         // Not handed blindly to the next execution (#133): the server says
         // first what became of it. An attempt the engine has completed is
         // collected, not played again.
-        $state = \local_catquizlab\external\sitting_state::state((int) $attempt->id);
         if (($state['found'] || engine_identity::ended_without_usage($state)) && $state['state'] === 'complete') {
+            $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attempt->id, 'leaseowner' => null,
+                'leaseexpires' => 0]);
             // The engine attempt is written with the status the collector sets, in one update: collected only
             // with a trace (#138), otherwise waiting for it.
             $collected = self::collect_or_hold(
@@ -575,24 +659,11 @@ class attempt_scheduler {
                 'extra' => ['server' => engine_identity::snapshot((int) $attempt->id, 'lease-recovery')],
             ]);
             run_lifecycle::attempt_finished((int) $attempt->runid);
-            return;
+
+            return true;
         }
-        // The code first, for whoever counts causes; what the engine knew in words.
-        $why = 'lease_expired ' . ($state['found']
-            ? get_string('history:leaseengine', 'local_catquizlab', (object) [
-                'worker' => (string) ($attempt->leaseowner ?? '?'), 'state' => $state['state'],
-                'answered' => (int) $state['questionsattempted'], 'presented' => (int) $state['slots'],
-            ])
-            : get_string('history:leasenoengine', 'local_catquizlab', (object) [
-                'worker' => (string) ($attempt->leaseowner ?? '?'), 'reason' => $state['reason'],
-            ]));
-        self::record_lost_execution(
-            (int) $attempt->id,
-            (int) $attempt->tries,
-            (string) ($attempt->leaseowner ?? ''),
-            self::LEASE_LAPSED
-        );
-        self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, $why);
+
+        return false;
     }
 
     /**
@@ -670,7 +741,7 @@ class attempt_scheduler {
      * @param string $tag WORKER_GONE or LEASE_LAPSED; reason_catalog reads it as worker_timeout.
      * @return void
      */
-    protected static function record_lost_execution(int $attemptid, int $tries, string $workerid, string $tag): void {
+    public static function record_lost_execution(int $attemptid, int $tries, string $workerid, string $tag): void {
         attempt_history::record($attemptid, attempt_history::FAILED, [
             'tryno' => $tries,
             'workerid' => $workerid !== '' ? $workerid : null,
@@ -712,7 +783,9 @@ class attempt_scheduler {
         }
         $now = $now ?? time();
         $until = $now + worker_registry::HEARTBEAT_TIMEOUT;
-        $where = 'id = :id AND status = :running AND leaseowner = :owner AND executionid = :execution';
+        // Found by its id, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
+        // Every worker does this with every heartbeat, and the time it writes stands in the index on the status.
+        $where = 'id = :id AND COALESCE(status, 0) = :running AND leaseowner = :owner AND executionid = :execution';
         $params = ['id' => $attemptid, 'running' => self::STATUS_RUNNING, 'owner' => $workerid, 'execution' => $execution];
         $DB->execute(
             "UPDATE {local_catquizlab_attempt} SET leaseexpires = :until WHERE {$where} AND leaseexpires >= :now",
@@ -768,6 +841,7 @@ class attempt_scheduler {
             'nextruntime' => 0,
             'timemodified' => time(),
         ]);
+        run_revision::bump_attempts($attemptid);
         attempt_history::record($attemptid, attempt_history::HELD, [
             'tryno' => $tries,
             'reasoncode' => $code,
@@ -804,6 +878,7 @@ class attempt_scheduler {
               WHERE runid = :runid AND status $insql",
             $params + ['cancelled' => self::STATUS_CANCELLED, 'reason' => 'aborted_by_operator', 'now' => time()]
         );
+        run_revision::bump($runid);
         attempt_history::record_many(
             $ids,
             attempt_history::CANCELLED,
@@ -850,7 +925,8 @@ class attempt_scheduler {
             $sql .= ' AND a.runid IN (SELECT id FROM {local_catquizlab_run} WHERE experimentid = :experimentid)';
             $params['experimentid'] = $experimentid;
         }
-        $row = $DB->get_record_sql($sql, $params);
+        // An aggregate without GROUP BY: always one row.
+        $row = $DB->get_record_sql($sql, $params, MUST_EXIST);
 
         return ['n' => (int) ($row->n ?? 0), 'first' => (int) ($row->first ?? 0), 'last' => (int) ($row->last ?? 0)];
     }
@@ -866,10 +942,15 @@ class attempt_scheduler {
     public static function stopped_executions(int $attemptid): int {
         global $DB;
 
+        // An operator's stop of the experiment or of this one sitting, and a global stop's interruption (#194, #175): neither is a
+        // failure of the execution, neither uses one of its tries.
         return $DB->count_records_select(
             'local_catquizlab_attemptlog',
-            "attemptid = :id AND outcome = :cancelled AND reasoncode = :reason AND workerid IS NOT NULL AND workerid <> ''",
-            ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON]
+            "attemptid = :id AND workerid IS NOT NULL AND workerid <> '' AND ((outcome = :cancelled AND reasoncode = :reason)
+                OR (outcome = :interrupted AND reasoncode IN (:global, :alone)))",
+            ['id' => $attemptid, 'cancelled' => attempt_history::CANCELLED, 'reason' => experiment_stop::REASON,
+                'interrupted' => attempt_history::INTERRUPTED, 'global' => global_control::REASON,
+                'alone' => sitting_control::REASON]
         );
     }
 
@@ -918,6 +999,7 @@ class attempt_scheduler {
             $update->nextruntime = $now + self::RETRY_BACKOFF * max(1, $counted) + $spread;
         }
         $DB->update_record('local_catquizlab_attempt', $update);
+        run_revision::bump_attempts((int) $update->id);
 
         // Every retry decision is recorded (#90): requeued — after which
         // backoff, when — or given up, and why. The failure itself is recorded
@@ -973,40 +1055,21 @@ class attempt_scheduler {
                 'run' => $runid, 'n' => count($integrity['duplicates']),
             ]);
         }
-        $persons = $DB->get_records_select(
-            'local_catquizlab_person',
-            'runid = :runid AND moodleuserid IS NOT NULL',
-            ['runid' => $runid],
-            'id ASC'
-        );
-
-        // One read of the sittings that exist and one batched write of the missing ones: two queries per person
-        // made 4000 of a 2000-person run's setup (incident 2026-11-09).
-        $existing = array_flip(array_map('intval', $DB->get_fieldset_select(
-            'local_catquizlab_attempt',
-            'personid',
-            'runid = :runid',
+        // One statement, whatever the number of people (#219): no list of them, and a sitting for each who has none.
+        $before = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]);
+        $DB->execute(
+            'INSERT INTO {local_catquizlab_attempt}
+                    (runid, personid, status, tries, leaseexpires, executionid, paramcleanup, nextruntime,
+                     timecreated, timemodified)
+             SELECT p.runid, p.id, ' . self::STATUS_QUEUED . ', 0, 0, 0, 0, 0, ' . $now . ', ' . $now . '
+               FROM {local_catquizlab_person} p
+              WHERE p.runid = :runid AND p.moodleuserid IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM {local_catquizlab_attempt} a WHERE a.runid = p.runid AND a.personid = p.id)
+           ORDER BY p.id',
             ['runid' => $runid]
-        )));
-        $rows = [];
-        foreach ($persons as $person) {
-            if (isset($existing[(int) $person->id])) {
-                continue;
-            }
-            $rows[] = (object) [
-                'runid'           => $runid,
-                'personid'        => $person->id,
-                'engineattemptid' => null,
-                'status'          => self::STATUS_QUEUED,
-                'tracejson'       => null,
-                'tracebytes'      => null,
-                'runtimems'       => null,
-                'timecreated'     => $now,
-                'timemodified'    => $now,
-            ];
-        }
-        $DB->insert_records('local_catquizlab_attempt', $rows);
-        $created = count($rows);
+        );
+        run_revision::bump($runid);
+        $created = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]) - $before;
 
         if ($created > 0) {
             run_lifecycle::set_status($runid, registry::STATUS_SCHEDULED, 'sittings_scheduled');
@@ -1042,7 +1105,7 @@ class attempt_scheduler {
      * @param int $attemptid The sitting.
      * @param string $workerid Who reported it, for the record.
      * @param int $engineattemptid The engine attempt, when the caller has just learnt it; 0 for the stored one.
-     * @param array $set Further fields of the sitting to write with the new status (such as the runtime).
+     * @param mixed[] $set Further fields of the sitting to write with the new status (such as the runtime).
      * @param string $source The path that collects, kept with the completion verdict (worker-report, late-report, …).
      * @return bool Whether it is collected now.
      */
@@ -1084,6 +1147,7 @@ class attempt_scheduler {
                 . engine_validity::unmeasured_reason($engine), 0, 1000),
             'timemodified' => time(),
         ] + ($engine > 0 ? ['engineattemptid' => $engine] : []) + $set));
+        run_revision::bump_attempts($attemptid);
 
         return false;
     }
@@ -1137,7 +1201,9 @@ class attempt_scheduler {
                 return self::look_for_trace($attempt, $collect, $now);
             });
             if ($had && $result !== null) {
-                $out[$result]++;
+                $out['collected'] += $result === 'collected' ? 1 : 0;
+                $out['waiting'] += $result === 'waiting' ? 1 : 0;
+                $out['givenup'] += $result === 'givenup' ? 1 : 0;
                 run_lifecycle::attempt_finished((int) $attempt->runid);
             }
         }
@@ -1175,6 +1241,7 @@ class attempt_scheduler {
             $provenance = self::trace_provenance((int) $attempt->id, $looks + 1, $defects, $now);
             $DB->update_record('local_catquizlab_attempt', (object) (['id' => $attempt->id,
                 'status' => self::STATUS_FAILED, 'timemodified' => $now] + $lasterror));
+            run_revision::bump_attempts((int) $attempt->id);
             attempt_history::record((int) $attempt->id, attempt_history::ABANDONED, [
                 'tryno' => (int) $attempt->tries,
                 'engineattemptid' => $provenance['engineattemptid'] ?: null,
@@ -1222,14 +1289,15 @@ class attempt_scheduler {
      * @param int $looks How often its trace was looked for.
      * @param string[] $defects What the trace lacked at the last look, by the contract's codes.
      * @param int $now The clock.
-     * @return array labattemptid, runid, personid, engineattemptid, engine (the host's attempt: found, state,
+     * @return array<mixed> labattemptid, runid, personid, engineattemptid, engine (the host's attempt: found, state,
      *     questionsattempted, questionusage), lookup (what the engine says about the sitting), defects, looks,
      *     correlationids (the executions' ids, oldest first), firstmissing, givenup.
      */
     public static function trace_provenance(int $attemptid, int $looks, array $defects, int $now): array {
         global $DB;
 
-        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, personid, engineattemptid');
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'id, runid, personid, engineattemptid')
+            ?: null;
         $engineid = (int) ($sitting->engineattemptid ?? 0);
         $engine = ['found' => false];
         if ($engineid > 0 && $DB->get_manager()->table_exists('adaptivequiz_attempt')) {
@@ -1296,6 +1364,7 @@ class attempt_scheduler {
             $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attemptid,
                 'status' => self::STATUS_TRACEPENDING, 'nextruntime' => $now, 'leaseowner' => null, 'leaseexpires' => 0,
                 'timemodified' => $now]);
+            run_revision::bump_attempts($attemptid);
             attempt_history::record($attemptid, attempt_history::REQUEUED, [
                 'tryno' => (int) $row->tries,
                 'detail' => get_string('history:tracereopened', 'local_catquizlab', $by !== '' ? $by : '-'),
@@ -1325,7 +1394,7 @@ class attempt_scheduler {
         );
         $last = reset($last);
 
-        return $last && $last->outcome === attempt_history::ABANDONED
+        return $last !== false && $last->outcome === attempt_history::ABANDONED
             && isset(json_decode((string) $last->diagnosis, true)['trace']);
     }
 
@@ -1333,7 +1402,7 @@ class attempt_scheduler {
      * The sittings of a run whose trace was given up, each with its provenance as recorded then.
      *
      * @param int $runid The run.
-     * @return array[] Sitting id => provenance (see trace_provenance()).
+     * @return array<array<mixed>> Sitting id => provenance (see trace_provenance()).
      */
     public static function given_up_traces(int $runid): array {
         global $DB;

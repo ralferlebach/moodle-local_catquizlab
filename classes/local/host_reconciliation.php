@@ -107,7 +107,7 @@ final class host_reconciliation {
      * @param bool $ending Called by the execution being ended, with the sitting's lock held (before a retry or an
      *     abandon): its status is still "running" and its lease may still run.
      * @return array{sitting: int, action: string, reason: string, engineattemptid: int, status: int, tries: int,
-     *     host: ?array, outcome: string, verdict: ?string, technical: string, defects: string[]}
+     *     host: ?array<mixed>, outcome: string, verdict: ?string, technical: string, defects: string[]}
      */
     public static function assess(int $sittingid, ?int $now = null, bool $ending = false): array {
         global $DB;
@@ -173,7 +173,7 @@ final class host_reconciliation {
      * The sittings of a run the reconciliation looks at (failed or queued, bound), each assessed.
      *
      * @param int $runid The run.
-     * @return array[] assess() per sitting, by sitting id.
+     * @return array<array<mixed>> assess() per sitting, by sitting id.
      */
     public static function inventory(int $runid): array {
         global $DB;
@@ -264,6 +264,71 @@ final class host_reconciliation {
     }
 
     /**
+     * Whether both anchors of the sweep can be used: a time after 1970 and an id, as plain numbers.
+     *
+     * @param string $since The time.
+     * @param string $sinceid The id.
+     * @return bool
+     */
+    protected static function anchored(string $since, string $sinceid): bool {
+        return ctype_digit($since) && (int) $since > 0 && ctype_digit($sinceid);
+    }
+
+    /**
+     * Arm the sweep: the time and the id belong together and are decided together, under one lock and in one commit (#213).
+     *
+     * What is valid stays. A missing or unusable one is made from the other, so that the line between historical and new
+     * sittings is not moved:
+     * - neither: what exists now is historical;
+     * - the time only: historical is what was created up to it;
+     * - the id only: the id decides alone; the time is that of the first sitting above it, or now.
+     *
+     * The id is what the sweep goes by. A repair is recorded, with what stood there.
+     *
+     * @param int $now The clock.
+     * @return array{since: int, sinceid: int}
+     */
+    protected static function arm(int $now): array {
+        global $DB;
+
+        return kept_state::alone(self::SINCE, static function () use ($DB, $now): array {
+            $since = kept_state::read(self::SINCE);
+            $sinceid = kept_state::read(self::SINCE_ID);
+            if (self::anchored($since, $sinceid)) {
+                // Another tick was first.
+                return ['since' => (int) $since, 'sinceid' => (int) $sinceid];
+            }
+            $time = ctype_digit($since) && (int) $since > 0 ? (int) $since : null;
+            $id = ctype_digit($sinceid) ? (int) $sinceid : null;
+            if ($id === null) {
+                $id = (int) ($time === null
+                    ? $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_attempt}')
+                    : $DB->get_field_sql(
+                        'SELECT MAX(id) FROM {local_catquizlab_attempt} WHERE timecreated <= :time',
+                        ['time' => $time]
+                    ));
+            }
+            if ($time === null) {
+                $first = $since === '' && $sinceid === '' ? 0 : (int) $DB->get_field_sql(
+                    'SELECT MIN(timecreated) FROM {local_catquizlab_attempt} WHERE id > :id',
+                    ['id' => $id]
+                );
+                $time = $first > 0 ? min($first, $now) : $now;
+            }
+            $transaction = $DB->start_delegated_transaction();
+            kept_state::put(self::SINCE, $time);
+            kept_state::put(self::SINCE_ID, $id);
+            $transaction->allow_commit();
+            if ($since !== '' || $sinceid !== '') {
+                run_log::record(0, run_log::RECONCILE_ANCHOR, ['found' => \core_text::substr($since, 0, 40),
+                    'foundid' => \core_text::substr($sinceid, 0, 40), 'since' => $time, 'sinceid' => $id]);
+            }
+
+            return ['since' => $time, 'sinceid' => $id];
+        });
+    }
+
+    /**
      * The pipeline tick's look: failed or queued sittings bound to a complete engine attempt, created after the sweep
      * was armed; and collected sittings whose engine parameters are still to go (attempt_collector::resume_cleanup()).
      * On its first run it arms itself and looks at nothing older (historical data: CLI only).
@@ -283,23 +348,11 @@ final class host_reconciliation {
         $now = $now ?? time();
         $out = ['since' => 0, 'sinceid' => 0, 'looked' => 0, 'collected' => 0, 'skipped' => [], 'cursor' => 0,
             'cleaned' => 0];
-        $since = get_config('local_catquizlab', self::SINCE);
-        $sinceid = get_config('local_catquizlab', self::SINCE_ID);
-        if (
-            $since === false || $since === '' || !is_numeric($since) || $sinceid === false || $sinceid === ''
-                || !is_numeric($sinceid)
-        ) {
-            // Armed once: what exists now is historical. A second, concurrent arming keeps the first value.
-            if ($since === false || $since === '' || !is_numeric($since)) {
-                set_config(self::SINCE, $now, 'local_catquizlab');
-            }
-            $max = (int) $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_attempt}');
-            if (get_config('local_catquizlab', self::SINCE_ID) === false) {
-                set_config(self::SINCE_ID, $max, 'local_catquizlab');
-            }
-
-            return ['since' => (int) get_config('local_catquizlab', self::SINCE),
-                'sinceid' => (int) get_config('local_catquizlab', self::SINCE_ID)] + $out;
+        $since = (string) get_config('local_catquizlab', self::SINCE);
+        $sinceid = (string) get_config('local_catquizlab', self::SINCE_ID);
+        if (!self::anchored($since, $sinceid)) {
+            // Armed, and nothing looked at in the same tick.
+            return self::arm($now) + $out;
         }
         $out['since'] = (int) $since;
         $out['sinceid'] = (int) $sinceid;
@@ -356,7 +409,7 @@ final class host_reconciliation {
         }
         // The cursor: the last one looked at when the batch was full, else the beginning again.
         $out['cursor'] = count($ids) >= self::SWEEP_LIMIT ? $last : $out['sinceid'];
-        set_config(self::CURSOR, $out['cursor'], 'local_catquizlab');
+        kept_state::put(self::CURSOR, $out['cursor']);
         $out['looked'] = count($ids);
         // What the tick did, as one structured event (#176): ids and reason codes only, no answers, no names.
         if ($out['collected'] > 0 || $out['skipped'] !== [] || $out['cleaned'] > 0) {
@@ -372,7 +425,7 @@ final class host_reconciliation {
      * Collect, with the lock held and the state just assessed; record what was done.
      *
      * @param int $sittingid The sitting.
-     * @param array $state assess() of it, action COLLECT.
+     * @param mixed[] $state assess() of it, action COLLECT.
      * @param string $source The path (reconcile-cli, reconcile-sweep, reconcile-before-…), kept with the verdict.
      * @param string $note The operator's note, or what was about to happen.
      * @param int $userid Who applied it (0: the server on its own).

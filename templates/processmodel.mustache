@@ -38,18 +38,18 @@
             <p class="small text-muted">{{#str}}flow:intro, local_catquizlab{{/str}}</p>
             <ol class="small mb-0">
                 {{#stages}}
-                    <li class="mb-2 {{#here}}font-weight-bold{{/here}}">
+                    <li class="mb-2 {{#here}}fw-bold{{/here}}">
                         {{label}}
                         {{#automatic}}
-                            <span class="badge badge-light">{{#str}}flow:automatic, local_catquizlab{{/str}}</span>
+                            <span class="badge bg-light text-dark">{{#str}}flow:automatic, local_catquizlab{{/str}}</span>
                         {{/automatic}}
                         {{#manual}}
-                            <span class="badge badge-light">{{#str}}flow:manual, local_catquizlab{{/str}}</span>
+                            <span class="badge bg-light text-dark">{{#str}}flow:manual, local_catquizlab{{/str}}</span>
                         {{/manual}}
                         {{#here}}
-                            <span class="badge badge-primary">{{#str}}flow:herenow, local_catquizlab{{/str}}</span>
+                            <span class="badge bg-primary text-white">{{#str}}flow:herenow, local_catquizlab{{/str}}</span>
                         {{/here}}
-                        <div class="text-muted font-weight-normal">{{produces}}</div>
+                        <div class="text-muted fw-normal">{{produces}}</div>
                     </li>
                 {{/stages}}
             </ol>

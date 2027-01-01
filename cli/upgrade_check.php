@@ -58,7 +58,7 @@ if (!in_array($phase, ['before', 'after'], true)) {
 function local_catquizlab_upgrade_tables(): array {
     global $DB;
     $tables = array_values(array_filter(
-        array_keys($DB->get_tables(false)),
+        array_map('strval', array_keys($DB->get_tables(false))),
         static fn(string $t): bool => strpos($t, 'local_catquizlab_') === 0
     ));
     sort($tables);
@@ -76,7 +76,7 @@ function local_catquizlab_upgrade_tables(): array {
 function local_catquizlab_upgrade_digest(string $table, array $columns = []): array {
     global $DB;
     if ($columns === []) {
-        $columns = array_keys($DB->get_columns($table, false));
+        $columns = array_map('strval', array_keys($DB->get_columns($table, false)));
         sort($columns);
     }
     $rows = [];
@@ -88,7 +88,7 @@ function local_catquizlab_upgrade_digest(string $table, array $columns = []): ar
             // The same value reads alike on both databases: numbers as numbers, text as text, null as null.
             $values[$column] = $value === null ? null : (is_numeric($value) ? (string) (0 + $value) : (string) $value);
         }
-        $rows[(int) $row->id] = sha1(json_encode($values));
+        $rows[(int) $row->id] = sha1((string) json_encode($values));
     }
     $recordset->close();
 
@@ -109,7 +109,7 @@ if ($phase === 'before') {
         $snapshot['counts'][$table] = $DB->count_records($table);
     }
     foreach ($digested as $table) {
-        $columns = array_keys($DB->get_columns($table, false));
+        $columns = array_map('strval', array_keys($DB->get_columns($table, false)));
         $columns = array_values(array_diff($columns, $skip[$table] ?? []));
         sort($columns);
         $snapshot['digests'][$table] = local_catquizlab_upgrade_digest($table, $columns);

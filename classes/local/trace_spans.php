@@ -47,7 +47,7 @@ class trace_spans {
     /**
      * One trace's spans, by name.
      *
-     * @param array $spans The decoded spans of a trace.
+     * @param mixed[] $spans The decoded spans of a trace.
      * @return array<string, array{n: int, ms: float, queries: ?int, memdeltakb: ?float, peakkb: ?float,
      *     meta: array<string, array<string, int>>}>
      */
@@ -91,42 +91,26 @@ class trace_spans {
     /**
      * The summaries over the traces of a window.
      *
-     * @param array $rows One per trace: id, time (unix), kind, position (question number, null when unknown),
+     * @param mixed[] $rows One per trace: id, time (unix), kind, position (question number, null when unknown),
      *     requestms (null when unknown), dbqueries (null when unknown), spans (per_trace()).
-     * @return array{spans: array, buckets: array, regression: ?array, poolwaves: array, quantile: string}
+     * @return array{spans: array<mixed>, buckets: array<mixed>, regression: ?array<mixed>, poolwaves: array<mixed>,
+     *     quantile: string}
      */
     public static function summary(array $rows): array {
-        $ms = [];
-        $queries = [];
-        $peaks = [];
+        // One trace at a time (trace_span_summary): the report feeds it while it streams the traces.
+        $summary = new trace_span_summary();
         foreach ($rows as $row) {
-            foreach ($row['spans'] as $name => $span) {
-                $ms[$name][] = $span['ms'];
-                if ($span['queries'] !== null) {
-                    $queries[$name][] = (float) $span['queries'];
-                }
-                if ($span['peakkb'] !== null) {
-                    $peaks[$name][] = $span['peakkb'];
-                }
-            }
-        }
-        $spans = [];
-        ksort($ms);
-        foreach ($ms as $name => $values) {
-            $spans[$name] = ['traces' => count($values), 'ms' => self::stats($values),
-                'queries' => isset($queries[$name]) ? self::stats($queries[$name]) : null,
-                'peakkbmax' => isset($peaks[$name]) ? max($peaks[$name]) : null];
+            $summary->add($row);
         }
 
-        return ['spans' => $spans, 'buckets' => self::buckets($rows), 'regression' => self::regression($rows),
-            'poolwaves' => self::pool_waves($rows), 'quantile' => 'nearest-rank'];
+        return $summary->result();
     }
 
     /**
      * Medians per question-position bucket.
      *
-     * @param array $rows As summary().
-     * @return array<string, array> "low–high" => n, requestms, dbqueries, peakkb and the medians of the spans present.
+     * @param mixed[] $rows As summary().
+     * @return array<string, array<mixed>> "low–high" => n, requestms, dbqueries, peakkb and the medians of the spans present.
      */
     public static function buckets(array $rows): array {
         $out = [];
@@ -160,7 +144,7 @@ class trace_spans {
     /**
      * A least-squares line of the request's queries against the question position: descriptive, not a cause.
      *
-     * @param array $rows As summary().
+     * @param mixed[] $rows As summary().
      * @return array{n: int, intercept: float, slope: float}|null Null with fewer than two positions.
      */
     public static function regression(array $rows): ?array {
@@ -189,7 +173,7 @@ class trace_spans {
     /**
      * The pool reloads in time: per minute, the traces that reloaded the pool (span pool:query), and their time.
      *
-     * @param array $rows As summary().
+     * @param mixed[] $rows As summary().
      * @return array<int, array{minute: string, traces: int, ms: float}> In time order; minutes without reload left out.
      */
     public static function pool_waves(array $rows): array {
@@ -211,7 +195,7 @@ class trace_spans {
     /**
      * The median of the known values, null when none is known.
      *
-     * @param array $values Values, null for unknown.
+     * @param mixed[] $values Values, null for unknown.
      * @return float|null
      */
     public static function median(array $values): ?float {
@@ -222,7 +206,8 @@ class trace_spans {
         sort($known);
         $n = count($known);
 
-        return $n % 2 === 1 ? $known[intdiv($n, 2)] : ($known[$n / 2 - 1] + $known[$n / 2]) / 2;
+        $half = intdiv($n, 2);
+        return $n % 2 === 1 ? $known[$half] : ($known[$half - 1] + $known[$half]) / 2;
     }
 
     /**

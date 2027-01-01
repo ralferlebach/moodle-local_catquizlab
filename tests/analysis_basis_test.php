@@ -106,6 +106,7 @@ final class analysis_basis_test extends \advanced_testcase {
                 'runid' => $run->id, 'personid' => $personid, 'status' => $status,
                 'tries' => $status === attempt_scheduler::STATUS_QUEUED ? 0 : 1, 'engineattemptid' => 0,
                 'tracejson' => $collected ? json_encode(['finaltheta' => $ability + 0.1, 'finalse' => 0.3,
+                    'finalsesource' => 'engine-root',
                     'items' => [101, 102, 103], 'nitems' => 3, 'stopreason' => 'standarderror',
                     'responses' => [101 => 1.0, 102 => 0.0, 103 => 1.0]]) : null,
                 'runtimems' => 1000, 'timecreated' => $now, 'timemodified' => $now,

@@ -52,6 +52,9 @@
  *   questions of an activity whose pool is larger (#179 DoD02). budgetkind: the claim's budget kind ("pool" by default).
  * timeoutat: the host has closed the attempt by its time limit when this answer is posted: the answer is not stored,
  *   the attempt is complete with the time limit's stop, the browser is sent to the finish page (#179 DoD02).
+ * answers: by web service, a function (parameters, state, count of this call) that answers in the stand-in's place, or
+ *   gives undefined to leave the answer to it; an Error answers HTTP 500 (#205).
+ * pages: by path, a function (state, method, form) that gives {status, html, headers} in the stand-in's place, or undefined.
  *
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -144,10 +147,10 @@ async function start(options = {}) {
             case 'local_catquizlab_job_claim': {
                 state.contracts.push(params.contract);
                 state.generations.claim.push(String(params.generation || ''));
-                if (options.strictcontract && Number(params.contract || 0) < 4) {
+                if (options.strictcontract && Number(params.contract || 0) < 7) {
                     return {hasjob: false, message: 'outdated worker', nextdue: 0, refusal: 'contract'};
                 }
-                if (Number(options.contract || 4) >= 4 && staleGeneration(params)) {
+                if (Number(options.contract || 7) >= 4 && staleGeneration(params)) {
                     return {hasjob: false, message: 'stale', nextdue: 0, refusal: 'stale', generation: ''};
                 }
                 if (plannedStart === null && options.startsafterfirstclaim !== undefined) {
@@ -172,9 +175,9 @@ async function start(options = {}) {
                     return {hasjob: false, message: 'none', nextdue: 0};
                 }
                 return {hasjob: true, runid: 1, attemptid: 77, quizcmid: 5, userid: 2, username: 'catlab_u2',
-                    experimentid: 1, execution, executionid, correlationid: 'c0ffee',
+                    password: 'of-this-execution', experimentid: 1, execution, executionid, correlationid: 'c0ffee',
                     budget: options.budget || 0, budgetkind: options.budget ? (options.budgetkind || 'pool') : 'unknown',
-                    expectedlength: length, contract: options.contract || 4, generation: serverGeneration,
+                    expectedlength: length, contract: options.contract || 7, generation: serverGeneration,
                     message: 'claimed'};
             }
             case 'local_catquizlab_worker_heartbeat':
@@ -183,7 +186,7 @@ async function start(options = {}) {
                     return {acknowledged: true, stop: false, known: true, leaselost: false, leasefate: '',
                         generation: serverGeneration};
                 }
-                if (Number(options.contract || 4) >= 4 && staleGeneration(params)) {
+                if (Number(options.contract || 7) >= 4 && staleGeneration(params)) {
                     return {acknowledged: true, stop: true, known: false, leaselost: Number(params.attemptid || 0) > 0,
                         leasefate: 'taken', generation: ''};
                 }
@@ -201,6 +204,11 @@ async function start(options = {}) {
                 state.oracle++;
                 return {ready: true, choice: -1, fraction: 1, message: ''};
             case 'local_catquizlab_sitting_state': {
+                state.executions.state = [...(state.executions.state || []), Number(params.executionid || 0)];
+                if (options.statefence || (fences && Number(params.executionid || 0) !== executionid)) {
+                    return {found: false, reason: 'not-lease-holder', engineattemptid: 0, state: '', questionsattempted: 0,
+                        slots: 0};
+                }
                 if (state.late) {
                     state.statesafterlate++;
                     if (options.ambiguousafter && state.statesafterlate >= 2) {
@@ -245,7 +253,7 @@ async function start(options = {}) {
                 state.reports.push(params);
                 state.executions.report.push(Number(params.executionid || 0));
                 state.generations.complete.push(String(params.generation || ''));
-                if (Number(options.contract || 4) >= 4 && String(params.generation || '') !== ''
+                if (Number(options.contract || 7) >= 4 && String(params.generation || '') !== ''
                         && staleGeneration(params)) {
                     return {acknowledged: false, message: 'stale worker', fence: '', recovered: ''};
                 }
@@ -285,12 +293,28 @@ async function start(options = {}) {
                 for (const [key, value] of form.entries()) {
                     params[key] = value;
                 }
+                const own = options.answers && options.answers[fn] ? options.answers[fn](params, state, (state.calls[fn] || 0) + 1)
+                    : undefined;
+                if (own instanceof Error) {
+                    state.calls[fn] = (state.calls[fn] || 0) + 1;
+                    res.writeHead(500, {'Content-Type': 'text/plain'});
+                    res.end(own.message);
+                    return;
+                }
+                if (own !== undefined) {
+                    state.calls[fn] = (state.calls[fn] || 0) + 1;
+                }
                 res.writeHead(200, {'Content-Type': 'application/json'});
-                res.end(JSON.stringify(ws(fn, params)));
+                res.end(JSON.stringify(own !== undefined ? own : ws(fn, params)));
                 return;
             }
+            const page = options.pages && options.pages[path] ? options.pages[path](state, req.method, form) : undefined;
+            if (page) {
+                return send(page.status || 200, page.html || '', page.headers || {});
+            }
             if (path === '/login/index.php') {
-                if (req.method === 'POST') {
+                // As Moodle: only with the password the claim handed out for this execution.
+                if (req.method === 'POST' && form.get('username') === 'catlab_u2' && form.get('password') === 'of-this-execution') {
                     return redirect('/my/');
                 }
                 return send(200, PAGE('Log in', `<form method="post" action="/login/index.php" id="login">
@@ -382,4 +406,4 @@ async function start(options = {}) {
     };
 }
 
-module.exports = {start};
+module.exports = {start, PAGE};

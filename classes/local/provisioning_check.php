@@ -38,37 +38,45 @@ namespace local_catquizlab\local;
  */
 class provisioning_check {
     /**
-     * The engine's stored settings for a run's test.
+     * The engine's settings of a run's test, as stored there now.
      *
      * @param int $runid The run.
-     * @return array|null The decoded local_catquiz_tests json, or null when there is no test.
+     * @return array<mixed>|null
      */
     public static function engine_settings(int $runid): ?array {
+        return self::engine_settings_of([$runid])[$runid] ?? null;
+    }
+
+    /**
+     * The engine's settings of the tests of several runs, in one query (#199 AK02: three a run).
+     *
+     * @param int[] $runids The runs.
+     * @return array<int, array<mixed>> Run => settings; a run without a readable test is left out.
+     */
+    public static function engine_settings_of(array $runids): array {
         global $DB;
 
-        $testcmid = (int) $DB->get_field('local_catquizlab_run', 'testcmid', ['id' => $runid]);
-        if ($testcmid <= 0) {
-            return null;
+        $out = [];
+        foreach (array_chunk(array_values(array_unique($runids)), 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_records_sql(
+                "SELECT r.id, t.json
+                   FROM {local_catquizlab_run} r
+                   JOIN {course_modules} cm ON cm.id = r.testcmid
+                   JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+                   JOIN {local_catquiz_tests} t ON t.componentid = cm.instance AND t.component = :component
+                  WHERE r.id $insql AND r.testcmid > 0",
+                $params + ['component' => test_binder::TEST_COMPONENT]
+            );
+            foreach ($rows as $row) {
+                $settings = json_decode((string) $row->json, true);
+                if (is_array($settings)) {
+                    $out[(int) $row->id] = $settings;
+                }
+            }
         }
 
-        $instance = (int) $DB->get_field_sql(
-            "SELECT cm.instance
-               FROM {course_modules} cm
-               JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
-              WHERE cm.id = :cmid",
-            ['cmid' => $testcmid]
-        );
-        if ($instance <= 0) {
-            return null;
-        }
-
-        $json = $DB->get_field('local_catquiz_tests', 'json', [
-            'componentid' => $instance,
-            'component'   => test_binder::TEST_COMPONENT,
-        ]);
-        $settings = json_decode((string) $json, true);
-
-        return is_array($settings) ? $settings : null;
+        return $out;
     }
 
     /**
@@ -80,12 +88,64 @@ class provisioning_check {
     public static function compare(int $runid): array {
         global $DB;
 
-        // The run's own definition, from where the run keeps it: the manifest's
-        // config block, not the manifest itself.
         $record = $DB->get_record('local_catquizlab_run', ['id' => $runid]);
-        $definition = $record ? run_registry::definition_for($record) : null;
-        $settings = self::engine_settings($runid);
 
+        return $record ? self::compare_runs([$runid => $record])[$runid] : self::judge(null, null, null);
+    }
+
+    /**
+     * The same for several runs, in as many queries as for one.
+     *
+     * @param mixed[] $runs Run id => its row (id, experimentid, manifestjson).
+     * @return array<int, array{ok: bool, differences: string[], checked: array<string, array{expected: mixed, actual: mixed}>}>
+     */
+    public static function compare_runs(array $runs): array {
+        global $DB;
+
+        if ($runs === []) {
+            return [];
+        }
+        $settings = self::engine_settings_of(array_keys($runs));
+        // Each run's root scale as the engine holds it, of its newest generation.
+        $roots = [];
+        if ($DB->get_manager()->table_exists('local_catquiz_catscales')) {
+            [$insql, $params] = $DB->get_in_or_equal(array_keys($runs), SQL_PARAMS_NAMED, 'run');
+            $rows = $DB->get_recordset_sql(
+                "SELECT sm.runid, cs.minscalevalue, cs.maxscalevalue
+                   FROM {local_catquizlab_scalemap} sm
+              LEFT JOIN {local_catquiz_catscales} cs ON cs.id = sm.catscaleid
+                  WHERE sm.runid {$insql} AND sm.parentcatscaleid = 0
+               ORDER BY sm.runid, sm.generation, sm.id",
+                $params
+            );
+            foreach ($rows as $row) {
+                $roots[(int) $row->runid] = $row;
+            }
+            $rows->close();
+        }
+        $out = [];
+        $configs = [];
+        foreach ($runs as $runid => $record) {
+            // The run's own definition, from where the run keeps it: the manifest's config block, not the manifest itself.
+            $out[$runid] = self::judge(
+                run_registry::definition_for($record, $configs),
+                $settings[$runid] ?? null,
+                $roots[$runid] ?? null
+            );
+        }
+
+        return $out;
+    }
+
+    /**
+     * What a test should be against what it is.
+     *
+     * @param mixed[]|null $definition The run's definition.
+     * @param mixed[]|null $settings The engine's settings of its test.
+     * @param \stdClass|null $scale The range of its root scale (minscalevalue, maxscalevalue), null without a root.
+     * @return array{ok: bool, differences: string[], checked: array<string, array{expected: mixed, actual: mixed}>}
+     */
+    protected static function judge(?array $definition, ?array $settings, ?\stdClass $scale): array {
         if (!is_array($definition) || $definition === [] || $settings === null) {
             return [
                 'ok'          => false,
@@ -123,34 +183,23 @@ class provisioning_check {
         // The root scale as the engine holds it (#102): its range is what the
         // engine can estimate within, and must be the range the simulated
         // abilities were drawn from.
-        $range = ability_distribution::of($definition);
-        $root = $DB->get_records_select(
-            'local_catquizlab_scalemap',
-            'runid = :runid AND parentcatscaleid = 0',
-            ['runid' => $runid],
-            'generation DESC, id DESC',
-            'id, catscaleid',
-            0,
-            1
-        );
-        $root = reset($root);
-        if ($root && $DB->get_manager()->table_exists('local_catquiz_catscales')) {
-            $scale = $DB->get_record('local_catquiz_catscales', ['id' => $root->catscaleid], 'id, minscalevalue, maxscalevalue');
+        if ($scale !== null) {
+            $range = ability_distribution::of($definition);
             $expected['scale_min'] = round($range['min'], 4);
             $expected['scale_max'] = round($range['max'], 4);
-            $actual['scale_min'] = $scale ? round((float) $scale->minscalevalue, 4) : null;
-            $actual['scale_max'] = $scale ? round((float) $scale->maxscalevalue, 4) : null;
+            $actual['scale_min'] = $scale->minscalevalue !== null ? round((float) $scale->minscalevalue, 4) : null;
+            $actual['scale_max'] = $scale->maxscalevalue !== null ? round((float) $scale->maxscalevalue, 4) : null;
         }
 
         $differences = [];
         $checked = [];
         foreach ($expected as $field => $value) {
-            $checked[$field] = ['expected' => $value, 'actual' => $actual[$field]];
-            if ($actual[$field] !== $value) {
+            $checked[$field] = ['expected' => $value, 'actual' => $actual[$field] ?? null];
+            if (($actual[$field] ?? null) !== $value) {
                 $differences[] = get_string('check:difference', 'local_catquizlab', (object) [
                     'field'    => $field,
                     'expected' => json_encode($value),
-                    'actual'   => json_encode($actual[$field]),
+                    'actual'   => json_encode($actual[$field] ?? null),
                 ]);
             }
         }

@@ -59,8 +59,8 @@ if ($options['help']) {
  * The engine's runtime pool of activity A as the next question would see it (local_catquiz catscale::get_testitems(),
  * from its application cache while that holds it), keyed by question id.
  *
- * @param array $session The seed's session file.
- * @return array<int, object>
+ * @param mixed[] $session The seed's session file.
+ * @return array<int, \stdClass>
  */
 function local_catquizlab_engine_session_pool(array $session): array {
     global $DB;
@@ -76,14 +76,20 @@ if ($options['verify-learners']) {
     $out = [];
     foreach ((array) ($session['learners'] ?? []) as $learner) {
         $user = $DB->get_record('user', ['username' => $learner['username'], 'mnethostid' => $CFG->mnet_localhost_id]);
-        $out[] = ['username' => $learner['username'], 'exists' => (bool) $user,
-            'id' => $user ? (int) $user->id : null, 'sessionid' => (int) $learner['id'],
-            'auth' => $user->auth ?? null, 'enabled' => $user ? is_enabled_auth($user->auth) : null,
-            'suspended' => $user ? (int) $user->suspended : null, 'deleted' => $user ? (int) $user->deleted : null,
-            'confirmed' => $user ? (int) $user->confirmed : null,
-            'passwordvalid' => $user ? validate_internal_user_password($user, (string) $learner['password']) : null,
-            'lockedout' => $user ? login_is_lockedout($user) : null,
-            'failedlogins' => $user ? (int) get_user_preferences('login_failed_count', 0, $user) : null];
+        if (!$user instanceof \stdClass) {
+            $out[] = ['username' => $learner['username'], 'exists' => false, 'id' => null,
+                'sessionid' => (int) $learner['id'], 'auth' => null, 'enabled' => null, 'suspended' => null, 'deleted' => null,
+                'confirmed' => null, 'passwordvalid' => null, 'lockedout' => null, 'failedlogins' => null];
+            continue;
+        }
+        $out[] = ['username' => $learner['username'], 'exists' => true,
+            'id' => (int) $user->id, 'sessionid' => (int) $learner['id'],
+            'auth' => (string) $user->auth, 'enabled' => is_enabled_auth((string) $user->auth),
+            'suspended' => (int) $user->suspended, 'deleted' => (int) $user->deleted,
+            'confirmed' => (int) $user->confirmed,
+            'passwordvalid' => validate_internal_user_password($user, (string) $learner['password']),
+            'lockedout' => login_is_lockedout($user),
+            'failedlogins' => (int) get_user_preferences('login_failed_count', 0, $user)];
     }
     echo json_encode(['learners' => $out]) . "\n";
     exit(0);
@@ -152,7 +158,7 @@ if ($options['change-items']) {
             'id, catscaleid',
             IGNORE_MULTIPLE
         );
-        if ($item && method_exists('\\local_catquiz\\catscale', 'add_or_update_testitem_to_scale')) {
+        if ($item && method_exists(\local_catquiz\catscale::class, 'add_or_update_testitem_to_scale')) {
             \local_catquiz\catscale::add_or_update_testitem_to_scale(
                 (int) $item->catscaleid,
                 (int) $questionid,
@@ -190,7 +196,7 @@ if ($options['report']) {
     exit(0);
 }
 
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 $items = max(2, (int) $options['items']);
 $activities = [];
 foreach (['A', 'B'] as $key) {
@@ -203,7 +209,7 @@ foreach (['A', 'B'] as $key) {
             $values[$m[1]] = $m[2];
         }
     }
-    if ($code !== 0 || empty($values['runid'])) {
+    if ($code !== 0 || (int) ($values['runid'] ?? 0) <= 0) {
         cli_error('e2e_prepare.php failed for ' . $key . ': ' . implode(' | ', array_slice($lines, -5)));
     }
     $lines = [];
@@ -224,6 +230,9 @@ foreach (['A', 'B'] as $key) {
 
 $courseid = $activities['A']['courseid'];
 $manual = enrol_get_plugin('manual');
+if (!$manual instanceof enrol_plugin) {
+    cli_error('The manual enrolment plugin is not there.');
+}
 $instance = $DB->get_record('enrol', ['courseid' => $courseid, 'enrol' => 'manual']);
 if (!$instance) {
     $instanceid = $manual->add_default_instance(get_course($courseid));
@@ -240,11 +249,17 @@ foreach ([1, 2] as $n) {
         'mnethostid' => $CFG->mnet_localhost_id];
     $userid = \local_catquizlab\local\core_compat::create_user($user, true, false);
     $manual->enrol_user($instance, $userid, $student);
-    $learners[] = ['id' => (int) $userid, 'username' => $username, 'password' => $password];
+    $learners[] = ['id' => $userid, 'username' => $username, 'password' => $password];
 }
 
-$file = (string) $options['file'] !== '' ? (string) $options['file'] : make_temp_directory('local_catquizlab')
-    . '/engine-session-' . time() . '.json';
+$file = (string) $options['file'];
+if ($file === '') {
+    $dir = make_temp_directory('local_catquizlab');
+    if ($dir === false) {
+        cli_error('The temporary directory cannot be written.');
+    }
+    $file = $dir . '/engine-session-' . time() . '.json';
+}
 $json = json_encode(['courseid' => $courseid, 'activities' => $activities, 'learners' => $learners,
     'wwwroot' => $CFG->wwwroot], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 if (file_put_contents($file, $json) === false) {
@@ -258,15 +273,15 @@ cli_writeln('cmid_b=' . $activities['B']['cmid']);
 /**
  * What the activity and the engine stored for one learner, per activity.
  *
- * @param array $session The seeded session file.
+ * @param mixed[] $session The seeded session file.
  * @param int $userid The learner.
- * @return array
+ * @return array<mixed>
  */
 function local_catquizlab_engine_session_report(array $session, int $userid): array {
     global $DB;
 
     $out = ['userid' => $userid, 'activities' => []];
-    $engine = $DB->get_manager()->table_exists('local_catquiz_attempts');
+    $engine = (bool) $DB->get_manager()->table_exists('local_catquiz_attempts');
     foreach ($session['activities'] as $key => $activity) {
         $attempts = [];
         $mine = $DB->get_records('adaptivequiz_attempt', ['instance' => $activity['instance'], 'userid' => $userid], 'id ASC');
@@ -290,7 +305,7 @@ function local_catquizlab_engine_session_report(array $session, int $userid): ar
             $record = [];
             if ($engine) {
                 $row = $DB->get_record('local_catquiz_attempts', ['attemptid' => $attempt->id], '*', IGNORE_MULTIPLE);
-                if ($row) {
+                if ($row !== false) {
                     $kept = ['status', 'teststrategy', 'total_number_of_testitems', 'number_of_testitems_used',
                         'personability_before_attempt', 'personability_after_attempt', 'endtime'];
                     foreach ($kept as $field) {
@@ -311,10 +326,10 @@ function local_catquizlab_engine_session_report(array $session, int $userid): ar
             $attempts[] = ['id' => (int) $attempt->id] + $fields + [
                 'questions' => $questions,
                 'answered' => count(array_filter($questions, static fn(array $q): bool => $q['answered'])),
-                'asked_twice' => array_values(array_keys(array_filter(
+                'asked_twice' => array_keys(array_filter(
                     array_count_values($ids),
                     static fn(int $n): bool => $n > 1
-                ))),
+                )),
                 'outside_pool' => array_values(array_diff($ids, $activity['pool'])),
                 'engine' => $record,
             ];

@@ -73,8 +73,8 @@ function local_catquizlab_scan_secret(string $url): string {
 [$admin, $password] = acceptance_client::temporary_user('admin', false);
 $admins = (string) $CFG->siteadmins;
 set_config('siteadmins', $admins . ',' . $admin->id);
-$report = ['site' => $CFG->wwwroot, 'version' => (string) core_plugin_manager::instance()
-    ->get_plugin_info('local_catquizlab')->release, 'time' => date('c'), 'pages' => 0, 'findings' => []];
+$report = ['site' => $CFG->wwwroot, 'version' => (string) (core_plugin_manager::instance()
+    ->get_plugin_info('local_catquizlab')->release ?? ''), 'time' => date('c'), 'pages' => 0, 'findings' => []];
 try {
     $client = new acceptance_client($admin->username, $password, (bool) $options['insecure']);
     $base = $CFG->wwwroot . '/local/catquizlab/';
@@ -90,6 +90,7 @@ try {
             $queue[] = $base . 'results.php?experimentid=' . $experiment . '&tab=' . $tab;
         }
         $queue[] = $base . 'experiment.php?id=' . $experiment;
+        $queue[] = $base . 'classicref.php?experimentid=' . $experiment;
     }
     if ($run > 0) {
         $queue[] = $base . 'runs.php?runid=' . $run;
@@ -162,7 +163,7 @@ try {
             }
         }
         // Script that builds a URL with the session key (fetch, location).
-        if (preg_match_all('/(?:fetch|location\.href|window\.open)\s*\([^)]*sesskey[^)]*\)/i', $html, $js)) {
+        if ((int) preg_match_all('/(?:fetch|location\.href|window\.open)\s*\([^)]*sesskey[^)]*\)/i', $html, $js) > 0) {
             foreach ($js[0] as $call) {
                 $report['findings'][] = ['page' => $where, 'what' => 'script request with sesskey',
                     'url' => substr($call, 0, 200)];

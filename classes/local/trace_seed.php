@@ -46,7 +46,7 @@ final class trace_seed {
      * @param string $mark The correlation id of every line begins with this: how they are found again.
      * @param int[] $attemptids The sittings the lines belong to, in turn; none for lines of no sitting.
      * @param int|null $until The end of the span; now less a minute when not given.
-     * @return array lines, errors (server errors written), errorsbyattempt, bytes, files, first, last (unix ms)
+     * @return array<mixed> lines, errors (server errors written), errorsbyattempt, bytes, files, first, last (unix ms)
      */
     public static function write(int $lines, int $seconds, string $mark, array $attemptids = [], ?int $until = null): array {
         global $CFG;
@@ -80,7 +80,11 @@ final class trace_seed {
             $file = $dir . '/' . substr($line['time'], 0, 10) . '.jsonl';
             if (!isset($handles[$file])) {
                 $new = !file_exists($file);
-                $handles[$file] = fopen($file, 'ab');
+                $handle = fopen($file, 'ab');
+                if ($handle === false) {
+                    throw new \coding_exception('trace_seed: cannot write ' . $file);
+                }
+                $handles[$file] = $handle;
                 // A file this script begins must stay writable for the web server, which appends to it next.
                 if ($new) {
                     @chmod($file, $CFG->filepermissions ?? 0666);
@@ -115,13 +119,17 @@ final class trace_seed {
 
         $removed = 0;
         $needle = '"correlationid":"' . $mark;
-        foreach (glob($CFG->dataroot . '/' . request_trace::DIRECTORY . '/*.jsonl') ?: [] as $file) {
+        foreach (paths::glob($CFG->dataroot . '/' . request_trace::DIRECTORY . '/*.jsonl') as $file) {
             $in = fopen($file, 'rb');
             if ($in === false) {
                 continue;
             }
             $tmp = $file . '.unseed';
             $out = fopen($tmp, 'wb');
+            if ($out === false) {
+                fclose($in);
+                throw new \coding_exception('trace_seed: cannot write ' . $tmp);
+            }
             $here = 0;
             while (($raw = fgets($in)) !== false) {
                 if (strpos($raw, $needle) !== false) {

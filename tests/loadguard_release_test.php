@@ -195,7 +195,9 @@ final class loadguard_release_test extends \advanced_testcase {
     }
 
     /**
-     * The safety cap always wins, a release goes nowhere above it; workers above a limit drain, none is killed; the
+     * The safety cap always wins, a release goes nowhere above it; workers above the cap drain, none is killed, and the
+     * ones only above the guard's throttle wait, they are not drained (#184, re-audit 08.12.2026: until 0.7.98 a drain
+     * asked slots 6 to 12 to stop — the throttle of 5 made permanent for five processes the cap of 10 allowed); the
      * guard switched off (minimum failures 0) ends a cooldown at once, which before 0.7.65 it did not.
      *
      * @return void
@@ -209,8 +211,15 @@ final class loadguard_release_test extends \advanced_testcase {
         }
         $this->rows(30, attempt_history::FAILED, 'submit_cdp_timeout', $this->now - 60);
         $this->assertSame(5, worker_capacity::effective($this->now)['limit'], 'the cap of 10, halved');
-        $this->assertSame(7, worker_capacity::drain($this->now), 'slots 6 to 12 asked to finish and stop');
+        $this->assertSame(2, worker_capacity::drain($this->now), 'slots 11 and 12, above the cap, asked to stop');
         $this->assertSame(12, (int) $DB->count_records('local_catquizlab_worker'), 'none removed');
+        $this->assertSame(
+            0,
+            (int) $DB->count_records_select('local_catquizlab_worker', 'slot <= 10 AND stoprequested > 0'),
+            'slots 6 to 10, above the throttle only, not asked'
+        );
+        $this->assertSame('guard', worker_capacity::admission('w-7', $this->now)['state'], 'it waits for the guard');
+        $this->assertSame('draining', worker_capacity::admission('w-11', $this->now)['state']);
 
         $this->assertTrue(worker_capacity::release_guard((int) $USER->id, 'measured', $this->now + 10)['ok']);
         $this->assertSame(10, worker_capacity::effective($this->now + 60)['limit'], 'the cap, not the 25 configured');

@@ -32,6 +32,7 @@ const pathlib = require('path');
 const {execFileSync} = require('child_process');
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -82,8 +83,7 @@ async function signin(page) {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 }
 
 /**
@@ -174,7 +174,7 @@ test('every download on the results pages delivers a usable file', async({page})
         const link = exports.nth(i);
         const href = await link.getAttribute('href');
         // Levels that need data the seed does not have may be legitimately empty: a header is still a file.
-        check(await download(page, link), {minrows: /level=(item|detection|detectionsummary|subscale)/.test(href) ? 0 : 1});
+        check(await download(page, link), {minrows: /level=(item|detection|detectionsummary|subscale|remeasurement)/.test(href) ? 0 : 1});
     }
 
     // Every plot's own downloads, on every tab that draws plots (#121). The first three always have plots
@@ -227,9 +227,9 @@ test('the research data package downloads and holds what its manifest says (#156
     await page.waitForLoadState('networkidle');
     expect(page.url()).toContain('tab=export');
     await expect(page.locator('#catquizlab-research-package')).toBeVisible();
-    // The size before the download: a row per table (twelve since scale_maps, #157) and the total.
+    // The size before the download: a row per table (twenty-two since the sittings measured again, #215) and the total.
     const forecast = page.locator('[data-region="catquizlab-package-forecast"]');
-    await expect(forecast.locator('tbody tr')).toHaveCount(13);
+    await expect(forecast.locator('tbody tr')).toHaveCount(23);
 
     // Downloaded by its button (POST, session key), unpacked with the system's unzip, every table checked against
     // the manifest: header, checksum.
@@ -347,7 +347,11 @@ test('the logs and a run\'s debug artefacts download', async({page}) => {
 
     // The run's ZIP and, where a sitting failed, the ZIP of the failed ones.
     await page.goto('/local/catquizlab/runs.php?runid=' + RUN, {waitUntil: 'networkidle'});
+    // They stand in the run's folded "More" menu.
     const zips = page.locator('form:has(input[name="action"][value="artefactzip"]) button[type="submit"]');
+    await page.evaluate(() => document.querySelectorAll('[data-region="catquizlab-actions"] details')
+        .forEach((menu) => menu.setAttribute('open', '')));
+    await expect(zips.first()).toBeVisible();
     const n = await zips.count();
     expect(n, 'the run offers its debug ZIPs').toBeGreaterThan(1);
     for (let i = 0; i < n; i++) {
@@ -426,8 +430,7 @@ test('downloads refuse cleanly: no session key, an unknown experiment, a user wi
     await plain.goto('/login/index.php', {waitUntil: 'networkidle'});
     await plain.fill('#username', process.env.PLAIN_USER);
     await plain.fill('#password', process.env.PLAIN_PASSWORD);
-    await plain.click('#loginbtn');
-    await plain.waitForLoadState('networkidle');
+    await follows(plain, () => plain.click('#loginbtn'));
     const plainkey = await plain.evaluate(() => window.M.cfg.sesskey);
     for (const url of [
         '/local/catquizlab/results.php?experimentid=' + EXPERIMENT + '&tab=export&level=attempt&action=csv',

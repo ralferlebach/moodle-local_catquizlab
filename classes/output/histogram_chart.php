@@ -92,7 +92,7 @@ class histogram_chart {
     /**
      * Counts per bin.
      *
-     * @return array{min: float, max: float, width: float, counts: int[], ticks: float[]}
+     * @return array{min: float, max: float, width: float, counts: non-empty-array<int, int>, ticks: float[]}
      */
     public function bins(): array {
         $axis = axis_scale::symmetric(array_merge($this->values, $this->marks));

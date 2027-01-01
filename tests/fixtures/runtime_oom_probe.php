@@ -29,6 +29,11 @@
 // phpcs:disable moodle.Files.MoodleInternal.MoodleInternalGlobalState
 // phpcs:disable moodle.Files.RequireLogin.Missing
 
+// Run by its test on the command line only: reached over the web, a request without an account would run it.
+if (PHP_SAPI !== 'cli') {
+    exit(1);
+}
+
 register_shutdown_function(static function (): void {
     echo "RUNTIME-SHUTDOWN-RAN\n";
 });

@@ -72,7 +72,7 @@ if ($options['phase'] === 'before') {
 
 if ($options['phase'] === 'queue') {
     // As the confirmation form does, as an administrator: stop the experiment, queue its deep deletion.
-    \core\session\manager::set_user(get_admin());
+    \local_catquizlab\local\cli_admin::login();
     $stopped = \local_catquizlab\local\experiment_stop::stop($experimentid);
     \local_catquizlab\task\delete_experiment::queue($experimentid, true);
     cli_writeln('Experiment ' . $experimentid . ' stopped (' . $stopped['runs'] . ' run(s)) and queued for deep deletion.');

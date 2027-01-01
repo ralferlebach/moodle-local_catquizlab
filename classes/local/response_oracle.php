@@ -192,7 +192,7 @@ class response_oracle {
      * their true theta implies. Pure.
      *
      * @param float $ability The subscale ability from the profile.
-     * @param array|null $deviance The deviance spec, or null/empty for none.
+     * @param mixed[]|null $deviance The deviance spec, or null/empty for none.
      * @param int|null $categoryindex The category being answered.
      * @param int|null $subscaleindex The subscale being answered.
      * @return float The effective ability.
@@ -203,7 +203,7 @@ class response_oracle {
         ?int $categoryindex,
         ?int $subscaleindex
     ): float {
-        if (empty($deviance) || !isset($deviance['magnitude'])) {
+        if ($deviance === null || $deviance === [] || !isset($deviance['magnitude'])) {
             return $ability;
         }
         $magnitude = (float) $deviance['magnitude'];
@@ -230,7 +230,7 @@ class response_oracle {
      * right/wrong via {@see self::respond()}. Pure and seed-deterministic.
      *
      * @param float $ability The person's ability on the item's scale.
-     * @param array $item The item parameters (model, difficulty, discrimination,
+     * @param mixed[] $item The item parameters (model, difficulty, discrimination,
      *                    guessing, and for polytomous items polytomous + steps).
      * @param int $seed Deterministic seed for this presentation.
      * @return array{fraction: float, choice: int} Score fraction in [0,1] and the
@@ -251,7 +251,7 @@ class response_oracle {
      * polytomous — the smallest category k with u < p0 + … + pk.
      *
      * @param float $ability The person's ability on the item's scale.
-     * @param array $item The item parameters, as for respond_item().
+     * @param mixed[] $item The item parameters, as for respond_item().
      * @param int $seed Deterministic seed for this presentation.
      * @return array{fraction: float, choice: int, category: int, probabilities: float[], uniform: float,
      *     polytomous: bool}
@@ -275,7 +275,8 @@ class response_oracle {
             $model = $family === 'grm' ? 'grm' : 'gpcm';
             $category = self::respond_polytomous($ability, $model, $discrimination, $steps, $seed);
             $maxcategory = count($steps);
-            $fraction = $maxcategory > 0 ? $category / $maxcategory : 0.0;
+            // At least one step above: never a division by zero.
+            $fraction = $category / $maxcategory;
             return ['fraction' => round($fraction, 6), 'choice' => $category, 'category' => $category,
                 'probabilities' => array_values($model === 'grm'
                     ? self::grm_probabilities($ability, $discrimination, $steps)
@@ -310,7 +311,7 @@ class response_oracle {
      * category ability when only a category is given, and the global ability
      * otherwise; missing levels fall back to the next higher level.
      *
-     * @param array $profile The ground-truth profile (global + categories tree).
+     * @param mixed[] $profile The ground-truth profile (global + categories tree).
      * @param int|null $category The 1-based category index, or null for global.
      * @param int|null $subscale The 1-based subscale index, or null for category level.
      * @return float The resolved ability.
@@ -337,7 +338,7 @@ class response_oracle {
     /**
      * Resolve a subscale ability within a category, falling back when absent.
      *
-     * @param array $category The category node.
+     * @param mixed[] $category The category node.
      * @param int $subscale The 1-based subscale index.
      * @param float $fallback The value to use when the subscale is not present.
      * @return float

@@ -39,7 +39,7 @@ use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 
 [$options] = cli_get_params(['runid' => 0, 'change' => 0]);
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 /**
  * An engine attempt of an account in a run's activity, with a real question usage.

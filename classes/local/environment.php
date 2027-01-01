@@ -18,11 +18,12 @@
  * Runtime environment checks for local_catquizlab.
  *
  * The experiment suite drives the CAT engine (local_catquiz) and its host
- * activity (mod_adaptivequiz) strictly as a black box. Neither is declared as
- * a hard dependency in version.php so that the stub installs stand-alone
- * (notably in CI). This class is the single place that answers "is the engine
- * actually here?" — the settings page displays the result, and later
- * components (provisioning, attempt runner) will refuse to start without it.
+ * activity (mod_adaptivequiz) strictly as a black box. Both, and the bridge
+ * between them, are hard dependencies in version.php: Moodle does not install
+ * the suite without them. What a version number cannot say is asked here, at
+ * runtime: are their files still there, and do they offer what a step needs?
+ * The settings page displays the result, and the components that depend on it
+ * (provisioning, attempt runner) refuse to start without it.
  *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
@@ -93,8 +94,9 @@ class environment {
      * @return bool False before Moodle 5.0, where there is no such transfer.
      */
     public static function question_bank_transfer_pending(): bool {
-        $helper = '\\core_question\\local\\bank\\question_bank_helper';
-        if (!method_exists($helper, 'has_bank_migration_task_completed_successfully')) {
+        // Moodle 5.0 and later: the class does not exist before. The analysis reads Moodle 4.5, where this is always so.
+        $helper = 'core_question\\local\\bank\\question_bank_helper';
+        if (!class_exists($helper) || !method_exists($helper, 'has_bank_migration_task_completed_successfully')) {
             return false;
         }
         return !$helper::has_bank_migration_task_completed_successfully();

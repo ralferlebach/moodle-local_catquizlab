@@ -92,7 +92,7 @@ SAMPLE_SLACK = 90
 
 def load(path, default=None):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             return json.load(f)
     except (OSError, ValueError):
         return default
@@ -144,7 +144,7 @@ def samples_check(path, row, which, name, defects):
     with what the matrix says of them. Returns what they show."""
     ids = ['AK-CLARA-04']
     try:
-        lines = open(path).read().split('\n')
+        lines = open(path, encoding='utf-8').read().split('\n')
     except OSError:
         defects.add(which, name, os.path.basename(path), 'samples', 'file missing', ids)
         return None
@@ -216,7 +216,7 @@ def leg(path, which='after', defects=None, required=None):
     load_dir = os.path.join(path, 'load') if os.path.isdir(os.path.join(path, 'load')) else path
     rows = []
     try:
-        with open(os.path.join(load_dir, 'matrix.jsonl')) as f:
+        with open(os.path.join(load_dir, 'matrix.jsonl'), encoding='utf-8') as f:
             for i, text in enumerate(f):
                 if not text.strip():
                     continue
@@ -264,9 +264,9 @@ def leg(path, which='after', defects=None, required=None):
                 data = {}
             files[suffix] = data
         smoke = row.get('smoke') or files['-smoke.json']
-        traces, requests, db, cdp = (files[k] for k in ('-traces.json', '-requests.json', '-db.json', '-cdp.json'))
+        traces, requestreport, db, cdp = (files[k] for k in ('-traces.json', '-requests.json', '-db.json', '-cdp.json'))
         try:
-            log = open(base + '.log').read()
+            log = open(base + '.log', encoding='utf-8').read()
         except OSError:
             log = ''
             defects.add(which, name, name + '.log', None, 'file missing', FILE_IDS['.log'] + ids)
@@ -341,7 +341,7 @@ def leg(path, which='after', defects=None, required=None):
             'exceptions': row.get('exceptions'), 'request_ms': row.get('request_ms'),
             'php_peak_mb': row.get('php_peak_mb'),
             # The memory_limit the web requests ran under, as they reported it (request_report), else as configured.
-            'web_memory_limit': requests.get('memorylimit') or row.get('web_memory_limit'),
+            'web_memory_limit': requestreport.get('memorylimit') or row.get('web_memory_limit'),
             'cpu_percent_max': row.get('cpu_percent_max'), 'mem_available_mb_min': row.get('mem_available_mb_min'),
             'apache_busy_max': row.get('apache_busy_max'), 'db_connections_max': row.get('db_connections_max'),
             'selector_ms': {k: strategy.get(k) for k in ('n', 'p50', 'p95', 'p99', 'max')}
@@ -362,7 +362,7 @@ def leg(path, which='after', defects=None, required=None):
         })
     engines, header = {}, ''
     try:
-        for line in open(os.path.join(path, 'engine-manifest.txt')):
+        for line in open(os.path.join(path, 'engine-manifest.txt'), encoding='utf-8'):
             if line.startswith('# engine set') and not header:
                 header = line.split()[3] if len(line.split()) > 3 else ''
             parts = line.split()
@@ -378,7 +378,7 @@ def pins(path):
     """KEY=VALUE lines of an engine-pins file, or None."""
     try:
         out = {}
-        for line in open(path):
+        for line in open(path, encoding='utf-8'):
             m = re.match(r'^([A-Z0-9_]+)=(\S*)', line.strip())
             if m:
                 out[m.group(1)] = m.group(2)
@@ -497,9 +497,9 @@ def check(after, before, defects=None):
     point('GATE-170', 'Datensatz vollständig, lesbar und schlüssig (Zellen, Dateien, Samples, Status, Latenzen, '
           'Provenienz)', not defects.items,
           [defects.line(d) for d in defects.items] or [
-              f"after {len((after or {}).get('steps') or [])} step(s), before {len((before or {}).get('steps') or [])} "
-              f"step(s): every required cell once, every file readable, "
-              f"{sum(((s.get('samples') or {}).get('n') or 0) for d in (after, before) for s in (d or {}).get('steps') or [])}"
+              f"after {len((after or {}).get('steps') or [])} step(s), before {len((before or {}).get('steps') or [])} " +
+              f"step(s): every required cell once, every file readable, " +
+              f"{sum(((s.get('samples') or {}).get('n') or 0) for d in (after, before) for s in (d or {}).get('steps') or [])}" +
               ' samples read, counts and latencies consistent, engines on their pins'])
 
     steps = (after or {}).get('steps') or []
@@ -547,7 +547,7 @@ def check(after, before, defects=None):
     dead = sum(int(s['db'].get('deadlocks') or 0) for s in steps)
     ok = maxconn > 0 and peak < maxconn and writes == 0 and dead == 0 and all(s['db'].get('readable') for s in steps)
     point('db-limits', 'Datenbankseitig: Verbindungen, Locks/Deadlocks, fehlgeschlagene Writes', ok,
-          [f'max_connections {maxconn or "unknown"}, at most {peak} connection(s) in a step, {dead} deadlock(s), '
+          [f'max_connections {maxconn or "unknown"}, at most {peak} connection(s) in a step, {dead} deadlock(s), ' +
            f'{writes} failed write(s); limits {json.dumps(database)}'])
 
     # AK-CLARA-01.
@@ -570,11 +570,11 @@ def check(after, before, defects=None):
         gaps.append('query-log step: the trace INSERT not measured')
     point('AK-CLARA-03', 'Selektorzeit getrennt von CDP/Navigation, Apache/PHP, Trace-Persistierung, Lastguard',
           not gaps, gaps or [
-              f"{s['step']}: selector p50/p95 {s['selector_ms'].get('p50')}/{s['selector_ms'].get('p95')} ms, "
-              f"DB p50 {(s['server_db_ms'] or {}).get('p50')} ms, lock wait p95 {(s['server_lockwait_ms'] or {}).get('p95')} ms, "
-              f"client p50 {(s['client_wait_ms'] or {}).get('p50')} ms, throttled samples "
+              f"{s['step']}: selector p50/p95 {s['selector_ms'].get('p50')}/{s['selector_ms'].get('p95')} ms, " +
+              f"DB p50 {(s['server_db_ms'] or {}).get('p50')} ms, lock wait p95 {(s['server_lockwait_ms'] or {}).get('p95')} ms, " +
+              f"client p50 {(s['client_wait_ms'] or {}).get('p50')} ms, throttled samples " +
               f"{s['loadguard']['throttled_samples']}" for s in load_steps]
-          + [f"trace INSERT p50/p95 {(querylog[0]['persistence_ms'] or {}).get('p50')}/"
+          + [f"trace INSERT p50/p95 {(querylog[0]['persistence_ms'] or {}).get('p50')}/" +
              f"{(querylog[0]['persistence_ms'] or {}).get('p95')} ms" if querylog else ''])
 
     # AK-CLARA-04.
@@ -591,11 +591,11 @@ def check(after, before, defects=None):
         if int(lg.get('throttled_samples') or 0) > 0 and int(s['workers'] or 0) <= 25:
             problems.append(f"{s['step']}: throttled at {s['workers']} workers ({lg.get('smoke')})")
     point('AK-CLARA-04', 'Drosselung und Safety-Cap unter 1/5/12/25 Workern gemessen', not problems and bool(load_steps),
-          problems or [f"{s['step']}: {(s.get('samples') or {}).get('n')} samples, live at most "
-                       f"{s['loadguard']['workers_live_max']}, limit at least {s['loadguard']['worker_limit_min']}, cap "
-                       f"{s['loadguard']['worker_cap'] or 'none'}, throttled samples "
+          problems or [f"{s['step']}: {(s.get('samples') or {}).get('n')} samples, live at most " +
+                       f"{s['loadguard']['workers_live_max']}, limit at least {s['loadguard']['worker_limit_min']}, cap " +
+                       f"{s['loadguard']['worker_cap'] or 'none'}, throttled samples " +
                        f"{s['loadguard']['throttled_samples']}" for s in load_steps]
-          + ([f"before: {b['step']} {(b.get('samples') or {}).get('n')} samples, throttled samples "
+          + ([f"before: {b['step']} {(b.get('samples') or {}).get('n')} samples, throttled samples " +
               f"{b['loadguard']['throttled_samples']}, guard {json.dumps(b['loadguard'].get('smoke'))}"
               for b in (before or {}).get('steps') or []]))
 
@@ -614,7 +614,7 @@ def check(after, before, defects=None):
             bad.append(f"{s['step']}: {s['result']}, {retried} execution(s) retried for {persons} sitting(s), "
                        f"causes {json.dumps(reasons)} (expected each sitting retried once, execution_context_destroyed)")
     point('AK-CLARA-05', 'Alle Sittings terminal und auswertbar; Recovery ohne Doppelabgabe', not bad and bool(load_steps),
-          bad or [f"{s['step']}: {s['sittings'].get('collected')}/{s['sittings'].get('total')} collected, validity "
+          bad or [f"{s['step']}: {s['sittings'].get('collected')}/{s['sittings'].get('total')} collected, validity " +
                   f"{json.dumps(s['validity'])}" for s in load_steps + faults + resume] + [f'pool {pools}'])
     points.append({'id': 'AK-CLARA-05-historical', 'title': 'Runs #87/#88 auf CLARA', 'status': 'WAIVED',
                    'evidence': ['not reconstructable here'], 'waiver': WAIVED_HISTORY})
@@ -627,8 +627,8 @@ def check(after, before, defects=None):
     point('DoD-CLARA-01', 'Vorher/Nachher auf demselben Benchmark (HIGHESTSUB, ≥ 2 500 Items, 1/5/12/25)', ok,
           nosel
           + [f"engines: after {json.dumps((after or {}).get('engines'))}, before {json.dumps((before or {}).get('engines'))}"]
-          + [f"{which} {s['step']} {s['from']}–{s['until']}: selector p50 {(s.get('selector_ms') or {}).get('p50')} ms, "
-             f"answers/min {s['answers_per_minute']}, error rate {s['error_rate']}, uncertain submissions "
+          + [f"{which} {s['step']} {s['from']}–{s['until']}: selector p50 {(s.get('selector_ms') or {}).get('p50')} ms, " +
+             f"answers/min {s['answers_per_minute']}, error rate {s['error_rate']}, uncertain submissions " +
              f"{json.dumps((s.get('cdp') or {}).get('sides'))}, result {s['result']}"
              for which, group in (('before', bsteps), ('after', load_steps)) for s in group])
     return finish(points, defects)
@@ -692,7 +692,7 @@ def write(out, after, before, defects=None, comparability=None, profile='current
               'after': after, 'before': before, 'defects': defects.items, 'comparability': comparability,
               'points': points, 'rootcause': root_cause(after, before)}
     os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, 'clara-bench.json'), 'w') as f:
+    with open(os.path.join(out, 'clara-bench.json'), 'w', encoding='utf-8') as f:
         json.dump(report, f, indent=2)
     md = ['# CLARA-like benchmark (#110): HIGHESTSUB, at least 2 500 items', '',
           f'Matrix profile: {profile} — after {PROFILES[profile]["after"]}, before {PROFILES[profile]["before"]}', '']
@@ -701,7 +701,7 @@ def write(out, after, before, defects=None, comparability=None, profile='current
             md += [f'## {which}: missing', '']
             continue
         md += [f'## {which}', '', f"Engines: {json.dumps(data.get('engines'))}  ", f"Host: {json.dumps(data.get('host'))}", '',
-               '| step | pool | result | UTC | sittings | answers/min | error rate | 5xx | selector p50/p95 ms | '
+               '| step | pool | result | UTC | sittings | answers/min | error rate | 5xx | selector p50/p95 ms | ' +
                'request p50/p95 ms | client wait p50 ms | uncertain (server/client/?) | samples | throttled |',
                '|' + '---|' * 14]
         for s in data['steps']:
@@ -726,7 +726,7 @@ def write(out, after, before, defects=None, comparability=None, profile='current
         if p.get('waiver'):
             md.append(f"  - Waiver: {p['waiver']}")
     md += ['', '## Root cause', ''] + report['rootcause'] + ['']
-    with open(os.path.join(out, 'clara-bench.md'), 'w') as f:
+    with open(os.path.join(out, 'clara-bench.md'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(md))
     return points
 
@@ -745,7 +745,7 @@ def verify_report(out):
     for key in sorted(set(ids) - set(POINT_IDS)):
         problems.append(f'{key}: not a point of this benchmark')
     try:
-        md = open(os.path.join(out, 'clara-bench.md')).read()
+        md = open(os.path.join(out, 'clara-bench.md'), encoding='utf-8').read()
     except OSError:
         md = None
         problems.append('clara-bench.md missing')
@@ -781,7 +781,7 @@ def fixture(root, which, cells, profile='current'):
     """A complete, consistent leg as load_matrix.sh and the workflow write it."""
     pinned = PIN_RELEASE if which == 'after' else PIN_PREVIOUS
     os.makedirs(os.path.join(root, 'load'), exist_ok=True)
-    with open(os.path.join(root, 'engine-manifest.txt'), 'w') as f:
+    with open(os.path.join(root, 'engine-manifest.txt'), 'w', encoding='utf-8') as f:
         f.write(f'# engine set LEGACY for MOODLE_405_STABLE, 2026-11-23T07:54:45Z, pinned\n'
                 f'engine_set  {SETS[which]}\n'
                 'component                      ref                        commit                                   version\n'
@@ -792,12 +792,12 @@ def fixture(root, which, cells, profile='current'):
                 f"adaptivequizcatmodel_catquiz   ALiSe-v-1.2.0-legacy       {pinned['LEGACY_CATMODEL_SHA']} 2026111709\n")
     json.dump({'plugin': REF_SHA, 'run': '1', 'runner': f'GitHub Actions {which}', 'image': '20261111.1', 'cpus': 4,
                'cpu_model': 'AMD EPYC 7763 64-Core Processor', 'mem_total_mb': 16000, 'leg': which,
-               'pins': SETS[which]}, open(os.path.join(root, 'host.json'), 'w'))
+               'pins': SETS[which]}, open(os.path.join(root, 'host.json'), 'w', encoding='utf-8'))
     json.dump({'php_web': {'memory_limit': '512M', 'max_execution_time': '300', 'sapi': 'fpm-fcgi'},
                'php_fpm_pool': {'pm': 'static', 'pm.max_children': '64', 'request_terminate_timeout': '300'},
                'apache': {'Timeout': '300', 'ProxyTimeout': 'not set (default Timeout)',
                           'KeepAliveTimeout': '5', 'MaxRequestWorkers': '400'},
-               'gateway': 'none', 'database': {'max_connections': '100'}}, open(os.path.join(root, 'limits.json'), 'w'))
+               'gateway': 'none', 'database': {'max_connections': '100'}}, open(os.path.join(root, 'limits.json'), 'w', encoding='utf-8'))
     rows = []
     t0 = 1795352394
     slow = which == 'before'
@@ -823,48 +823,48 @@ def fixture(root, which, cells, profile='current'):
                    'executions': {'total': persons + retried, 'failed': retried + (persons - collected),
                                   'reasons': ({'execution_context_destroyed': {'n': retried, 'capacity': True}}
                                               if retried else {})},
-                   'validity': {'valid': collected} if collected else {}}, open(base + '-smoke.json', 'w'))
-        json.dump({'memorylimit': '512M'}, open(base + '-requests.json', 'w'))
+                   'validity': {'valid': collected} if collected else {}}, open(base + '-smoke.json', 'w', encoding='utf-8'))
+        json.dump({'memorylimit': '512M'}, open(base + '-requests.json', 'w', encoding='utf-8'))
         json.dump({'kinds': {'next_item': {'n': 100, 'p50': 300}}, 'spans': {'strategy': {
             'n': 100, 'p50': 60000 if slow else 250, 'p95': 65000 if slow else 400, 'max': 70000 if slow else 900}},
             'decomposition': {'server': {'status': 'measured'}, 'client': {'status': 'measured'},
                               'persistence': {'status': 'measured' if kind == 'querylog' else 'not_measured',
-                                              'stats': {'p50': 0.8, 'p95': 2.5}}}}, open(base + '-traces.json', 'w'))
-        json.dump({'readable': True, 'deadlocks': 0, 'dmlerrors': {}, 'failedwrites': 0}, open(base + '-db.json', 'w'))
+                                              'stats': {'p50': 0.8, 'p95': 2.5}}}}, open(base + '-traces.json', 'w', encoding='utf-8'))
+        json.dump({'readable': True, 'deadlocks': 0, 'dmlerrors': {}, 'failedwrites': 0}, open(base + '-db.json', 'w', encoding='utf-8'))
         json.dump({'counts': {}, 'sides': {'server': 5 if slow else 0, 'client': 0}, 'unattributed': 0,
-                   'problems': []}, open(base + '-cdp.json', 'w'))
-        open(base + '.log', 'w').write('  Pool: 2502 items over 3 subscales (--pool).\n')
-        with open(base + '-samples.jsonl', 'w') as f:
+                   'problems': []}, open(base + '-cdp.json', 'w', encoding='utf-8'))
+        open(base + '.log', 'w', encoding='utf-8').write('  Pool: 2502 items over 3 subscales (--pool).\n')
+        with open(base + '-samples.jsonl', 'w', encoding='utf-8') as f:
             f.write('\n'.join(json.dumps(x) for x in samples) + '\n{"time": 17953')   # cut mid-line, as when stopped
-    with open(os.path.join(root, 'load', 'matrix.jsonl'), 'w') as f:
+    with open(os.path.join(root, 'load', 'matrix.jsonl'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(json.dumps(r) for r in rows) + '\n')
     return root
 
 
 def edit_json(path, change):
-    data = json.load(open(path))
+    data = json.load(open(path, encoding='utf-8'))
     change(data)
-    json.dump(data, open(path, 'w'))
+    json.dump(data, open(path, 'w', encoding='utf-8'))
 
 
 def edit_matrix(root, step, change):
     path = os.path.join(root, 'load', 'matrix.jsonl')
-    rows = [json.loads(l) for l in open(path) if l.strip()]
+    rows = [json.loads(l) for l in open(path, encoding='utf-8') if l.strip()]
     for r in rows:
         if r['step'] == step:
             change(r)
-    open(path, 'w').write('\n'.join(json.dumps(r) for r in rows) + '\n')
+    open(path, 'w', encoding='utf-8').write('\n'.join(json.dumps(r) for r in rows) + '\n')
 
 
 def replace_in(path, old, new):
-    text = open(path).read()
-    open(path, 'w').write(text.replace(old, new))
+    text = open(path, encoding='utf-8').read()
+    open(path, 'w', encoding='utf-8').write(text.replace(old, new))
 
 
 def drop_cell(root, step):
     path = os.path.join(root, 'load', 'matrix.jsonl')
-    rows = [l for l in open(path) if l.strip() and json.loads(l)['step'] != step]
-    open(path, 'w').write(''.join(rows))
+    rows = [l for l in open(path, encoding='utf-8') if l.strip() and json.loads(l)['step'] != step]
+    open(path, 'w', encoding='utf-8').write(''.join(rows))
 
 
 def self_test(protocol=None):
@@ -877,15 +877,15 @@ def self_test(protocol=None):
     cases = [
         ('positive control', 'none: complete and consistent', lambda a, b, args: None, [], None),
         ('(a) empty sampler', 'after highestsub-w5-samples.jsonl emptied',
-         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-samples.jsonl'), 'w').close(),
+         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-samples.jsonl'), 'w', encoding='utf-8').close(),
          ['GATE-170', 'AK-CLARA-04'], 'no parseable sample'),
         ('(a) sampler without workers, matrix says 0', 'after w12: samples without worker fields, workers_live_max 0',
-         lambda a, b, args: (open(os.path.join(a, 'load', 'highestsub-w12-samples.jsonl'), 'w').write(
+         lambda a, b, args: (open(os.path.join(a, 'load', 'highestsub-w12-samples.jsonl'), 'w', encoding='utf-8').write(
              '\n'.join(json.dumps({'time': 1795354394 + 30 * k, 'dbconnections': 3}) for k in range(5)) + '\n'),
              edit_matrix(a, 'highestsub-w12', lambda r: r.update(workers_live_max=0, samples=5))),
          ['GATE-170', 'AK-CLARA-04'], 'no sample with a worker count'),
         ('(a) defective sampler line', 'after w25: an unparseable line in the middle',
-         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w25-samples.jsonl'), 'w').write(
+         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w25-samples.jsonl'), 'w', encoding='utf-8').write(
              json.dumps({'time': 1795355394, 'workerslive': 25, 'workercap': 25, 'throttled': False}) + '\n{broken\n'
              + json.dumps({'time': 1795355424, 'workerslive': 25, 'workercap': 25, 'throttled': False}) + '\n'),
          ['GATE-170', 'AK-CLARA-04'], 'unparseable line(s) [2]'),
@@ -894,15 +894,15 @@ def self_test(protocol=None):
                                         os.path.join(a, 'load', 'highestsub-w1-samples.jsonl')),
          ['GATE-170', 'AK-CLARA-04'], 'without a time inside the step'),
         ('(a) matrix and samples disagree', 'after w5: throttled_samples 0, the samples throttled',
-         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-samples.jsonl'), 'w').write(
+         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-samples.jsonl'), 'w', encoding='utf-8').write(
              '\n'.join(json.dumps({'time': 1795353394 + 30 * k, 'workerslive': 5, 'workerlimit': 3, 'workercap': 25,
                                    'throttled': True}) for k in range(10)) + '\n'),
          ['GATE-170', 'AK-CLARA-04'], 'throttled_samples'),
         ('(b) after-w12 missing', 'after: the 12-worker cell removed', lambda a, b, args: drop_cell(a, 'highestsub-w12'),
          ['GATE-170', 'AK-CLARA-03', 'AK-CLARA-04', 'AK-CLARA-05', 'DoD-CLARA-01'], 'load at 12 worker(s)'),
         ('(b) after-w25 twice', 'after: the 25-worker cell twice',
-         lambda a, b, args: open(os.path.join(a, 'load', 'matrix.jsonl'), 'a').write(
-             [l for l in open(os.path.join(a, 'load', 'matrix.jsonl')) if '"highestsub-w25"' in l][0]),
+         lambda a, b, args: open(os.path.join(a, 'load', 'matrix.jsonl'), 'a', encoding='utf-8').write(
+             [l for l in open(os.path.join(a, 'load', 'matrix.jsonl'), encoding='utf-8') if '"highestsub-w25"' in l][0]),
          ['GATE-170', 'DoD-CLARA-01'], 'the same step twice'),
         ('(b) a cell not of the benchmark', 'after: an extra load cell at 50 workers',
          lambda a, b, args: edit_matrix(a, 'highestsub-w25', lambda r: r.update(workers=50)),
@@ -966,13 +966,13 @@ def self_test(protocol=None):
          lambda a, b, args: edit_matrix(a, 'highestsub-w25', lambda r: r.update(fatals=1)),
          ['GATE-170', 'AK-CLARA-05'], '1 in the gate leg'),
         ('(f) step report broken', 'after w5: requests.json not JSON',
-         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-requests.json'), 'w').write('{"requests": '),
+         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5-requests.json'), 'w', encoding='utf-8').write('{"requests": '),
          ['GATE-170', 'AK-CLARA-05', 'web-limits'], 'not readable as JSON'),
         ('(f) matrix line broken', 'before: a broken line in matrix.jsonl',
-         lambda a, b, args: open(os.path.join(b, 'load', 'matrix.jsonl'), 'a').write('{"step": \n'),
+         lambda a, b, args: open(os.path.join(b, 'load', 'matrix.jsonl'), 'a', encoding='utf-8').write('{"step": \n'),
          ['GATE-170', 'DoD-CLARA-01'], 'unparseable'),
         ('pool too small', 'after w5: 2 000 items',
-         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5.log'), 'w').write('  Pool: 2000 items\n'),
+         lambda a, b, args: open(os.path.join(a, 'load', 'highestsub-w5.log'), 'w', encoding='utf-8').write('  Pool: 2000 items\n'),
          ['GATE-170', 'AK-CLARA-05', 'DoD-CLARA-01'], 'not at least 2500'),
         ('another strategy', 'after w1: mode allsubs',
          lambda a, b, args: edit_matrix(a, 'highestsub-w1', lambda r: r.update(mode='allsubs')),
@@ -993,8 +993,8 @@ def self_test(protocol=None):
     try:
         pin_r = os.path.join(tmp, 'engine-pins.env')
         pin_p = os.path.join(tmp, 'engine-pins-previous.env')
-        open(pin_r, 'w').write(''.join(f'{k}={v}\n' for k, v in PIN_RELEASE.items()))
-        open(pin_p, 'w').write(''.join(f'{k}={v}\n' for k, v in PIN_PREVIOUS.items()))
+        open(pin_r, 'w', encoding='utf-8').write(''.join(f'{k}={v}\n' for k, v in PIN_RELEASE.items()))
+        open(pin_p, 'w', encoding='utf-8').write(''.join(f'{k}={v}\n' for k, v in PIN_PREVIOUS.items()))
         for n, (label, injection, change, failing, phrase) in enumerate(cases):
             root = os.path.join(tmp, f'case{n}')
             a = fixture(os.path.join(root, 'after'), A, PROFILES['current']['after'])
@@ -1025,7 +1025,7 @@ def self_test(protocol=None):
             out = os.path.join(tmp, 'report-' + str(len(results)))
             shutil.copytree(good, out)
             if change is None:
-                open(os.path.join(out, 'clara-bench.json'), 'w').write('{"points": [')
+                open(os.path.join(out, 'clara-bench.json'), 'w', encoding='utf-8').write('{"points": [')
             else:
                 edit_json(os.path.join(out, 'clara-bench.json'), change)
             run = subprocess.run([sys.executable, me, '--verify-report', out], capture_output=True, text=True)
@@ -1044,20 +1044,20 @@ def self_test(protocol=None):
     print(f'{len(results) - bad} of {len(results)} cases as expected.')
     if protocol:
         md = ['# clara_bench.py — negative matrix (#170 DoD 1)', '',
-              f"Run {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} with {os.path.relpath(me)}; every case "
-              'is a complete, consistent data set (both legs) with one defect injected, judged through the command '
-              'line. Expected: exit 0 for the positive control and nonzero for every other case, the named points '
+              f"Run {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} with {os.path.relpath(me)}; every case " +
+              'is a complete, consistent data set (both legs) with one defect injected, judged through the command ' +
+              'line. Expected: exit 0 for the positive control and nonzero for every other case, the named points ' +
               'FAIL, the defect named by leg / cell / file / figure.', '',
               '| # | case | injected | exit | failing points | named | as expected |', '|---|---|---|---|---|---|---|']
         for i, r in enumerate(results):
             md.append(f"| {i} | {r['case']} | {r['injection']} | {r['rc']} | {', '.join(r['failing']) or '-'} | "
                       f"{r['named'].replace('|', '/')} | {'yes' if r['ok'] else '**no**'} |")
         md += ['', f'{len(results) - bad} of {len(results)} cases as expected.', '',
-               'Command of each case: `clara_bench.py --after caseN/after --before caseN/before --out caseN/out '
-               '--commit <sha> --profile <profile> --pins-release engine-pins.env --pins-previous '
+               'Command of each case: `clara_bench.py --after caseN/after --before caseN/before --out caseN/out ' +
+               '--commit <sha> --profile <profile> --pins-release engine-pins.env --pins-previous ' +
                'engine-pins-previous.env` (without the pins where the case says so).', '']
         os.makedirs(os.path.dirname(os.path.abspath(protocol)), exist_ok=True)
-        open(protocol, 'w').write('\n'.join(md))
+        open(protocol, 'w', encoding='utf-8').write('\n'.join(md))
     return 0 if bad == 0 else 1
 
 
@@ -1093,7 +1093,7 @@ def main(argv):
         print(f"{p['status']:7} {p['id']}: {p['title']}")
     for d in defects.items:
         print('defect: ' + defects.line(d))
-    print(open(os.path.join(args['--out'], 'clara-bench.md')).read().split('## Root cause', 1)[-1])
+    print(open(os.path.join(args['--out'], 'clara-bench.md'), encoding='utf-8').read().split('## Root cause', 1)[-1])
     return 1 if any(p['status'] == 'FAIL' for p in points) else 0
 
 

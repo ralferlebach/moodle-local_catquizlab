@@ -72,7 +72,7 @@ $mark = 'acc132';
  * The request trace line the server wrote for one request of ours.
  *
  * @param string $probe The correlation id it was sent with.
- * @return array|null
+ * @return array<mixed>|null
  */
 function local_catquizlab_accept_logs_cost(string $probe): ?array {
     global $CFG;
@@ -86,6 +86,9 @@ function local_catquizlab_accept_logs_cost(string $probe): ?array {
             }
             $size = filesize($file);
             $handle = fopen($file, 'rb');
+            if ($handle === false) {
+                continue;
+            }
             fseek($handle, max(0, $size - 1048576));
             $tail = (string) stream_get_contents($handle);
             fclose($handle);
@@ -155,21 +158,19 @@ function local_catquizlab_accept_logs_expected(int $lines, int $seconds, int $un
     }
 }
 
-$report = ['site' => $CFG->wwwroot, 'version' => (string) core_plugin_manager::instance()
-    ->get_plugin_info('local_catquizlab')->release, 'time' => date('c'), 'php' => PHP_VERSION, 'db' => $DB->get_dbfamily(),
+$report = ['site' => $CFG->wwwroot, 'version' => (string) (core_plugin_manager::instance()
+    ->get_plugin_info('local_catquizlab')->release ?? ''), 'time' => date('c'), 'php' => PHP_VERSION, 'db' => $DB->get_dbfamily(),
     'memorylimit' => (string) ini_get('memory_limit'), 'runid' => $runid, 'sittings' => count($attemptids),
     'limitmb' => $limitmb, 'cases' => []];
 
 $until = time() - 60;
 $started = microtime(true);
 $seeded = trace_seed::write($lines, $span, $mark, $attemptids, $until);
+$seedfiles = array_map('strval', array_keys($seeded['files']));
 $report['seed'] = ['lines' => $seeded['lines'], 'errors' => $seeded['errors'],
     'mb' => round($seeded['bytes'] / 1048576, 1), 'seconds' => round(microtime(true) - $started, 1),
-    'files' => array_map(static fn(string $f): string => basename($f), array_keys($seeded['files'])),
-    'filesizesmb' => array_map(
-        static fn(string $f): float => round(filesize($f) / 1048576, 1),
-        array_keys($seeded['files'])
-    )];
+    'files' => array_map('basename', $seedfiles),
+    'filesizesmb' => array_map(static fn(string $f): float => round((int) filesize($f) / 1048576, 1), $seedfiles)];
 
 [$manager, $managerpassword] = acceptance_client::temporary_user('manager', true);
 [$nobody, $nobodypassword] = acceptance_client::temporary_user('norole', false);
@@ -196,7 +197,7 @@ try {
         $mark,
         $limitmb
     ): array {
-        $id = $mark . 'probe' . (++$probe) . substr(md5((string) microtime(true)), 0, 6);
+        $id = $mark . 'probe' . (++$probe) . bin2hex(random_bytes(3));
         // What needs the session key is posted, as the page's buttons do (#149); the rest is asked for by GET.
         $headers = [request_trace::HEADER_CORRELATION . ': ' . $id];
         $response = isset($params['sesskey'])
@@ -218,7 +219,8 @@ try {
         $fatal = $cost !== null && !$refused && ($cost['fatal'] !== null || $cost['exception'] !== null);
         $within = $cost !== null && (float) $cost['peakmb'] < $limitmb;
         [$ok, $detail] = $check === null ? [$response['status'] === 200, ''] : $check($response);
-        $case['valid'] = $ok && $within && !$fatal && $cost !== null;
+        // Within the limit only with a trace line for the request.
+        $case['valid'] = $ok && $within && !$fatal;
         $case['detail'] = trim($detail . ($cost === null ? ' · no trace line for the request' : '')
             . ($fatal ? ' · FATAL/EXCEPTION ' . json_encode($cost['fatal'] ?? $cost['exception']) : '')
             . ($cost !== null && !$within ? ' · peak ' . $cost['peakmb'] . ' MB ≥ ' . $limitmb . ' MB' : ''), ' ·');
@@ -254,13 +256,15 @@ try {
         $expectednewest = $e['ms'];
         $errors += $e['error'] && $e['ms'] >= $from * 1000 ? 1 : 0;
     }
-    $report['cases']['page 0 ends with the newest line'] = ['valid' => end($seen[0]) === $expectednewest,
-        'detail' => 'expected ' . $expectednewest . ' got ' . end($seen[0])];
+    $first = $seen[0] ?? [];
+    $report['cases']['page 0 ends with the newest line'] = ['valid' => end($first) === $expectednewest,
+        'detail' => 'expected ' . $expectednewest . ' got ' . end($first)];
 
     $ask('newest first', $page(['channel' => 'request', 'newestfirst' => 1]), static function (array $r) use ($seen): array {
         $l = local_catquizlab_accept_logs_lines($r['body'])['ms'];
-        return [$l === array_reverse($seen[0]), 'lines=' . count($l) . ' same as page 0 reversed: '
-            . ($l === array_reverse($seen[0]) ? 'yes' : 'NO')];
+        $reversed = array_reverse($seen[0] ?? []);
+        return [$l === $reversed, 'lines=' . count($l) . ' same as page 0 reversed: '
+            . ($l === $reversed ? 'yes' : 'NO')];
     });
     $ask(
         'errors only',
@@ -332,7 +336,7 @@ try {
         static function (array $r) use ($runid): array {
             $head = preg_match('/^# filter: (.*)$/m', $r['body'], $m) ? json_decode($m[1], true) : null;
             $count = preg_match('/^# count: (\d+)$/m', $r['body'], $c) ? (int) $c[1] : -1;
-            $body = count(preg_grep('/^\d{4}-\d\d-\d\d/', explode("\n", $r['body'])));
+            $body = count(preg_grep('/^\d{4}-\d\d-\d\d/', explode("\n", $r['body'])) ?: []);
             $ok = is_array($head) && (int) ($head['runid'] ?? 0) === $runid && $count === $body && $count > 0
                 && mb_check_encoding($r['body'], 'UTF-8');
             return [$ok, 'count=' . $count . ' lines=' . $body . ' filter=' . json_encode($head)];
@@ -347,7 +351,7 @@ try {
         'detail' => preg_match('/attachment|filename=/i', $get['disposition']) ? 'FILE HANDED OUT' : 'no file'];
 
     // The live tail while lines are being written: each poll brings exactly the lines written since the last.
-    $last = end($seen[0]);
+    $last = end($first);
     $polls = 0;
     $tailok = true;
     $tailnotes = [];
@@ -405,9 +409,13 @@ if (!$preexisting) {
         . '","correlationid":"' . $mark . 'old"}' . "\n");
 }
 $today = $dir . '/' . gmdate('Y-m-d') . '.jsonl';
-$before = is_readable($today) ? count(file($today)) : 0;
+$linesof = static function (string $file): int {
+    $read = is_readable($file) ? file($file) : false;
+    return $read === false ? 0 : count($read);
+};
+$before = $linesof($today);
 $removedfiles = request_trace::purge_older_than(max(1, $days ?: 30));
-$after = is_readable($today) ? count(file($today)) : 0;
+$after = $linesof($today);
 $report['cases']['retention'] = ['valid' => !file_exists($old) && $after >= $before,
     'detail' => 'retention=' . ($days > 0 ? $days . ' days (artefact_retention_days)' : 'not set; checked with 30 days')
     . ' expired file removed=' . (file_exists($old) ? 'NO' : 'yes') . ($preexisting ? ' (an existing one)' : '')

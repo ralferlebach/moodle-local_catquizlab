@@ -78,6 +78,7 @@ final class unit_consistency_test extends \advanced_testcase {
                 $DB->insert_record('local_catquizlab_attempt', (object) [
                     'runid' => $run->id, 'personid' => $personid, 'status' => 30,
                     'tracejson' => json_encode(['finaltheta' => $ability + 0.1, 'finalse' => 0.30 + 0.01 * $index,
+                        'finalsesource' => 'engine-root',
                         'items' => $items, 'responses' => array_combine($items, array_map(
                             static fn(int $k): float => (float) ($k % 2),
                             array_keys($items)

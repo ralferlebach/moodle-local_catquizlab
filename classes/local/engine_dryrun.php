@@ -42,7 +42,7 @@ class engine_dryrun {
      * Try to select the first question for a run's first simulated person.
      *
      * @param int $runid The run.
-     * @return array{ok: bool, questionid: int, reason: string, exception: array|null}
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     public static function first_question(int $runid): array {
         global $DB, $USER, $CFG;
@@ -77,7 +77,7 @@ class engine_dryrun {
             1
         );
         $person = $people === [] ? null : reset($people);
-        if (!$person) {
+        if (!$person instanceof \stdClass) {
             return self::verdict(false, 0, 'no-simulated-person');
         }
 
@@ -88,6 +88,8 @@ class engine_dryrun {
 
         $previoususer = $USER;
         $transaction = $DB->start_delegated_transaction();
+        $questionid = 0;
+        $message = '';
 
         try {
             // A real attempt row, because the engine writes to it when it has
@@ -124,17 +126,26 @@ class engine_dryrun {
 
             // Nothing this did is kept: it was a question, not an attempt.
             $transaction->rollback(new \moodle_exception('dryrun', 'local_catquizlab'));
+            // Not reached: rollback() throws the exception it is given.
+            throw new \coding_exception('The dry run was not rolled back.');
         } catch (\moodle_exception $rolledback) {
             // The rollback above throws the exception it was given; that one
             // is ours and means the dry run completed.
             $USER = $previoususer;
 
             if ($rolledback->errorcode !== 'dryrun') {
+                // The engine's own exception: the transaction is still open and is rolled back here, as in replay().
+                try {
+                    $transaction->rollback($rolledback);
+                } catch (\Throwable $ignored) {
+                    $ignored = null;
+                }
+
                 return self::from_throwable($rolledback, $CFG->dirroot);
             }
 
-            if ((int) ($questionid ?? 0) === 0) {
-                return self::verdict(false, 0, 'engine-refused: ' . (string) ($message ?? ''));
+            if ((int) $questionid === 0) {
+                return self::verdict(false, 0, 'engine-refused: ' . (string) $message);
             }
 
             return self::verdict(true, (int) $questionid, '');
@@ -162,9 +173,10 @@ class engine_dryrun {
      *
      * @param int $userid The simulated person.
      * @param int $instanceid The adaptivequiz instance.
-     * @return array{ok: bool, questionid: int, reason: string, exception: array|null, attemptid: int}
+     * @param int $attemptid The person's attempt on it to ask for; 0 for the newest.
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null, attemptid: int}
      */
-    public static function replay(int $userid, int $instanceid): array {
+    public static function replay(int $userid, int $instanceid, int $attemptid = 0): array {
         global $DB, $USER, $CFG;
 
         if (!class_exists('\\local_catquiz\\catquiz_handler')) {
@@ -173,14 +185,14 @@ class engine_dryrun {
 
         $attempts = $DB->get_records(
             'adaptivequiz_attempt',
-            ['userid' => $userid, 'instance' => $instanceid],
+            ['userid' => $userid, 'instance' => $instanceid] + ($attemptid > 0 ? ['id' => $attemptid] : []),
             'id DESC',
             '*',
             0,
             1
         );
         $attempt = $attempts === [] ? null : reset($attempts);
-        if (!$attempt) {
+        if (!$attempt instanceof \stdClass) {
             return self::verdict(false, 0, 'no-attempt-for-person') + ['attemptid' => 0];
         }
 
@@ -191,6 +203,8 @@ class engine_dryrun {
 
         $previoususer = $USER;
         $transaction = $DB->start_delegated_transaction();
+        $questionid = 0;
+        $message = '';
 
         try {
             $USER = $user;
@@ -203,6 +217,8 @@ class engine_dryrun {
 
             $USER = $previoususer;
             $transaction->rollback(new \moodle_exception('dryrun', 'local_catquizlab'));
+            // Not reached: rollback() throws the exception it is given.
+            throw new \coding_exception('The dry run was not rolled back.');
         } catch (\moodle_exception $rolledback) {
             $USER = $previoususer;
 
@@ -221,8 +237,8 @@ class engine_dryrun {
                 return self::from_throwable($rolledback, $CFG->dirroot) + ['attemptid' => (int) $attempt->id];
             }
 
-            if ((int) ($questionid ?? 0) === 0) {
-                return self::verdict(false, 0, 'engine-refused: ' . (string) ($message ?? ''))
+            if ((int) $questionid === 0) {
+                return self::verdict(false, 0, 'engine-refused: ' . (string) $message)
                     + ['attemptid' => (int) $attempt->id];
             }
 
@@ -245,12 +261,12 @@ class engine_dryrun {
      *
      * @param \Throwable $e What was thrown.
      * @param string $dirroot Moodle's root, stripped from paths.
-     * @return array
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     protected static function from_throwable(\Throwable $e, string $dirroot): array {
-        $strip = static function (string $path) use ($dirroot): string {
-            return str_starts_with($path, $dirroot . '/') ? substr($path, strlen($dirroot) + 1) : $path;
-        };
+        // Relative to Moodle; from 5.1 on, libraries lie beside the web root, not below it.
+        $beside = strlen(dirname($dirroot)) > 1 ? dirname($dirroot) : $dirroot;
+        $strip = static fn(string $text): string => str_replace([$dirroot . '/', $beside . '/'], '', $text);
 
         $frames = [];
         foreach (array_slice($e->getTrace(), 0, 12) as $frame) {
@@ -267,11 +283,11 @@ class engine_dryrun {
         return [
             'ok'         => false,
             'questionid' => 0,
-            'reason'     => get_class($e) . ': ' . $e->getMessage()
+            'reason'     => get_class($e) . ': ' . $strip($e->getMessage())
                 . ' at ' . $strip($e->getFile()) . ':' . $e->getLine(),
             'exception'  => [
                 'class'   => get_class($e),
-                'message' => $e->getMessage(),
+                'message' => $strip($e->getMessage()),
                 'file'    => $strip($e->getFile()),
                 'line'    => $e->getLine(),
                 'trace'   => $frames,
@@ -285,7 +301,7 @@ class engine_dryrun {
      * @param bool $ok Whether a question came back.
      * @param int $questionid Which one.
      * @param string $reason Why not, otherwise.
-     * @return array
+     * @return array{ok: bool, questionid: int, reason: string, exception: array<mixed>|null}
      */
     protected static function verdict(bool $ok, int $questionid, string $reason): array {
         return ['ok' => $ok, 'questionid' => $questionid, 'reason' => $reason, 'exception' => null];

@@ -48,7 +48,6 @@ final class worker_launcher_test extends \advanced_testcase {
             'maxjobs'  => 5,
             'loginmode' => 'urltemplate',
             'loginurltemplate' => 'https://moodle.example/key.php?u={userid}',
-            'loginsuffix' => '!pw',
         ]);
 
         $this->assertSame('/usr/bin/node', $argv[0]);
@@ -63,7 +62,7 @@ final class worker_launcher_test extends \advanced_testcase {
         $this->assertContains('--max-jobs=5', $argv);
         $this->assertContains('--login-mode=urltemplate', $argv);
         $this->assertContains('--login-url-template=https://moodle.example/key.php?u={userid}', $argv);
-        $this->assertContains('--login-suffix=!pw', $argv);
+        $this->assertStringNotContainsString('--login-suffix', implode(' ', $argv));
     }
 
     /**

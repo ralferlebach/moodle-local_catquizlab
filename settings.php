@@ -62,6 +62,13 @@ if ($hassiteconfig) {
     );
     $ADMIN->add('localplugins', $settings);
 
+    // The settings themselves only where Moodle shows, searches or saves them. Without this every page of the site
+    // administration, and each of the plugin's own, built all of them and checked the worker's whole access for a
+    // sentence nobody saw there.
+    if (!$ADMIN->fulltree) {
+        return;
+    }
+
     // Read-only environment status: is the engine here?
     $envlines = [];
     $envlines[] = environment::catquiz_available()
@@ -82,7 +89,7 @@ if ($hassiteconfig) {
         $component . '/enabled',
         get_string('setting:enabled', $component),
         get_string('setting:enabled_desc', $component),
-        0
+        '0'
     ));
 
     // Instance role: node (runs experiments, collects data) or hub (central
@@ -108,24 +115,24 @@ if ($hassiteconfig) {
     // Debug artefacts of executions (#107): how long they are kept, whether a
     // page's HTML is part of a download, and whether successful executions
     // are captured too.
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/artefact_retention_days',
         get_string('setting:artefactretention', $component),
         get_string('setting:artefactretention_desc', $component),
-        14,
-        PARAM_INT
+        '14',
+        PARAM_RAW_TRIMMED
     ));
     $settings->add(new admin_setting_configcheckbox(
         $component . '/artefacts_include_html',
         get_string('setting:artefactshtml', $component),
         get_string('setting:artefactshtml_desc', $component),
-        1
+        '1'
     ));
     $settings->add(new admin_setting_configcheckbox(
         $component . '/artefacts_capture_all',
         get_string('setting:artefactsall', $component),
         get_string('setting:artefactsall_desc', $component),
-        0
+        '0'
     ));
 
     $settings->add(new admin_setting_configduration(
@@ -138,7 +145,7 @@ if ($hassiteconfig) {
         $component . '/worker_exec_enabled',
         get_string('setting:worker_exec_enabled', $component),
         get_string('setting:worker_exec_enabled_desc', $component),
-        0
+        '0'
     ));
     $settings->add(new admin_setting_configexecutable(
         $component . '/worker_node_path',
@@ -146,12 +153,12 @@ if ($hassiteconfig) {
         get_string('setting:worker_node_path_desc', $component),
         '/usr/bin/node'
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/worker_base_url',
         get_string('setting:worker_base_url', $component),
         get_string('setting:worker_base_url_desc', $component),
         $CFG->wwwroot,
-        PARAM_URL
+        PARAM_RAW_TRIMMED
     ));
     // The state of the worker access, and the way to fix it, next to the field
     // it fills in. Without this an administrator stands in front of an empty
@@ -177,100 +184,117 @@ if ($hassiteconfig) {
             . ' ' . get_string('setting:worker_token_hint', $component, $opsurl),
         ''
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/worker_max_jobs',
         get_string('setting:worker_max_jobs', $component),
         get_string('setting:worker_max_jobs_desc', $component),
-        0,
-        PARAM_INT
+        '0',
+        PARAM_RAW_TRIMMED
     ));
-    $concurrency = new admin_setting_configtext(
+    $concurrency = new \local_catquizlab\admin\checked_setting(
         $component . '/worker_concurrency',
         get_string('setting:worker_concurrency', $component),
         get_string('setting:worker_concurrency_desc', $component),
-        1,
-        PARAM_INT
+        '1',
+        PARAM_RAW_TRIMMED
     );
-    // A lowered limit drains at once, and the change is logged (#124).
-    $concurrency->set_updatedcallback('local_catquizlab_capacity_updated');
+    // A lowered limit drains at once, and the change is logged (#124). A class method: lib.php is not loaded when the
+    // settings are saved (#190 AK01).
+    $concurrency->set_updatedcallback([\local_catquizlab\local\worker_capacity::class, 'settings_updated']);
     $settings->add($concurrency);
-    $cap = new admin_setting_configtext(
+    $cap = new \local_catquizlab\admin\checked_setting(
         $component . '/worker_safety_cap',
         get_string('setting:worker_safety_cap', $component),
         get_string('setting:worker_safety_cap_desc', $component),
-        0,
-        PARAM_INT
+        '0',
+        PARAM_RAW_TRIMMED
     );
-    $cap->set_updatedcallback('local_catquizlab_capacity_updated');
+    $cap->set_updatedcallback([\local_catquizlab\local\worker_capacity::class, 'settings_updated']);
     $settings->add($cap);
+    $settings->add(new \local_catquizlab\admin\checked_setting(
+        $component . '/setup_slots',
+        get_string('setting:setup_slots', $component),
+        get_string('setting:setup_slots_desc', $component),
+        '0',
+        PARAM_RAW_TRIMMED
+    ));
+    // Log entries of the simulation, deleted by hand: a page of its own, so that opening the settings counts nothing.
+    $settings->add(new admin_setting_description(
+        $component . '/logcleanup',
+        get_string('setting:logcleanup', $component),
+        get_string('setting:logcleanup_desc', $component) . ' ' . html_writer::link(
+            new moodle_url('/local/catquizlab/logcleanup.php'),
+            get_string('logcleanup:open', $component)
+        )
+    ));
     // The database readiness check's references (#182): this site's, not universal minimums.
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/dbreadiness_coverage',
         get_string('setting:dbreadiness_coverage', $component),
         get_string('setting:dbreadiness_coverage_desc', $component),
-        25,
-        PARAM_INT
+        '25',
+        PARAM_RAW_TRIMMED
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/dbreadiness_reserve',
         get_string('setting:dbreadiness_reserve', $component),
         get_string('setting:dbreadiness_reserve_desc', $component),
-        20,
-        PARAM_INT
+        '20',
+        PARAM_RAW_TRIMMED
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/dbreadiness_profile',
         get_string('setting:dbreadiness_profile', $component),
         get_string('setting:dbreadiness_profile_desc', $component),
         '',
         PARAM_RAW_TRIMMED
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/dbreadiness_hostmemory',
         get_string('setting:dbreadiness_hostmemory', $component),
         get_string('setting:dbreadiness_hostmemory_desc', $component),
         '',
-        PARAM_INT
+        PARAM_RAW_TRIMMED
     ));
 
     // Load spread out (#120): workers one after another, retries scattered.
     // Starting all at once, and retrying a whole cohort in the same minute,
     // drove the server into thermal throttling on 28.09. and 02.10.
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/worker_start_stagger',
         get_string('setting:worker_start_stagger', $component),
         get_string('setting:worker_start_stagger_desc', $component),
-        20,
-        PARAM_INT
+        '20',
+        PARAM_RAW_TRIMMED
     ));
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/retry_spread',
         get_string('setting:retry_spread', $component),
         get_string('setting:retry_spread_desc', $component),
-        300,
-        PARAM_INT
+        '300',
+        PARAM_RAW_TRIMMED
     ));
 
     // The load guard (#124): when rising 5xx and connection failures halve the worker limit, and for how long.
     // Running sittings finish either way; only new claims are held back.
     $guard = [['loadguard_window', 300], ['loadguard_minfailures', 5], ['loadguard_share', 20], ['loadguard_cooldown', 600]];
     foreach ($guard as [$name, $default]) {
-        $settings->add(new admin_setting_configtext(
+        $settings->add(new \local_catquizlab\admin\checked_setting(
             $component . '/' . $name,
             get_string('setting:' . $name, $component),
             get_string('setting:' . $name . '_desc', $component),
-            $default,
-            PARAM_INT
+            (string) $default,
+            PARAM_RAW_TRIMMED
         ));
     }
 
     // Results: below which share of the design a loss is said (#115).
-    $settings->add(new admin_setting_configtext(
+    $settings->add(new \local_catquizlab\admin\checked_setting(
         $component . '/coverage_warning',
         get_string('setting:coverage_warning', $component),
         get_string('setting:coverage_warning_desc', $component),
-        80,
-        PARAM_INT
+        '80',
+        PARAM_RAW_TRIMMED
     ));
 
     // Simulated-user login for the worker.
@@ -291,13 +315,6 @@ if ($hassiteconfig) {
         '',
         PARAM_RAW_TRIMMED
     ));
-    $settings->add(new admin_setting_configpasswordunmask(
-        $component . '/worker_login_suffix',
-        get_string('setting:worker_login_suffix', $component),
-        get_string('setting:worker_login_suffix_desc', $component),
-        ''
-    ));
-
     // Where the suite puts its activities. This is a deployment decision, not
     // an experimental factor: moving a study to another Moodle must not change
     // its scientific definition, so the target course lives here rather than in
@@ -320,6 +337,12 @@ if ($hassiteconfig) {
         $component . '/hubheading',
         get_string('setting:hub', $component),
         get_string('setting:hub_desc', $component)
+    ));
+    $settings->add(new admin_setting_configcheckbox(
+        $component . '/hub_offered',
+        get_string('setting:hub_offered', $component),
+        get_string('setting:hub_offered_desc', $component),
+        '0'
     ));
     $settings->add(new admin_setting_configtext(
         $component . '/hub_url',

@@ -42,4 +42,23 @@ $definitions = [
         'simpledata' => true,
         'staticacceleration' => true,
     ],
+    // What a binary (Node, the PHP command line) said of its version, by the file as it is (path, time, size): asking is
+    // a process of up to a quarter of a second, and the live view asked three times at every poll (#199 AK06). Another
+    // file is another key, and no answer is not kept.
+    'binaryversion' => [
+        'mode' => cache_store::MODE_APPLICATION,
+        'simplekeys' => true,
+        'simpledata' => true,
+        'staticacceleration' => true,
+        'ttl' => DAYSECS,
+    ],
+    // Whether the two download hosts answered, as a page view learned it: a view stores nothing in the database (#199),
+    // and a server without a way out must not wait for them on every page.
+    'preflight' => [
+        'mode' => cache_store::MODE_APPLICATION,
+        'simplekeys' => true,
+        'simpledata' => true,
+        'staticacceleration' => true,
+        'ttl' => DAYSECS,
+    ],
 ];

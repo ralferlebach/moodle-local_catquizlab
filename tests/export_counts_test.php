@@ -68,7 +68,8 @@ final class export_counts_test extends \advanced_testcase {
             $DB->insert_record('local_catquizlab_attempt', (object) [
                 'runid' => $runs[0], 'personid' => $person->id, 'status' => attempt_scheduler::STATUS_COLLECTED,
                 'tries' => 1, 'timecreated' => time(), 'timemodified' => time(),
-                'tracejson' => json_encode(['finaltheta' => 0.1, 'finalse' => $i === 2 ? 2.5 : 0.3, 'items' => $items,
+                'tracejson' => json_encode(['finaltheta' => 0.1, 'finalse' => $i === 2 ? 2.5 : 0.3,
+                    'finalsesource' => 'engine-root', 'items' => $items,
                     'responses' => $responses, 'nitems' => count($items), 'stopreason' => 'se', 'scaleabilities' => []]),
             ]);
         }

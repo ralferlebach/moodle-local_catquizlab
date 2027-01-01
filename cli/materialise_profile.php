@@ -56,7 +56,7 @@ if ($options['help']) {
     cli_writeln('Profile the setup of runs, serially or in parallel processes (#186). See the file header.');
     exit(0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 if ($options['child']) {
     // One run's setup, from the barrier on, and what it cost.
@@ -211,8 +211,9 @@ $failed = 0;
 foreach ($reports as $r) {
     $failed += empty($r['ok']) ? 1 : 0;
     $m = $r['materialise'] ?? [];
-    $mat = array_values(array_filter($r['steps'] ?? [], static fn(array $s): bool => $s['stage'] === 'materialise'));
+    $mat = array_values(array_filter((array) ($r['steps'] ?? []), static fn(array $s): bool => $s['stage'] === 'materialise'));
     $first = $r['diagnostics'][0] ?? null;
+    $lastmat = end($mat);
     cli_writeln(sprintf(
         '  run %d: %s %s | %.1f s, %d queries | materialise %s queries, %s s | planned %s visible %s%s',
         $r['runid'] ?? 0,
@@ -220,11 +221,11 @@ foreach ($reports as $r) {
         $r['reason'] ?? '',
         $r['seconds'] ?? 0,
         $r['queries'] ?? 0,
-        $mat ? end($mat)['queries'] : '-',
-        $mat ? round(end($mat)['seconds'], 1) : '-',
+        $lastmat !== false ? $lastmat['queries'] : '-',
+        $lastmat !== false ? round((float) $lastmat['seconds'], 1) : '-',
         $m['planned'] ?? '-',
         $m['enginevisible'] ?? '-',
-        $first ? sprintf(
+        is_array($first) ? sprintf(
             ' | first diagnosis: scale %d ctx %d root %d rev %s expected %d delivered %d %s tries %d',
             $first['catscaleid'],
             $first['contextid'],

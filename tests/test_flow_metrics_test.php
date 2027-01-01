@@ -52,7 +52,7 @@ final class test_flow_metrics_test extends \advanced_testcase {
             'items' => [11, 12, 13],
             'nitems' => 3,
             'information' => $reportedinformation,
-            'finalse' => 1 / sqrt($reportedinformation),
+            'finalse' => 1 / sqrt($reportedinformation), 'finalsesource' => 'engine-root',
             'abilitypath' => [
                 ['step' => 1, 'abilities' => ['1' => 0.4, '5' => 0.4]],
                 ['step' => 2, 'abilities' => ['1' => -0.1, '5' => -0.1, '6' => -0.1]],

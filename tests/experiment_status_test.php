@@ -133,6 +133,15 @@ final class experiment_status_test extends \advanced_testcase {
     }
 
     /**
+     * The actions offered at the experiment.
+     *
+     * @return string
+     */
+    protected function offered(): string {
+        return progress_view::context($this->experimentid)['runner']['actionshtml'];
+    }
+
+    /**
      * From plan to results: each phase with its one next step; no start once queued or running.
      *
      * @return void
@@ -151,7 +160,7 @@ final class experiment_status_test extends \advanced_testcase {
         $this->assertTrue(execution_queue::enqueue($this->experimentid)['ok']);
         $status = $this->current_status();
         $this->assertSame(['queued', 'progress'], [$status['phase'], $status['next']['kind']]);
-        $this->assertFalse(progress_view::context($this->experimentid)['runner']['canstart']);
+        $this->assertDoesNotMatchRegularExpression('/value="start(experiment|runs)"/', $this->offered(), 'no second start');
         $this->assertNotNull(progress_view::context($this->experimentid)['runner']['queued'], 'shown as queued');
 
         // Its turn: the line moves (a claim or the tick does that), and only then are its sittings played (#163).
@@ -167,7 +176,8 @@ final class experiment_status_test extends \advanced_testcase {
         $this->assertSame(['collecting', 'progress'], [$status['phase'], $status['next']['kind']]);
         $this->assertSame('4 of 20 sittings (20 %)', $status['sittings']);
         $this->assertStringContainsString('Technical:', $status['technical']);
-        $this->assertFalse(progress_view::context($this->experimentid)['runner']['canstart'], 'no start while running');
+        $this->assertDoesNotMatchRegularExpression('/value="start(experiment|runs)"/', $this->offered(), 'no start while running');
+        $this->assertStringContainsString('value="stopexperiment"', $this->offered());
 
         // Blocked: a run held by the breaker.
         run_lifecycle::set_paused($this->runs[1], true, 'circuit_breaker:submit_http_5xx');
@@ -296,7 +306,8 @@ final class experiment_status_test extends \advanced_testcase {
 
         $status = $this->current_status();
         $this->assertSame(['incomplete', 'recover', 'warn'], [$status['phase'], $status['next']['kind'], $status['tone']]);
-        $this->assertStringContainsString('#catquizlab-recovery', $status['next']['url']);
+        // To the read-only diagnosis, which shows what a repair would reach before it is chosen (Entwurf 01).
+        $this->assertStringContainsString('/diagnosis.php?experimentid=' . $this->experimentid, $status['next']['url']);
         $progress = live_progress::snapshot($this->experimentid);
         $this->assertSame(live_progress::INCOMPLETE, $progress['state']);
         $this->assertSame('Incomplete', $progress['label']);
@@ -389,5 +400,30 @@ final class experiment_status_test extends \advanced_testcase {
         run_lifecycle::set_paused($this->runs[1], true, 'circuit_breaker:submit_http_5xx');
         $this->assertSame('blocked', experiment_status::library([$this->experimentid])[$this->experimentid]['phase']);
         $this->assertSame([], experiment_status::library([]));
+    }
+
+    /**
+     * An accepted start is said from the stored order, on the page and in the poll, until the experiment is through (#212).
+     *
+     * @return void
+     */
+    public function test_an_accepted_start_is_said_from_the_order(): void {
+        global $DB;
+
+        $this->assertSame('', experiment_status::accepted($this->experimentid));
+        $this->assertSame('', experiment_status::snapshot($this->experimentid, true)['accepted']);
+
+        $time = time() - 90;
+        $id = $DB->insert_record('local_catquizlab_execqueue', (object) ['experimentid' => $this->experimentid,
+            'state' => \local_catquizlab\local\execution_queue::WAITING, 'position' => 41, 'timecreated' => $time]);
+        $said = experiment_status::accepted($this->experimentid);
+        $this->assertStringContainsString('Start accepted', $said);
+        $this->assertStringContainsString('number 1 in the line', $said);
+        $this->assertStringContainsString(userdate($time, get_string('strftimedatetimeshort', 'langconfig')), $said);
+        // Asked again, the same: nothing is used up by showing it.
+        $this->assertSame($said, experiment_status::snapshot($this->experimentid, true)['accepted']);
+
+        $DB->set_field('local_catquizlab_execqueue', 'state', \local_catquizlab\local\execution_queue::FINISHED, ['id' => $id]);
+        $this->assertSame('', experiment_status::accepted($this->experimentid));
     }
 }

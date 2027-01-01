@@ -251,7 +251,7 @@ final class run103_legacy_test extends \advanced_testcase {
             $this->assertEmpty($row->engineattemptid, 'not bound by itself');
             $this->assertStringStartsWith('[identity:' . engine_identity::AMBIGUOUS . ']', (string) $row->lasterror);
             $held = $DB->get_records('local_catquizlab_attemptlog', ['attemptid' => $sitting,
-                'outcome' => attempt_history::HELD]);
+                'outcome' => attempt_history::HELD], 'id ASC');
             $this->assertSame('identity_mismatch', reset($held)->reasoncode);
         }
         $this->assertSame(6, $DB->count_records('adaptivequiz_attempt', ['instance' => self::INSTANCE]), 'nothing started');

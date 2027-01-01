@@ -44,7 +44,8 @@ class run_figures {
      *
      * @param int[] $runids The runs a page shows.
      * @param int $now The clock.
-     * @return array{now: int, runs: array<int, array>, claimable: int[], groups: array[], workers: array}
+     * @return array{now: int, runs: array<int, array<string, mixed>>, claimable: int[], groups: array<array<mixed>>,
+     *     workers: array<mixed>, limit: int, line: array<int, int>, guard?: array<string, mixed>}
      *      runs: per run its record fields (experimentid, status, cellkey, strategy, paused, held), sitting counts
      *      (total, collected, failed, cancelled, queued, inflight, stale, tracepending, open; heldsittings: of the failed,
      *      those on hold by their persisted disposition, attempt_scheduler::held_sql()), the duration sample of its
@@ -160,7 +161,7 @@ class run_figures {
 
         // Sittings per run and status, in one GROUP BY; in flight is a running sitting whose lease holds; on hold a failed
         // sitting whose persisted disposition holds it (the rule the progress, the queue and the sittings table read).
-        $held = attempt_scheduler::held_sql('a');
+        $held = attempt_scheduler::held_of_sql('a', $all);
         $verdict = static fn(string $class): string => "COALESCE(a.completionjson, '') LIKE '%\"class\":\"{$class}\"%'";
         $rows = $DB->get_recordset_sql(
             "SELECT x.runid, x.status, x.live, x.held, x.verdict, COUNT(1) AS n
@@ -180,7 +181,9 @@ class run_figures {
                 'validated' => attempt_scheduler::STATUS_VALIDATED]
         );
         foreach ($rows as $row) {
-            $r = &$out['runs'][(int) $row->runid];
+            $id = (int) $row->runid;
+            /** @var array<string, mixed> $r */
+            $r = $out['runs'][$id];
             $n = (int) $row->n;
             $r['total'] += $n;
             switch ((int) $row->status) {
@@ -210,7 +213,7 @@ class run_figures {
                     $r['failed'] += $n;
                     $r['heldsittings'] += (int) $row->held === 1 ? $n : 0;
             }
-            unset($r);
+            $out['runs'][$id] = $r;
         }
         $rows->close();
         // The plan is the denominator (#186 AK05): a run whose setup has not created its sittings counts with what it
@@ -327,7 +330,7 @@ class run_figures {
         foreach ($out['runs'] as $runid => $run) {
             $ready = in_array($run['status'], [registry::STATUS_READY, registry::STATUS_RUNNING], true);
             if ($ready && !$run['paused'] && !$run['held']) {
-                $out['claimable'][] = (int) $runid;
+                $out['claimable'][] = $runid;
             }
         }
 
@@ -357,10 +360,12 @@ class run_figures {
                 'since' => $since, 'now' => $now, 'sincems' => $since * 1000, 'sincems2' => $since * 1000]
         );
         foreach ($busy as $row) {
-            $r = &$out['runs'][(int) $row->runid];
+            $id = (int) $row->runid;
+            /** @var array<string, mixed> $r */
+            $r = $out['runs'][$id];
             $r['busy'] += max(0.0, (float) $row->busyms / 1000);
             $r['busyfrom'] = min($r['busyfrom'] ?? PHP_INT_MAX, max($since, (int) floor((float) $row->firstms / 1000)));
-            unset($r);
+            $out['runs'][$id] = $r;
         }
         $busy->close();
 
@@ -380,13 +385,15 @@ class run_figures {
                 'since' => $since, 'window' => $window, 'now' => $now, 'now2' => $now]
         );
         foreach ($flying as $row) {
-            $r = &$out['runs'][(int) $row->runid];
+            $id = (int) $row->runid;
+            /** @var array<string, mixed> $r */
+            $r = $out['runs'][$id];
             $r['flying'] = (int) $row->n;
             $r['flyingstarts'] = (int) $row->sumstart;
             $r['flyinglast'] = (int) $row->laststart;
             $r['busy'] += max(0.0, (float) $row->busy);
             $r['busyfrom'] = min($r['busyfrom'] ?? PHP_INT_MAX, max($since, (int) $row->firststart));
-            unset($r);
+            $out['runs'][$id] = $r;
         }
         $flying->close();
         // Their baselines: the server's count when the current execution bound its engine attempt. One row per
@@ -423,7 +430,7 @@ class run_figures {
             // (re-audit 05.12.2026): no generation, no delta — the baseline is unknown, never taken as given.
             $same = $same && isset($server['qubaid']) && $row->nowquba !== null && (int) $server['qubaid'] > 0
                 && (int) $server['qubaid'] === (int) $row->nowquba;
-            $count = $same && isset($server['questionsattempted']) && ($server['found'] ?? false)
+            $count = $same && isset($server['questionsattempted']) && (bool) ($server['found'] ?? false)
                 ? (int) $server['questionsattempted'] : null;
             $countnow = $same && $row->nowanswered !== null ? (int) $row->nowanswered : null;
             // A count below its baseline is no progress of this execution: unknown, never summed away by the others.

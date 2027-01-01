@@ -153,14 +153,14 @@ final class results_scale_test extends \advanced_testcase {
                 'status' => attempt_scheduler::STATUS_COLLECTED, 'tries' => 1,
                 'runtimems' => 4000 + $i % 900, 'timecreated' => time(), 'timemodified' => time(),
                 'tracejson' => json_encode([
-                    'finaltheta' => sin($i), 'finalse' => 0.3 + ($i % 7) / 100, 'items' => $items,
+                    'finaltheta' => sin($i), 'finalse' => 0.3 + ($i % 7) / 100, 'finalsesource' => 'engine-root', 'items' => $items,
                     'responses' => array_combine($items, array_map(
                         static fn(int $q): float => (float) (intdiv($q, 12) % 2),
                         $items
                     )),
                     'nitems' => 35, 'steps' => 35, 'stopreason' => 'se',
                     'scaleabilities' => $scaleabilities,
-                    'scalestandarderrors' => $scaleses,
+                    'scalestandarderrors' => $scaleses, 'scalesesource' => array_fill_keys(array_keys($scaleses), 'engine-scale'),
                 ]),
             ];
             if (count($rows) === 2500) {

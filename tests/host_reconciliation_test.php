@@ -1063,10 +1063,10 @@ final class host_reconciliation_test extends \advanced_testcase {
         $this->assertSame('done', $collector::cleanup_params($id), 'other contexts');
         $this->assertSame(0, $DB->count_records('local_catquiz_personparams', ['userid' => $userid]));
         $this->assertSame(0, (int) $DB->get_field('local_catquizlab_attempt', 'paramcleanup', ['id' => $id]));
-        $decisions = $DB->get_fieldset_select(
-            'local_catquizlab_attemptlog',
-            'reasoncode',
-            'attemptid = :id AND outcome = :o',
+        // In the order they were written: a select without ORDER BY has none (PostgreSQL returned 'done' first, CI
+        // 7351aca, Moodle 4.5, PHP 8.3).
+        $decisions = $DB->get_fieldset_sql(
+            'SELECT reasoncode FROM {local_catquizlab_attemptlog} WHERE attemptid = :id AND outcome = :o ORDER BY id',
             ['id' => $id, 'o' => $collector::CLEANUP_EVENT]
         );
         $this->assertSame(

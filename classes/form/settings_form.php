@@ -38,6 +38,12 @@ require_once($CFG->libdir . '/formslib.php');
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class settings_form extends \moodleform {
+    /** @var mixed[][] Site configuration among the fields: label and type of each. */
+    public const SITE_FIELDS = [
+        'worker_base_url' => ['runtime:baseurl', PARAM_RAW_TRIMMED],
+        'worker_node_path' => ['health:node', PARAM_RAW_TRIMMED],
+    ];
+
     /**
      * Build the form.
      *
@@ -71,11 +77,19 @@ class settings_form extends \moodleform {
         $mform->addHelpButton('experimentcourseid', 'settingsform:course', $component);
 
         $mform->addElement('advcheckbox', 'enabled', get_string('wizard:masterswitch', $component));
-        $mform->addElement('text', 'worker_base_url', get_string('runtime:baseurl', $component), ['size' => 50]);
-        $mform->setType('worker_base_url', PARAM_URL);
-
-        $mform->addElement('text', 'worker_node_path', get_string('health:node', $component), ['size' => 50]);
-        $mform->setType('worker_node_path', PARAM_RAW_TRIMMED);
+        // The program the server runs and the address the worker's token goes to are site configuration: shown to
+        // everybody here, editable only for who may change the site.
+        foreach (self::SITE_FIELDS as $field => [$label, $type]) {
+            if (self::editable($field)) {
+                $mform->addElement('text', $field, get_string($label, $component), ['size' => 50]);
+                $mform->setType($field, $type);
+            } else {
+                $mform->addElement('static', $field . '_shown', get_string($label, $component), s((string) get_config(
+                    $component,
+                    $field
+                )) . ' ' . get_string('settingsform:siteonly', $component));
+            }
+        }
 
         $mform->addElement(
             'text',
@@ -83,16 +97,25 @@ class settings_form extends \moodleform {
             get_string('settingsform:concurrency', $component),
             ['size' => 5]
         );
-        $mform->setType('worker_concurrency', PARAM_INT);
+        $mform->setType('worker_concurrency', PARAM_RAW_TRIMMED);
         $mform->addHelpButton('worker_concurrency', 'settingsform:concurrency', $component);
 
         // What the web server carries, measured (#124): 0 is no cap.
         $mform->addElement('text', 'worker_safety_cap', get_string('setting:worker_safety_cap', $component), ['size' => 5]);
-        $mform->setType('worker_safety_cap', PARAM_INT);
+        $mform->setType('worker_safety_cap', PARAM_RAW_TRIMMED);
         $mform->addHelpButton('worker_safety_cap', 'setting:worker_safety_cap', $component);
 
         $mform->addElement('text', 'worker_max_jobs', get_string('settingsform:maxjobs', $component), ['size' => 5]);
-        $mform->setType('worker_max_jobs', PARAM_INT);
+        $mform->setType('worker_max_jobs', PARAM_RAW_TRIMMED);
+        if (has_capability('moodle/site:config', \context_system::instance())) {
+            $mform->addElement('static', 'logcleanup', get_string('setting:logcleanup', $component), get_string(
+                'setting:logcleanup_desc',
+                $component
+            ) . ' ' . \html_writer::link(
+                new \moodle_url('/local/catquizlab/logcleanup.php'),
+                get_string('logcleanup:open', $component)
+            ));
+        }
 
         // Deliberately shown, not hidden: an operator who can see it is empty
         // understands why nothing is running. It is read-only because the
@@ -105,7 +128,7 @@ class settings_form extends \moodleform {
             get_string('setting:worker_token', $component),
             $token === ''
                 ? get_string('settingsform:notoken', $component)
-            : get_string('settingsform:tokenpresent', $component, \core_text::substr($token, 0, 6))
+                : get_string('settingsform:tokenpresent', $component)
         );
 
         $mform->addElement('select', 'debuglevel', get_string('debug:level', $component), [
@@ -116,7 +139,12 @@ class settings_form extends \moodleform {
         ]);
         $mform->addHelpButton('debuglevel', 'debug:level', $component);
 
-        $this->add_action_buttons(false, get_string('settingsform:save', $component));
+        if (has_capability('local/catquizlab:execute', \context_system::instance())) {
+            $this->add_action_buttons(false, get_string('settingsform:save', $component));
+        } else {
+            // Shown to whoever may see the page; a field that cannot be saved is not offered as one.
+            $mform->hardFreeze();
+        }
     }
 
     /**
@@ -129,7 +157,7 @@ class settings_form extends \moodleform {
      * @return string[]
      */
     public static function saved_fields(): array {
-        return [
+        return array_values(array_filter([
             'experimentcourseid',
             'enabled',
             'worker_base_url',
@@ -138,33 +166,56 @@ class settings_form extends \moodleform {
             'worker_safety_cap',
             'worker_max_jobs',
             'debuglevel',
-        ];
+        ], [self::class, 'editable']));
+    }
+
+    /**
+     * Whether this person may change a setting here: the same answer as Moodle's own settings page gives.
+     *
+     * @param string $field The setting.
+     * @return bool
+     */
+    public static function editable(string $field): bool {
+        global $CFG;
+
+        if (!isset(self::SITE_FIELDS[$field])) {
+            return true;
+        }
+        if ($field === 'worker_node_path' && !empty($CFG->preventexecpath)) {
+            // Moodle's switch against setting programs over the web holds here too.
+            return false;
+        }
+
+        return has_capability('moodle/site:config', \context_system::instance());
     }
 
     /**
      * Check the values before they are stored.
      *
-     * @param array $data Submitted data.
-     * @param array $files Submitted files.
-     * @return array Errors keyed by element name.
+     * @param mixed[] $data Submitted data.
+     * @param mixed[] $files Submitted files.
+     * @return array<mixed> Errors keyed by element name.
      */
     public function validation($data, $files): array {
         $errors = parent::validation($data, $files);
         $component = 'local_catquizlab';
 
-        if ((int) $data['worker_concurrency'] < 1) {
-            $errors['worker_concurrency'] = get_string('settingsform:concurrencytoolow', $component);
+        // The same limits as on Moodle's own settings page (#207). A number comes as it was typed: "abc" is refused here,
+        // not stored as 0.
+        foreach (array_keys(\local_catquizlab\local\setting_limits::LIMITS) as $name) {
+            $refusal = array_key_exists($name, $data)
+                ? \local_catquizlab\local\setting_limits::refusal($name, $data[$name]) : null;
+            if ($refusal !== null) {
+                $errors[$name] = $refusal;
+            }
+        }
+        $address = trim((string) ($data['worker_base_url'] ?? ''));
+        $refusal = $address !== '' ? \local_catquizlab\local\worker_target::refusal($address) : null;
+        if ($refusal !== null) {
+            $errors['worker_base_url'] = $refusal;
         }
 
-        if ((int) ($data['worker_safety_cap'] ?? 0) < 0) {
-            $errors['worker_safety_cap'] = get_string('setting:worker_safety_cap_negative', $component);
-        }
-
-        if ((int) $data['worker_max_jobs'] < 0) {
-            $errors['worker_max_jobs'] = get_string('settingsform:maxjobstoolow', $component);
-        }
-
-        $node = trim((string) $data['worker_node_path']);
+        $node = trim((string) ($data['worker_node_path'] ?? ''));
         if ($node !== '' && !is_executable($node)) {
             // Checked here rather than discovered later by a worker that cannot
             // start: the error is the same either way, but here it arrives

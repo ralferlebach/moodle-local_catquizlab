@@ -44,10 +44,32 @@ class build_research_package extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        // A share of the site's capacity for it (#218); without one the task asks again later.
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            0,
+            fn() => $this->work()
+        );
+    }
+
+    /**
+     * Do the work, with its share taken.
+     *
+     * @return void
+     */
+    protected function work(): void {
+        global $DB;
+
         $data = $this->get_custom_data();
         $filter = (array) json_decode((string) ($data->filter ?? '[]'), true);
         $experimentid = (int) ($filter['experimentid'] ?? 0);
         if ($experimentid <= 0) {
+            return;
+        }
+        if (!$DB->record_exists('local_catquizlab_experiment', ['id' => $experimentid])) {
+            // Deleted after the package was asked for: there is nothing to pack, however often it is tried.
+            mtrace('local_catquizlab: experiment ' . $experimentid . ' is gone, no research package.');
             return;
         }
         $time = time();
@@ -73,7 +95,7 @@ class build_research_package extends \core\task\adhoc_task {
     /**
      * Queue a package.
      *
-     * @param array $filter The results filter; names the experiment.
+     * @param mixed[] $filter The results filter; names the experiment.
      * @param int $userid Who asked.
      * @return void
      */
@@ -90,7 +112,7 @@ class build_research_package extends \core\task\adhoc_task {
      * The packages of an experiment that are queued or being built.
      *
      * @param int $experimentid The experiment.
-     * @return array[] running (bool), failed (bool: an earlier try failed, the next is due at since) and since (Unix
+     * @return array<array<mixed>> running (bool), failed (bool: an earlier try failed, the next is due at since) and since (Unix
      *      time: started, or due).
      */
     public static function pending(int $experimentid): array {

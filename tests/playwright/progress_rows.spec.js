@@ -27,6 +27,7 @@ const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
 const {execFileSync} = require('child_process');
 const path = require('path');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -35,8 +36,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 /**
@@ -64,7 +64,7 @@ const seeded = () => {
 
 /**
  * What a row says that must not change between polls and reloads: per run its card and the stable parts of its line in
- * the table of times.
+ * its level.
  *
  * @param {import('@playwright/test').Page} page The page.
  * @param {Object<string, string>} runs Kind => run id.
@@ -72,7 +72,7 @@ const seeded = () => {
  */
 const read = async(page, runs) => {
     const out = {};
-    const rows = page.locator('[data-region="catquizlab-run-times"] tbody tr');
+    const rows = page.locator('[data-region="catquizlab-run-times"] [data-region$="-level"]');
     const count = await rows.count();
     const lines = [];
     for (let i = 0; i < count; i++) {

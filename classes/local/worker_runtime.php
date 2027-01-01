@@ -66,7 +66,7 @@ class worker_runtime {
     /**
      * Look at the runtime without touching it.
      *
-     * @return array{ok: bool, steps: array[], missing: string[]}
+     * @return array{ok: bool, steps: array<array<mixed>>, missing: string[]}
      */
     public static function verify(): array {
         global $CFG;
@@ -79,10 +79,29 @@ class worker_runtime {
         $steps[] = self::step(
             'node',
             get_string('health:node', $component),
-            $version !== null && $version['major'] >= system_health::NODE_MAJOR,
+            $version !== null && runtime_generation::node_ok($version['version']),
             $version !== null
                 ? $version['version'] . ' (' . $node . ')'
                 : get_string('health:nodemissing', $component)
+        );
+
+        // The runtime this release requires, prepared and released (#196): otherwise no worker is started.
+        // Released and intact on disk (re-audit 16.12.2026, #196 AK02): a damaged one is revoked here and shown pending.
+        // Not by a page view (#199 AK06): it hashes the whole runtime, an eighth of a second twice at every poll, and what it
+        // revokes is a write. The minute's tick asks here too, and every start by itself; a view shows what they found.
+        if (!request_mode::read_only()) {
+            runtime_installer::verify_released('check');
+        }
+        $generation = runtime_installer::status();
+        $steps[] = self::step(
+            'generation',
+            get_string('runtime:generation', $component),
+            !$generation['pending'],
+            !$generation['pending']
+                ? get_string('runtime:generationreleased', $component, substr($generation['released'], 0, 12))
+                : get_string('runtime:state_' . ($generation['state'] !== '' ? $generation['state'] : 'pending'), $component)
+                    . ($generation['reason'] !== '' ? ' (' . $generation['reason']
+                        . ($generation['reason'] === 'defect' ? ': ' . s($generation['detail']) : '') . ')' : '')
         );
 
         $steps[] = self::step(
@@ -107,12 +126,8 @@ class worker_runtime {
         // needs a URL that resolves from the server itself. Defaulting to
         // wwwroot is right far more often than leaving it empty.
         $baseurl = trim((string) get_config($component, 'worker_base_url'));
-        $steps[] = self::step(
-            'baseurl',
-            get_string('runtime:baseurl', $component),
-            $baseurl !== '',
-            $baseurl !== '' ? $baseurl : get_string('runtime:baseurlmissing', $component)
-        );
+        $refusal = $baseurl === '' ? get_string('runtime:baseurlmissing', $component) : worker_target::refusal($baseurl);
+        $steps[] = self::step('baseurl', get_string('runtime:baseurl', $component), $refusal === null, $refusal ?? $baseurl);
 
         // What the installation itself needs from the server: somewhere to
         // write, room to write it, and — only while something still has to be
@@ -146,11 +161,24 @@ class worker_runtime {
     /** @var int Seconds a network check is trusted before it is repeated. */
     public const NETWORK_TTL = 600;
 
+    /** @var bool Whether this page view may ask the network: only the preparation page, where the answer is acted on. */
+    protected static bool $asking = false;
+
+    /**
+     * Let this page view ask the two download hosts, or stop it: every other page shows the last answer.
+     *
+     * @param bool $asking Whether to ask.
+     * @return void
+     */
+    public static function ask_network(bool $asking = true): void {
+        self::$asking = $asking;
+    }
+
     /**
      * What the server must allow before anything can be installed.
      *
      * @param bool $network Whether to check the two download hosts as well.
-     * @return array[] Steps, in the same shape as verify()'s.
+     * @return array<array<mixed>> Steps, in the same shape as verify()'s.
      */
     public static function preflight(bool $network = true): array {
         $component = 'local_catquizlab';
@@ -205,19 +233,21 @@ class worker_runtime {
                     $id,
                     get_string($label, $component),
                     $reach['ok'],
-                    $reach['ok']
-                        ? get_string('preflight:reachable', $component, (object) [
+                    match (true) {
+                        $reach['ok'] => get_string('preflight:reachable', $component, (object) [
                             'host' => parse_url($url, PHP_URL_HOST),
                             'via'  => self::proxy_url() === '' ? get_string('preflight:direct', $component)
                                 : get_string('preflight:viaproxy', $component, self::proxy_display()),
-                        ])
-                        : get_string('preflight:unreachable', $component, (object) [
+                        ]),
+                        !($reach['asked'] ?? true) => get_string('preflight:notasked', $component),
+                        default => get_string('preflight:unreachable', $component, (object) [
                             'host'  => parse_url($url, PHP_URL_HOST),
                             'error' => $reach['error'],
                             'hint'  => self::proxy_url() === ''
                                 ? get_string('preflight:hintnoproxy', $component)
                                 : get_string('preflight:hintproxy', $component, self::proxy_display()),
-                        ])
+                        ]),
+                    }
                 );
             }
         }
@@ -234,20 +264,32 @@ class worker_runtime {
      * whether this particular path serves a page.
      *
      * @param string $url The URL.
-     * @return array{ok: bool, error: string}
+     * @return array{ok: bool, error: string, asked?: bool} With asked false: not known, and this page does not ask.
      */
     public static function reachable(string $url): array {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
         $key = 'preflight_' . md5($url);
-        $cached = json_decode((string) get_config('local_catquizlab', $key), true);
-        if (is_array($cached) && (int) ($cached['at'] ?? 0) > time() - self::NETWORK_TTL) {
-            return ['ok' => (bool) $cached['ok'], 'error' => (string) $cached['error']];
+        $kept = json_decode((string) get_config('local_catquizlab', $key), true);
+        $view = request_mode::read_only();
+        $seen = $view ? \cache::make('local_catquizlab', 'preflight') : null;
+        // A view keeps what it learned in the cache, not in the database (#199: a GET stores nothing). Until 2026122900 it
+        // kept nothing at all: a server without a way out waited for both hosts on every page, twice.
+        $last = is_array($kept) ? $kept : null;
+        $cached = $seen !== null ? $seen->get($key) : null;
+        if (is_array($cached) && (int) ($cached['at'] ?? 0) > (int) ($last['at'] ?? 0)) {
+            $last = $cached;
+        }
+        if ($last !== null && ((int) ($last['at'] ?? 0) > time() - self::NETWORK_TTL || ($view && !self::$asking))) {
+            return ['ok' => (bool) $last['ok'], 'error' => (string) $last['error']];
+        }
+        if ($view && !self::$asking) {
+            // Not known yet, and this page is not the one that asks.
+            return ['ok' => false, 'error' => '', 'asked' => false];
         }
 
-        $curl = new \curl(['ignoresecurity' => true]);
-        $curl->head($url, ['CURLOPT_TIMEOUT' => 10, 'CURLOPT_CONNECTTIMEOUT' => 8]);
+        // Two fixed hosts of the open internet (NPM_PING, BROWSER_HOST), nothing sent with it. A page somebody waits for
+        // does not wait long.
+        $curl = http_client::make();
+        $curl->head($url, ['CURLOPT_TIMEOUT' => $view ? 3 : 10, 'CURLOPT_CONNECTTIMEOUT' => $view ? 2 : 8]);
         $info = $curl->get_info();
         $status = (int) ($info['http_code'] ?? 0);
         $errno = (int) $curl->get_errno();
@@ -255,7 +297,12 @@ class worker_runtime {
         $ok = $errno === 0 && $status > 0;
         $error = $ok ? '' : ($curl->error !== '' ? $curl->error : 'HTTP ' . $status);
 
-        set_config($key, json_encode(['ok' => $ok, 'error' => $error, 'at' => time()]), 'local_catquizlab');
+        $answer = ['ok' => $ok, 'error' => $error, 'at' => time()];
+        if ($seen !== null) {
+            $seen->set($key, $answer);
+        } else {
+            kept_state::put($key, (string) json_encode($answer));
+        }
 
         return ['ok' => $ok, 'error' => $error];
     }
@@ -268,6 +315,7 @@ class worker_runtime {
     public static function forget_network_checks(): void {
         foreach ([self::NPM_PING, self::BROWSER_HOST] as $url) {
             unset_config('preflight_' . md5($url), 'local_catquizlab');
+            \cache::make('local_catquizlab', 'preflight')->delete('preflight_' . md5($url));
         }
     }
 
@@ -327,12 +375,12 @@ class worker_runtime {
     public static function process_user(): string {
         if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
             $info = @posix_getpwuid(posix_geteuid());
-            if (is_array($info) && !empty($info['name'])) {
-                return (string) $info['name'];
+            if (is_array($info) && $info['name'] !== '') {
+                return $info['name'];
             }
         }
 
-        $name = (string) @get_current_user();
+        $name = @get_current_user();
 
         return $name !== '' ? $name : 'www-data';
     }
@@ -376,10 +424,12 @@ class worker_runtime {
     /**
      * Put the runtime in place as far as the plugin can.
      *
-     * @return array{ok: bool, changed: string[], log: string[], steps: array[]}
+     * @return array{ok: bool, changed: string[], log: string[], steps: array<array<mixed>>}
      */
     public static function ensure(): array {
         global $CFG;
+
+        page_guard::require_site();
 
         $component = 'local_catquizlab';
         $changed = [];
@@ -388,7 +438,7 @@ class worker_runtime {
         if (self::$assumed !== null) {
             // Only what needs the network is assumed; the plugin's own setting is made as always.
             if (trim((string) get_config($component, 'worker_base_url')) === '') {
-                set_config('worker_base_url', $CFG->wwwroot, $component);
+                kept_state::put('worker_base_url', $CFG->wwwroot);
                 $changed[] = 'baseurl';
             }
 
@@ -420,7 +470,7 @@ class worker_runtime {
         if (system_health::node_version() === null) {
             $found = self::find_node();
             if ($found !== null) {
-                set_config('worker_node_path', $found, $component);
+                kept_state::put('worker_node_path', $found);
                 $changed[] = 'node';
                 $log[] = get_string('runtime:nodefound', $component, $found);
             } else {
@@ -430,15 +480,19 @@ class worker_runtime {
             }
         }
 
-        if (!system_health::worker_modules_installed() && system_health::node_version() !== null) {
-            $result = self::install_dependencies();
-            $log[] = $result['output'];
-            if ($result['exitcode'] === 0) {
+        runtime_installer::verify_released('setup');
+        if (runtime_generation::switch_pending() && system_health::node_version() !== null) {
+            // The same preparation the upgrade's task makes (#196): beside the old runtime, checked, then released.
+            $result = runtime_installer::prepare(runtime_generation::required());
+            if ($result['state'] === runtime_installer::RELEASED) {
                 $changed[] = 'modules';
+                $changed[] = 'browser';
+            } else {
+                $log[] = get_string('runtime:state_' . ($result['state'] === 'busy' ? 'busy' : $result['state']), $component)
+                    . ($result['reason'] !== '' ? ' (' . $result['reason'] . ')' : '')
+                    . ($result['detail'] !== '' ? ': ' . self::tail($result['detail']) : '');
             }
-        }
-
-        if (!self::browser_present() && system_health::worker_modules_installed()) {
+        } else if (!self::browser_present() && system_health::worker_modules_installed()) {
             $result = worker_launcher::install_browser(worker_launcher::config_from_settings());
             $log[] = self::tail($result['output']);
             if ($result['exitcode'] === 0) {
@@ -447,11 +501,12 @@ class worker_runtime {
         }
 
         if (trim((string) get_config($component, 'worker_base_url')) === '') {
-            set_config('worker_base_url', $CFG->wwwroot, $component);
+            kept_state::put('worker_base_url', $CFG->wwwroot);
             $changed[] = 'baseurl';
         }
 
         $verified = self::verify();
+        worker_access::told($changed);
 
         return [
             'ok'      => $verified['ok'],
@@ -488,7 +543,7 @@ class worker_runtime {
             $version = trim((string) ($output[0] ?? ''));
             if (
                 $exit === 0 && $version !== ''
-                && (int) ltrim(explode('.', $version)[0], 'v') >= system_health::NODE_MAJOR
+                && runtime_generation::node_ok($version)
             ) {
                 return $candidate;
             }
@@ -533,10 +588,12 @@ class worker_runtime {
             }
         }
 
-        // The `npm ci` form where a lockfile exists: it installs exactly what was
-        // tested, which is the difference between a reproducible worker and one
-        // that picked up whatever was newest that morning.
-        $subcommand = is_readable($dir . '/package-lock.json') ? 'ci' : 'install';
+        // Only `npm ci` (#196): exactly what was tested. Without a lockfile there is nothing to install exactly, and
+        // `npm install` would pick up whatever was newest that morning — refused, not fallen back to.
+        if (!is_readable($dir . '/package-lock.json')) {
+            return ['exitcode' => 1, 'output' => get_string('runtime:nolockfile', 'local_catquizlab')];
+        }
+        $subcommand = 'ci';
 
         $command = 'cd ' . escapeshellarg($dir) . ' && ' . worker_launcher::environment_prefix()
             . ' ' . escapeshellarg($npm) . ' ' . $subcommand . ' --no-audit --no-fund';
@@ -545,7 +602,7 @@ class worker_runtime {
         $exitcode = 0;
         @exec($command . ' 2>&1', $output, $exitcode);
 
-        return ['exitcode' => (int) $exitcode, 'output' => self::tail(implode("\n", $output))];
+        return ['exitcode' => $exitcode, 'output' => self::tail(implode("\n", $output))];
     }
 
     /**
@@ -629,9 +686,12 @@ class worker_runtime {
     public static function browser_present(): bool {
         $cache = null;
         foreach (worker_launcher::runtime_environment([]) as $pair) {
-            [$name, $value] = explode('=', $pair, 2);
-            if ($name === 'PUPPETEER_CACHE_DIR') {
-                $cache = $value;
+            $at = strpos($pair, '=');
+            if ($at === false) {
+                continue;
+            }
+            if (substr($pair, 0, $at) === 'PUPPETEER_CACHE_DIR') {
+                $cache = substr($pair, $at + 1);
             }
         }
 
@@ -641,7 +701,7 @@ class worker_runtime {
 
         // A directory is not a browser: an interrupted download leaves one
         // behind, and the worker then fails as if nothing were installed.
-        foreach (glob($cache . '/chrome/*/chrome-linux*/chrome') ?: [] as $binary) {
+        foreach (paths::glob($cache . '/chrome/*/chrome-linux*/chrome') as $binary) {
             if (is_executable($binary)) {
                 return true;
             }
@@ -670,7 +730,7 @@ class worker_runtime {
      * @param string $label What is checked.
      * @param bool $ok Whether it holds.
      * @param string $detail What was found.
-     * @return array
+     * @return array<mixed>
      */
     protected static function step(string $id, string $label, bool $ok, string $detail): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'missing' => !$ok, 'detail' => $detail];

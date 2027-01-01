@@ -53,6 +53,9 @@ RESUME_AT="${RESUME_AT:-}"
 # each repetition with its own name (…-r2); every step also writes the engine traces' spans per request as NDJSON
 # ($name-spans.ndjson: every span by name, question position, request queries; trace_report.php --spans-ndjson).
 REPEAT="${REPEAT:-1}"
+# 0.7.99 (#183 DoD03, D1): STEP_HOOK runs as "$STEP_HOOK begin NAME OUT" before a step and "$STEP_HOOK end NAME OUT"
+# after it (the database's statement statistics, .github/scripts/d1-db.sh); either failing fails the step.
+STEP_HOOK="${STEP_HOOK:-}"
 GATE="${GATE:-1}"
 STALL="${STALL:-300}"
 failed=0
@@ -85,7 +88,7 @@ for step in $steps; do
             # Short sittings, valid by design: four questions end with an SE near 1.0, so the largest SE that still
             # counts is 1.5. With 1.0 (before 0.7.72) every control sitting ended just above it, invalid, and the step
             # failed on "no observations" with every sitting collected (re-audit 19.11.2026).
-            control) args=(--strategy=allsubs --budget=2,4,1,2,0.35,1.5) ;;
+            control) args=(--strategy=allsubs '--budget=2,4,1,2,0.35,1.5') ;;
             # The classical test plays its whole pool, which smoke.php sizes at twice the answer floor: half the floor
             # gives MINANSWERS questions.
             classic) args=(--strategy=classic --minanswers=$(( MINANSWERS / 2 ))) ;;
@@ -101,16 +104,16 @@ for step in $steps; do
         if [ "$kind" = faults ]; then
             # Each sitting: the fifth answer's response lost, the ninth request lost, the twelfth response held back past
             # both waits of the worker — three reconciliations per sitting, one of them a timeout (worker-e2e.yml).
-            envs=(CATQUIZLAB_FAULTS=lostresponse@5,lostrequest@9,slowresponse@12)
+            envs=('CATQUIZLAB_FAULTS=lostresponse@5,lostrequest@9,slowresponse@12')
             extra=(--no-navigation-failures --expect-recovered=$(( persons * 3 )) \
-                --expect-recovered-reasons=submit_cdp_timeout:$persons,submit_connect_failed:$(( persons * 2 )))
+                "--expect-recovered-reasons=submit_cdp_timeout:${persons},submit_connect_failed:$(( persons * 2 ))")
         fi
         if [ "$kind" = resume ]; then
             # First execution: the third answer's response lost (stored), the fourth request lost, then the execution
             # ends; the retry continues the engine attempt with three answers in it, and its third answer's response is
             # lost too — stored, as the engine counts it (six), not as the retry alone would (two).
-            envs=(CATQUIZLAB_FAULTS=lostresponse@3,endexecution@4)
-            extra=(--no-navigation-failures --expect-injected-ends=$persons --expect-recovered=$(( persons * 3 )) \
+            envs=('CATQUIZLAB_FAULTS=lostresponse@3,endexecution@4')
+            extra=(--no-navigation-failures "--expect-injected-ends=$persons" --expect-recovered=$(( persons * 3 )) \
                 --expect-recovered-reasons=submit_connect_failed:$(( persons * 3 )))
         fi
         # Every step starts with the load guard released (0.7.78): a throttle set off by the step before — the faults
@@ -130,10 +133,16 @@ for step in $steps; do
         if [ "$kind" = querylog ]; then
             "$PHP" "$CLI/trace_report.php" --querylog=on > /dev/null
         fi
-        "$PHP" "$CLI/db_health.php" --snapshot > "$OUT/$name-db-before.json" 2>/dev/null
+        hook=0
+        if [ -n "$STEP_HOOK" ]; then
+            # Word-split on purpose: the hook is a command with its arguments ("bash d1-db.sh pgsql").
+            # shellcheck disable=SC2086
+            $STEP_HOOK begin "$name" "$OUT" > "$OUT/$name-hook.txt" 2>&1 || hook=1
+        fi
+        "$PHP" "$CLI/db_health.php" --snapshot > "$OUT/$name-db-before.json" 2> "$OUT/$name-db-before.err"
         from=$(date +%s)
         "$PHP" "$CLI/load_sampler.php" --seconds=$(( MINUTES * 60 + 600 )) ${STATUS_URL:+--status-url="$STATUS_URL"} \
-            > "$OUT/$name-samples.jsonl" 2>/dev/null &
+            > "$OUT/$name-samples.jsonl" 2> "$OUT/$name-samples.err" &
         sampler=$!
         rm -f "$OUT/$name-smoke.json"
         if env "${envs[@]}" timeout $(( MINUTES * 60 + 300 )) "$PHP" "$CLI/smoke.php" "${args[@]}" "${extra[@]}" \
@@ -147,22 +156,26 @@ for step in $steps; do
         # The database under the step, and every uncertain submission's life with its side (#110 AK-CLARA-01; the
         # faults step knows what it injected: lost request → not received, lost and held responses → not delivered).
         "$PHP" "$CLI/db_health.php" --before="$OUT/$name-db-before.json" --from="$from" --until="$until" \
-            > "$OUT/$name-db.json" 2>/dev/null
+            > "$OUT/$name-db.json" 2> "$OUT/$name-db.err"
         expect=()
         if [ "$kind" = faults ]; then
-            expect=(--expect=request_not_received:$persons,response_not_delivered:$(( persons * 2 )))
+            expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
         fi
         if [ "$kind" = resume ]; then
-            expect=(--expect=request_not_received:$persons,response_not_delivered:$(( persons * 2 )))
+            expect=("--expect=request_not_received:${persons},response_not_delivered:$(( persons * 2 ))")
         fi
         "$PHP" "$CLI/cdp_timeline.php" --from="$from" --until="$until" --json "${expect[@]}" > "$OUT/$name-cdp.json" \
-            2>/dev/null
+            2> "$OUT/$name-cdp.err"
         "$PHP" "$CLI/request_report.php" --from="$from" --until="$until" --json --raw="$OUT/$name-requests.csv" \
-            > "$OUT/$name-requests.json" 2>/dev/null
-        "$PHP" "$CLI/capacity_report.php" --hours=1 --json > "$OUT/$name-capacity.json" 2>/dev/null
+            > "$OUT/$name-requests.json" 2> "$OUT/$name-requests.err"
+        if [ -n "$STEP_HOOK" ]; then
+            # shellcheck disable=SC2086
+            $STEP_HOOK end "$name" "$OUT" >> "$OUT/$name-hook.txt" 2>&1 || hook=1
+        fi
+        "$PHP" "$CLI/capacity_report.php" --hours=1 --json > "$OUT/$name-capacity.json" 2> "$OUT/$name-capacity.err"
         # The engine's traces of the step while its sittings still exist: request times by kind, the selector.
         "$PHP" "$CLI/trace_report.php" --from="$from" --until="$until" --json --spans-ndjson="$OUT/$name-spans.ndjson" \
-            > "$OUT/$name-traces.json" 2>/dev/null
+            > "$OUT/$name-traces.json" 2> "$OUT/$name-traces.err"
         experiment=$(python3 -c 'import json,sys
 try: print(int(json.load(open(sys.argv[1])).get("experimentid") or 0))
 except Exception: print(0)' "$OUT/$name-smoke.json")
@@ -175,6 +188,17 @@ except Exception: print(0)' "$OUT/$name-smoke.json")
         if ! python3 "$CLI/load_step_verdict.py" --extras "$OUT/$name-db.json" "$OUT/$name-cdp.json" \
                 "$OUT/$name-traces.json" "${kind:-load}" > "$OUT/$name-extras.txt"; then
             sed 's/^/FAIL: /' "$OUT/$name-extras.txt" >> "$OUT/$name-verdict.txt"
+            result=FAIL
+        fi
+        # What a report wrote to stderr (16.12.2026: they went to /dev/null, and classic-w30's empty trace report showed
+        # no cause): the step keeps the files, the verdict the last lines of any that are not empty.
+        for err in "$OUT/$name"-*.err; do
+            if [ -s "$err" ]; then
+                tail -n 5 "$err" | sed "s|^|NOTE: $(basename "$err"): |" >> "$OUT/$name-verdict.txt"
+            fi
+        done
+        if [ "$hook" = 1 ]; then
+            sed 's/^/FAIL: step hook: /' "$OUT/$name-hook.txt" >> "$OUT/$name-verdict.txt"
             result=FAIL
         fi
         summary=$(python3 - "$OUT/$name-requests.json" "$OUT/$name-samples.jsonl" "$OUT/matrix.jsonl" "$name" "$mode" "$w" \

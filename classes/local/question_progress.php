@@ -81,8 +81,8 @@ class question_progress {
      * One statement for all runs, so that all buckets are of the same moment (one snapshot of the database), plus the
      * runs' limits (preload): a fixed number of queries whatever the number of runs, sittings or questions.
      *
-     * @param array $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
-     * @return array<int, array> Run id => answered (collected), inflight (running), done, persitting, kind (EXACT,
+     * @param mixed[] $runs Run id => anything (the runs to read; their sittings are read here, in the same snapshot).
+     * @return array<int, array<mixed>> Run id => answered (collected), inflight (running), done, persitting, kind (EXACT,
      *      ESTIMATE, BOUND, UNKNOWN), expected (null where UNKNOWN), remaining (null where UNKNOWN), notahead (null
      *      where not a fixed form), secondsperquestion, percent, discarded (retired by a decision), buckets (bucket =>
      *      [sittings or attempts, answers]), sittings (state => count), unbound (open sittings without a binding),
@@ -135,10 +135,12 @@ class question_progress {
         $regular = $verdict(completion_contract::REGULAR);
         // Held by the persisted disposition (0.7.90, #180 AK03): until 0.7.89 any failed or cancelled sitting whose engine
         // attempt was still open; now what the history says, as the sittings table and the queue say it.
-        $held = attempt_scheduler::held_sql('a');
+        $held = attempt_scheduler::held_of_sql('a', $runids);
         [$in1, $p1] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qa');
         [$in2, $p2] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qb');
         [$in3, $p3] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qc');
+        // Those retired with the account they were played with (#215): no attempt of the person's account any more.
+        [$in4, $p4] = $DB->get_in_or_equal($runids, SQL_PARAMS_NAMED, 'qd');
 
         // Open or held with its engine attempt there but the attempt's question usage gone (R2, #180): said apart.
         $nousage = 'aa.id IS NOT NULL AND qu.id IS NULL';
@@ -193,6 +195,17 @@ class question_progress {
                                     THEN 'discarded' ELSE 'unknown' END) u
               GROUP BY u.runid, u.bucket
              UNION ALL
+                SELECT e.runid, k.bucket, COUNT(1) AS n, SUM(e.answers) AS answers, 0 AS runtimems, MAX(e.answers) AS top,
+                       0 AS extra
+                  FROM (SELECT a.runid, COALESCE(aa.questionsattempted, 0) AS answers
+                          FROM {local_catquizlab_retired} x
+                          JOIN {local_catquizlab_attempt} a ON a.id = x.attemptid
+                          JOIN {local_catquizlab_person} p ON p.id = a.personid
+                          JOIN {adaptivequiz_attempt} aa ON aa.id = x.engineattemptid AND aa.userid <> p.moodleuserid
+                         WHERE a.runid {$in4}) e
+            CROSS JOIN (SELECT 'discarded' AS bucket UNION ALL SELECT 'hostall' AS bucket) k
+              GROUP BY e.runid, k.bucket
+             UNION ALL
                 SELECT r.id AS runid, 'hostall' AS bucket, COUNT(aa.id) AS n, SUM(COALESCE(aa.questionsattempted, 0)) AS answers,
                        0 AS runtimems, 0 AS top, 0 AS extra
                   FROM {local_catquizlab_run} r
@@ -202,10 +215,13 @@ class question_progress {
                  WHERE r.id {$in3}
               GROUP BY r.id";
         $out = [];
-        $set = $DB->get_recordset_sql($sql, $p1 + $p2 + $p3);
+        $set = $DB->get_recordset_sql($sql, $p1 + $p2 + $p4 + $p3);
         foreach ($set as $row) {
-            $out[(int) $row->runid][(string) $row->bucket] = ['n' => (int) $row->n, 'answers' => (int) $row->answers,
-                'runtimems' => (int) $row->runtimems, 'top' => (int) $row->top, 'extra' => (int) $row->extra];
+            $had = $out[(int) $row->runid][(string) $row->bucket] ?? ['n' => 0, 'answers' => 0, 'runtimems' => 0, 'top' => 0,
+                'extra' => 0];
+            $out[(int) $row->runid][(string) $row->bucket] = ['n' => $had['n'] + (int) $row->n,
+                'answers' => $had['answers'] + (int) $row->answers, 'runtimems' => $had['runtimems'] + (int) $row->runtimems,
+                'top' => max($had['top'], (int) $row->top), 'extra' => $had['extra'] + (int) $row->extra];
         }
         $set->close();
 
@@ -216,8 +232,8 @@ class question_progress {
      * One run's projection from its buckets.
      *
      * @param int $runid The run.
-     * @param array $b Its buckets.
-     * @return array As for_runs().
+     * @param mixed[] $b Its buckets.
+     * @return array<mixed> As for_runs().
      */
     protected static function project(int $runid, array $b): array {
         $limits = self::limits($runid);
@@ -321,7 +337,7 @@ class question_progress {
             'secondsperquestion' => ($collected['answers'] > 0 && $collected['runtimems'] > 0)
                 ? round(($collected['runtimems'] / 1000) / $collected['answers'], 3) : null,
             // No percentage of an upper bound (#180 AK05): it is no total the sittings move towards.
-            'percent' => $expected && $kind !== self::BOUND ? self::percent($done, $expected) : null,
+            'percent' => (int) $expected !== 0 && $kind !== self::BOUND ? self::percent($done, (int) $expected) : null,
             'discarded' => $b['discarded']['answers'],
             'held' => $b['held']['answers'],
             'unknown' => $b['unknown']['answers'],
@@ -339,8 +355,8 @@ class question_progress {
     /**
      * Sum per-run figures to an experiment's: the kind is the least certain of its runs.
      *
-     * @param array $perrun From for_runs().
-     * @return array done, expected (null where any run is UNKNOWN), remaining, notahead (null unless every run is a
+     * @param mixed[] $perrun From for_runs().
+     * @return array<mixed> done, expected (null where any run is UNKNOWN), remaining, notahead (null unless every run is a
      *      fixed form), kind, percent, discarded, held, unknown, queuedanswered, unbound, ambiguous, diagnostics.
      */
     public static function total(array $perrun): array {
@@ -448,7 +464,7 @@ class question_progress {
             } catch (\Throwable $e) {
                 $definition = [];
             }
-            if ($definition !== [] && isset($definition['strategy'])) {
+            if (is_array($definition) && isset($definition['strategy'])) {
                 $strategy = (string) $definition['strategy'];
                 $out['fixedform'] = strategy_catalog::has($strategy) && strategy_catalog::fixed_form($strategy);
                 $options = test_provisioner::options_from_definition($definition);
@@ -488,7 +504,7 @@ class question_progress {
     /**
      * The most questions a sitting can have: the global maximum, the pool where that is smaller or unlimited.
      *
-     * @param array $limits From limits().
+     * @param mixed[] $limits From limits().
      * @return int 0 where neither is known.
      */
     public static function bound(array $limits): int {
@@ -501,7 +517,41 @@ class question_progress {
         return $pool > 0 ? min($max, $pool) : $max;
     }
 
-    /** @var array<int, array> Per run, its limits, for this request. */
+    /**
+     * Why "100 % of the questions" cannot be right while sittings are open — for the probes that watch a run (#141, #181).
+     *
+     * Questions answered are not sittings ended: when the last answer is stored, its sitting is still to be handed in and
+     * collected. So 100 % with a sitting open stands only where every question is really answered and none waits: each open
+     * run's number of questions is known and reached, and each of its open sittings is in flight or has its trace on the way.
+     *
+     * @param mixed[][] $runs Runs as a probe read them: runid, questions, expected (null: not known), ownsittings (left),
+     *     inflight, tracepending.
+     * @param mixed[][] $later Run => done and questions, where they were read again a moment later.
+     * @return string[] One sentence for each run that contradicts it.
+     */
+    public static function not_complete(array $runs, array $later = []): array {
+        $out = [];
+        foreach ($runs as $run) {
+            $id = (int) $run['runid'];
+            $since = max(0, (int) ($later[$id]['done'] ?? 0) - (int) $run['done']);
+            $waiting = (int) $run['ownsittings'] - (int) $run['inflight'] - (int) $run['tracepending'];
+            $answered = max((int) $run['questions'], (int) ($later[$id]['questions'] ?? 0));
+            if ((int) $run['ownsittings'] - $since <= 0) {
+                continue;
+            }
+            if ($waiting > 0) {
+                $out[] = "run {$id}: {$waiting} sitting(s) wait to be played";
+            } else if ($run['expected'] === null) {
+                $out[] = "run {$id}: how many questions there are is not known";
+            } else if ($answered < (int) $run['expected']) {
+                $out[] = "run {$id}: {$answered} of {$run['expected']} questions answered";
+            }
+        }
+
+        return $out;
+    }
+
+    /** @var array<int, array{fixedform: bool, poolsize: int, maxquestions: int, planned: int}> Per run, its limits. */
     protected static array $limits = [];
 
     /**

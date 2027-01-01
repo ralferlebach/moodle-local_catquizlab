@@ -25,6 +25,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -50,8 +51,7 @@ test('the form hides and disables what does not apply, and checks budgets agains
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // The classical test alone: no question budget, no subscales — hidden and disabled.
@@ -90,8 +90,10 @@ test('the form hides and disables what does not apply, and checks budgets agains
     await page.fill('#id_subscalemin', '3');
     await page.fill('#id_subscalemax', '5');
 
-    // The sweep replaces the choice above, and says so.
-    await expect(page.locator('#id_strategy')).toBeDisabled();
+    // The sweep replaces the choice above and says so; the base strategy stays
+    // operable and is described by the note (#191 AK01).
+    await expect(page.locator('#id_strategy')).toBeEnabled();
+    await expect(page.locator('#id_strategy')).toHaveAttribute('aria-describedby', /catquizlab-na-strategy/);
     await expect(page.locator('[data-catquizlab-na="strategy"]')).toContainText('Infer all subscales');
     // The classical test's row still has no question budget; allsubs's row is shown.
     await expect(page.locator('#id_perstrategy_classic_globalmax')).toBeDisabled();
@@ -133,8 +135,7 @@ test('the preview computes from the form without saving; saving and creating run
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // One primary action (#126): save and create the runs; saving alone and the preview beside it.
@@ -184,8 +185,7 @@ test('the runs the preview announces are the runs that are created (#126, 0.7.50
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     // A 2-level sweep of the global budget, entered in the form.
@@ -234,8 +234,7 @@ test('#159: log-normal discrimination as three coupled inputs with a live densit
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
 
     const mu = '#id_lognormalmu';
@@ -245,13 +244,23 @@ test('#159: log-normal discrimination as three coupled inputs with a live densit
     const text = page.locator('[data-region="catquizlab-lognormal-text"]');
     const num = async(selector) => Number((await page.inputValue(selector)).replace(',', '.'));
 
-    // A new experiment: μlog 0, σlog 0.3, E(a) ≈ 1.046028, the curve drawn with its text alternative.
+    // A new experiment (#192): μlog 0.1, σlog 0.3, E(a) = exp(0.145) ≈ 1.156040, 1000 DigiTwins per replication.
     await page.selectOption('#id_discriminationdist', 'lognormal');
-    expect(await num(mu)).toBe(0);
+    expect(await num(mu)).toBeCloseTo(0.1, 9);
     expect(await num(sigma)).toBeCloseTo(0.3, 9);
-    expect(await num(mean)).toBeCloseTo(1.046028, 6);
+    expect(await num(mean)).toBeCloseTo(1.156040, 6);
+    expect(await page.inputValue('#id_personcount')).toBe('1000');
     await expect(svg).toHaveAttribute('data-state', 'curve');
-    await expect(text).toContainText('E(a) = 1.046028');
+    await expect(text).toContainText('E(a) = 1.15604');
+    // The other decimal mark is read, and shown in the language's once committed (#192); the value is the same.
+    await type(page, mu, '0,1');
+    await page.locator(mu).blur();
+    await expect(page.locator(mu)).toHaveValue('0.1');
+    expect(await num(mean)).toBeCloseTo(1.156040, 6);
+    // Ambiguous: not a number, not 0.
+    await type(page, mu, '1.000,5');
+    await expect(page.locator(mean)).toHaveValue('');
+    await type(page, mu, '0');
     await expect(svg.locator('[data-role="mean"]')).toHaveCount(1);
     await expect(svg.locator('[data-role="interval"]')).toHaveCount(1);
     await expect(svg).toContainText('Item discrimination a');
@@ -323,8 +332,7 @@ test('#159: keyboard, decimal comma, a phone, 1PL, and the three reference cases
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
     await page.selectOption('#id_discriminationdist', 'lognormal');
 
@@ -414,8 +422,7 @@ test('#159 AK-12: the axis fits narrow and strongly skewed distributions, said i
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
     await page.goto('/local/catquizlab/experiment.php', {waitUntil: 'networkidle'});
     await page.selectOption('#id_discriminationdist', 'lognormal');
     const svg = page.locator('[data-region="catquizlab-lognormal-svg"]');

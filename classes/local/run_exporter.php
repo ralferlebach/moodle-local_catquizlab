@@ -120,7 +120,7 @@ class run_exporter {
      *
      * @param int $runid The anchor run id (for the file name and log).
      * @param string $dataset The dataset name.
-     * @param array $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @param string[] $formats The formats.
      * @return string[] The stored file names.
      */
@@ -159,7 +159,7 @@ class run_exporter {
      * Render the table in the given text format, or null if unsupported here.
      *
      * @param string $format The format.
-     * @param array $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @return string|null
      */
     protected static function render(string $format, array $table): ?string {
@@ -183,7 +183,7 @@ class run_exporter {
      * Render a spreadsheet to a temp file and return its bytes, or null.
      *
      * @param string $format xlsx or ods.
-     * @param array $table The columns/rows table.
+     * @param mixed[] $table The columns/rows table.
      * @return string|null
      */
     protected static function render_spreadsheet(string $format, array $table): ?string {
@@ -222,7 +222,7 @@ class run_exporter {
             '/',
             $filename
         );
-        if ($existing) {
+        if ($existing instanceof \stored_file) {
             $existing->delete();
         }
         $fs->create_file_from_string($filerecord, $content);
@@ -242,7 +242,7 @@ class run_exporter {
      * The export files stored for a run, newest first, with their download links (#121).
      *
      * @param int $runid The run.
-     * @return array[] filename, size, modified, url.
+     * @return array<array<mixed>> filename, size, modified, url.
      */
     public static function stored_files(int $runid): array {
         $context = \context_system::instance();

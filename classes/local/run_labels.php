@@ -35,7 +35,7 @@ class run_labels {
      * The labels of these runs.
      *
      * @param int[] $runids The runs.
-     * @return array<int, array> Run id => runid, runurl, experimentid, experimentname (shortened), experimentfull
+     * @return array<int, array<mixed>> Run id => runid, runurl, experimentid, experimentname (shortened), experimentfull
      *      (whole), experimenturl, strategy, strategylabel, cellkey, label (all of it in words). Names are filtered
      *      plain text: the templates escape them, once.
      */

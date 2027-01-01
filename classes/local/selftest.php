@@ -44,7 +44,7 @@ class selftest {
     /**
      * Run every check, in the order each depends on the last.
      *
-     * @return array{ok: bool, checks: array[], summary: string}
+     * @return array{ok: bool, checks: array<array<mixed>>, summary: string}
      */
     public static function run(): array {
         $component = 'local_catquizlab';
@@ -79,7 +79,7 @@ class selftest {
      * The worker's access, as configuration.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_access(string $component): array {
         $access = worker_access::verify();
@@ -100,12 +100,9 @@ class selftest {
      * Every one of those leaves the setting looking correct.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_webservice(string $component): array {
-        global $CFG;
-        require_once($CFG->libdir . '/filelib.php');
-
         $token = (string) get_config('local_catquizlab', 'worker_token');
         if ($token === '') {
             return self::row(
@@ -116,16 +113,14 @@ class selftest {
             );
         }
 
-        $base = (string) get_config('local_catquizlab', 'worker_base_url') ?: $CFG->wwwroot;
-        $url = rtrim($base, '/') . '/webservice/rest/server.php';
-
-        // Moodle's curl blocks local addresses by default, which is right for
-        // a URL a user supplied and wrong here: this is the site calling
-        // itself, at the address the worker is configured to use. Without the
-        // exemption the check reports "The URL is blocked" as a service
-        // failure, which sends somebody looking at the token.
-        $curl = new \curl(['ignoresecurity' => true]);
-        $curl->setopt(['CURLOPT_TIMEOUT' => 20, 'CURLOPT_CONNECTTIMEOUT' => 10]);
+        // To the address the worker is configured to use, when that is this site, and to no other (worker_target).
+        $base = worker_target::url();
+        $refusal = worker_target::refusal($base);
+        if ($refusal !== null) {
+            return self::row('webservice', get_string('selftest:webservice', $component), false, $refusal);
+        }
+        $url = $base . '/webservice/rest/server.php';
+        $curl = worker_target::client();
         $response = $curl->post($url, self::probe_request($token));
 
         $errno = $curl->get_errno();
@@ -134,7 +129,7 @@ class selftest {
                 'webservice',
                 get_string('selftest:webservice', $component),
                 false,
-                get_string('selftest:unreachable', $component, $base)
+                get_string('selftest:unreachable', $component, $base) . ' ' . $curl->error
             );
         }
 
@@ -170,7 +165,7 @@ class selftest {
                 get_string('selftest:webservice', $component),
                 false,
                 get_string('selftest:badresponse', $component)
-                    . ' ' . \core_text::substr(trim(json_encode($decoded)), 0, 120)
+                    . ' ' . \core_text::substr(trim((string) json_encode($decoded)), 0, 120)
             );
         }
 
@@ -185,11 +180,11 @@ class selftest {
     /**
      * The web service call of the check: a read, in the worker's service, with the worker's capability.
      *
-     * It asks where a sitting stands that does not exist (sitting_state, sitting 0). That needs everything a claim
-     * needs (the token, the account, the service, the capability) and changes nothing. Until 0.7.66 it was a real
-     * job_claim as worker "selftest": where work was waiting, the check took a sitting, held it until its lease lapsed
-     * (about nine minutes) and then queued it for a retry; since the one rule for the execution line (#163) it held
-     * the line with it, for every experiment behind it (Interface E2E, 2026-11-16: about sixteen minutes).
+     * It asks where a sitting stands that does not exist (sitting_state, sitting 0) and is told that it does not hold it. That
+     * needs everything a claim needs (the token, the account, the service, the capability) and changes nothing. Until 0.7.66
+     * it was a real job_claim as worker "selftest": where work was waiting, the check took a sitting, held it until its lease
+     * lapsed (about nine minutes) and then queued it for a retry; since the one rule for the execution line (#163) it held the
+     * line with it, for every experiment behind it (Interface E2E, 2026-11-16: about sixteen minutes).
      *
      * @param string $token The stored worker token.
      * @return array<string, string|int> The fields of the POST.
@@ -200,6 +195,8 @@ class selftest {
             'wsfunction'         => self::PROBE_FUNCTION,
             'moodlewsrestformat' => 'json',
             'attemptid'          => 0,
+            'workerid'           => 'selftest',
+            'executionid'        => 0,
         ];
     }
 
@@ -207,7 +204,7 @@ class selftest {
      * Node and the worker's dependencies.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_runtime(string $component): array {
         $runtime = worker_runtime::verify();
@@ -229,7 +226,7 @@ class selftest {
      * worker failed as the web server user, over a cache path.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_browser(string $component): array {
         $result = worker_launcher::self_test(worker_launcher::config_from_settings());
@@ -250,15 +247,15 @@ class selftest {
      * The experiment course, present and usable.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_course(string $component): array {
         global $DB;
 
         $courseid = (int) get_config('local_catquizlab', 'experimentcourseid');
-        $course = $courseid > 0 ? $DB->get_record('course', ['id' => $courseid]) : null;
+        $course = $courseid > 0 ? $DB->get_record('course', ['id' => $courseid]) : false;
 
-        if (!$course) {
+        if ($course === false) {
             return self::row(
                 'course',
                 get_string('selftest:course', $component),
@@ -290,7 +287,7 @@ class selftest {
      * The pipeline task, executed here and now.
      *
      * @param string $component For the strings.
-     * @return array
+     * @return array<mixed>
      */
     protected static function check_task(string $component): array {
         $task = \core\task\manager::get_scheduled_task(setup_wizard::TASK);
@@ -338,7 +335,7 @@ class selftest {
      * @param string $label What was tried.
      * @param bool $ok Whether it worked.
      * @param string $detail What came back.
-     * @return array
+     * @return array<mixed>
      */
     protected static function row(string $id, string $label, bool $ok, string $detail): array {
         return ['id' => $id, 'label' => $label, 'ok' => $ok, 'failed' => !$ok, 'detail' => $detail];

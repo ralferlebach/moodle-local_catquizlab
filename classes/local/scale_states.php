@@ -66,7 +66,7 @@ class scale_states {
     /**
      * Whether a sitting's trace has the engine's record of state changes.
      *
-     * @param array $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @return bool
      */
     public static function recorded(array $trace): bool {
@@ -81,9 +81,9 @@ class scale_states {
      * question (step 0) are the state the sitting starts from, and are in force
      * at step 1.
      *
-     * @param array $trace The sitting's trace.
+     * @param mixed[] $trace The sitting's trace.
      * @param int $steps The number of steps of the sitting.
-     * @return array[]|null Step (1-based) => scale id => state; null where the engine recorded no changes.
+     * @return array<array<mixed>>|null Step (1-based) => scale id => state; null where the engine recorded no changes.
      */
     public static function by_step(array $trace, int $steps): ?array {
         if (!self::recorded($trace)) {
@@ -96,7 +96,7 @@ class scale_states {
             if (!isset($event['step'], $event['scaleid'], $event['event']) || !in_array($event['event'], self::EVENTS, true)) {
                 continue;
             }
-            $events[(int) $event['step']][] = [(int) $event['scaleid'], (string) $event['event']];
+            $events[(int) $event['step']][] = [(int) $event['scaleid'], $event['event']];
         }
         ksort($events);
 
@@ -145,7 +145,7 @@ class scale_states {
     /**
      * How many scales were in each state after a step.
      *
-     * @param array $states Scale id => state, one entry of by_step().
+     * @param mixed[] $states Scale id => state, one entry of by_step().
      * @return array{active: int, locked: int, dropped: int, inactive: int}
      */
     public static function counts(array $states): array {
@@ -162,11 +162,12 @@ class scale_states {
     /**
      * The course of one scale's state over a sitting, as runs: from which step to which it was in which state.
      *
-     * @param array[] $bystep From by_step().
+     * @param mixed[][] $bystep From by_step().
      * @param int $scaleid The scale.
-     * @return array[] Each: from, to (steps, inclusive), state. Empty where the scale was never in the selection.
+     * @return array<array<mixed>> Each: from, to (steps, inclusive), state. Empty where the scale was never in the selection.
      */
     public static function course(array $bystep, int $scaleid): array {
+        /** @var list<array{from: int, to: int, state: mixed}> $runs */
         $runs = [];
         foreach ($bystep as $step => $states) {
             $state = $states[$scaleid] ?? null;
@@ -174,8 +175,8 @@ class scale_states {
                 continue;
             }
             $last = count($runs) - 1;
-            if ($last >= 0 && $runs[$last]['state'] === $state && $runs[$last]['to'] === $step - 1) {
-                $runs[$last]['to'] = $step;
+            if ($last >= 0 && $runs[$last]['state'] === $state && $runs[$last]['to'] === (int) $step - 1) {
+                $runs[$last]['to'] = (int) $step;
             } else {
                 $runs[] = ['from' => (int) $step, 'to' => (int) $step, 'state' => $state];
             }
@@ -187,7 +188,7 @@ class scale_states {
     /**
      * A course as a sentence: "steps 1–7 active; from step 8 dropped".
      *
-     * @param array[] $runs From course().
+     * @param mixed[][] $runs From course().
      * @param int $laststep The sitting's last step.
      * @return string
      */

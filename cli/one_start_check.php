@@ -63,7 +63,9 @@ if ($options['help']) {
     exit(0);
 }
 global $DB;
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 $t0 = time();
 $timeline = [];
 $say = static function (string $what) use (&$timeline, $t0): void {
@@ -87,9 +89,15 @@ $cron = static function () use ($cronphp, $cronlog): void {
 };
 
 // The installation, not the experiment (#151 AK5: a ready installation is the premise): as the smoke test does.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -134,6 +142,9 @@ $every = max(5, (int) $options['every']);
 $config = \local_catquizlab\local\worker_launcher::config_from_settings();
 while (time() < $deadline) {
     $status = experiment_status::snapshot($experimentid, true);
+    if ($status === null) {
+        cli_error('Experiment ' . $experimentid . ' is gone.');
+    }
     if ($status['phase'] !== $phase) {
         $phase = $status['phase'];
         $say("phase {$phase} — {$status['sittings']}");
@@ -162,7 +173,7 @@ while (time() < $deadline) {
     if (!$paused && (int) $options['cronpause'] > 0 && (int) $status['progress']['now']['workers'] > 0) {
         $paused = true;
         $say('cron stopped for ' . (int) $options['cronpause'] . ' s');
-        sleep((int) $options['cronpause']);
+        sleep(max(0, (int) $options['cronpause']));
         $say('cron started again');
         continue;
     }

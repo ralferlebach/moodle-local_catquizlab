@@ -150,6 +150,53 @@ final class experiment_container_test extends \advanced_testcase {
     }
 
     /**
+     * A crash between the section and its assignment leaves neither (re-audit 11.12.2026, #186): no section nobody owns,
+     * and the next setup creates exactly one.
+     *
+     * @return void
+     */
+    public function test_a_crash_after_the_section_leaves_no_orphan(): void {
+        global $DB;
+        $this->resetAfterTest();
+        // The rollback under test must be a real one, not nested in the test's own reset transaction.
+        $this->preventResetByRollback();
+        $this->setAdminUser();
+
+        $course = $this->getDataGenerator()->create_course();
+        set_config('experimentcourseid', $course->id, 'local_catquizlab');
+        $experiment = $this->experiment();
+        $sectionsbefore = $DB->count_records('course_sections', ['course' => $course->id]);
+
+        experiment_container::$faults['aftersection'] = static function (int $sectionid): void {
+            throw new \moodle_exception('error', 'error', '', null, 'crash after section ' . $sectionid);
+        };
+        try {
+            experiment_container::provision((int) $experiment->id);
+            $this->fail('the crash was not raised');
+        } catch (\moodle_exception $e) {
+            $this->assertStringContainsString('crash after section', (string) $e->debuginfo);
+        } finally {
+            experiment_container::$faults = [];
+        }
+        $this->assertSame(
+            $sectionsbefore,
+            $DB->count_records('course_sections', ['course' => $course->id]),
+            'no section left behind'
+        );
+        $this->assertEmpty($DB->get_field('local_catquizlab_experiment', 'sectionid', ['id' => $experiment->id]));
+
+        $done = experiment_container::provision((int) $experiment->id);
+        $again = experiment_container::provision((int) $experiment->id);
+        $this->assertTrue($done['ok']);
+        $this->assertSame($done['sectionid'], $again['sectionid']);
+        $this->assertSame($sectionsbefore + 1, $DB->count_records('course_sections', ['course' => $course->id]));
+        $this->assertSame(
+            $done['sectionid'],
+            (int) $DB->get_field('local_catquizlab_experiment', 'sectionid', ['id' => $experiment->id])
+        );
+    }
+
+    /**
      * Two experiments get one section each in the same course.
      *
      * @return void

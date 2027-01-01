@@ -13,6 +13,8 @@
 /makefile           export-ignore
 /phpcs.xml          export-ignore
 /.phpcsignore       export-ignore
+/phpunit.xml        export-ignore
+/phpunit-11.xml     export-ignore
 /tools              export-ignore
 
 # --- Never distribute: internal documentation -----------------------------
@@ -20,8 +22,101 @@
 # documentation. README.md and CHANGELOG.md ship (they are top level).
 /docs               export-ignore
 
-# Everything not listed above ships — in particular /worker, /tests and
-# /lang, so distribution QA and maintainers can run the Moodle-native tests.
+# --- Never distribute: tests and the commands they are run with ------------
+# The tests, their fixtures and the commands that build test data, play whole
+# acceptance runs or measure are run from a checkout, by CI and by developers.
+# Some of them exhaust memory or processes on purpose: they have no place on a
+# server that people reach. What stays under /cli is for operating a site.
+# This list is also what the coverage check calls "tools": shown as a layer of
+# its own, never left out in silence (.github/scripts/coverage_check.py).
+/tests              export-ignore
+/worker/test        export-ignore
+/worker/testlib     export-ignore
+/worker/watch_progress.js export-ignore
+/worker/.gitignore  export-ignore
+/cli/accept_exports.php export-ignore
+/cli/accept_logs.php export-ignore
+/cli/admission_check.php export-ignore
+/cli/bench_http.php export-ignore
+/cli/bench_http_prepend.php export-ignore
+/cli/bench_progress.php export-ignore
+/cli/bench_ui.php export-ignore
+/cli/capacity_probe.php export-ignore
+/cli/claim_bench.php export-ignore
+/cli/claim_race.php export-ignore
+/cli/clara_bench.py export-ignore
+/cli/clara_reference.py export-ignore
+/cli/classic_reference_e2e.php export-ignore
+/cli/classic_reference_e2e.sh export-ignore
+/cli/continue_check.php export-ignore
+/cli/contract_matrix.sh export-ignore
+/cli/deep_delete_check.php export-ignore
+/cli/e2e_prepare.php export-ignore
+/cli/engine_bench.sh export-ignore
+/cli/engine_session_seed.php export-ignore
+/cli/eta_load_compare.py export-ignore
+/cli/eta_load_compare.sh export-ignore
+/cli/experiment.json export-ignore
+/cli/export_lifecycle.php export-ignore
+/cli/failure_policy_check.php export-ignore
+/cli/golden_pairs.php export-ignore
+/cli/hold_sitting_check.php export-ignore
+/cli/identity_race.php export-ignore
+/cli/isolation_check.php export-ignore
+/cli/isolation_site.php export-ignore
+/cli/legacy_recovery_check.php export-ignore
+/cli/line_order_check.php export-ignore
+/cli/load_matrix.sh export-ignore
+/cli/load_sampler.php export-ignore
+/cli/load_step_verdict.py export-ignore
+/cli/long_run_check.php export-ignore
+/cli/long_run_segment.php export-ignore
+/cli/materialise_profile.php export-ignore
+/cli/measure_results.php export-ignore
+/cli/one_start_check.php export-ignore
+/cli/oneshot_c_suite.sh export-ignore
+/cli/oneshot_d_eta.sh export-ignore
+/cli/paired_resume_check.php export-ignore
+/cli/phase_profile.php export-ignore
+/cli/phase_request.php export-ignore
+/cli/probe_log_secrets.php export-ignore
+/cli/race_collect.php export-ignore
+/cli/readiness_adapters.php export-ignore
+/cli/recovery_cases.php export-ignore
+/cli/resume_check.php export-ignore
+/cli/scan_get_secrets.php export-ignore
+/cli/scan_logs_for_secrets.php export-ignore
+/cli/scheduler_check.php export-ignore
+/cli/se_check.php export-ignore
+/cli/se_paired.php export-ignore
+/cli/se_paired.sh export-ignore
+/cli/se_unanswered.sh export-ignore
+/cli/seed_failed_attempt.php export-ignore
+/cli/seed_legacy_recovery.php export-ignore
+/cli/seed_log_entry.php export-ignore
+/cli/seed_modes.php export-ignore
+/cli/seed_plain_user.php export-ignore
+/cli/seed_progress.php export-ignore
+/cli/seed_question_progress.php export-ignore
+/cli/seed_reference.php export-ignore
+/cli/seed_remeasure.php export-ignore
+/cli/seed_request_trace.php export-ignore
+/cli/seed_restart.php export-ignore
+/cli/seed_results.php export-ignore
+/cli/seed_results_scale.php export-ignore
+/cli/seed_setup_failure.php export-ignore
+/cli/seed_vanished_trace.php export-ignore
+/cli/smoke.php export-ignore
+/cli/smoke_all.sh export-ignore
+/cli/timeout_recovery_check.php export-ignore
+/cli/trace_matrix.sh export-ignore
+/cli/trace_matrix_check.py export-ignore
+/cli/trace_matrix_compare.py export-ignore
+/cli/trace_volume_check.php export-ignore
+/cli/upgrade_check.php export-ignore
+
+# Everything not listed above ships — in particular /worker, /lang and the AMD
+# sources. The content is checked by tools/release_archive.py.
 
 # --- Byte for byte: the reference artifacts of #170 DoD 2 --------------------
 # Their SHA-256 is checked in CI (cli/clara_reference.py); no line-ending or

@@ -22,6 +22,9 @@
  * Prints PLAIN_USER=<username> and PLAIN_PASSWORD=<password>; the password is
  * random for every call, and the user is created on a test site only.
  *
+ * With --role=view somebody who may look, with --role=operate somebody who may run experiments as well, neither with a
+ * right for the whole installation or for deleting (the matrix of actions, tests/playwright/actions_matrix.spec.js).
+ *
  * @package    local_catquizlab
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
@@ -34,7 +37,10 @@ require_once($CFG->libdir . '/clilib.php');
 
 global $DB;
 
-$username = 'catlabplain';
+[$options] = cli_get_params(['role' => 'none']);
+$rights = ['none' => [], 'view' => ['manage', 'view'], 'operate' => ['manage', 'view', 'execute']][(string) $options['role']]
+    ?? cli_error('--role must be none, view or operate');
+$username = 'catlab' . ($rights === [] ? 'plain' : $options['role']);
 $password = 'Plain#' . random_string(10);
 
 $user = $DB->get_record('user', ['username' => $username, 'mnethostid' => $CFG->mnet_localhost_id]);
@@ -45,7 +51,16 @@ if (!$user) {
     ];
     $user->id = \local_catquizlab\local\core_compat::create_user($user, false, false);
 }
-update_internal_user_password($DB->get_record('user', ['id' => $user->id]), $password);
+update_internal_user_password($DB->get_record('user', ['id' => $user->id], '*', MUST_EXIST), $password);
+if ($rights !== []) {
+    $context = \context_system::instance();
+    $roleid = (int) $DB->get_field('role', 'id', ['shortname' => $username])
+        ?: create_role('CatQuizLab test: ' . $options['role'], $username, '');
+    foreach ($rights as $right) {
+        assign_capability('local/catquizlab:' . $right, CAP_ALLOW, $roleid, $context->id, true);
+    }
+    role_assign($roleid, $user->id, $context->id);
+}
 
 cli_writeln('PLAIN_USER=' . $username);
 cli_writeln('PLAIN_PASSWORD=' . $password);

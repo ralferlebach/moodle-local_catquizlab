@@ -68,6 +68,8 @@ use local_catquizlab\local\worker_registry;
     'expect-recovered' => 0,
     'expect-recovered-reasons' => '',
     'expect-server-errors' => 0,
+    'expect-reopened' => 0,
+    'expect-answers' => 0,
     'budget' => '',
     'pool' => 0,
     'require-all' => false,
@@ -118,6 +120,10 @@ Options:
                        exactly N executions failed on the server error a test asked for, each with its primary
                        error kept and classed as transient (http_error), none held, no run paused, every sitting in
                        one engine attempt and question usage, every question answered exactly once (#187 DoD02).
+  --expect-reopened=N  With CATQUIZLAB_FAULTS=…resumeerror@1 on a test site: exactly N pages failed once on the server
+                       error a test asked for and opened when the same execution tried again; no execution failed on
+                       it, none used a try for it, and the server's own line of the error is kept (#216).
+  --expect-answers=N   Every collected sitting has exactly N different questions, each answered once (#216).
   --keep               Leave the experiment behind for inspection.
   --summary=FILE       What the test came to, as JSON in FILE, however it ends: the experiment, sittings queued,
                        collected and failed at the time limit and after it, every sitting not finished at the limit with
@@ -135,7 +141,7 @@ EOT);
     exit(0);
 }
 
-$GLOBALS['USER'] = get_admin();
+$GLOBALS['USER'] = \local_catquizlab\local\cli_admin::user();
 
 // One at a time. Two of these running together defer each other's queues and
 // share the worker slots, so each waits out its timeout on the other's work and
@@ -153,6 +159,9 @@ if (!$lock) {
 register_shutdown_function(static function () use ($lock): void {
     $lock->release();
 });
+
+// Workers of an earlier check keep that one's faults for as long as they live (#201): none of them plays this one.
+\local_catquizlab\local\check_workers::begin();
 
 $strategy = (string) $options['strategy'];
 $persons = max(1, (int) $options['persons']);
@@ -203,10 +212,16 @@ cli_heading('CatQuizLab smoke test: ' . $strategy);
 // stopped being enough when readiness grew to cover the worker switch, the PHP
 // binary and the browser cache. A test script that cannot prepare its own
 // installation reports the job's setup, not the plugin.
-$base = getenv('CATLAB_BASE_URL') ?: ($CFG->wwwroot ?: 'http://127.0.0.1:8000');
+$base = (string) getenv('CATLAB_BASE_URL');
+if ($base === '') {
+    $base = (string) $CFG->wwwroot !== '' ? (string) $CFG->wwwroot : 'http://127.0.0.1:8000';
+}
 set_config('worker_base_url', rtrim($base, '/'), 'local_catquizlab');
 
-$node = getenv('CATLAB_NODE') ?: trim((string) @exec('command -v node 2>/dev/null'));
+$node = (string) getenv('CATLAB_NODE');
+if ($node === '') {
+    $node = trim((string) @exec('command -v node 2>/dev/null'));
+}
 if ($node !== '' && is_executable($node)) {
     set_config('worker_node_path', $node, 'local_catquizlab');
 }
@@ -286,6 +301,10 @@ $definition['pool']['scales'] = [
     'subcategories'    => $subscales,
     'itemspersubscale' => $peritem,
 ];
+// The pool as made, in the summary before anything is played (re-audit 2026121800 5.3): a classical sitting answers all
+// of it, so a long run checks its traces against this, and D1 checks it against the effective count its plan
+// manifested (d1-segment.sh) — 2502 for 2500 nominal answers over three subscales, never the nominal count.
+smoke_summary(['poolitems' => $peritem * $subscales, 'subscales' => $subscales, 'minanswers' => $minanswers]);
 
 $definition['budgets']['global'] = [
     'minitems' => $minanswers,
@@ -631,6 +650,7 @@ if ($notfinished > 0) {
         smoke_release_own($held);
     });
     $waituntil = time() + 240;
+    $inplay = 0;
     while (($inplay = smoke_in_play($experimentid)) > 0 && time() < $waituntil) {
         sleep(5);
     }
@@ -870,7 +890,7 @@ if ($expectrecovered > 0) {
     }
     // Exactly as many of each kind as were injected (#110): a slow response is one reconciliation, never a loop of
     // timeouts and retries.
-    $byreason = array_count_values(array_map(static fn($row): string => (string) $row->reasoncode, $recovered));
+    $byreason = array_count_values(array_map(static fn(\stdClass $row): string => (string) $row->reasoncode, $recovered));
     foreach (array_filter(explode(',', (string) $options['expect-recovered-reasons'])) as $expected) {
         [$code, $n] = array_pad(explode(':', trim($expected), 2), 2, '0');
         $got = $byreason[$code] ?? 0;
@@ -900,12 +920,89 @@ if ($expectrecovered > 0) {
     }
 }
 
+// Issue #216 AK01: a page that failed once and opened on the second try is no failed execution. What it must leave is the
+// evidence: one row a page with the HTTP 500, and the server's own first failure of that execution, asked for by the test.
+$expectreopened = (int) $options['expect-reopened'];
+if ($expectreopened > 0) {
+    $reopened = $DB->get_records_sql(
+        "SELECT l.id, l.attemptid, l.tryno, l.executionid, l.diagnosis, l.detail
+           FROM {local_catquizlab_attemptlog} l
+           JOIN {local_catquizlab_run} r ON r.id = l.runid
+          WHERE r.experimentid = :experimentid AND l.outcome = :recovered AND l.reasoncode = :code
+       ORDER BY l.id",
+        ['experimentid' => $experimentid, 'recovered' => \local_catquizlab\local\attempt_history::RECOVERED,
+            'code' => \local_catquizlab\local\attempt_history::PAGE_REOPENED]
+    );
+    $sittings = [];
+    foreach ($reopened as $row) {
+        $page = (array) ((json_decode((string) $row->diagnosis, true) ?: [])['reopening'] ?? []);
+        step('sitting ' . $row->attemptid . ' try ' . $row->tryno . ' (execution #' . $row->executionid . '): ' . $row->detail);
+        if ((array) ($page['statuses'] ?? []) !== [500] || (int) ($page['opened'] ?? 0) !== 2) {
+            cli_error('Sitting ' . $row->attemptid . ': one HTTP 500 and a second opening expected, found '
+                . json_encode($page) . '.');
+        }
+        // The execution that met the error is the one that finished: no failure beside it, no further try.
+        $of = ['executionid' => $row->executionid];
+        $ends = $DB->get_records('local_catquizlab_attemptlog', $of, 'id', 'id, outcome, diagnosis');
+        $outcomes = array_column($ends, 'outcome');
+        if (
+            !in_array(\local_catquizlab\local\attempt_history::COLLECTED, $outcomes, true)
+            || in_array(\local_catquizlab\local\attempt_history::FAILED, $outcomes, true)
+        ) {
+            cli_error('Execution #' . $row->executionid . ' did not go on to its end after the page opened: '
+                . implode(', ', $outcomes) . '.');
+        }
+        $kept = false;
+        foreach ($ends as $end) {
+            $first = (array) ((json_decode((string) $end->diagnosis, true) ?: [])['earlierfailure'] ?? []);
+            $kept = $kept || ((int) ($first['status'] ?? 0) === 500
+                && (string) ($first['exception']['errorcode'] ?? '') === 'testfault');
+        }
+        if (!$kept) {
+            cli_error('Execution #' . $row->executionid . ': the server\'s own line of the error is lost.');
+        }
+        $tries = (int) $DB->get_field('local_catquizlab_attempt', 'tries', ['id' => $row->attemptid]);
+        if ($tries !== (int) $row->tryno) {
+            cli_error('Sitting ' . $row->attemptid . ' used ' . $tries . ' tries, the page opened again in try '
+                . $row->tryno . '.');
+        }
+        $sittings[(int) $row->attemptid] = true;
+    }
+    if (count($reopened) !== $expectreopened || count($sittings) !== $expectreopened) {
+        cli_error(count($reopened) . ' page(s) opened again in ' . count($sittings) . ' sitting(s), exactly '
+            . $expectreopened . ' expected, one a sitting.');
+    }
+}
+$expectanswers = (int) $options['expect-answers'];
+if ($expectanswers > 0) {
+    $played = $DB->get_records_sql(
+        "SELECT a.id, a.engineattemptid
+           FROM {local_catquizlab_attempt} a
+           JOIN {local_catquizlab_run} r ON r.id = a.runid
+          WHERE r.experimentid = :experimentid",
+        ['experimentid' => $experimentid]
+    );
+    foreach ($played as $sitting) {
+        $check = \local_catquizlab\local\sitting_integrity::check((int) $sitting->engineattemptid);
+        if (!$check['ok'] || (int) $check['answered'] !== $expectanswers || (int) $check['distinct'] !== $expectanswers) {
+            cli_error('Sitting ' . $sitting->id . ': ' . $check['answered'] . ' answered, ' . $check['distinct']
+                . ' distinct questions, exactly ' . $expectanswers . ' expected.');
+        }
+    }
+    step('answers: ' . count($played) . ' sitting(s) with exactly ' . $expectanswers . ' different questions each');
+}
+
 // Issue #187 DoD02: a server error before a page — here asked for by the test, in the second execution of a sitting
 // whose first was ended — is the server's, transient: kept as the primary error, retried, never an identity verdict,
 // never a pause; the sitting goes on in its engine attempt and question usage, nothing answered twice.
 $expectservererrors = (int) $options['expect-server-errors'];
 if ($expectservererrors > 0) {
-    $runids = array_keys($DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], '', 'id, manifestjson'));
+    $runids = array_map('intval', array_keys($DB->get_records(
+        'local_catquizlab_run',
+        ['experimentid' => $experimentid],
+        '',
+        'id, manifestjson'
+    )));
     [$insql, $inparams] = $DB->get_in_or_equal($runids ?: [0], SQL_PARAMS_NAMED, 'serun');
     $failedrows = $DB->get_records_select(
         'local_catquizlab_attemptlog',
@@ -1121,9 +1218,9 @@ if ($missing !== []) {
 
 // No valid observation fails the test — after the contract and the ends below are checked and printed (#123): a case
 // whose sittings all ended invalid says why, sitting by sitting, instead of stopping before it.
-$noobservations = (int) ($named['n'] ?? 0) < 1;
+$noobservations = (array_key_exists('n', $named) ? (int) $named['n'] : 0) < 1;
 
-$withestimate = (int) ($named['n'] ?? 0);
+$withestimate = array_key_exists('n', $named) ? (int) $named['n'] : 0;
 
 // Issue #123: every parameter from the cell to the sittings, and every limit a
 // sitting broke. Drift or a replaced value is a defect of the chain; a limit
@@ -1312,7 +1409,7 @@ exit(0);
 /**
  * Add to what --summary=FILE will say; the file is written when the test ends, however it ends.
  *
- * @param array $fields Fields to set.
+ * @param mixed[] $fields Fields to set.
  * @return void
  */
 function smoke_summary(array $fields): void {
@@ -1515,8 +1612,8 @@ function smoke_in_play(int $experimentid): int {
  * Hold back an experiment's queued sittings, so no worker claims one while the smoke test checks the run.
  *
  * @param int $experimentid The smoke experiment.
- * @param array $held Sittings already held, id => their own nextruntime.
- * @return array Every sitting held, id => its own nextruntime.
+ * @param mixed[] $held Sittings already held, id => their own nextruntime.
+ * @return array<mixed> Every sitting held, id => its own nextruntime.
  */
 function smoke_hold_own(int $experimentid, array $held): array {
     global $DB;
@@ -1542,7 +1639,7 @@ function smoke_hold_own(int $experimentid, array $held): array {
 /**
  * Give held sittings their own time back, where they are still queued: with --keep they are played as any other.
  *
- * @param array $held Sittings held, id => their own nextruntime.
+ * @param mixed[] $held Sittings held, id => their own nextruntime.
  */
 function smoke_release_own(array $held): void {
     global $DB;
@@ -1607,7 +1704,7 @@ function smoke_paired_answers(int $experimentid, string $file): array {
         $seen[$row['replication'] . '|' . $row['twinid'] . '|' . $row['itemkey']][(int) $row['runid']] =
             json_encode([$row['responsecategory'], $row['score'] === null ? null : round((float) $row['score'], 6)]);
         if ($csv) {
-            fputcsv($csv, array_map(static fn(string $c) => $row[$c], $columns));
+            fputcsv($csv, array_map(static fn(string $c): mixed => $row[$c], $columns));
         }
     }
     if ($csv) {
@@ -1658,7 +1755,7 @@ function smoke_watch_start(int $experimentid, string $file): array {
     @unlink($file);
     $environment = getenv();
     foreach (worker_launcher::runtime_environment($config) as $pair) {
-        [$name, $value] = explode('=', $pair, 2);
+        [$name, $value] = explode('=', $pair, 2) + [1 => ''];
         $environment[$name] = $value;
     }
     // In the environment, not the argument list: argv is readable by anyone on the machine.
@@ -1678,7 +1775,7 @@ function smoke_watch_start(int $experimentid, string $file): array {
 /**
  * Stop the page reader and remove its user.
  *
- * @param array $watcher From smoke_watch_start().
+ * @param mixed[] $watcher From smoke_watch_start().
  * @return void
  */
 function smoke_watch_stop(array $watcher): void {
@@ -1705,14 +1802,15 @@ function smoke_watch_stop(array $watcher): void {
  * before it, never behind one taken ten seconds earlier, and never ahead of one taken five seconds later.
  *
  * @param string $file The readings.
- * @param array[] $snapshots The probe's snapshots.
+ * @param mixed[][] $snapshots The probe's snapshots.
  * @return array{readings: int, violations: string[], lines: string[]}
  */
 function smoke_watch_check(string $file, array $snapshots): array {
     $readings = [];
     $errors = [];
     $skipped = 0;
-    foreach (is_readable($file) ? file($file) : [] as $line) {
+    $lines = is_readable($file) ? file($file) : false;
+    foreach ($lines === false ? [] : $lines as $line) {
         $reading = json_decode($line, true);
         if (!is_array($reading)) {
             continue;
@@ -1806,7 +1904,7 @@ class smoke_eta_probe {
     /** @var string Where the snapshots go. */
     protected string $file;
 
-    /** @var array[] The compact snapshots. */
+    /** @var array<array<mixed>> The compact snapshots. */
     protected array $taken = [];
 
     /** @var string[] Contradictions found. */
@@ -1825,7 +1923,7 @@ class smoke_eta_probe {
     /**
      * The snapshots taken so far.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public function snapshots(): array {
         return $this->taken;
@@ -1847,7 +1945,8 @@ class smoke_eta_probe {
         foreach ($time['runs'] as $run) {
             $row = array_column($snapshot['runs'], null, 'runid')[$run['runid']];
             $runs[] = ['runid' => $run['runid'], 'done' => $row['done'], 'total' => $row['total'],
-                'failed' => $row['failed'], 'inflight' => $row['inflight'], 'tracepending' => $row['tracepending'],
+                'failed' => $row['failed'], 'held' => $row['heldsittings'], 'inflight' => $row['inflight'],
+                'tracepending' => $row['tracepending'],
                 'questions' => $row['questions']['done'], 'expected' => $row['questions']['expected'],
                 'own' => $run['own']['workseconds'], 'ownsittings' => $run['own']['sittings'],
                 'ownquestions' => $run['own']['questions'], 'reliability' => $run['reliability'],
@@ -1893,7 +1992,7 @@ class smoke_eta_probe {
     /**
      * The contradictions a snapshot must not have (#160 AK08, AK09).
      *
-     * @param array $s A compact snapshot.
+     * @param mixed[] $s A compact snapshot.
      * @return void
      */
     protected function check(array $s): void {
@@ -1908,8 +2007,9 @@ class smoke_eta_probe {
         $open = 0;
         $latest = null;
         foreach ($s['runs'] as $r) {
-            if ($r['ownsittings'] !== $r['total'] - $r['done'] - $r['failed']) {
-                $this->violations[] = $at . 'run ' . $r['runid'] . ': own sittings are not total - done - failed';
+            // Those on hold apart from the failed since 0.7.90 (#181 AK06): neither done nor left to play.
+            if ($r['ownsittings'] !== $r['total'] - $r['done'] - $r['failed'] - $r['held']) {
+                $this->violations[] = $at . 'run ' . $r['runid'] . ': own sittings are not total - done - failed - on hold';
             }
             if ($r['remaining'] !== null && $r['remaining'] < 0) {
                 $this->violations[] = $at . 'run ' . $r['runid'] . ': negative remaining time';
@@ -1956,14 +2056,16 @@ class smoke_eta_probe {
         if (in_array($s['reliability'], ['estimate', 'provisional'], true) && $s['remaining'] !== $latest) {
             $this->violations[] = $at . 'the experiment\'s remaining time is not its last run\'s';
         }
-        // The poll, read just after: the same total, nothing behind the snapshot, no 100 % while anything is open.
+        // The poll, read just after: the same total, nothing behind the snapshot, no 100 % while a question is open.
         if (isset($s['poll'])) {
             $p = $s['poll'];
             if ($p['total'] !== $s['total'] || $p['done'] < $s['done'] || $p['questions'] < $s['questions']) {
                 $this->violations[] = $at . 'the poll disagrees with the snapshot: ' . json_encode($p);
             }
-            if ($open > 0 && $p['qpercent'] >= 100 && $p['done'] < $p['total']) {
-                $this->violations[] = $at . 'the poll shows 100 % of the questions with sittings open';
+            // Every question answered is not every sitting ended: the last one is still handed in. The rule of the runs above.
+            $early = \local_catquizlab\local\question_progress::not_complete($s['runs'], $p['runs']);
+            foreach ($p['qpercent'] >= 100 ? $early : [] as $why) {
+                $this->violations[] = $at . 'the poll shows 100 % of the questions: ' . $why;
             }
             foreach ($s['runs'] as $r) {
                 $pr = $p['runs'][$r['runid']] ?? null;
@@ -1978,14 +2080,16 @@ class smoke_eta_probe {
      * Every forecast against the actual end of its run, and the summary.
      *
      * @param int $experimentid The experiment.
-     * @return array{snapshots: int, runs: int, parallel: int, violations: string[], lines: string[]}
+     * @return array{snapshots: int, runs: int, parallel: int, parallelwithnearlydone: int, forecasts: int,
+     *     meanabserror: float|null, medianrelerror: float|null, p90relerror: float|null, withinrange: float|null,
+     *     violations: string[], lines: string[]}
      */
     public function finish(int $experimentid): array {
         global $DB;
 
         // When each run actually ended: its last collected or failed execution, where it has nothing left.
         $ends = [];
-        $last = end($this->taken) ?: ['runs' => []];
+        $last = $this->taken === [] ? ['runs' => []] : end($this->taken);
         foreach ($last['runs'] as $r) {
             if ($r['ownsittings'] === 0) {
                 $ends[$r['runid']] = (int) $DB->get_field_sql(

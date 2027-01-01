@@ -36,28 +36,18 @@ use local_catquizlab\local\reason_catalog;
 use local_catquizlab\local\experiment_service;
 use local_catquizlab\local\preset_library;
 
-$id = optional_param('id', 0, PARAM_INT);
+$id = (int) optional_param('id', 0, PARAM_INT);
 $action = optional_param('action', '', PARAM_ALPHA);
 
-// Recorded where the action is known and before it is carried out, so a
-// defect reads as a sequence rather than as fragments in five logs.
-if ($action !== '') {
-    \local_catquizlab\local\debug_trace::record(
-        \local_catquizlab\local\debug_trace::UI,
-        $action,
-        array_diff_key($_REQUEST, array_flip(['sesskey'])),
-        'ok',
-        [],
-        (int) ($id ?? 0)
-    );
-}
-
 admin_externalpage_setup('local_catquizlab_manage');
+\local_catquizlab\local\page_guard::trace($action, $id);
 
 $context = context_system::instance();
 $component = 'local_catquizlab';
-$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id ? ['id' => $id] : []);
+$pageurl = new moodle_url('/local/catquizlab/experiment.php', $id !== 0 ? ['id' => $id] : []);
 $manageurl = new moodle_url('/local/catquizlab/index.php');
+// Where the runs of the experiment are controlled: there it goes on once they are made or started.
+$controlurl = new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $id]);
 $PAGE->set_url($pageurl);
 
 // Deleting an experiment outright, with a preview of what goes. Irreversible
@@ -105,16 +95,18 @@ if ($action === 'delete' && $id > 0) {
 
         // A deep deletion names the rows of others it will not touch and checks afterwards (#161 AK1); one that is not
         // deep says what it keeps in the engine (#161 AK5).
-        if (!empty($preview['atrisk'])) {
-            $message .= html_writer::tag('p', get_string('purge:atrisk', $component, (int) $preview['atrisk']), [
+        $atrisk = (int) ($preview['atrisk'] ?? 0);
+        $kept = $preview['kept'] ?? [];
+        if ($atrisk > 0) {
+            $message .= html_writer::tag('p', get_string('purge:atrisk', $component, $atrisk), [
                 'data-region' => 'catquizlab-purge-atrisk',
             ]);
         }
-        if (!empty($preview['kept'])) {
+        if ($kept !== []) {
             $message .= html_writer::tag('p', get_string(
                 'purge:keptengine',
                 $component,
-                \local_catquizlab\local\purger::counts_line($preview['kept'])
+                \local_catquizlab\local\purger::counts_line($kept)
             ), ['data-region' => 'catquizlab-purge-kept']);
         }
         foreach (array_merge($preview['warnings'] ?? [], $preview['blockers']) as $blocker) {
@@ -155,7 +147,7 @@ if ($action === 'delete' && $id > 0) {
             'type' => 'submit', 'class' => 'btn btn-danger',
             'value' => get_string('purge:deleteexperiment', $component),
         ]);
-        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ml-2']);
+        echo html_writer::link($manageurl, get_string('cancel'), ['class' => 'btn btn-secondary ms-2']);
         echo html_writer::end_tag('form');
         echo $OUTPUT->footer();
         exit;
@@ -171,6 +163,10 @@ if ($action === 'delete' && $id > 0) {
     // delete_user() and every question through question_delete_question(): minutes for a large experiment,
     // which the request did not survive. Nothing runs from the moment of the click.
     $stopped = \local_catquizlab\local\experiment_stop::stop($id);
+    if (!empty($stopped['busy'])) {
+        // Not stopped without the claim lock (#194), so not deleted either: said, asked for again.
+        redirect($manageurl, get_string('stop:busy', $component), null, \core\output\notification::NOTIFY_WARNING);
+    }
     $accepted = \local_catquizlab\task\delete_experiment::queue($id, (bool) $deep);
     // A deletion of the other depth is already under way (#161, P08): not a second one beside it.
     if (!$accepted['ok']) {
@@ -178,13 +174,14 @@ if ($action === 'delete' && $id > 0) {
             : 'notfound'), $component), null, \core\output\notification::NOTIFY_ERROR);
     }
 
+    $kept = $preview['kept'] ?? [];
     redirect($manageurl, get_string('purge:queued', $component, (object) [
         'counts' => \local_catquizlab\local\purger::counts_line($preview['counts']) ?: '-',
         'runs' => $stopped['runs'],
-    ]) . (!empty($preview['kept']) ? ' ' . get_string(
+    ]) . ($kept !== [] ? ' ' . get_string(
         'purge:keptengine',
         $component,
-        \local_catquizlab\local\purger::counts_line($preview['kept'])
+        \local_catquizlab\local\purger::counts_line($kept)
     ) : ''));
 }
 
@@ -268,24 +265,26 @@ if ($id > 0 && experiment_service::run_count($id) > 0 && has_capability('local/c
 }
 
 if ($action === 'startdrafts' && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
 
     $started = \local_catquizlab\local\run_lifecycle::start_drafts($id, [], $context);
     if ($started['started'] === 0) {
         redirect(
-            $manageurl,
+            $controlurl,
             get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
             null,
             \core\output\notification::NOTIFY_WARNING
         );
     }
 
-    redirect($manageurl, trim(get_string('run:started', $component, $started['started']) . ' '
+    redirect($controlurl, trim(get_string('run:started', $component, $started['started']) . ' '
         . \local_catquizlab\local\execution_queue::started_outside_note($id)));
 }
 
 if ($action === 'archive' && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:edit', $context);
     experiment_service::archive($id);
@@ -297,23 +296,8 @@ if ($action === 'archive' && $id > 0) {
     );
 }
 
-if ($action === 'delete' && $id > 0) {
-    require_sesskey();
-    require_capability('local/catquizlab:edit', $context);
-    try {
-        experiment_service::delete($id);
-        redirect(
-            $manageurl,
-            get_string('notice:deleted', $component),
-            null,
-            \core\output\notification::NOTIFY_SUCCESS
-        );
-    } catch (moodle_exception $e) {
-        redirect($pageurl, $e->getMessage(), null, \core\output\notification::NOTIFY_ERROR);
-    }
-}
-
 if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
     try {
@@ -326,7 +310,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             $started = \local_catquizlab\local\run_lifecycle::start_drafts($id, [], $context);
             if ($started['started'] === 0) {
                 redirect(
-                    $manageurl,
+                    $controlurl,
                     get_string('run:startblocked', $component, reason_catalog::text((string) $started['reason'])),
                     null,
                     \core\output\notification::NOTIFY_WARNING
@@ -334,7 +318,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
             }
 
             redirect(
-                $manageurl,
+                $controlurl,
                 get_string('notice:sweepcreated', $component, $result['created'])
                     . ' ' . get_string('run:started', $component, $started['started'])
                     . ' ' . \local_catquizlab\local\execution_queue::started_outside_note($id),
@@ -344,7 +328,7 @@ if (($action === 'createsweep' || $action === 'createsweepandstart') && $id > 0)
         }
 
         redirect(
-            $manageurl,
+            $controlurl,
             get_string('notice:sweepcreated', $component, $result['created']),
             null,
             \core\output\notification::NOTIFY_SUCCESS
@@ -397,7 +381,7 @@ if ($data = $form->get_data()) {
                 );
             }
             redirect(
-                $manageurl,
+                new moodle_url('/local/catquizlab/runs.php', ['experimentid' => $result['id']]),
                 get_string('notice:saved', $component) . ' '
                     . get_string('notice:sweepcreated', $component, $sweep['created']),
                 null,
@@ -517,7 +501,7 @@ echo $OUTPUT->heading($id > 0
 $current = $id > 0
     ? (new experiment_definition($definition))->get_normalised()
     : experiment_definition::apply_defaults([]);
-if ($previewunsaved && !empty($validation['normalised'])) {
+if ($previewunsaved && $validation !== null && $validation['normalised'] !== []) {
     // The summaries follow what is in the form, as the preview does.
     $current = $validation['normalised'];
 }
@@ -557,7 +541,7 @@ if ($preview !== null && $preview['runs'] > 0) {
     $previewcontext = [
         'cells'        => $preview['cells'],
         'budgetrows'   => $preview['budgetrows'] ?? [],
-        'hasbudgetrows' => !empty($preview['budgetrows']),
+        'hasbudgetrows' => ($preview['budgetrows'] ?? []) !== [],
         'replications' => $preview['replications'],
         'runs'         => $preview['runs'],
         'attempts'     => $preview['attempts'],
@@ -630,5 +614,5 @@ function local_catquizlab_metadata_history(int $id): string {
             . ($row['description'] ? ' ' . get_string('metadata:descriptionchanged', 'local_catquizlab') : '')];
     }
 
-    return html_writer::table($table);
+    return \local_catquizlab\output\accessible_table::render($table);
 }

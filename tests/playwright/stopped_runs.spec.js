@@ -32,6 +32,7 @@ const fs = require('fs');
 const os = require('os');
 const pathlib = require('path');
 const {needs} = require('./support/needs');
+const {follows} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -75,8 +76,7 @@ const login = async(page) => {
     await page.goto('/login/index.php', {waitUntil: 'networkidle'});
     await page.fill('#username', ADMIN);
     await page.fill('#password', PASSWORD);
-    await page.click('#loginbtn');
-    await page.waitForLoadState('networkidle');
+    await follows(page, () => page.click('#loginbtn'));
 };
 
 const region = (page, name) => page.locator(`[data-region="${name}"]`);
@@ -115,7 +115,8 @@ test('six stopped runs: 1018 of 6000 collected, 4982 cancelled, none failed, on 
             }
         }
         // The way on: resuming, not starting from scratch.
-        await expect(region(page, 'catquizlab-resume')).toBeVisible();
+        await expect(page.locator('form[data-region="catquizlab-status-next"]:has([value="resumeexperiment"]) button'))
+            .toBeVisible();
     });
 
 test('six stopped runs: every run page, All experiments and the research data package say the same', async({page}) => {

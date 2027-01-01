@@ -37,7 +37,7 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class stable_sample {
-    /** @var \SplPriorityQueue Kept rows, the largest key on top. */
+    /** @var \SplPriorityQueue<array<mixed>, array<mixed>> Kept rows, the largest key on top. */
     protected \SplPriorityQueue $heap;
 
     /** @var int Rows offered. */
@@ -63,7 +63,7 @@ final class stable_sample {
      * Offer a row.
      *
      * @param string $id What identifies the row: its sitting, and its scale where a sitting has several rows.
-     * @param array $row The row.
+     * @param mixed[] $row The row.
      * @return void
      */
     public function offer(string $id, array $row): void {
@@ -84,7 +84,7 @@ final class stable_sample {
     /**
      * The sample, in the order of its keys.
      *
-     * @return array[]
+     * @return array<array<mixed>>
      */
     public function rows(): array {
         $entries = [];
@@ -94,6 +94,35 @@ final class stable_sample {
         usort($entries, static fn(array $a, array $b): int => $a['priority'] <=> $b['priority']);
 
         return array_map(static fn(array $entry): array => $entry['data'], $entries);
+    }
+
+    /**
+     * What is kept so far, as a stored entry can hold it: each row with what its key is made of.
+     *
+     * @return array{seen: int, kept: array<array{0: string, 1: mixed[]}>}
+     */
+    public function state(): array {
+        $kept = [];
+        foreach (clone $this->heap as $entry) {
+            $kept[] = [(string) $entry['priority'][2], $entry['data']];
+        }
+
+        return ['seen' => $this->seen, 'kept' => $kept];
+    }
+
+    /**
+     * Go on from a state: a row that was not among the smallest then is not among them later.
+     *
+     * @param mixed[] $state state().
+     * @return void
+     */
+    public function resume(array $state): void {
+        $this->heap = new \SplPriorityQueue();
+        $this->heap->setExtractFlags(\SplPriorityQueue::EXTR_BOTH);
+        foreach ($state['kept'] as [$id, $row]) {
+            $this->offer((string) $id, $row);
+        }
+        $this->seen = (int) $state['seen'];
     }
 
     /**

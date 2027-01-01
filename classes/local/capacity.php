@@ -78,7 +78,7 @@ class capacity {
      *
      * @param int[] $runtimesms The per-attempt wall-clock runtimes in milliseconds.
      * @param int $concurrency The number of attempts run in parallel.
-     * @return array count, meanms, medianms, wallclockms (at concurrency) and perminute.
+     * @return array<mixed> count, meanms, medianms, wallclockms (at concurrency) and perminute.
      */
     public static function throughput(array $runtimesms, int $concurrency = 1): array {
         $runtimes = array_values(array_filter(array_map('intval', $runtimesms), static fn($v) => $v > 0));

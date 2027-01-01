@@ -61,11 +61,12 @@ class queue_deferral {
         if ($own === []) {
             return 0;
         }
-        set_config(self::CONFIG, json_encode(['until' => $until, 'nextruntime' => $own]), 'local_catquizlab');
+        kept_state::put(self::CONFIG, (string) json_encode(['until' => $until, 'nextruntime' => $own]));
         foreach (array_chunk(array_keys($own), 500) as $chunk) {
             [$in, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED);
+            // Found by their ids, not by an index on what is compared (COALESCE): see course_gate::closed_by_us().
             $DB->execute(
-                'UPDATE {local_catquizlab_attempt} SET nextruntime = :later WHERE status = :queued AND id ' . $in,
+                'UPDATE {local_catquizlab_attempt} SET nextruntime = :later WHERE COALESCE(status, 0) = :queued AND id ' . $in,
                 $params + ['later' => $until, 'queued' => attempt_scheduler::STATUS_QUEUED]
             );
         }
@@ -103,7 +104,7 @@ class queue_deferral {
                 );
                 $DB->execute(
                     'UPDATE {local_catquizlab_attempt} SET nextruntime = :own
-                      WHERE status = :queued AND nextruntime = :deferred AND id ' . $in,
+                      WHERE COALESCE(status, 0) = :queued AND nextruntime = :deferred AND id ' . $in,
                     $params + ['own' => $nextruntime]
                 );
             }

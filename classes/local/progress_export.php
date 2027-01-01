@@ -37,8 +37,8 @@ final class progress_export {
      * The run's progress as a table (run_exporter's columns and rows).
      *
      * @param int $runid The run.
-     * @param array|null $snapshot Its experiment's live_progress::snapshot(), when it is at hand.
-     * @return array{columns: string[], rows: array[], xml: string[]}
+     * @param mixed[]|null $snapshot Its experiment's live_progress::snapshot(), when it is at hand.
+     * @return array{columns: string[], rows: array<array<mixed>>, xml: string[]}
      */
     public static function table(int $runid, ?array $snapshot = null): array {
         global $DB;
@@ -48,7 +48,7 @@ final class progress_export {
         $row = array_column($snapshot['runs'], null, 'runid')[$runid] ?? null;
         $time = array_column($snapshot['time']['runs'] ?? [], null, 'runid')[$runid] ?? null;
         $rows = [];
-        $add = static function (string $measure, string $unit, $value, string $kind = '') use (&$rows): void {
+        $add = static function (string $measure, string $unit, mixed $value, string $kind = '') use (&$rows): void {
             $rows[] = ['measure' => $measure, 'unit' => $unit, 'value' => $value === null ? '' : $value, 'kind' => $kind];
         };
         $add('computed', 'unixtime', (int) ($snapshot['time']['computed'] ?? time()));

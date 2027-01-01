@@ -36,6 +36,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
+// Pages that fail are opened again at once here.
+process.env.CATQUIZLAB_REOPEN_WAITS = '0,0';
 // CATQUIZLAB_WORKER_SCRIPT: another worker (the RED run against 0.7.96).
 const worker = require(process.env.CATQUIZLAB_WORKER_SCRIPT || '../run_attempt.js');
 const nav = require('../navigation.js');
@@ -64,6 +66,7 @@ const ERRORCODEPAGE = (code, text) => `<html><head><title>Error</title></head><b
     class="path-error"><div class="errorbox" data-rel="fatalerror"><p class="errormessage">${text}</p>
     <p class="errorcode"><a href="https://docs.moodle.org/405/en/error/moodle/${code}">More information about this error</a>
     </p></div></body></html>`;
+const LOCKED = ERRORCODEPAGE('ex_unabletolock', 'Unable to acquire a lock for caching.').replace('moodle/ex_', 'cache/ex_');
 const LOGIN = `<html><head><title>Log in</title></head><body id="page-login-index">
     <form id="login" method="post" action="/login/index.php"><input name="username"><button id="loginbtn">Log in</button>
     </form></body></html>`;
@@ -73,11 +76,15 @@ const DASHBOARD = `<html><head><title>Dashboard</title></head><body id="page-my-
 /**
  * A stand-in for the host: the activity page as given, attempt.php recorded.
  *
- * @param {object} viewpage {status, html} of view.php.
+ * @param {object} viewpage {status, html, failures, locked, attemptlocked} of view.php; failures: how often it ends with
+ *     HTTP 500 first; locked, attemptlocked: how often view.php and attempt.php end as Moodle does when the lock of the
+ *     course cache was not given (HTTP 404 with the code ex_unabletolock, measured on Moodle 4.5).
  * @returns {Promise<{server: object, base: string, seen: string[]}>}
  */
 function hostServer(viewpage) {
     const seen = [];
+    let opened = 0;
+    let attempts = 0;
     const server = http.createServer((request, response) => {
         const url = new URL(request.url, 'http://localhost');
         let body = '';
@@ -88,6 +95,11 @@ function hostServer(viewpage) {
             if (url.pathname === '/mod/adaptivequiz/attempt.php') {
                 const form = new URLSearchParams(request.method === 'POST' ? body : url.search);
                 seen.push(`${request.method} resume=${form.get('resume') || ''}`);
+                if (++attempts <= (viewpage.attemptlocked || 0)) {
+                    response.writeHead(404, {'Content-Type': 'text/html; charset=utf-8'});
+                    response.end(LOCKED);
+                    return;
+                }
                 response.writeHead(200, {'Content-Type': 'text/html'});
                 response.end('<html><body><div class="que"><div class="qtext">Question</div></div></body></html>');
                 return;
@@ -118,6 +130,17 @@ function hostServer(viewpage) {
             if (viewpage.redirect && url.searchParams.get('id') === '5') {
                 response.writeHead(303, {Location: viewpage.redirect});
                 response.end();
+                return;
+            }
+            opened++;
+            if (opened <= (viewpage.locked || 0)) {
+                response.writeHead(404, {'Content-Type': 'text/html; charset=utf-8'});
+                response.end(LOCKED);
+                return;
+            }
+            if (opened <= (viewpage.failures || 0)) {
+                response.writeHead(500, {'Content-Type': 'text/html; charset=utf-8'});
+                response.end(ERRORCODEPAGE('invalidcoursemodule', 'Invalid course module ID'));
                 return;
             }
             response.writeHead(viewpage.status || 200, {'Content-Type': 'text/html; charset=utf-8'});
@@ -175,14 +198,20 @@ async function play(viewpage, mayStart) {
         const recorder = new nav.Recorder(page);
         let state = null;
         let error = null;
+        let asked = 0;
         try {
             const url = `${base}/mod/adaptivequiz/view.php?id=5`;
             await (worker.gotoActivity ? worker.gotoActivity(page, url, 5) : page.goto(url));
-            state = await worker.startAttempt(page, recorder, mayStart);
+            state = await (worker.startSitting ? worker.startSitting(page, recorder, mayStart, async() => {
+                asked++;
+                await worker.gotoActivity(page, url, 5);
+                return mayStart;
+            }) : worker.startAttempt(page, recorder, mayStart));
         } catch (e) {
             error = e;
         }
-        return {seen, state, error};
+        const reopenings = worker.pageReopenings ? worker.pageReopenings().splice(0) : [];
+        return {seen, state, error, reopenings, asked};
     } finally {
         await page.close();
         server.close();
@@ -276,6 +305,77 @@ test('an activity page answered with HTTP 500 is a navigation failure, not a pag
     }
     assert.match(String(result.error && result.error.message), /\[nav:http-500\]/);
     assert.strictEqual(worker.reasonOf(result.error.message), '', 'the server classifies it, never identity');
+    assert.deepStrictEqual(result.seen, []);
+});
+
+test('an activity page that fails for a moment is opened again and the attempt continued', async(t) => {
+    const result = await play({failures: 2, html: ACTIVITY(resume(CONTINUE))}, false);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.strictEqual(result.error, null, String(result.error));
+    assert.deepStrictEqual(result.seen, ['GET resume='], 'continued once, nothing clicked before');
+    // The error stays on record with its status and how often the page was opened (#216 AK01).
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses, opened}) => ({verdict, statuses, opened})),
+        [{verdict: 'reopened', statuses: [500, 500], opened: 3}]);
+});
+
+test('4xx is final: opened once, not counted as a server error that passed', async(t) => {
+    for (const status of [403, 404]) {
+        const result = await play({status, html: ACTIVITY(resume(CONTINUE))}, false);
+        if (!ran(t, result)) {
+            return;
+        }
+        assert.match(String(result.error && result.error.message), new RegExp(`^\\[nav:http-${status}\\]`));
+        assert.doesNotMatch(result.error.message, /Opened \d+ times/);
+        assert.deepStrictEqual(result.reopenings, []);
+        assert.deepStrictEqual(result.seen, []);
+    }
+});
+
+test('a page that could not be built for the lock of the course cache is opened again (#217)', async(t) => {
+    const result = await play({locked: 2, html: ACTIVITY(START)}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.strictEqual(result.error, null, String(result.error));
+    assert.deepStrictEqual(result.seen, ['GET resume='], 'started once');
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses, code, opened}) => ({verdict, statuses, code, opened})),
+        [{verdict: 'reopened', statuses: [404, 404], code: 'ex_unabletolock', opened: 3}]);
+});
+
+test('that lock missing for good ends in the failure it is, after a bounded number of tries', async(t) => {
+    const result = await play({locked: 99, html: ACTIVITY(START)}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:http-404\].*\(ex_unabletolock\).*Opened 3 times\.$/);
+    assert.deepStrictEqual(result.seen, []);
+    assert.deepStrictEqual(result.reopenings.map(({verdict, code}) => ({verdict, code})),
+        [{verdict: 'failed', code: 'ex_unabletolock'}]);
+});
+
+test('the page of the attempt without that lock: back to the activity page, which is asked first', async(t) => {
+    const result = await play({attemptlocked: 1, html: ACTIVITY(START)}, true);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.strictEqual(result.error, null, String(result.error));
+    assert.strictEqual(result.state, nav.STATE.QUESTION);
+    assert.strictEqual(result.asked, 1, 'the activity page was opened anew and the server asked before the second click');
+    assert.strictEqual(result.seen.length, 2);
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses, code}) => ({verdict, statuses, code})),
+        [{verdict: 'reopened', statuses: [404], code: 'ex_unabletolock'}]);
+});
+
+test('an activity page that goes on failing is reported, with how often it was opened', async(t) => {
+    const result = await play({failures: 9, html: ACTIVITY(resume(CONTINUE))}, false);
+    if (!ran(t, result)) {
+        return;
+    }
+    assert.match(String(result.error && result.error.message), /^\[nav:http-500\].*Opened 3 times\.$/);
+    assert.deepStrictEqual(result.reopenings.map(({verdict, statuses}) => ({verdict, statuses})),
+        [{verdict: 'failed', statuses: [500, 500, 500]}]);
     assert.deepStrictEqual(result.seen, []);
 });
 

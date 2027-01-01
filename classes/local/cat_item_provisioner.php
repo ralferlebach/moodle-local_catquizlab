@@ -70,8 +70,8 @@ class cat_item_provisioner {
      * @param int $questionid The Moodle question id.
      * @param int $catscaleid The engine scale the item belongs to.
      * @param int $contextid The engine CAT context.
-     * @param array $params The item parameters (see {@see item_registrar::build_itemparam()}).
-     * @param array $options 'verify' (default true) runs the retrieval check.
+     * @param mixed[] $params The item parameters (see {@see item_registrar::build_itemparam()}).
+     * @param mixed[] $options 'verify' (default true) runs the retrieval check.
      * @return array{ok: bool, itemid: ?int, paramid: ?int, reason: ?string,
      *               questionid: int, catscaleid: int, engineerror: ?string}
      */
@@ -142,7 +142,7 @@ class cat_item_provisioner {
         // once per scale afterwards (verify false): it marks the revisions once, after all writes (materialiser).
         if (self::$legacyinvalidation) {
             self::purge_item_caches();
-        } else if ($options['verify'] ?? true) {
+        } else if ((bool) ($options['verify'] ?? true)) {
             self::pools_changed($contextid, [$catscaleid]);
         }
 
@@ -154,7 +154,7 @@ class cat_item_provisioner {
 
         // Step 4: the proof. Counting rows in local_catquiz_items would miss
         // exactly the inconsistencies this check exists to catch.
-        if (($options['verify'] ?? true) && !self::is_visible($questionid, $catscaleid, $contextid)) {
+        if ((bool) ($options['verify'] ?? true) && !self::is_visible($questionid, $catscaleid, $contextid)) {
             return ['reason' => self::REASON_NOT_VISIBLE] + $result;
         }
 
@@ -196,7 +196,7 @@ class cat_item_provisioner {
         $scaleids = array_values(array_unique(array_filter(array_map('intval', $scaleids))));
         if (
             class_exists('\local_catquiz\local\pool_revision')
-                && method_exists('\local_catquiz\local\pool_revision', 'params_changed')
+                && method_exists(\local_catquiz\local\pool_revision::class, 'params_changed')
         ) {
             // The pools of these scales' roots in this context ("cr" tokens): what the parameters written past the
             // engine's API change. The assignment itself bumped the scale's own tokens through the engine.
@@ -230,7 +230,7 @@ class cat_item_provisioner {
             }
             if (
                 class_exists('\local_catquiz\local\pool_revision')
-                    && method_exists('\local_catquiz\local\pool_revision', 'context_changed')
+                    && method_exists(\local_catquiz\local\pool_revision::class, 'context_changed')
             ) {
                 \local_catquiz\local\pool_revision::context_changed($contextid);
             }
@@ -246,6 +246,7 @@ class cat_item_provisioner {
      * @return void
      */
     public static function purge_engine_cache(int $runid = 0): void {
+        global $DB;
         if (!class_exists('\cache_helper')) {
             return;
         }
@@ -256,7 +257,6 @@ class cat_item_provisioner {
             // purged every pool revision of the installation while other runs materialised and verified, and with
             // every attempt store of experiments being played.
             if ($runid > 0 && !self::$legacyinvalidation && class_exists('\local_catquiz\local\pool_revision')) {
-                global $DB;
                 $map = $DB->get_records('local_catquizlab_scalemap', ['runid' => $runid], '', 'id, catscaleid, contextid');
                 $bycontext = [];
                 foreach ($map as $row) {
@@ -327,7 +327,7 @@ class cat_item_provisioner {
             if ($outcome->iserr()) {
                 $message = method_exists($outcome, 'geterrormessage')
                     ? (string) $outcome->geterrormessage()
-                    : (string) $outcome->get_status();
+                    : (method_exists($outcome, 'get_status') ? (string) $outcome->get_status() : '');
 
                 return ['ok' => false, 'itemid' => null, 'error' => $message];
             }
@@ -364,7 +364,7 @@ class cat_item_provisioner {
      * @param int $itemid The engine item row.
      * @param int $questionid The question.
      * @param int $contextid The CAT context.
-     * @param array $params The item parameters.
+     * @param mixed[] $params The item parameters.
      * @return int|null The parameter row id.
      */
     protected static function write_parameters(int $itemid, int $questionid, int $contextid, array $params): ?int {
@@ -413,13 +413,16 @@ class cat_item_provisioner {
      * @param int $contextid The CAT context.
      * @return bool
      */
-    /** @var array<string, array> Engine item lists already fetched in this request. */
+    /** @var array<string, array<mixed>> Engine item lists already fetched in this request. */
     protected static $visiblecache = [];
 
-    /** @var array|null The last answer the engine could not give, with its diagnosis (#186 AK04). */
+    /** @var array<mixed>|null The last answer the engine could not give, with its diagnosis (#186 AK04). */
     protected static $lasterror = null;
 
-    /** @var array<string, array> Refusals for good kept for the request, by key: said as errors when asked again. */
+    /**
+     * @var array<string, array{items: array<mixed>, ok: bool, error: string, errorcode: string, transient: bool, tries: int,
+     *     root: int, revision: string}> Refusals for good kept for the request, by key: said as errors when asked again.
+     */
     protected static $refused = [];
 
     /**
@@ -465,7 +468,7 @@ class cat_item_provisioner {
      * @param int $catscaleid The scale.
      * @param int $contextid The CAT context.
      * @param bool $includesubscales Whether to include items of subscales.
-     * @return array The engine's item records.
+     * @return array<mixed> The engine's item records.
      */
     public static function visible_items(int $catscaleid, int $contextid, bool $includesubscales = false): array {
         return self::visibility($catscaleid, $contextid, $includesubscales)['items'];
@@ -484,7 +487,7 @@ class cat_item_provisioner {
      * @param int $catscaleid The scale.
      * @param int $contextid The CAT context.
      * @param bool $includesubscales Whether to include items of subscales.
-     * @return array{items: array, ok: bool, error: string, errorcode: string, transient: bool, tries: int,
+     * @return array{items: array<mixed>, ok: bool, error: string, errorcode: string, transient: bool, tries: int,
      *      root: int, revision: string}
      */
     public static function visibility(int $catscaleid, int $contextid, bool $includesubscales = false): array {
@@ -513,7 +516,7 @@ class cat_item_provisioner {
                 $items = $scale->get_testitems($contextid, $includesubscales);
                 self::$lasterror = null;
 
-                return ['items' => self::$visiblecache[$key] = (is_array($items) ? $items : []), 'ok' => true,
+                return ['items' => self::$visiblecache[$key] = $items, 'ok' => true,
                     'error' => '', 'errorcode' => '', 'transient' => false] + $answer;
             } catch (\Throwable $e) {
                 $code = $e instanceof \moodle_exception ? (string) $e->errorcode : '';
@@ -530,7 +533,7 @@ class cat_item_provisioner {
                 if ($try >= self::VISIBILITY_TRIES) {
                     break;
                 }
-                usleep(self::VISIBILITY_BACKOFF_MS * 1000 * (2 ** ($try - 1)));
+                usleep(max(0, (int) (self::VISIBILITY_BACKOFF_MS * 1000 * (2 ** ($try - 1)))));
             }
         }
 
@@ -540,7 +543,7 @@ class cat_item_provisioner {
     /**
      * The last answer visibility() could not give, in this request, or null.
      *
-     * @return array|null
+     * @return array<mixed>|null
      */
     public static function last_error(): ?array {
         return self::$lasterror;
@@ -564,11 +567,12 @@ class cat_item_provisioner {
             for ($guard = 0; !empty($parents[$root]) && $guard < 1000; $guard++) {
                 $root = (int) $parents[$root];
             }
-            if (method_exists('\local_catquiz\catscale', 'pool_key')) {
+            if (method_exists(\local_catquiz\catscale::class, 'pool_key')) {
                 $revision = substr(sha1(\local_catquiz\catscale::pool_key($contextid, $includesubscales, $catscaleid, [])), 0, 16);
             }
         } catch (\Throwable $e) {
-            $revision = $revision === '' ? 'unknown: ' . get_class($e) : $revision;
+            // Only the revision's own read throws after nothing else is set: no revision then.
+            $revision = 'unknown: ' . get_class($e);
         }
 
         return [$root, $revision];

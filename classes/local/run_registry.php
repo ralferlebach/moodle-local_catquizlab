@@ -51,10 +51,10 @@ class run_registry {
     /**
      * List runs, resolved and filtered.
      *
-     * @param array $filters Field => value, restricted to {@see self::FILTERS}.
+     * @param mixed[] $filters Field => value, restricted to {@see self::FILTERS}.
      * @param int $page Zero-based page number.
      * @param int $perpage Rows per page.
-     * @return array{rows: array[], total: int} The page of rows and the filtered total.
+     * @return array{rows: array<array<mixed>>, total: int} The page of rows and the filtered total.
      */
     public static function listing(array $filters = [], int $page = 0, int $perpage = self::PER_PAGE): array {
         global $DB;
@@ -73,33 +73,78 @@ class run_registry {
             $conditions['replication'] = (int) $filters['replication'];
         }
 
-        $records = $DB->get_records('local_catquizlab_run', $conditions, 'id DESC');
+        // The page first, then what is said of its runs (#199 AK02): every run of the site used to be described with four
+        // questions each, and fifty of them shown.
+        $perpage = max(1, $perpage);
+        $offset = max(0, $page) * $perpage;
+        if (array_filter(array_intersect_key($filters, array_flip(self::DESIGN_FILTERS))) === []) {
+            $total = $DB->count_records('local_catquizlab_run', $conditions);
+            $records = $DB->get_records('local_catquizlab_run', $conditions, 'id DESC', '*', $offset, $perpage);
 
-        $rows = [];
-        foreach ($records as $record) {
-            $row = self::describe($record);
-            if (self::matches($row, $filters)) {
-                $rows[] = $row;
-            }
+            return ['rows' => array_values(self::describe_many($records)), 'total' => $total];
         }
 
-        $total = count($rows);
-        $offset = max(0, $page) * max(1, $perpage);
+        // A filter on the design is answered from the definitions, which are read a few hundred at a time and not kept.
+        $ids = [];
+        foreach (self::each_design($conditions, 'id DESC') as $runid => $design) {
+            if (self::matches($design, $filters)) {
+                $ids[] = $runid;
+            }
+        }
+        $wanted = array_slice($ids, $offset, $perpage);
+        $records = $wanted === [] ? [] : $DB->get_records_list('local_catquizlab_run', 'id', $wanted, 'id DESC');
 
-        return ['rows' => array_slice($rows, $offset, max(1, $perpage)), 'total' => $total];
+        return ['rows' => array_values(self::describe_many($records)), 'total' => count($ids)];
+    }
+
+    /** @var string[] The filters answered from a run's definition; the others are columns. */
+    protected const DESIGN_FILTERS = ['strategy', 'model', 'variant', 'stratum', 'severity'];
+
+    /**
+     * The design coordinates of runs, one after the other: from their definitions alone, nothing counted.
+     *
+     * @param mixed[] $conditions Column conditions.
+     * @param string $sort The order.
+     * @return \Generator<int, array<string, string>> Run => strategy, model, variant, stratum, severity, replication.
+     */
+    protected static function each_design(array $conditions, string $sort): \Generator {
+        global $DB;
+
+        $configs = [];
+        $ids = array_keys($DB->get_records('local_catquizlab_run', $conditions, $sort, 'id'));
+        foreach (array_chunk($ids, 200) as $chunk) {
+            $records = $DB->get_records_list('local_catquizlab_run', 'id', $chunk);
+            foreach ($chunk as $id) {
+                if (!isset($records[$id])) {
+                    continue;
+                }
+                $definition = self::definition_for($records[$id], $configs);
+                yield (int) $id => [
+                    'strategy' => (string) ($definition['strategy'] ?? ''),
+                    'model' => (string) ($definition['model'] ?? ''),
+                    'variant' => (string) ($definition['pool']['variant'] ?? 'ideal'),
+                    'stratum' => (string) ($definition['persons']['stratum'] ?? ''),
+                    'severity' => (string) ($definition['persons']['severity'] ?? 'none'),
+                    'replication' => (string) (int) $records[$id]->replication,
+                    'experimentid' => (string) (int) $records[$id]->experimentid,
+                    'status' => (string) (int) $records[$id]->status,
+                ];
+            }
+        }
     }
 
     /**
      * Describe one run: its coordinates, status and progress.
      *
      * @param \stdClass $record The run record.
-     * @param array|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
-     * @return array
+     * @param mixed[]|null $known What {@see describe_many()} counted for it: attempts, done, failed, experiment.
+     * @param mixed[][] $configs The experiments' definitions read so far (definition_for()).
+     * @return array<mixed>
      */
-    public static function describe(\stdClass $record, ?array $known = null): array {
+    public static function describe(\stdClass $record, ?array $known = null, array &$configs = []): array {
         global $DB;
 
-        $definition = self::definition_for($record);
+        $definition = self::definition_for($record, $configs);
         $model = (string) ($definition['model'] ?? '');
         $strategy = (string) ($definition['strategy'] ?? '');
         if ($known !== null) {
@@ -161,7 +206,7 @@ class run_registry {
      * a selection of three hundred runs asked four questions per run before anything else.
      *
      * @param \stdClass[] $records The run records.
-     * @return array<int, array> Run id => description, in the order given.
+     * @return array<int, array<mixed>> Run id => description, in the order given.
      */
     public static function describe_many(array $records): array {
         global $DB;
@@ -198,10 +243,11 @@ class run_registry {
         [$in, $params] = $DB->get_in_or_equal($experimentids, SQL_PARAMS_NAMED, 'exp');
         $names = $DB->get_records_select_menu('local_catquizlab_experiment', 'id ' . $in, $params, '', 'id, name');
         $out = [];
+        $configs = [];
         foreach ($records as $record) {
             $facts = $known[(int) $record->id];
             $facts['experiment'] = (string) ($names[(int) $record->experimentid] ?? '');
-            $out[(int) $record->id] = self::describe($record, $facts);
+            $out[(int) $record->id] = self::describe($record, $facts, $configs);
         }
 
         return $out;
@@ -214,7 +260,7 @@ class run_registry {
      * mean something together, so a filter has to offer the condition rather
      * than four separate numbers.
      *
-     * @param array $definition The normalised definition.
+     * @param mixed[] $definition The normalised definition.
      * @return string
      */
     public static function budget_key(array $definition): string {
@@ -243,7 +289,7 @@ class run_registry {
      * variant, which is how the robustness view groups it.
      *
      * @param string $variant The pool variant.
-     * @param array $recipe The variant recipe.
+     * @param mixed[] $recipe The variant recipe.
      * @return float|null The strength, or null for the ideal pool and unknown variants.
      */
     public static function disturbance_strength(string $variant, array $recipe): ?float {
@@ -293,7 +339,7 @@ class run_registry {
      * The full detail of one run, for its detail page.
      *
      * @param int $runid The run.
-     * @return array{run: array, manifest: array, metrics: array, failure: string|null}
+     * @return array{run: array<mixed>, manifest: array<mixed>, metrics: array<mixed>, failure: string|null}
      */
     public static function detail(int $runid): array {
         global $DB;
@@ -341,7 +387,7 @@ class run_registry {
      * @param string $metric The metric name, e.g. rmse.
      * @param string $groupby One of {@see self::FILTERS}, e.g. strategy.
      * @param string $scope The result scope, usually 'run'.
-     * @return array[] One row per group, sorted by group label.
+     * @return array<array<mixed>> One row per group, sorted by group label.
      */
     public static function compare(
         int $experimentid,
@@ -358,15 +404,22 @@ class run_registry {
         $records = $DB->get_records('local_catquizlab_run', ['experimentid' => $experimentid], 'id ASC');
 
         $groups = [];
-        foreach ($records as $record) {
-            $row = self::describe($record);
+        // The runs' coordinates and their values, each read once for all of them (#199 AK02).
+        $stored = [];
+        foreach (array_chunk(array_keys($records), 500) as $chunk) {
+            [$insql, $params] = $DB->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'run');
+            $stored += $DB->get_records_select_menu(
+                'local_catquizlab_result',
+                "runid $insql AND metric = :metric AND scope = :scope",
+                $params + ['metric' => $metric, 'scope' => $scope],
+                'id DESC',
+                'runid, value'
+            );
+        }
+        foreach (self::describe_many($records) as $runid => $row) {
             $key = (string) ($row[$groupby] ?? '');
-            $value = $DB->get_field('local_catquizlab_result', 'value', [
-                'runid'  => $record->id,
-                'metric' => $metric,
-                'scope'  => $scope,
-            ]);
-            if ($value === false || $value === null) {
+            $value = $stored[$runid] ?? null;
+            if ($value === null) {
                 continue;
             }
             $groups[$key][] = (float) $value;
@@ -398,6 +451,9 @@ class run_registry {
         return $rows;
     }
 
+    /** @var array<int, array<string, array<string, string>>> The distinct designs of a scope, read once a request. */
+    protected static array $designs = [];
+
     /**
      * The distinct values a factor takes among an experiment's runs.
      *
@@ -406,12 +462,17 @@ class run_registry {
      * @return array<string, string> Value => label, for a filter menu.
      */
     public static function factor_values(?int $experimentid, string $factor): array {
-        global $DB;
-
         $conditions = $experimentid !== null ? ['experimentid' => $experimentid] : [];
         $values = [];
-        foreach ($DB->get_records('local_catquizlab_run', $conditions, 'id ASC') as $record) {
-            $row = self::describe($record);
+        // Every factor of a scope from one reading of the definitions: a filter bar asks for five of them.
+        $scope = $experimentid ?? 0;
+        if (!isset(self::$designs[$scope])) {
+            self::$designs = [$scope => []];
+            foreach (self::each_design($conditions, 'id ASC') as $design) {
+                self::$designs[$scope][implode('|', $design)] = $design;
+            }
+        }
+        foreach (self::$designs[$scope] as $row) {
             $value = (string) ($row[$factor] ?? '');
             if ($value !== '') {
                 $values[$value] = self::group_label($factor, $value);
@@ -537,9 +598,11 @@ class run_registry {
      * The normalised definition a run was expanded from.
      *
      * @param \stdClass $record The run record.
-     * @return array
+     * @param mixed[][] $configs The experiments' definitions read so far, by experiment (kept by a caller
+     *     that asks for many runs, so that each experiment is read once).
+     * @return array<mixed>
      */
-    public static function definition_for(\stdClass $record): array {
+    public static function definition_for(\stdClass $record, array &$configs = []): array {
         global $DB;
 
         // The manifest holds the definition as it was at expansion time, which
@@ -550,23 +613,21 @@ class run_registry {
             return $manifest['config']['definition'];
         }
 
-        $configjson = (string) $DB->get_field(
-            'local_catquizlab_experiment',
-            'configjson',
-            ['id' => $record->experimentid]
-        );
-        if ($configjson === '') {
-            return [];
+        // Read once per experiment where the caller keeps $configs for its runs (#199 AK02: once a run before).
+        $experimentid = (int) $record->experimentid;
+        if (!array_key_exists($experimentid, $configs)) {
+            $configjson = (string) $DB->get_field('local_catquizlab_experiment', 'configjson', ['id' => $experimentid]);
+            $configs[$experimentid] = $configjson === '' ? [] : experiment_definition::from_json($configjson)->get_normalised();
         }
 
-        return experiment_definition::from_json($configjson)->get_normalised();
+        return $configs[$experimentid];
     }
 
     /**
      * Whether a described run satisfies the PHP-side filters.
      *
-     * @param array $row The described run.
-     * @param array $filters The requested filters.
+     * @param mixed[] $row The described run.
+     * @param mixed[] $filters The requested filters.
      * @return bool
      */
     protected static function matches(array $row, array $filters): bool {
@@ -576,5 +637,32 @@ class run_registry {
             }
         }
         return true;
+    }
+
+    /**
+     * Bind a run to its activity (#161 AK3, re-audit 08.12.2026): the course module and its adaptive quiz instance
+     * together. The instance is what the run owns in the engine — the CAT rows a deep deletion may clean once the
+     * course module is gone are those of this instance, never of one derived from CAT attempts.
+     *
+     * @param int $runid The run.
+     * @param int $cmid The adaptive quiz's course module.
+     * @return void
+     */
+    public static function bind_activity(int $runid, int $cmid): void {
+        global $DB;
+
+        $instance = $DB->get_field_sql(
+            "SELECT cm.instance FROM {course_modules} cm JOIN {modules} m ON m.id = cm.module AND m.name = 'adaptivequiz'
+              WHERE cm.id = ?",
+            [$cmid]
+        );
+        // Both in one statement (0.8.0, #161 AK3, re-audit 0.7.99): no reader sees the activity without its instance or
+        // the instance of the activity before. Only these two columns: a run's status is written in one place only
+        // (run_status_log_test), not here.
+        $DB->execute(
+            'UPDATE {local_catquizlab_run} SET testcmid = :cmid, testinstance = :instance WHERE id = :id',
+            ['cmid' => $cmid, 'instance' => $instance === false ? null : (int) $instance, 'id' => $runid]
+        );
+        run_revision::bump($runid);
     }
 }

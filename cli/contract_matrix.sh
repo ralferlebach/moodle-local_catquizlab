@@ -39,7 +39,10 @@ while IFS='|' read -r name strategy budget extra; do
     [ -z "$name" ] && continue
     args=(--strategy="$strategy" --persons="$PERSONS" --minutes="$MINUTES")
     [ -n "$budget" ] && args+=(--budget="$budget")
-    [ -n "$extra" ] && args+=($extra)
+    if [ -n "$extra" ]; then
+        read -ra more <<< "$extra"
+        args+=("${more[@]}")
+    fi
     start=$(date +%s)
     if timeout $(( MINUTES * 60 + 300 )) "$PHP" "$MOODLE/local/catquizlab/cli/smoke.php" "${args[@]}" > "$OUT/$name.log" 2>&1; then
         result=PASS

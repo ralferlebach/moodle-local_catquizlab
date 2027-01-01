@@ -101,6 +101,11 @@ class experiment_runner {
         if ((int) $experiment->timedeleting > 0) {
             return $answer(false, 'being-deleted');
         }
+        // Stopped or blocked by the global control (#194 AK05): not accepted. Paused: accepted, it waits in the line
+        // (advance_now does not move it) until the operator resumes.
+        if (global_control::refuses_requests()) {
+            return $answer(false, global_control::hold_reason());
+        }
         // A definition that is not valid blocks the start, at once and with its reasons: it is the one thing a
         // person has to change, and the line is no place to find that out.
         $validation = experiment_service::validate(json_decode((string) $experiment->configjson, true) ?: []);
@@ -129,16 +134,43 @@ class experiment_runner {
     }
 
     /**
+     * Why an experiment cannot be accepted for a start now, '' when it can — the checks of start(), apart from the global
+     * control's, for the binding acceptance under the line's lock (execution_queue::enqueue(), accept_batch(), #195).
+     *
+     * @param int $experimentid The experiment.
+     * @return string experiment-not-found, being-deleted, invalid-definition or not-startable-<state>; ''.
+     */
+    public static function refusal(int $experimentid): string {
+        global $DB;
+
+        $experiment = $DB->get_record('local_catquizlab_experiment', ['id' => $experimentid], 'id, timedeleting, configjson');
+        if (!$experiment) {
+            return 'experiment-not-found';
+        }
+        if ((int) $experiment->timedeleting > 0) {
+            return 'being-deleted';
+        }
+        $validation = experiment_service::validate(json_decode((string) $experiment->configjson, true) ?: []);
+        if (empty($validation['valid'])) {
+            return 'invalid-definition';
+        }
+        $state = self::state($experimentid)['state'];
+
+        return in_array($state, self::STARTABLE, true) ? '' : 'not-startable-' . $state;
+    }
+
+    /**
      * Prepare an experiment in the background, at its turn in the line (#151).
      *
      * The runs of the sweep are created when there are none; every draft run is then started, each by its own setup
      * task (run_lifecycle::start_drafts(), the orchestrator), so that a sweep of hundreds of runs is not one long
-     * request. Runs that are ready hand out their sittings as soon as they are.
+     * request. Runs that are ready hand out their sittings as soon as they are. A large sweep is started packet by
+     * packet (#219): what is left for the packets behind this one is `later`.
      *
      * Idempotent: runs are created only when the experiment has none, and only draft runs are started.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, created: int, started: int, blocked: int, reason: string}
+     * @return array{ok: bool, created: int, started: int, blocked: int, reason: string, later?: int}
      */
     public static function prepare_in_background(int $experimentid): array {
         global $DB;
@@ -165,6 +197,7 @@ class experiment_runner {
             'started' => (int) $started['started'],
             'blocked' => (int) $started['blocked'],
             'reason'  => (string) $started['reason'],
+            'later'   => $started['later'],
         ];
     }
 
@@ -177,7 +210,7 @@ class experiment_runner {
      * do when the first press seemed not to work.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array[]}
+     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array<array<mixed>>}
      */
     public static function prepare(int $experimentid): array {
         global $DB;
@@ -253,7 +286,7 @@ class experiment_runner {
                 $blockers[] = [
                     'runid'   => $runid,
                     'cellkey' => (string) $run->cellkey,
-                    'stage'   => (string) ($outcome['stage'] ?? ''),
+                    'stage'   => $outcome['stage'],
                     'reason'  => (string) ($outcome['reason'] ?? ''),
                 ];
                 continue;
@@ -277,7 +310,7 @@ class experiment_runner {
      * Whether an experiment's definition can be built at all.
      *
      * @param int $experimentid The experiment.
-     * @return array{ok: bool, blockers: array[]}
+     * @return array{ok: bool, blockers: array<array<mixed>>}
      */
     public static function validate(int $experimentid): array {
         global $DB;
@@ -313,7 +346,8 @@ class experiment_runner {
      * Where an experiment stands, in the terms a person asked in.
      *
      * @param int $experimentid The experiment.
-     * @return array{state: string, label: string, runs: array, attempts: array}
+     * @return array{state: string, label: string, runs: array<mixed>, attempts: array<mixed>, canprepare: bool,
+     *     canstart: bool, canstartruns: bool, canstop: bool, canresume: bool, cancontinue: bool, continueruns: int}
      */
     public static function state(int $experimentid): array {
         global $DB;
@@ -440,8 +474,8 @@ class experiment_runner {
     /**
      * The experiment's state from its runs.
      *
-     * @param array $counts Run counts by outcome.
-     * @param array $runs The runs themselves.
+     * @param mixed[] $counts Run counts by outcome.
+     * @param mixed[] $runs The runs themselves.
      * @return string
      */
     protected static function derive_state(array $counts, array $runs): string {
@@ -489,8 +523,8 @@ class experiment_runner {
      * @param string $state The resulting state.
      * @param int $prepared How many runs are ready.
      * @param int $total How many there are.
-     * @param array[] $blockers What stopped it, per run.
-     * @return array
+     * @param mixed[][] $blockers What stopped it, per run.
+     * @return array{ok: bool, state: string, prepared: int, total: int, blockers: array<array<mixed>>}
      */
     protected static function verdict(bool $ok, string $state, int $prepared, int $total, array $blockers): array {
         return [

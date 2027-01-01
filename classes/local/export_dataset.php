@@ -80,7 +80,7 @@ class export_dataset {
      * Ground truth as tidy long rows: a global, category and subscale row per person.
      *
      * @param int[] $runids The runs.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function ground_truth(array $runids): array {
         $persons = self::persons($runids);
@@ -119,7 +119,7 @@ class export_dataset {
      * miscalibrated item cannot be identified after the run.
      *
      * @param int[] $runids The runs.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function items(array $runids): array {
         global $DB;
@@ -173,7 +173,7 @@ class export_dataset {
      * Stored metrics as long rows across the given runs.
      *
      * @param int[] $runids The runs.
-     * @return array{columns: string[], rows: array[]}
+     * @return array{columns: string[], rows: array<array<mixed>>}
      */
     public static function metrics(array $runids): array {
         global $DB;
@@ -222,7 +222,7 @@ class export_dataset {
      * Load the persons of the given runs.
      *
      * @param int[] $runids The runs.
-     * @return array
+     * @return array<mixed>
      */
     protected static function persons(array $runids): array {
         global $DB;
@@ -243,7 +243,7 @@ class export_dataset {
      * @param int|null $categoryindex The category index.
      * @param int|null $subscaleindex The subscale index.
      * @param float $theta The true ability.
-     * @return array
+     * @return array<mixed>
      */
     protected static function gt_row(
         \stdClass $person,

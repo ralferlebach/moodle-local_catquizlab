@@ -9,9 +9,10 @@ Stand: Release 0.1.43.
 ## 0. Voraussetzungen
 
 - `local_catquiz`, `mod_adaptivequiz` und das catmodel-Subplugin `catquiz` sind
-  installiert und funktionsfähig (das Plugin erkennt sie zur Laufzeit über
-  `\local_catquizlab\local\environment`; ohne sie laufen die betreffenden
-  Schritte als No-op).
+  installiert und funktionsfähig. Sie sind harte Abhängigkeiten (`version.php`):
+  Moodle installiert das Plugin nicht ohne sie. Ob die vorhandene Engine zu dem
+  passt, was ein Schritt braucht, prüft `\local_catquizlab\local\environment`
+  zusätzlich zur Laufzeit.
 - Das Plugin ist installiert; unter *Website-Administration → Plugins → Lokale
   Plugins → CAT-Experiment-Suite* ist der Hauptschalter aktiviert.
 - Eine **Ziel-Fragekategorie** existiert, in der die materialisierten Fragen
@@ -133,15 +134,16 @@ Die Dateien liegen im System-Kontext (Dateibereich `export`) und werden über
 ## 6. Optional: Hub-Modus (instanzübergreifend)
 
 Auf einem Node mit konfigurierter Hub-Verbindung (Einstellungen *Hub-Verbindung*:
-URL + Token):
+URL + Token) und eingeschalteter Übergabe (`hub_offered`, ab Werk aus):
 
-```php
-\local_catquizlab\local\transfer_package::submit_to_hub($runid);
+```bash
+php local/catquizlab/cli/hub_transfer.php --submit=RUNID   # fertigen Lauf übergeben
+php local/catquizlab/cli/hub_transfer.php --fetch=RUNID    # Kennzahlen holen und vergleichen
 ```
 
-Der Hub verifiziert die Integrität (SHA-256), nimmt den Run auf und rechnet
-Metriken + DPF mit **identischer** Bibliothek nach — der eingebaute
-Konsistenz-Check (Hub-Ergebnis = Node-Ergebnis).
+Der Hub prüft das Paket gegen den Vertrag und rechnet alle Kennzahlen mit
+**derselben** Bibliothek neu. Einrichtung, Vertrauensgrenze und Umfang:
+[hub-vertrag.md](hub-vertrag.md).
 
 ## 7. Aufräumen
 

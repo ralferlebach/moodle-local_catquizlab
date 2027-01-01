@@ -16,6 +16,10 @@
 
 namespace local_catquizlab;
 
+defined('MOODLE_INTERNAL') || die();
+
+require_once(__DIR__ . '/fixtures/mass_packets.php');
+
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\experiment_status;
@@ -54,6 +58,8 @@ use local_catquizlab\local\run_lifecycle;
  * @covers     \local_catquizlab\local\run_registry
  */
 final class operator_cancel_test extends \advanced_testcase {
+    use mass_packets;
+
     /** @var \local_catquizlab_generator */
     protected $generator;
 
@@ -84,8 +90,8 @@ final class operator_cancel_test extends \advanced_testcase {
      *
      * @param int $experimentid The experiment.
      * @param int $status The run's status.
-     * @param array $sittings Sitting status => how many.
-     * @param array $fields Extra fields of the sittings of a status: status => fields.
+     * @param mixed[] $sittings Sitting status => how many.
+     * @param mixed[] $fields Extra fields of the sittings of a status: status => fields.
      * @return int The run.
      */
     protected function run_with(int $experimentid, int $status, array $sittings, array $fields = []): int {
@@ -215,6 +221,7 @@ final class operator_cancel_test extends \advanced_testcase {
         }
 
         experiment_stop::stop($e);
+        $this->do_packets();
 
         $figures = run_figures::read(array_values($runs), time())['runs'];
         $by = static fn(int $label): array => [$figures[$runs[$label]]['collected'], $figures[$runs[$label]]['cancelled'],
@@ -300,6 +307,7 @@ final class operator_cancel_test extends \advanced_testcase {
             \local_catquizlab\local\run_log::record($runid, \local_catquizlab\local\run_log::PROVISIONING_READY);
         }
         experiment_stop::stop($e);
+        $this->do_packets();
 
         $path = make_request_directory() . '/stopped.zip';
         \local_catquizlab\local\research_package::write_file(['experimentid' => $e], $path);
@@ -331,6 +339,7 @@ final class operator_cancel_test extends \advanced_testcase {
         }
 
         $this->assertTrue(\local_catquizlab\local\experiment_resume::resume($e)['ok']);
+        $this->do_packets();
         $path = make_request_directory() . '/resumed.zip';
         \local_catquizlab\local\research_package::write_file(['experimentid' => $e], $path);
         $resumed = $this->package_table($path, 'runs');
@@ -405,6 +414,7 @@ final class operator_cancel_test extends \advanced_testcase {
         ));
 
         experiment_stop::stop($e);
+        $this->do_packets();
 
         // Status: 1018 collected, 10 failed for good with their own reason, 4972 cancelled by the stop.
         $count = static fn(int $status): int => $DB->count_records_select(
@@ -458,6 +468,7 @@ final class operator_cancel_test extends \advanced_testcase {
         $this->assertStringContainsString(s(get_string('resume:held', 'local_catquizlab', $byrun[$runs[89]]['held'])), $html);
 
         $resumed = \local_catquizlab\local\experiment_resume::resume($e);
+        $this->do_packets();
         $this->assertTrue($resumed['ok']);
         $this->assertSame([6, 4972, 1], [$resumed['runs'], $resumed['requeued'], $resumed['held']]);
         // What had failed for good is not played again behind anyone's back (AK-CLARA-12).
@@ -540,6 +551,7 @@ final class operator_cancel_test extends \advanced_testcase {
             attempt_scheduler::STATUS_QUEUED => 1,
         ]);
         experiment_stop::stop($e);
+        $this->do_packets();
         $statuses = array_map('intval', $DB->get_fieldset_select(
             'local_catquizlab_attempt',
             'status',

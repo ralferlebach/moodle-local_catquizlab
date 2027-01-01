@@ -19,6 +19,7 @@ namespace local_catquizlab;
 use local_catquizlab\local\attempt_scheduler;
 use local_catquizlab\local\experiment_stop;
 
+#[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\attempt_scheduler::class)]
 /**
  * The retry ceiling counts failed executions, not every execution (CI of 04.12.2026, #172/#173: twenty sittings of 2502
  * answers in three segments; every segment's end is an operator's stop, every next segment a new execution, and a

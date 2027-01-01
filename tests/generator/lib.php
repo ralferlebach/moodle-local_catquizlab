@@ -99,8 +99,19 @@ class local_catquizlab_generator extends component_generator_base {
             'timecreated'  => time(),
             'timemodified' => time(),
         ];
+        // A run bound to an activity carries its instance and its course, as run_registry::bind_activity() and the
+        // provisioner write them (#187: the claim checks the full identity). Given explicitly, kept as given.
+        if (!empty($record['testcmid'])) {
+            $cm = $DB->get_record('course_modules', ['id' => (int) $record['testcmid']], 'id, course, instance');
+            if ($cm && !array_key_exists('testinstance', $record)) {
+                $record['testinstance'] = (int) $cm->instance;
+            }
+            if ($cm && !array_key_exists('courseid', $record)) {
+                $record['courseid'] = (int) $cm->course;
+            }
+        }
         $run = (object) array_merge($defaults, $record);
-        $run->id = $DB->insert_record('local_catquizlab_run', $run);
+        $run->id = \local_catquizlab\local\run_revision::start((int) $DB->insert_record('local_catquizlab_run', $run));
 
         return $run;
     }
@@ -177,5 +188,64 @@ class local_catquizlab_generator extends component_generator_base {
         $person->id = $DB->insert_record('local_catquizlab_person', $person);
 
         return $person;
+    }
+
+    /**
+     * Register a live worker process (#184, re-audit 08.12.2026): a report of a sitting is applied only for a worker
+     * id the registry holds, live, under the reporter's generation. Tests that hand a lease to a worker id directly
+     * register it here, as the claim or the first heartbeat does in a real run. Idempotent: a registered id is kept.
+     *
+     * @param string $workerid The worker id.
+     * @param string $generation Its generation; '' for a process registered before 0.7.98.
+     * @param int $slot Its slot.
+     * @return \stdClass The registry row.
+     */
+    public function create_worker(string $workerid, string $generation = '', int $slot = 1): \stdClass {
+        global $DB;
+
+        $existing = $DB->get_record('local_catquizlab_worker', ['workerid' => $workerid]);
+        if ($existing) {
+            return $existing;
+        }
+        $now = time();
+        $row = (object) ['workerid' => $workerid, 'slot' => $slot,
+            'status' => \local_catquizlab\local\worker_registry::STATUS_RUNNING, 'pid' => null, 'hostname' => null,
+            'jobsdone' => 0, 'stoprequested' => 0, 'currentattempt' => 0, 'workerstate' => 'working',
+            'heartbeat' => $now, 'timestarted' => $now, 'startsat' => 0,
+            'generation' => $generation === '' ? null : $generation, 'timecreated' => $now, 'timemodified' => $now];
+        $row->id = $DB->insert_record('local_catquizlab_worker', $row);
+
+        return $row;
+    }
+
+    /**
+     * The start of an execution in a sitting's history, as the claim writes it: only an execution that was the worker's own is
+     * told what became of the sitting, and only its late calls are noted (#222, #223).
+     *
+     * @param int $attemptid The sitting.
+     * @param string $workerid The worker it was handed to.
+     * @param int $execution The execution's identity, which is the id of this row.
+     * @return void
+     */
+    public function hand_out(int $attemptid, string $workerid, int $execution = 1): void {
+        global $DB;
+
+        $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $attemptid], 'runid, tries', MUST_EXIST);
+        $DB->import_record('local_catquizlab_attemptlog', (object) ['id' => $execution, 'attemptid' => $attemptid,
+            'runid' => $sitting->runid, 'tryno' => $sitting->tries, 'executionid' => $execution, 'workerid' => $workerid,
+            'outcome' => \local_catquizlab\local\attempt_history::STARTED, 'timecreated' => time()]);
+    }
+
+    /**
+     * Have the load guard checked just now: for a test that compares numbers of queries. The guard counts its window again
+     * every fifteen seconds of the clock, eight queries more in whatever is measured then, and a comparison was red when that
+     * came between its two sides (gate of 25.12.2026).
+     *
+     * @return void
+     */
+    public function settle_load_guard(): void {
+        set_config('loadguard', json_encode(['checked' => time()]), 'local_catquizlab');
+        // Moodle reads the changed settings again: here, and not in what is measured.
+        get_config('local_catquizlab');
     }
 }

@@ -83,6 +83,7 @@ final class external_parameter_order_test extends \advanced_testcase {
         $sitting = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $runid, 'personid' => 0,
             'status' => \local_catquizlab\local\attempt_scheduler::STATUS_QUEUED, 'tries' => 1, 'timecreated' => time(),
             'timemodified' => time()]);
+        $lab->hand_out($sitting, 'w1', 77);
         // As a session of the web service layer has it.
         $_POST['sesskey'] = sesskey();
         $answer = \core_external\external_api::call_external_function('local_catquizlab_job_complete', [

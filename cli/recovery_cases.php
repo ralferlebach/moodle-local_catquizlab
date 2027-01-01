@@ -66,7 +66,7 @@ if (
     cli_writeln('php recovery_cases.php --experimentid=N --finishedrunid=M --cases=missingcell,noactivity,noperson|crash');
     exit($options['help'] ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 
 // The child: one Continue, as a person presses it; with --crash dying right after its first reset.
 if (!empty($options['child'])) {
@@ -74,7 +74,7 @@ if (!empty($options['child'])) {
         experiment_continue::simulate('afterreset', static function (): void {
             cli_writeln('KILLED after the reset');
             if (function_exists('posix_kill')) {
-                posix_kill(getmypid(), 9);
+                posix_kill((int) getmypid(), 9);
             }
             exec('kill -9 ' . getmypid());
         });
@@ -105,7 +105,7 @@ $status = static function (int $runid): int {
 $fingerprint = static function (int $runid): string {
     global $DB;
 
-    return sha1(json_encode([
+    return sha1((string) json_encode([
         $DB->get_records(
             'local_catquizlab_attempt',
             ['runid' => $runid],
@@ -198,12 +198,13 @@ if ($cases !== ['crash']) {
                 \local_catquizlab\local\run_lifecycle::provisioned($runid, false, 'recovery_cases: a person gone');
                 $sittings = $DB->count_records('local_catquizlab_attempt', ['runid' => $runid]);
                 $person = $DB->get_records('local_catquizlab_person', ['runid' => $runid], 'id ASC', 'id', 0, 1);
-                if ($person !== []) {
-                    $DB->delete_records('local_catquizlab_person', ['id' => (int) array_key_first($person)]);
+                $personid = $person === [] ? 0 : (int) reset($person)->id;
+                if ($personid > 0) {
+                    $DB->delete_records('local_catquizlab_person', ['id' => $personid]);
                 }
                 $after = $evidence($runid);
                 $say("noperson: run {$runid} set up (" . (!empty($built['ok']) ? 'ok' : 'NOT ok: ' . ($built['reason'] ?? ''))
-                    . ", {$sittings} sittings), person " . (int) array_key_first($person) . " deleted, ended as failed: "
+                    . ", {$sittings} sittings), person " . $personid . " deleted, ended as failed: "
                     . "before {$before}, after {$after}");
                 if ($sittings === 0 || $person === [] || setup_evidence::of_run($runid)['missing'] === []) {
                     $problems[] = "noperson: run {$runid} not a run with sittings and a person missing ({$after})";
@@ -230,7 +231,10 @@ if ($cases !== ['crash']) {
         [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
         $pipes
     );
-    $pid = (int) proc_get_status($child)['pid'];
+    if (!is_resource($child)) {
+        cli_error('The crashing child could not be started.');
+    }
+    $pid = proc_get_status($child)['pid'];
     $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
     fclose($pipes[1]);
     fclose($pipes[2]);

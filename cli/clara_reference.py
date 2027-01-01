@@ -115,12 +115,12 @@ def replay(fixture, out, reference=REFERENCE):
         record['exit'] = rc
         record['result'] = 'PASS' if rc == 0 else 'FAIL'
         os.makedirs(out, exist_ok=True)
-        with open(os.path.join(out, 'reference-replay.json'), 'w') as f:
+        with open(os.path.join(out, 'reference-replay.json'), 'w', encoding='utf-8') as f:
             json.dump(record, f, indent=2)
         return rc, lines
 
-    lines = [f"# Replay of the reference run {reference['run']} (commit {reference['commit']}, profile "
-             f"{reference['profile']})", '', f'Fixture: `{fixture}`  ', f'Checker: `{os.path.relpath(CHECKER)}` at '
+    lines = [f"# Replay of the reference run {reference['run']} (commit {reference['commit']}, profile " +
+             f"{reference['profile']})", '', f'Fixture: `{fixture}`  ', f'Checker: `{os.path.relpath(CHECKER)}` at ' +
              f"commit {record['checker']}", '',
              '## 1. Fixture files against the digests in clara_reference.py', '',
              '| file | expected SHA-256 | actual | artifact | |', '|---|---|---|---|---|']
@@ -147,7 +147,7 @@ def replay(fixture, out, reference=REFERENCE):
         lines += ['', '## 2. Host of both legs', '']
         for key in ('after', 'before'):
             try:
-                host = json.load(open(os.path.join(legs[key], 'host.json')))
+                host = json.load(open(os.path.join(legs[key], 'host.json'), encoding='utf-8'))
             except (OSError, ValueError):
                 host = {}
             ok = host.get('plugin') == reference['commit'] and str(host.get('run')) == reference['run']
@@ -167,7 +167,7 @@ def replay(fixture, out, reference=REFERENCE):
         lines += ['', '## 3. The current checker on the original data', '',
                   '| command | expected exit | actual exit |', '|---|---|---|',
                   f'| `{show(cmd)}` | 0 | {judged.returncode} |',
-                  f"| `python3 {os.path.relpath(CHECKER)} --verify-report {os.path.relpath(report)}` | 0 | "
+                  f"| `python3 {os.path.relpath(CHECKER)} --verify-report {os.path.relpath(report)}` | 0 | " +
                   f'{verified.returncode} |']
         record['exits'] = {'clara_bench': {'expected': 0, 'actual': judged.returncode},
                            'verify_report': {'expected': 0, 'actual': verified.returncode}}
@@ -175,13 +175,13 @@ def replay(fixture, out, reference=REFERENCE):
             problems.append(f'clara_bench.py ended {judged.returncode}')
         if verified.returncode != 0:
             problems.append('--verify-report: ' + ' / '.join(verified.stdout.strip().splitlines()[:5]))
-        new = json.load(open(os.path.join(report, 'clara-bench.json'))) if os.path.isfile(
+        new = json.load(open(os.path.join(report, 'clara-bench.json'), encoding='utf-8')) if os.path.isfile(
             os.path.join(report, 'clara-bench.json')) else {}
         for d in new.get('defects') or []:
             problems.append('defect: ' + ' / '.join(str(d.get(k)) for k in ('leg', 'cell', 'file', 'metric', 'problem')))
         original_path = find(legs['report'], 'clara-bench.json')
         try:
-            original = json.load(open(original_path)) if original_path else {}
+            original = json.load(open(original_path, encoding='utf-8')) if original_path else {}
         except ValueError:
             original = {}
         old = {p.get('id'): p.get('status') for p in original.get('points') or [] if isinstance(p, dict)}
@@ -203,8 +203,8 @@ def replay(fixture, out, reference=REFERENCE):
             lines.append(f"| {key} | {old.get(key, '(not yet a point)')} | {now.get(key, '-')} | "
                          f"{'ok' if ok else '**no**'} |")
         lines += ['', '## Result', '']
-        lines += [f'- {p}' for p in problems] or ['The original data, unchanged, pass the current checker with profile '
-                                                  f"{reference['profile']}: every point as in the original report, "
+        lines += [f'- {p}' for p in problems] or ['The original data, unchanged, pass the current checker with profile ' +
+                                                  f"{reference['profile']}: every point as in the original report, " +
                                                   '#87/#88 WAIVED, GATE-170 PASS.']
         lines += ['', '## The checker\'s output', '', '```', judged.stdout.strip()[-6000:], '```']
         record['problems'] = problems
@@ -218,7 +218,7 @@ def run(fixture, out, reference=REFERENCE):
     rc, lines = replay(fixture, out, reference)
     lines.append('')
     lines.append(f'Exit {rc} ({"PASS" if rc == 0 else "FAIL"}).')
-    with open(os.path.join(out, 'reference-replay.md'), 'w') as f:
+    with open(os.path.join(out, 'reference-replay.md'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
     return rc, lines
 
@@ -273,17 +273,17 @@ def negatives(fixture, reference, work):
 
     def unwaive(root):
         path = find(root, 'clara-bench.json')
-        report = json.load(open(path))
+        report = json.load(open(path, encoding='utf-8'))
         for p in report['points']:
             if p['id'] == WAIVED_ID:
                 p['status'] = 'PASS'
-        json.dump(report, open(path, 'w'))
+        json.dump(report, open(path, 'w', encoding='utf-8'))
 
     def other_pin(path):
-        text = open(path).read()
+        text = open(path, encoding='utf-8').read()
         key = 'LEGACY_CATQUIZ_SHA='
         i = text.index(key) + len(key)
-        open(path, 'w').write(text[:i] + ('0' if text[i] != '0' else '1') + text[i + 1:])
+        open(path, 'w', encoding='utf-8').write(text[:i] + ('0' if text[i] != '0' else '1') + text[i + 1:])
 
     cases = [
         ('after ZIP missing', lambda f, ref: (remove(os.path.join(f, a)), ref)[1]),
@@ -299,7 +299,7 @@ def negatives(fixture, reference, work):
         ('replayed for another commit (profile 0.7.78 belongs to e605b2e7 only)',
          lambda f, ref: dict(ref, commit='f' * 40)),
         ('not a ZIP, digest updated',
-         lambda f, ref: (open(os.path.join(f, b), 'w').write('not a zip'),
+         lambda f, ref: (open(os.path.join(f, b), 'w', encoding='utf-8').write('not a zip'),
                          with_sha(ref, b, digest(os.path.join(f, b))))[1]),
     ]
     results = []
@@ -329,9 +329,9 @@ def synthetic(work):
         cb.edit_json(os.path.join(d, 'host.json'), lambda h: h.update(plugin=REFERENCE['commit'], run=REFERENCE['run']))
         legs[leg] = d
     os.makedirs(os.path.join(root, 'pins'))
-    open(os.path.join(root, 'pins', 'engine-pins.env'), 'w').write(
+    open(os.path.join(root, 'pins', 'engine-pins.env'), 'w', encoding='utf-8').write(
         ''.join(f'{k}={v}\n' for k, v in cb.PIN_RELEASE.items()))
-    open(os.path.join(root, 'pins', 'engine-pins-previous.env'), 'w').write(
+    open(os.path.join(root, 'pins', 'engine-pins-previous.env'), 'w', encoding='utf-8').write(
         ''.join(f'{k}={v}\n' for k, v in cb.PIN_PREVIOUS.items()))
     ref = json.loads(json.dumps(REFERENCE))
     for leg in ('after', 'before'):
@@ -368,15 +368,15 @@ def self_test(fixture, out):
         shutil.rmtree(work, ignore_errors=True)
     bad = sum(not x['ok'] for x in rows)
     md = ['# clara_reference.py — negative control (#170 DoD 2)', '',
-          'Each case a copy of the fixture with one thing wrong; expected: exit nonzero (the positive control of the '
+          'Each case a copy of the fixture with one thing wrong; expected: exit nonzero (the positive control of the ' +
           'synthetic set: 0).', '', '| set | case | exit | as expected | first reason |', '|---|---|---|---|---|']
     for x in rows:
         md.append(f"| {x['set']} | {x['case']} | {x['rc']} | {'yes' if x['ok'] else '**no**'} | "
                   f"{str(x['why']).replace('|', '/')[:200]} |")
     md += ['', f'{len(rows) - bad} of {len(rows)} cases as expected.']
-    open(os.path.join(out, 'reference-negative-control.md'), 'w').write('\n'.join(md) + '\n')
+    open(os.path.join(out, 'reference-negative-control.md'), 'w', encoding='utf-8').write('\n'.join(md) + '\n')
     json.dump({'checker': checker_commit(), 'cases': rows, 'as_expected': len(rows) - bad, 'total': len(rows)},
-              open(os.path.join(out, 'reference-negative-control.json'), 'w'), indent=2)
+              open(os.path.join(out, 'reference-negative-control.json'), 'w', encoding='utf-8'), indent=2)
     for x in rows:
         print(('ok   ' if x['ok'] else 'FAIL ') + f"{x['set']}: {x['case']}: exit {x['rc']}  {x['why'][:160]}")
     print(f'{len(rows) - bad} of {len(rows)} cases as expected.')

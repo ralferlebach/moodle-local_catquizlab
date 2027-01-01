@@ -48,6 +48,22 @@ einmal je Aufruf.
 Request-Traces tragen seit 0.7.89 den Namen der Web-Service-Funktion. `cli/request_report.php` weist jede Funktion
 getrennt aus (`/webservice/rest/server.php#local_catquizlab_oracle_answer`), auch in der Roh-CSV (`--raw`).
 
+## Kosten je Phase (`cli/phase_profile.php`)
+
+Das Skript misst an echten Sitzungen verschiedener Länge (`smoke.php --keep`), ob die Arbeit des Orakels mit der Historie wächst.
+
+- **Zeiten:** Binden, Konfiguration und Rechnen liegen in derselben Stichprobe. Die Teile des REST-Aufrufs (Einrichten, Token,
+  Rechte, Orakel, Antwort) werden im selben Request gemessen (`cli/phase_request.php`) und ergeben zusammen den Aufruf. Kein Wert
+  ist eine Differenz zweier Mediane.
+- **Zeilen:** *fetched* = über einen Index gelesen; *scanned* = beim Lesen einer ganzen Tabelle angetroffen, sagt etwas über die
+  Größe der Tabelle; *returned* = an PHP geliefert.
+- **Ganze Tabellen:** Eine Tabelle bis 12 Seiten liest der Planer oft ganz, auch mit Index. Das steht mit Zeilen und Seiten im
+  Bericht, dazu eine Gegenprobe über den Index. Größere Tabellen und solche mit der Historie (`question_attempts` und andere)
+  sind ein Fehler.
+- **Urteil:** PASS nur, wenn Abfragen, Index-Zeilen, gelieferte Zeilen und Scans bei keiner Länge zunehmen, alles gemessen ist
+  und die Negativkontrolle (ganze Historie laden) als wachsend erkannt wurde. Fehlt ein Wert, ist es kein PASS. PostgreSQL
+  braucht dafür `pg_stat_statements`.
+
 ## Tests
 
 - `tests/oracle_binding_test.php`:

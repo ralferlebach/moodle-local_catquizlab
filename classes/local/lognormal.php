@@ -30,8 +30,8 @@ namespace local_catquizlab\local;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class lognormal {
-    /** @var float Default μlog for a new experiment. */
-    public const DEFAULT_MU = 0.0;
+    /** @var float Default μlog for a new experiment (#192 AK02): with σlog 0.3, E(a) = exp(0.145) ≈ 1.156040. */
+    public const DEFAULT_MU = 0.1;
 
     /** @var float Default σlog for a new experiment. */
     public const DEFAULT_SIGMA = 0.3;
@@ -93,7 +93,7 @@ class lognormal {
     /**
      * All three from the two given, or why not.
      *
-     * @param array $given Two of mu, sigma, mean => value.
+     * @param mixed[] $given Two of mu, sigma, mean => value.
      * @return array{ok: bool, mu: float|null, sigma: float|null, mean: float|null, error: string} error: a string key.
      */
     public static function solve(array $given): array {
@@ -124,7 +124,7 @@ class lognormal {
         } else {
             return ['error' => 'lognormal:errortwo'] + $out;
         }
-        if ($mu === null || $sigma === null || $mean === null) {
+        if ($mu === null || $mean === null) {
             return ['error' => 'lognormal:errorfinite'] + $out;
         }
 

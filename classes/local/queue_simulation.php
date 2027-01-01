@@ -50,12 +50,12 @@ final class queue_simulation {
      *
      * @param float $now The clock.
      * @param int $slots Sittings that can be played at once.
-     * @param array[] $runs Run id => mean (seconds a sitting), rank (its experiment's place in the line), scope
+     * @param mixed[][] $runs Run id => mean (seconds a sitting), rank (its experiment's place in the line), scope
      *      (its guard scope, or null where no guard applies), inflight (list of [seconds left, sittings]).
      * @param int[] $caps Guard scope => sittings it may have in play at once (0: it hands out nothing).
-     * @param array[] $groups Queued sittings in claim order: runid, due, n, units (sitting units after credit).
+     * @param mixed[][] $groups Queued sittings in claim order: runid, due, n, units (sitting units after credit).
      * @param float|null $rate Worker seconds the site does per second when bound by its processors (null: $slots).
-     * @return array{runs: array<int, array>, steps: int, complete: bool} Per run: end (when its last sitting ends, null
+     * @return array{runs: array<int, array<mixed>>, steps: int, complete: bool} Per run: end (when its last sitting ends, null
      *      if never), lastclaim (when its last sitting is handed out, null if none is), worked (worker seconds of every
      *      run handed out or in flight up to and including its last sitting), fluid (the processor-bound end: that
      *      work done at $rate in the order it is handed out, none of it before it is due), counts (sittings claimed
@@ -82,7 +82,7 @@ final class queue_simulation {
                 if ($run['scope'] !== null) {
                     $running[$run['scope']] = ($running[$run['scope']] ?? 0) + (int) $n;
                 }
-                $out[$runid]['end'] = max((float) ($out[$runid]['end'] ?? $now), $now + max(0.0, (float) $left));
+                $out[$runid]['end'] = max(($out[$runid]['end'] ?? $now), $now + max(0.0, (float) $left));
             }
         }
         // Work in flight is done by its own slots whatever comes after: each run's in-flight part counts in full.
@@ -159,13 +159,13 @@ final class queue_simulation {
                 $worked += $take * $p['seconds'];
                 $fluid = max($fluid, $p['due']) + $take * $p['seconds'] / $rate;
                 $cohorts[] = ['end' => $t + $p['seconds'], 'runid' => $p['runid'], 'n' => $take];
-                $o = &$out[$p['runid']];
+                $o = $out[$p['runid']] ?? [];
                 $o['lastclaim'] = $t;
-                $o['end'] = max((float) ($o['end'] ?? $t), $t + $p['seconds']);
+                $o['end'] = max(($o['end'] ?? $t), $t + $p['seconds']);
                 $o['worked'] = $worked;
                 $o['fluid'] = $fluid;
                 $o['counts'] = $claimed;
-                unset($o);
+                $out[$p['runid']] = $o;
                 if ($pending[$i]['left'] === 0) {
                     unset($pending[$i]);
                 }
@@ -182,7 +182,7 @@ final class queue_simulation {
                 // Nothing in play and nothing that can be handed out: the rest waits for a scope that hands out nothing.
                 // They stay pending: the queue is not complete.
                 foreach ($pending as $p) {
-                    $out[$p['runid']]['blocked'] += $p['left'];
+                    $out[$p['runid']]['blocked'] = ($out[$p['runid']]['blocked'] ?? 0) + $p['left'];
                 }
                 break;
             }

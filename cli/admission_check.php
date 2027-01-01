@@ -59,7 +59,9 @@ if ($options['help'] || $experimentid <= 0) {
     cli_writeln('php admission_check.php --experimentid=N [--workers=4] [--stagger=5] [--json=/path]');
     exit($options['help'] ? 0 : 1);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
+// None of the workers of an earlier check, which keep that one's faults, plays this one's sittings (#201).
+\local_catquizlab\local\check_workers::begin();
 
 $t0 = time();
 $problems = [];
@@ -78,18 +80,22 @@ $events = static function (string $event, int $since): array {
         'id, detail, timecreated'
     );
 
-    return array_values(array_map(static fn($r): array => (json_decode((string) $r->detail, true) ?: [])
+    return array_values(array_map(static fn(\stdClass $r): array => (json_decode((string) $r->detail, true) ?: [])
         + ['_at' => (int) $r->timecreated], $rows));
 };
 $killworkers = static function (): int {
     $n = 0;
-    foreach (explode("\n", trim((string) shell_exec("pgrep -f 'worker/run_attempt.js' 2>/dev/null"))) as $pid) {
+    $pids = [];
+    exec("pgrep -f 'worker/run_attempt.js' 2>/dev/null", $pids);
+    foreach ($pids as $pid) {
         if ((int) $pid > 0 && posix_kill((int) $pid, 9)) {
             $n++;
         }
     }
     // Their browsers, which a killed Node leaves behind.
-    foreach (explode("\n", trim((string) shell_exec("pgrep -f 'catquizlab.*chrom|puppeteer.*chrom' 2>/dev/null"))) as $pid) {
+    $pids = [];
+    exec("pgrep -f 'catquizlab.*chrom|puppeteer.*chrom' 2>/dev/null", $pids);
+    foreach ($pids as $pid) {
         if ((int) $pid > 0) {
             posix_kill((int) $pid, 9);
         }
@@ -130,10 +136,15 @@ register_shutdown_function(static function () use ($experimentid): void {
 // What the worker processes cost while they wait and play (#184 AK06, DoD03): resident memory and CPU time of each
 // Node process from /proc, and whether it has started its browser — before its admission it must not have (#184 AK04/05,
 // re-audit 05.12.2026: browser and idle resources only for admitted work).
-$ticks = (int) trim((string) shell_exec('getconf CLK_TCK 2>/dev/null')) ?: 100;
+$getconf = [];
+exec('getconf CLK_TCK 2>/dev/null', $getconf);
+$ticks = (int) trim($getconf[0] ?? '');
+$ticks = $ticks > 0 ? $ticks : 100;
 $samples = [];
 $sample = static function (array $admittedids) use (&$samples, $ticks, $t0): void {
-    foreach (explode("\n", trim((string) shell_exec("pgrep -f 'worker/run_attempt.js' 2>/dev/null"))) as $pid) {
+    $pids = [];
+    exec("pgrep -f 'worker/run_attempt.js' 2>/dev/null", $pids);
+    foreach ($pids as $pid) {
         $pid = (int) $pid;
         $cmd = $pid > 0 ? str_replace("\0", ' ', (string) @file_get_contents("/proc/{$pid}/cmdline")) : '';
         if ($cmd === '' || !preg_match('/--worker-id=(\S+)/', $cmd, $m)) {
@@ -141,7 +152,9 @@ $sample = static function (array $admittedids) use (&$samples, $ticks, $t0): voi
         }
         $status = (string) @file_get_contents("/proc/{$pid}/status");
         $stat = explode(' ', (string) @file_get_contents("/proc/{$pid}/stat"));
-        $browser = trim((string) shell_exec('pgrep -P ' . $pid . ' 2>/dev/null')) !== '';
+        $children = [];
+        exec('pgrep -P ' . $pid . ' 2>/dev/null', $children);
+        $browser = $children !== [];
         $samples[] = ['at' => time() - $t0, 'workerid' => $m[1], 'admitted' => in_array($m[1], $admittedids, true),
             'rssmb' => preg_match('/^VmRSS:\s+(\d+) kB/m', $status, $r) ? round((int) $r[1] / 1024, 1) : null,
             'cpuseconds' => isset($stat[14]) ? round(((int) $stat[13] + (int) $stat[14]) / $ticks, 2) : null,
@@ -151,7 +164,7 @@ $sample = static function (array $admittedids) use (&$samples, $ticks, $t0): voi
 
 // 1. Launch.
 $launch = worker_launcher::launch_pool(worker_launcher::config_from_settings());
-$say('launch: ' . json_encode(array_intersect_key((array) $launch, array_flip(['launched', 'skipped', 'reason']))));
+$say('launch: ' . json_encode(array_intersect_key($launch, array_flip(['launched', 'skipped', 'reason']))));
 $deadline = time() + $workers * $stagger + 180;
 do {
     sleep(2);
@@ -263,7 +276,7 @@ $plannednow = array_merge(...array_map(
     $events(run_log::WORKER_PLANNED, $t2)
 ));
 $say("outage: {$killed} processes killed; a launch at once planned " . count($plannednow) . ' ('
-    . json_encode(array_intersect_key((array) $again, array_flip(['launched', 'skipped', 'reason']))) . ')');
+    . json_encode(array_intersect_key($again, array_flip(['launched', 'skipped', 'reason']))) . ')');
 if ($plannednow !== []) {
     $problems[] = 'outage: a launch at once planned ' . count($plannednow) . ' starts on slots still held';
 }
@@ -287,7 +300,7 @@ $say(sprintf(
     ($restarts[0] ?? $t3) - $t3,
     json_encode($regaps),
     json_encode(array_intersect_key(
-        (array) $after,
+        $after,
         array_flip(['launched', 'skipped', 'reason'])
     ))
 ));

@@ -22,7 +22,8 @@ der installierten Engine, nicht angenommen.
   ausgespielt werden, als sein Kalibrierungsbedarf verlangt — eine Abweichung der Pilotverteilung, kein unzulässiges
   Item.
 - **lastplayed-Pönale** (`lasttimeplayedpenalty`): wirkt nur, wo dieselbe Person ein Item schon gesehen hat. Im Labor
-  hat jeder Twin genau eine Bearbeitung je Lauf; die Pönale ist dort für jedes Item gleich (nie gesehen). In der
+  hat jeder Twin genau eine Bearbeitung je Lauf; die Pönale ist dort für jedes Item gleich (nie gesehen). Damit das auch für
+  eine neue Generation gilt, bekommt sie ein neues Konto ([nachmessung.md](nachmessung.md)). In der
   Produktion sieht ein zweiter, parallel offener Versuch derselben Person die Items des ersten erst ab seinem nächsten
   Start — die Pönale ist also bis zur Dauer eines Versuchs alt, nicht bis zur TTL. Items desselben Versuchs schließt
   die Engine ohnehin aus (`removeplayedquestions`).

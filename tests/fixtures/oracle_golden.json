@@ -1,0 +1,1685 @@
+{
+    "about": "local_catquizlab oracle decisions, tests/oracle_golden_test.php (#183 AK03/DoD02)",
+    "decisions": {
+        "m1-r1-s1-t0-1pl": {
+            "seed": 1031423754,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.314697529189289,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s1-t0-2pl": {
+            "seed": 1384600610,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.043973767664284,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r1-s1-t0-3pl": {
+            "seed": 943112401,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.753109151963145,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s1-t0-pcm": {
+            "seed": 299795350,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.055328358430415,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r1-s1-t0-gpcm": {
+            "seed": 738829732,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.773334853351116,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s1-t0-grm": {
+            "seed": 1776501063,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.100011587608606,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.25,
+            "polytomous": true
+        },
+        "m1-r1-s1-t0-ggrm": {
+            "seed": 526463250,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.916996108368039,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s1-t1-1pl": {
+            "seed": 1206568119,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.868493710644543,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s1-t1-2pl": {
+            "seed": 394309766,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.839173040352762,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s1-t1-3pl": {
+            "seed": 83328038,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.478125490713865,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r1-s1-t1-pcm": {
+            "seed": 1348575423,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.865965612698346,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 0.666667,
+            "polytomous": true
+        },
+        "m1-r1-s1-t1-gpcm": {
+            "seed": 1144518949,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.967182440217584,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s1-t1-grm": {
+            "seed": 849147357,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.616605116054416,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s1-t1-ggrm": {
+            "seed": 2147435603,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.541639435105026,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r1-s2-t0-1pl": {
+            "seed": 733392956,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.386504190042615,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s2-t0-2pl": {
+            "seed": 993107188,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.89067691937089,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s2-t0-3pl": {
+            "seed": 491234134,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.916013678535819,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s2-t0-pcm": {
+            "seed": 1254236721,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.03188846912235,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r1-s2-t0-gpcm": {
+            "seed": 1975892571,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.615301204845309,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r1-s2-t0-grm": {
+            "seed": 200796587,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.620173611678183,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s2-t0-ggrm": {
+            "seed": 439310420,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.405994599219412,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r1-s2-t1-1pl": {
+            "seed": 166839399,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.445054040290415,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r1-s2-t1-2pl": {
+            "seed": 375222753,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.66767036402598,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r1-s2-t1-3pl": {
+            "seed": 587637058,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.353049934841692,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r1-s2-t1-pcm": {
+            "seed": 115949581,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.338357554282993,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r1-s2-t1-gpcm": {
+            "seed": 1441262553,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.512820187490433,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r1-s2-t1-grm": {
+            "seed": 688901119,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.8093594876118,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r1-s2-t1-ggrm": {
+            "seed": 278947726,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.835598692763597,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r2-s1-t0-1pl": {
+            "seed": 1707084344,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.295776164159179,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r2-s1-t0-2pl": {
+            "seed": 35762834,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.533861271571368,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s1-t0-3pl": {
+            "seed": 419809292,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.079497311264277,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s1-t0-pcm": {
+            "seed": 67651566,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.211773997172713,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r2-s1-t0-gpcm": {
+            "seed": 1730986725,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.645063067320734,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s1-t0-grm": {
+            "seed": 1607603707,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.116135495714843,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.25,
+            "polytomous": true
+        },
+        "m1-r2-s1-t0-ggrm": {
+            "seed": 2060270811,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.66408435581252,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s1-t1-1pl": {
+            "seed": 225630969,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.609059116337448,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r2-s1-t1-2pl": {
+            "seed": 1723374504,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.267647413536906,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s1-t1-3pl": {
+            "seed": 795272737,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.898197531234473,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r2-s1-t1-pcm": {
+            "seed": 1224018927,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.040918756276369,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r2-s1-t1-gpcm": {
+            "seed": 788529022,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.293640988413245,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s1-t1-grm": {
+            "seed": 362038960,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.271831581834704,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s1-t1-ggrm": {
+            "seed": 1632373203,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.251335987821221,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r2-s2-t0-1pl": {
+            "seed": 1520570828,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.248584548942745,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r2-s2-t0-2pl": {
+            "seed": 1099149106,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.685512327589095,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s2-t0-3pl": {
+            "seed": 1807222823,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.548239545430988,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s2-t0-pcm": {
+            "seed": 1167070428,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.075504153035581,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r2-s2-t0-gpcm": {
+            "seed": 1373741120,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.769766409415752,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r2-s2-t0-grm": {
+            "seed": 1620473113,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.80419996753335,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r2-s2-t0-ggrm": {
+            "seed": 1737678114,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.747619069181383,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s2-t1-1pl": {
+            "seed": 2038542832,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.668897579424083,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m1-r2-s2-t1-2pl": {
+            "seed": 2011675672,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.4842873015441,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s2-t1-3pl": {
+            "seed": 459060332,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.266777507029474,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m1-r2-s2-t1-pcm": {
+            "seed": 777464627,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.293538348283619,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m1-r2-s2-t1-gpcm": {
+            "seed": 1923051297,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.361216533463448,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m1-r2-s2-t1-grm": {
+            "seed": 2095010509,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.882455801125616,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m1-r2-s2-t1-ggrm": {
+            "seed": 45152673,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.656142652966082,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t0-1pl": {
+            "seed": 2078674084,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.534281181171536,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t0-2pl": {
+            "seed": 1947266697,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.938481325283647,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t0-3pl": {
+            "seed": 402703555,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.087200141046196,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t0-pcm": {
+            "seed": 804661622,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.179219174664468,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t0-gpcm": {
+            "seed": 1855065017,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.663445013575256,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t0-grm": {
+            "seed": 459131969,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.39366591675207,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t0-ggrm": {
+            "seed": 776741758,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.304560197051615,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t1-1pl": {
+            "seed": 1017726493,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.020512262824923,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t1-2pl": {
+            "seed": 1839202191,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.601399327628315,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t1-3pl": {
+            "seed": 1477614165,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.101371861994267,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s1-t1-pcm": {
+            "seed": 1585241961,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.750685801263899,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.333333,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t1-gpcm": {
+            "seed": 1224335812,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.575881716795266,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t1-grm": {
+            "seed": 1904430768,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.628051838371903,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s1-t1-ggrm": {
+            "seed": 1084504536,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.894636844284833,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t0-1pl": {
+            "seed": 1643864089,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.675095226615667,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t0-2pl": {
+            "seed": 848309868,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.660812564194202,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t0-3pl": {
+            "seed": 1818386543,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.16679429076612,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t0-pcm": {
+            "seed": 132459047,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.511196839157492,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.333333,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t0-gpcm": {
+            "seed": 932510006,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.426732341758907,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t0-grm": {
+            "seed": 1316791069,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.597682507708669,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t0-ggrm": {
+            "seed": 1722294973,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.932420363184065,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t1-1pl": {
+            "seed": 508871768,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.274416815023869,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t1-2pl": {
+            "seed": 1485527845,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.159120835829526,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t1-3pl": {
+            "seed": 1261058531,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.405950251501054,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r1-s2-t1-pcm": {
+            "seed": 1365991292,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.923397002741695,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 0.666667,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t1-gpcm": {
+            "seed": 2021670722,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.942868121434003,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t1-grm": {
+            "seed": 1646565468,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.518023243173957,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r1-s2-t1-ggrm": {
+            "seed": 1696553479,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.939829337410629,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t0-1pl": {
+            "seed": 219323409,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.351993771269918,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t0-2pl": {
+            "seed": 1981214286,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.210144938435406,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t0-3pl": {
+            "seed": 1845097144,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.158939400222152,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t0-pcm": {
+            "seed": 1953242034,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.325060720089823,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t0-gpcm": {
+            "seed": 49444396,
+            "schema": 1,
+            "ability": 0.2,
+            "uniform": 0.87278041895479,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t0-grm": {
+            "seed": 544117672,
+            "schema": 1,
+            "ability": 1.3,
+            "uniform": 0.158397675491869,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.25,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t0-ggrm": {
+            "seed": 343148010,
+            "schema": 1,
+            "ability": -1.1,
+            "uniform": 0.580318210180849,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t1-1pl": {
+            "seed": 2031530473,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.69611744908616,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t1-2pl": {
+            "seed": 137241212,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.788371100090444,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t1-3pl": {
+            "seed": 1038434599,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.266780174802989,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s1-t1-pcm": {
+            "seed": 983489766,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.413948705885559,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.333333,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t1-gpcm": {
+            "seed": 1609004314,
+            "schema": 1,
+            "ability": 0.55,
+            "uniform": 0.84519002540037,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t1-grm": {
+            "seed": 1611322988,
+            "schema": 1,
+            "ability": 1.65,
+            "uniform": 0.535079307854176,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s1-t1-ggrm": {
+            "seed": 2039307388,
+            "schema": 1,
+            "ability": -0.75,
+            "uniform": 0.292050806805491,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t0-1pl": {
+            "seed": 81099637,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.65193298086524,
+            "probabilities": [
+                0.802183888559,
+                0.197816111441
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t0-2pl": {
+            "seed": 2092783998,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.17745199566707,
+            "probabilities": [
+                0.265027400533,
+                0.734972599467
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t0-3pl": {
+            "seed": 918085925,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.710089148487896,
+            "probabilities": [
+                0.283474955019,
+                0.716525044981
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t0-pcm": {
+            "seed": 350433783,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.860237415879965,
+            "probabilities": [
+                0.458977064948,
+                0.415299622385,
+                0.113182350735,
+                0.012540961932
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.333333,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t0-gpcm": {
+            "seed": 1514212179,
+            "schema": 2,
+            "ability": 0.2,
+            "uniform": 0.944835665635765,
+            "probabilities": [
+                0.129539447477,
+                0.525308363115,
+                0.345152189407
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t0-grm": {
+            "seed": 481673425,
+            "schema": 2,
+            "ability": 1.3,
+            "uniform": 0.262215602677315,
+            "probabilities": [
+                0.075858180021,
+                0.12195793142,
+                0.203496228446,
+                0.173130176924,
+                0.425557483188
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t0-ggrm": {
+            "seed": 1335304489,
+            "schema": 2,
+            "ability": -1.1,
+            "uniform": 0.673406375572085,
+            "probabilities": [
+                0.617747874769,
+                0.190706776669,
+                0.191545348561
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.5,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t1-1pl": {
+            "seed": 808397025,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.75762622943148,
+            "probabilities": [
+                0.740774899182,
+                0.259225100818
+            ],
+            "category": 0,
+            "choice": -1,
+            "fraction": 0,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t1-2pl": {
+            "seed": 2028130938,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.471402631141245,
+            "probabilities": [
+                0.165895586099,
+                0.834104413901
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t1-3pl": {
+            "seed": 80753436,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.334355384577066,
+            "probabilities": [
+                0.212021920427,
+                0.787978079573
+            ],
+            "category": 1,
+            "choice": -1,
+            "fraction": 1,
+            "polytomous": false
+        },
+        "m20261221-r2-s2-t1-pcm": {
+            "seed": 2059320000,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.641393929719925,
+            "probabilities": [
+                0.349810285545,
+                0.449165297659,
+                0.173710646917,
+                0.02731376988
+            ],
+            "category": 1,
+            "choice": 1,
+            "fraction": 0.333333,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t1-gpcm": {
+            "seed": 1078616541,
+            "schema": 2,
+            "ability": 0.55,
+            "uniform": 0.667662462685257,
+            "probabilities": [
+                0.067940802449,
+                0.449725219896,
+                0.482333977655
+            ],
+            "category": 2,
+            "choice": 2,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t1-grm": {
+            "seed": 2142750200,
+            "schema": 2,
+            "ability": 1.65,
+            "uniform": 0.861010659951717,
+            "probabilities": [
+                0.054681317216,
+                0.093365880816,
+                0.172774102793,
+                0.166681302691,
+                0.512497396484
+            ],
+            "category": 4,
+            "choice": 4,
+            "fraction": 1,
+            "polytomous": true
+        },
+        "m20261221-r2-s2-t1-ggrm": {
+            "seed": 984378736,
+            "schema": 2,
+            "ability": -0.75,
+            "uniform": 0.014783630147576,
+            "probabilities": [
+                0.549833997312,
+                0.21149871753,
+                0.238667285157
+            ],
+            "category": 0,
+            "choice": 0,
+            "fraction": 0,
+            "polytomous": true
+        }
+    }
+}

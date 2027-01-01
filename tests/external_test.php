@@ -32,8 +32,7 @@ require_once($CFG->dirroot . '/local/catquizlab/tests/fixtures/engine_world.php'
 use local_catquizlab\external\oracle_answer;
 use local_catquizlab\external\job_claim;
 use local_catquizlab\external\job_complete;
-use local_catquizlab\external\hub_submit_run;
-use local_catquizlab\external\hub_fetch_results;
+use local_catquizlab\local\worker_registry;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\oracle_answer::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\external\job_claim::class)]
@@ -112,7 +111,7 @@ final class external_test extends \advanced_testcase {
         $claim = job_claim::execute(
             'worker-a',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+            worker_registry::generation_of('worker-a')
         );
         $this->assertTrue($claim['hasjob']);
         $this->assertSame((int) $first, $claim['attemptid']);
@@ -125,7 +124,7 @@ final class external_test extends \advanced_testcase {
         $secondclaim = job_claim::execute(
             'worker-a',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+            worker_registry::generation_of('worker-a')
         );
         $this->assertSame((int) $second, $secondclaim['attemptid']);
         // Each execution has an identity of its own (#173).
@@ -134,7 +133,7 @@ final class external_test extends \advanced_testcase {
         $this->assertFalse(job_claim::execute(
             'worker-a',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('worker-a')
+            worker_registry::generation_of('worker-a')
         )['hasjob']);
 
         // Completing records the outcome. The engine attempt id is part of the
@@ -144,7 +143,18 @@ final class external_test extends \advanced_testcase {
         // sitting waits for one instead of counting as collected (#138). The
         // report is the lease holder's, execution 1 (#173).
         [$engine] = $this->world_engine((int) $first);
-        $complete = job_complete::execute($first, 'finished', 1234, $engine, '', '', 'worker-a', '', (int) $claim['executionid']);
+        $complete = job_complete::execute(
+            $first,
+            'finished',
+            1234,
+            $engine,
+            '',
+            '',
+            'worker-a',
+            '',
+            (int) $claim['executionid'],
+            worker_registry::generation_of('worker-a')
+        );
         $this->assertTrue($complete['acknowledged']);
         $this->assertSame(
             \local_catquizlab\local\attempt_scheduler::STATUS_TRACEPENDING,
@@ -154,56 +164,23 @@ final class external_test extends \advanced_testcase {
 
         // A failure requeues the attempt while retries remain (it was claimed once);
         // an unknown id is rejected.
-        job_complete::execute($second, 'failed', 0, 0, '', '', 'worker-a', '', (int) $secondclaim['executionid']);
+        job_complete::execute(
+            $second,
+            'failed',
+            0,
+            0,
+            '',
+            '',
+            'worker-a',
+            '',
+            (int) $secondclaim['executionid'],
+            worker_registry::generation_of('worker-a')
+        );
         $this->assertSame(
             \local_catquizlab\local\attempt_scheduler::STATUS_QUEUED,
             (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $second])
         );
         $this->assertFalse(job_complete::execute(0, 'finished', 0, 0)['acknowledged']);
-    }
-
-    /**
-     * The hub submit endpoint verifies the payload hash and reports not-stored.
-     *
-     * @return void
-     */
-    public function test_hub_submit_verifies_hash(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-
-        // A well-formed (if empty) run package; the hub verifies and ingests it.
-        $payload = json_encode([
-            'version'  => 1,
-            'run'      => [
-                'cellkey' => 'cell-hub', 'seed' => 1, 'replication' => 1,
-                'status' => 20, 'manifestjson' => null,
-            ],
-            'persons'  => [],
-            'attempts' => [],
-            'results'  => [],
-        ]);
-
-        $good = hub_submit_run::execute($payload, hash('sha256', $payload));
-        $this->assertTrue($good['verified']);
-        $this->assertTrue($good['accepted']);
-
-        $bad = hub_submit_run::execute($payload, hash('sha256', 'tampered'));
-        $this->assertFalse($bad['verified']);
-        $this->assertFalse($bad['accepted']);
-    }
-
-    /**
-     * The hub fetch endpoint reports no results yet.
-     *
-     * @return void
-     */
-    public function test_hub_fetch_stub(): void {
-        $this->resetAfterTest();
-        $this->setAdminUser();
-
-        $result = hub_fetch_results::execute('run-ref-1');
-        $this->assertFalse($result['available']);
-        $this->assertSame('', $result['resultsjson']);
     }
 
     /**
@@ -250,6 +227,8 @@ final class external_test extends \advanced_testcase {
                 'leaseexpires' => time() + 600,
                 'timecreated' => time(), 'timemodified' => time(),
             ]);
+            // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+            $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
         }
         for ($i = 0; $i < 5; $i++) {
             $DB->insert_record('local_catquizlab_attempt', (object) [
@@ -297,7 +276,7 @@ final class external_test extends \advanced_testcase {
         $this->assertFalse(job_claim::execute(
             'worker-b',
             \local_catquizlab\external\job_claim::WORKER_CONTRACT,
-            \local_catquizlab\local\worker_registry::generation_of('worker-b')
+            worker_registry::generation_of('worker-b')
         )['hasjob']);
 
         // Ten reports of one fault read as one fault.
@@ -353,9 +332,11 @@ final class external_test extends \advanced_testcase {
             'tries' => 1, 'executionid' => 1, 'leaseowner' => 'w', 'leaseexpires' => time() + 300, 'timecreated' => time(),
             'timemodified' => time(),
         ]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
         // About the size the worker sends at most, as it sends it: cut by structure, the full one referenced.
         $events = [];
-        for ($i = 0; $i < 250; $i++) {
+        for ($i = 0; $i < 230; $i++) {
             $events[] = ['at' => $i, 'type' => 'console', 'detail' => str_repeat('e', 200)];
         }
         $diagnostics = json_encode([
@@ -381,7 +362,7 @@ final class external_test extends \advanced_testcase {
         $this->assertNotFalse($row, 'the original failure is recorded');
         $this->assertStringContainsString('HTTP 500', (string) $row->detail);
         $stored = json_decode((string) $row->diagnosis, true);
-        $this->assertCount(250, $stored['browser']['events'], 'the diagnosis arrived whole');
+        $this->assertCount(230, $stored['browser']['events'], 'the diagnosis arrived whole');
         $this->assertSame('experiment-1/run-2/diagnosis-full.json', $stored['truncated']['full']);
     }
 }

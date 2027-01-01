@@ -45,6 +45,8 @@ class export_run extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        global $DB;
+
         // Announce which task this is, and continue the id of the click that
         // queued it: a failure inside a task otherwise reads as a failure from
         // nowhere.
@@ -56,7 +58,7 @@ class export_run extends \core\task\adhoc_task {
             (string) ($this->get_custom_data()->correlationid ?? ''),
             (int) $this->get_id(),
             (int) $this->get_fail_delay(),
-            (int) $this->get_attempts_available()
+            $this->get_attempts_available()
         );
 
         $data = $this->get_custom_data();
@@ -64,12 +66,24 @@ class export_run extends \core\task\adhoc_task {
         if ($runid <= 0) {
             return;
         }
+        if (!$DB->record_exists('local_catquizlab_run', ['id' => $runid])) {
+            // Deleted since: nothing to export, and nothing that a later try would find.
+            mtrace("local_catquizlab: run {$runid} is gone; nothing exported.");
+            return;
+        }
         $formats = isset($data->formats) ? (array) $data->formats : ['csv'];
 
-        $files = run_exporter::export_to_files($runid, $formats);
-        // How far the run was when it was exported, beside its answers (#180 AK05).
-        $files = array_merge($files, run_exporter::export_progress($runid, $formats));
-        mtrace('local_catquizlab: exported ' . count($files) . " file(s) for run {$runid}.");
+        \local_catquizlab\local\work_budget::task(
+            $this,
+            \local_catquizlab\local\work_budget::BULK,
+            $runid,
+            static function () use ($runid, $formats): void {
+                $files = run_exporter::export_to_files($runid, $formats);
+                // How far the run was when it was exported, beside its answers (#180 AK05).
+                $files = array_merge($files, run_exporter::export_progress($runid, $formats));
+                mtrace('local_catquizlab: exported ' . count($files) . " file(s) for run {$runid}.");
+            }
+        );
     }
 
     /**

@@ -65,6 +65,7 @@ if ($action === 'delete' && $id > 0) {
 // Lifting a block out of an existing experiment is the path that actually gets
 // used: an author builds a pool once in the editor and then wants it again.
 if ($action === 'extract' && $fromexperiment > 0) {
+    \local_catquizlab\local\page_guard::require_post();
     require_sesskey();
     require_capability('local/catquizlab:edit', $context);
     if (!in_array($kind, preset_library::kinds(), true)) {
@@ -153,18 +154,19 @@ if (has_capability('local/catquizlab:edit', $context)) {
     if ($experiments) {
         echo $OUTPUT->heading(get_string('preset:extractheading', $component), 3);
         echo html_writer::start_tag('form', ['method' => 'post', 'action' => $pageurl->out(false),
-            'class' => 'form-inline mb-3']);
+            'class' => 'd-flex flex-wrap align-items-center mb-3']);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'sesskey', 'value' => sesskey()]);
         echo html_writer::empty_tag('input', ['type' => 'hidden', 'name' => 'action', 'value' => 'extract']);
-        echo html_writer::select($experiments, 'fromexperiment', '', false, [
-            'class' => 'custom-select mr-2',
+        $experiments = array_map(static fn(string $name): string => format_string($name, true, ['escape' => false]), $experiments);
+        echo \local_catquizlab\output\menu::select($experiments, 'fromexperiment', '', false, [
+            'class' => \local_catquizlab\output\bs::select() . ' me-2',
             'aria-label' => get_string('preset:extractfrom', $component),
         ]);
-        echo html_writer::select([
+        echo \local_catquizlab\output\menu::select([
             preset_library::KIND_POOL    => get_string('preset:kindpool', $component),
             preset_library::KIND_PERSONS => get_string('preset:kindpersons', $component),
         ], 'kind', preset_library::KIND_POOL, false, [
-            'class' => 'custom-select mr-2',
+            'class' => \local_catquizlab\output\bs::select() . ' me-2',
             'aria-label' => get_string('preset:kind', $component),
         ]);
         echo html_writer::empty_tag('input', [

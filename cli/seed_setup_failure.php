@@ -56,7 +56,7 @@ if ($options['help']) {
     cli_writeln('Seed six runs, one finished and five whose setup failed (#186). See the file header.');
     exit(0);
 }
-\core\session\manager::set_user(get_admin());
+\local_catquizlab\local\cli_admin::login();
 if (
     !environment::engine_available() || !environment::adaptivequiz_available() || !class_exists('\local_catquiz\catscale')
         || !property_exists('\local_catquiz\catscale', 'beforeload')
@@ -110,6 +110,9 @@ $setup = static function (int $runid): array {
 // The one that worked: set up; with --play left ready for the workers, otherwise (the browser's seed, #186 DoD04)
 // its sittings collected with a regular end and finished.
 $finished = array_pop($runs);
+if ($finished === null) {
+    cli_error('The sweep created no run.');
+}
 $result = $setup($finished);
 if (empty($result['ok'])) {
     cli_problem("Run {$finished} could not be set up: " . ($result['reason'] ?? ''));

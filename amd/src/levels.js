@@ -34,6 +34,17 @@ const STRENGTH_KEYS = ['', 'shift', 'factor', 'sd', 'fraction'];
 const str = (key, a) => M.util.get_string(key, 'local_catquizlab', a);
 
 /**
+ * The class of a small select box: custom-select on Moodle 4.5 (Bootstrap 4), form-select on Moodle 5 (Bootstrap 5),
+ * read from the theme's own custom properties (Bootstrap 5 names them --bs-*). Moodle 5 marks the old name deprecated.
+ *
+ * @returns {string}
+ */
+const selectClass = () => {
+    const five = getComputedStyle(document.documentElement).getPropertyValue('--bs-body-bg').trim() !== '';
+    return five ? 'form-select form-select-sm' : 'custom-select custom-select-sm';
+};
+
+/**
  * One level as fields, from its line.
  *
  * @param {string} kind items, se or strength.
@@ -173,7 +184,7 @@ const enhance = (area) => {
         const el = document.createElement('input');
         el.type = 'text';
         el.inputMode = 'decimal';
-        el.className = 'form-control form-control-sm d-inline-block mr-1';
+        el.className = 'form-control form-control-sm d-inline-block me-1';
         el.style.width = width;
         el.value = value;
         el.setAttribute('aria-label', label);
@@ -188,7 +199,7 @@ const enhance = (area) => {
             row.className = 'mb-1';
             row.setAttribute('data-level', String(index + 1));
             const message = document.createElement('span');
-            message.className = 'small text-danger ml-1';
+            message.className = 'small text-danger ms-1';
             message.setAttribute('role', 'status');
             const check = () => {
                 // The same level twice is refused by the server too.
@@ -202,7 +213,7 @@ const enhance = (area) => {
             const label = (name) => str(name, index + 1);
             if (kind === 'strength') {
                 const select = document.createElement('select');
-                select.className = 'custom-select custom-select-sm d-inline-block mr-1';
+                select.className = selectClass() + ' d-inline-block me-1';
                 select.style.width = '10rem';
                 select.setAttribute('aria-label', label('levels:key'));
                 STRENGTH_KEYS.forEach((key) => {

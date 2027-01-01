@@ -66,7 +66,7 @@ final class provisioning_test extends \advanced_testcase {
      * a single test runs.
      *
      * @param int $planned The planned item count.
-     * @param array $overrides Counter overrides.
+     * @param mixed[] $overrides Counter overrides.
      * @return array
      */
     protected function materialisation(int $planned, array $overrides = []): array {
@@ -389,14 +389,16 @@ final class provisioning_test extends \advanced_testcase {
         $this->assertTrue(property_exists($info, "attemptfeedback"));
         $this->assertSame('', $info->attemptfeedback);
         $this->assertSame(2, $info->section);
+        // No grade, whatever the site's default for new tests is.
+        $this->assertSame(0, $info->gradingmode);
     }
 
     /**
-     * A simulated user can actually log in.
+     * Nobody signs in as a simulated person before its sitting is claimed (simulated_account_test has the rest).
      *
      * @return void
      */
-    public function test_simulated_users_get_a_password(): void {
+    public function test_simulated_users_start_closed(): void {
         global $DB;
         $this->resetAfterTest();
 
@@ -421,13 +423,9 @@ final class provisioning_test extends \advanced_testcase {
         $userid = (int) $DB->get_field('local_catquizlab_person', 'moodleuserid', ['runid' => $run->id]);
         $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
 
-        // Without a password the account is unusable and the worker cannot play
-        // its attempt; nothing noticed because no worker had ever tried.
-        $this->assertNotEmpty($user->password);
-        $this->assertTrue(validate_internal_user_password(
-            $user,
-            \local_catquizlab\local\user_provisioner::password_for($userid)
-        ));
+        // Nobody can sign in with it: suspended, and no password at all, least of all its own id.
+        $this->assertSame(1, (int) $user->suspended);
+        $this->assertFalse(validate_internal_user_password($user, (string) $userid));
     }
 
     /**
@@ -493,6 +491,8 @@ final class provisioning_test extends \advanced_testcase {
             'tries' => 1, 'executionid' => 1, 'leaseowner' => 'w', 'leaseexpires' => time() + 300, 'timecreated' => time(),
             'timemodified' => time(),
         ]);
+        // The lease owner is a registered process (#184): a report of an unknown worker is fenced.
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->create_worker('w');
 
         // From the lease holder (#173): a report of anybody else is not applied at all.
         \local_catquizlab\external\job_complete::execute($attemptid, 'finished', 1200, 0, '', '', 'w', '', 1);

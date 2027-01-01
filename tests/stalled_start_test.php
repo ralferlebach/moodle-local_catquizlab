@@ -122,7 +122,8 @@ final class stalled_start_test extends \advanced_testcase {
     }
 
     /**
-     * The progress page offers no second, technical button for created runs: the one start takes them on (#151 AK10).
+     * Beside the one start stands no second, technical button for created runs: the start takes them on (#151 AK10). The
+     * single steps stay behind "More", at the experiment (Entwurf 01).
      *
      * @return void
      */
@@ -135,10 +136,11 @@ final class stalled_start_test extends \advanced_testcase {
         $PAGE->set_context(\context_system::instance());
 
         $context = \local_catquizlab\local\progress_view::context($e['experimentid']);
-        $this->assertFalse($context['runner']['canstartruns']);
+        [$beside, $more] = explode('data-action="catquizlab-more"', $context['runner']['actionshtml'], 2);
+        $this->assertDoesNotMatchRegularExpression('/value="(startruns|prepareexperiment|startexperiment)"/', $beside);
+        $this->assertStringContainsString('name="action" value="startruns"', $more);
         $html = $PAGE->get_renderer('core')->render_from_template('local_catquizlab/progress', $context);
-        $this->assertStringNotContainsString('name="action" value="startruns"', $html);
-        $this->assertStringNotContainsString('name="action" value="prepareexperiment"', $html);
+        $this->assertSame(1, substr_count($html, 'name="action" value="startruns"'), 'nowhere else on the page');
         $this->assertSame('startexperiment', experiment_status::snapshot($e['experimentid'], true)['next']['action']);
     }
 
@@ -328,7 +330,7 @@ final class stalled_start_test extends \advanced_testcase {
         set_config('enabled', 1, 'local_catquizlab');
         set_config('worker_exec_enabled', 1, 'local_catquizlab');
         set_config('worker_node_path', '/usr/bin/node', 'local_catquizlab');
-        set_config('worker_base_url', 'https://example.invalid', 'local_catquizlab');
+        set_config('worker_base_url', 'http://127.0.0.1:9', 'local_catquizlab');
         set_config('worker_token', str_repeat('a', 32), 'local_catquizlab');
 
         /** @var \local_catquizlab_generator $generator */

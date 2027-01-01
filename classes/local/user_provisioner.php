@@ -44,9 +44,10 @@ class user_provisioner {
      * Provision Moodle users for the persons of a run.
      *
      * @param int $runid The run whose persons to provision.
-     * @param array $options Optional: 'usernameprefix' (default 'catlab'),
+     * @param mixed[] $options Optional: 'usernameprefix' (default 'catlab'),
      *                       'emaildomain' (default 'catlab.invalid'),
-     *                       'cohortname' (when set, users are added to that system cohort).
+     *                       'cohortname' (when set, users are added to that system cohort),
+     *                       'limit' (at most this many people, 0 for all).
      * @return array{created: int, cohortid: int} How many users were created and the cohort id (0 if none).
      */
     public static function provision(int $runid, array $options = []): array {
@@ -54,27 +55,68 @@ class user_provisioner {
         require_once($CFG->dirroot . '/user/lib.php');
 
         $prefix = (string) ($options['usernameprefix'] ?? 'catlab');
-        $domain = (string) ($options['emaildomain'] ?? 'catlab.invalid');
+        $domain = (string) ($options['emaildomain'] ?? simulated_account::DOMAIN);
         $cohortid = self::resolve_cohort($options['cohortname'] ?? null);
 
         $persons = $DB->get_records_select(
             'local_catquizlab_person',
             'runid = :runid AND moodleuserid IS NULL',
             ['runid' => $runid],
-            'id ASC'
+            'id ASC',
+            '*',
+            0,
+            (int) ($options['limit'] ?? 0)
         );
 
         $created = 0;
         foreach ($persons as $person) {
+            // The account and whose it is are one commit: a process that ends between the two would leave an account nobody has,
+            // and its person would be given a second one (#219).
+            $transaction = $DB->start_delegated_transaction();
             $userid = self::create_user($person, $runid, $prefix, $domain);
             $DB->set_field('local_catquizlab_person', 'moodleuserid', $userid, ['id' => $person->id]);
             if ($cohortid > 0) {
                 self::add_to_cohort($cohortid, $userid);
             }
+            $transaction->allow_commit();
             $created++;
         }
 
         return ['created' => $created, 'cohortid' => $cohortid];
+    }
+
+    /**
+     * Give a simulated person a new account, for a new generation of its sitting (#215).
+     *
+     * The engine remembers what an account has seen, on the whole site: for ten days by default it weighs down every question
+     * the account was shown (lasttimeplayedpenalty). Played with the same account, a new adaptive measurement avoids exactly
+     * the questions of the first one, and is another test than the one it stands in for. The person stays who it is — its
+     * twin, ability, profile and seeds, from which every answer comes. Only the account is new. The old one keeps its
+     * attempts, stays closed and goes with the run (simulated_account::earlier()).
+     *
+     * @param int $personid The person. An account that is not the lab's own is left as it is.
+     * @return int The account the person has now.
+     */
+    public static function renew(int $personid): int {
+        global $DB, $CFG;
+        require_once($CFG->dirroot . '/user/lib.php');
+
+        $person = $DB->get_record('local_catquizlab_person', ['id' => $personid], '*', MUST_EXIST);
+        $old = (int) $person->moodleuserid;
+        $user = $DB->get_record('user', ['id' => $old, 'deleted' => 0], 'id, email, username');
+        if (!$user || !simulated_account::is($user) || !str_starts_with($user->username, 'catlab_r' . $person->runid . '_')) {
+            return $old;
+        }
+        $new = self::create_user($person, (int) $person->runid, 'catlab', simulated_account::DOMAIN);
+        $DB->set_field('local_catquizlab_person', 'moodleuserid', $new, ['id' => $personid]);
+        course_provisioner::enrol_like($old, $new, (int) $DB->get_field('local_catquizlab_run', 'courseid', [
+            'id' => $person->runid]));
+        $cohorts = $DB->get_fieldset_select('cohort_members', 'cohortid', 'userid = ?', [$old]);
+        foreach ($cohorts as $cohortid) {
+            self::add_to_cohort((int) $cohortid, $new);
+        }
+
+        return $new;
     }
 
     /**
@@ -98,6 +140,9 @@ class user_provisioner {
         $user = (object) [
             'auth'      => 'manual',
             'confirmed' => 1,
+            // Closed, without a password, until its sitting is claimed (simulated_account).
+            'suspended' => 1,
+            'password'  => AUTH_PASSWORD_NOT_CACHED,
             'mnethostid' => 1,
             'username'  => $username,
             'firstname' => $label,
@@ -108,13 +153,6 @@ class user_provisioner {
         ];
 
         $userid = core_compat::create_user($user, false, false);
-
-        // A simulated person has to be able to log in, or the worker cannot
-        // play its attempt. Without a password the account was unusable, and
-        // nothing noticed because no worker had ever tried. The password is
-        // derived from the user id so the worker can compute it, and the
-        // accounts exist only inside an experiment installation.
-        self::set_password($userid);
 
         return $userid;
     }
@@ -231,6 +269,7 @@ class user_provisioner {
                 'runid = :runid AND moodleuserid > 0',
                 ['runid' => $runid]
             ));
+            $users = array_merge($users, simulated_account::earlier($runid));
             if ($users !== []) {
                 [$insql, $params] = $DB->get_in_or_equal($contexts['shared'], SQL_PARAMS_NAMED, 'sh');
                 [$usql, $uparams] = $DB->get_in_or_equal($users, SQL_PARAMS_NAMED, 'u');
@@ -347,43 +386,6 @@ class user_provisioner {
     }
 
     /**
-     * Give a simulated user the password the worker will use.
-     *
-     * @param int $userid The new user's id.
-     * @param string|null $suffix The login suffix, or null to read the setting.
-     * @return void
-     */
-    protected static function set_password(int $userid, ?string $suffix = null): void {
-        global $DB, $CFG;
-        require_once($CFG->dirroot . '/user/lib.php');
-
-        // The function get_config() returns false for an unset setting, so the
-        // fallback has to come before the cast rather than around a false.
-        if ($suffix === null) {
-            $configured = get_config('local_catquizlab', 'worker_login_suffix');
-            $suffix = is_string($configured) ? $configured : '';
-        }
-        $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
-
-        update_internal_user_password($user, self::password_for($userid, $suffix));
-    }
-
-    /**
-     * The password of a simulated user.
-     *
-     * Mirrors the worker's own convention, which is why it is a function of the
-     * user id rather than a random string: the worker has the id from the job
-     * and can derive the rest.
-     *
-     * @param int $userid The Moodle user id.
-     * @param string $suffix The configured login suffix.
-     * @return string
-     */
-    public static function password_for(int $userid, string $suffix = ''): string {
-        return $userid . $suffix;
-    }
-
-    /**
      * Resolve the human-readable label of a person from its profile, or a fallback.
      *
      * @param \stdClass $person The person row.
@@ -410,11 +412,13 @@ class user_provisioner {
         if ($base === '') {
             $base = 'catlab_person';
         }
+        $base = \core_text::substr($base, 0, 80);
         $username = $base;
-        if ($DB->record_exists('user', ['username' => $username, 'mnethostid' => 1])) {
-            $username = $base . '_' . $personid;
+        // Taken by another person of the run with the same label, or by this one's account before (renew()).
+        for ($i = 1; $DB->record_exists('user', ['username' => $username, 'mnethostid' => 1]); $i++) {
+            $username = $base . '_' . $personid . ($i > 1 ? '_' . $i : '');
         }
-        return \core_text::substr($username, 0, 100);
+        return $username;
     }
 
     /**

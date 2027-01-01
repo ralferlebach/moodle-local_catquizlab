@@ -87,7 +87,7 @@ class seed_domains {
      *
      * @param int $master The experiment's master seed.
      * @param string $domain One of the DOMAIN_* constants.
-     * @param array $parts Scalars identifying the draw inside the domain.
+     * @param mixed[] $parts Scalars identifying the draw inside the domain.
      * @return int A non-negative seed.
      */
     public static function derive(int $master, string $domain, array $parts = []): int {
@@ -244,7 +244,7 @@ class seed_domains {
      * The RNG schema a run was created with, from its manifest: 2 where it names the common-random-number response
      * domain, else 1.
      *
-     * @param array $manifest The run's manifest.
+     * @param mixed[] $manifest The run's manifest.
      * @return int
      */
     public static function rng_schema(array $manifest): int {
@@ -265,7 +265,7 @@ class seed_domains {
      * @param string $severity The deviation severity.
      * @param string $variant The pool variant.
      * @param string $poolcondition An identifier of the pool condition.
-     * @return array<string, array{seed: int, dependson: string[]}>
+     * @return array<string, array{seed: int, dependson: string[], schema?: int}>
      */
     public static function manifest_block(
         int $master,
