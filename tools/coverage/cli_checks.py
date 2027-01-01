@@ -280,12 +280,17 @@ def main():
     states = site.rows('SELECT id, status FROM {local_catquizlab_run} WHERE experimentid = ?', new)
     checks.that('no run is left half-way', all(row['status'] != 5 for row in states), str(states))
 
-    # The central installation: a node without one, a hub that has nothing.
+    # The central installation: switched off as installed (#203), then a node without one, a hub that has nothing.
     c.run('hub_transfer', exits=(2,))
+    for asked in ('--submit=', '--fetch='):
+        c.run('hub_transfer', asked + run2, exits=(1,), says='switched off|ausgeschaltet', reads=True)
+    offer = [args.php, os.path.dirname(args.config) + '/admin/cli/cfg.php', '--component=local_catquizlab', '--name=hub_offered']
+    subprocess.run([*offer, '--set=1'], check=True)
     c.run('hub_transfer', '--submit=' + run2, exits=(1,), says='address|adresse')
     c.run('hub_transfer', '--fetch=' + run2, exits=(1,))
     c.run('hub_transfer', '--list', says='0 received', reads=True)
     c.run('hub_transfer', '--remove=' + nothing, exits=(1,), says='no such')
+    subprocess.run([*offer, '--set=0'], check=True)
 
     # Stopped only when it is said twice; deleted whole, and the record of it outlives it.
     c.run('stop_experiment', exits=(2,))

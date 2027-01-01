@@ -162,6 +162,7 @@ if ($phase === 'installed') {
     $check('the tables of install.xml', $schema() === [], implode(' ', $schema()));
     $check('experiments are off', !get_config('local_catquizlab', 'enabled'));
     $check('workers are off', !get_config('local_catquizlab', 'worker_exec_enabled'));
+    $check('runs are not handed on', !get_config('local_catquizlab', 'hub_offered'));
     $check('not a hub', get_config('local_catquizlab', 'instancerole') !== 'hub');
     foreach (['local_catquizlab_worker', 'local_catquizlab_hub'] as $service) {
         $check($service . ' is off', $DB->get_field('external_services', 'enabled', ['shortname' => $service]) == 0);

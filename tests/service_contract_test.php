@@ -126,6 +126,7 @@ final class service_contract_test extends \advanced_testcase {
     public function test_it_refuses_who_may_not(string $name): void {
         global $DB;
         $this->resetAfterTest();
+        set_config('hub_offered', 1, 'local_catquizlab');
         set_config('instancerole', 'hub', 'local_catquizlab');
         $this->setUser($this->getDataGenerator()->create_user());
         $info = external_api::external_function_info($name);

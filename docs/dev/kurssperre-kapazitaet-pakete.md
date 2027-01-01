@@ -47,6 +47,29 @@ braucht es keine Sperre.
   des Kurses und öffnet. Kein Zeitablauf entscheidet das.
 - Der Umbau erscheint mit Wartezeit, Dauer, Prüfzeit und Zahl der haltenden Versuche im Laufprotokoll, ohne Personen.
 
+### Wenn Moodle seinen Strukturcache nicht sperren kann
+
+Eine Kursänderung leert den Strukturcache des Kurses. Der erste Aufruf danach baut ihn neu auf und nimmt dafür eine Sperre von
+Moodle. Mit Dateisperren legt Moodle dabei einen Unterordner an. Legen zwei Prozesse denselben Ordner im selben Moment an,
+bekommt einer `ex_unabletolock`, obwohl niemand die Sperre hält und ohne zu warten. Das betrifft nur den kalten Cache; mit
+warmem Cache nimmt Moodle keine Sperre.
+
+| Wer den Fehler bekommt | Was geschieht |
+|---|---|
+| Prüfung des Kurses in der Kurssperre, Einrichtung | `course_structure` sieht nach 50, 200 und 800 ms noch einmal nach. Andere Fehler gehen sofort weiter. |
+| Kursänderung, die danach noch immer nicht prüfen kann | Der Kurs bleibt zu, mit dem Grund `structure-locked`. Der nächste Minutentakt prüft und öffnet; die Sperren anderer Kurse warten nicht darauf. |
+| Einrichtung eines Laufs | gilt als vorübergehend: höchstens 3 Wiederholungen, kein Fehlschlag, Grund `course-structure-locked` |
+| Worker | öffnet die Seite erneut. Moodle antwortet mit HTTP 404, der Worker erkennt den Fehlercode. Jede andere 404 bleibt endgültig. |
+
+Die Laufprotokollzeile der Änderung nennt, wie oft und wie lange nachgesehen wurde (`missed`, `missedms`, `missedcold`).
+
+`tests/course_gate_test.php` spielt zwei Versuche und eine Kursänderung in getrennten Prozessen, mit kaltem und warmem Cache, mit
+Bestätigung und mit Zurückrollen, und gibt je Durchgang eine Zeitachse aus: Versuche ohne Personen (`A`, `B`), Wartezeit auf die
+Sperre, Dauer, Datenbankabfragen, Freigabe.
+
+**Was das nicht erklärt:** Im Labor wurde genau dieser Fehler erzeugt. Dass er hinter den HTTP 500 auf CLARA steckt, ist nicht
+belegt. Moodle beantwortet ihn mit 404, und CLARA hat eigene Protokolle, die hier nicht vorliegen. Beides bleibt getrennt.
+
 „Ungültige Kursmodul-ID“ beendet eine Ausführung, nicht den Versuch: Person, Engine-Versuch und Antworten bleiben, der Versuch
 wird fortgesetzt. Nur eine Aktivität, die nachweislich fehlt oder zu etwas anderem gehört, gilt als endgültiger Fehler.
 
@@ -96,6 +119,7 @@ und nie übersprungen; nach sechs Fehlern bleibt die Kette mit Grund stehen, bis
 | Konten und Einschreibungen | Pakete der Einrichtung | 200 Personen |
 | Versuche planen | unteilbar: eine SQL-Anweisung | ein Lauf |
 | Fehlgeschlagene Versuche wieder einreihen | Kette `requeue_failed` | 500 Versuche |
+| Unvollständige Versuche wieder einreihen | Kette `requeue_incomplete` | 500 Versuche; höchstens 2.500 je Bestätigung |
 | Angehaltene Läufe freigeben | Kette `release_held_runs` | 10 Läufe |
 | Versuche eines freigegebenen Laufs | Kette `release_failed` | 500 Versuche |
 | Gestoppte Versuche fortsetzen | Kette `resume_cancelled` | 500 Versuche |
@@ -107,5 +131,20 @@ und nie übersprungen; nach sechs Fehlern bleibt die Kette mit Grund stehen, bis
 | Trace-Übersichten und Engine-Messwerte nachtragen | Pakete mit Cursor, schon vorher | feste Anzahl je Aufgabe |
 | Spurensuche nach fehlenden Traces | je Takt begrenzt, schon vorher | feste Anzahl je Takt |
 | Löschen eines Experiments | Pakete | ein Lauf oder 200 Konten |
+
+### Bestätigte Auswahl (`incomplete_recovery`, #221)
+
+„Alle unvollständigen Versuche erneut anstellen“ ändert nur die Versuche, die in der Vorschau standen.
+
+1. Die Vorschau liest höchstens 2.500 Versuche, je 500 auf einmal, und bildet eine Prüfsumme aus Zustand, Ausführung, Lease und
+   Konto jedes Versuchs. Was darüber liegt, wird gezählt und für die nächste Bestätigung genannt.
+2. Die Bestätigung liest unter einer Sperre je Lauf noch einmal. Nur bei gleicher Prüfsumme wird jeder Versuch in
+   `local_catquizlab_recovery` eingetragen. Sonst wird nichts geändert und die Vorschau neu gezeigt. Dieselbe Bestätigung ein
+   zweites Mal ändert nichts.
+3. Jedes Paket liest jeden Versuch unter Sperre noch einmal. Hat sich einer geändert, bleibt er, wie er ist, und seine Zeile
+   nennt den Grund. Änderung, Verlauf und Zeile sind ein Commit.
+
+Eine abgelaufene Lease beweist nicht, dass ihr Worker zu Ende ist. Zurückgenommen wird ein solcher Versuch nur, wenn das Ende des
+Prozesses feststeht. Die übrigen nennt die Vorschau; um sie kümmert sich die automatische Wiederaufnahme.
 
 Was in ein Paket passt, wird sofort erledigt, wie bisher. Seiten nehmen höchstens ein Paket an; der Rest läuft im Hintergrund.

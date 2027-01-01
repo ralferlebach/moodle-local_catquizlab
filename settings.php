@@ -338,6 +338,12 @@ if ($hassiteconfig) {
         get_string('setting:hub', $component),
         get_string('setting:hub_desc', $component)
     ));
+    $settings->add(new admin_setting_configcheckbox(
+        $component . '/hub_offered',
+        get_string('setting:hub_offered', $component),
+        get_string('setting:hub_offered_desc', $component),
+        '0'
+    ));
     $settings->add(new admin_setting_configtext(
         $component . '/hub_url',
         get_string('setting:hub_url', $component),

@@ -59,8 +59,14 @@ module.exports = {
     use: {
         baseURL: process.env.MOODLE_URL || 'http://127.0.0.1:8000',
         headless: true,
-        // A browser already installed, where the job provides one.
-        launchOptions: process.env.PW_CHROMIUM_PATH ? {executablePath: process.env.PW_CHROMIUM_PATH} : {},
+        launchOptions: {
+            // No other site is asked (#212): Moodle's pages fetch MathJax from a public server, and a page is not "idle" while
+            // such a request is under way, however fast the Moodle under test is.
+            args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE '
+                + new URL(process.env.MOODLE_URL || 'http://127.0.0.1:8000').hostname],
+            // A browser already installed, where the job provides one.
+            ...(process.env.PW_CHROMIUM_PATH ? {executablePath: process.env.PW_CHROMIUM_PATH} : {}),
+        },
         video: 'on',
         trace: 'on',
         screenshot: 'on',

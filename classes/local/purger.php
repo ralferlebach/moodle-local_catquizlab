@@ -83,6 +83,7 @@ class purger {
         'local_catquizlab_attemptlog' => 'history',
         'local_catquizlab_person'     => 'people',
         'local_catquizlab_remeasure'  => 'remeasured',
+        'local_catquizlab_recovery'   => 'confirmed',
         'local_catquizlab_twinclaim'  => 'twinclaims',
         'local_catquizlab_item'       => 'items',
         'local_catquizlab_scalemap'   => 'scales',

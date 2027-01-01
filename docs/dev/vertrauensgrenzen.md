@@ -48,7 +48,7 @@ Was etwas ändert, nimmt der Server nur als POST mit Sitzungsschlüssel an. Ein 
 | Wohin | Was | Voraussetzung |
 |---|---|---|
 | npm-Registry und Browser-Download | nichts über die Website; geladen werden festgeschriebene Pakete mit Prüfsummen | Einrichtung oder Plugin-Upgrade |
-| Zentrale Installation (Hub) | ein fertiger Versuchsdurchlauf, siehe [Hub-Vertrag](hub-vertrag.md) | `cli/hub_transfer.php --submit`, von Hand |
+| Zentrale Installation (Hub) | ein fertiger Versuchsdurchlauf, siehe [Hub-Vertrag](hub-vertrag.md) | `cli/hub_transfer.php --submit`, von Hand; ab Werk ausgeschaltet |
 | Downloads | CSV, JSON, Forschungsdatenpaket | Recht `export` |
 
 ## Dateien neben den Seiten

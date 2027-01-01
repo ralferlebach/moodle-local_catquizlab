@@ -186,6 +186,13 @@ final class submit_reconcile_test extends \advanced_testcase {
         ], ['workerid' => 'w1', 'tryno' => 2]);
 
         $this->assertSame(1, $written);
+        // A page refused for the lock of the course cache (#217): HTTP 404, and what it was beside it.
+        $other = (int) $DB->insert_record('local_catquizlab_attempt', (object) ['runid' => $run->id,
+            'personid' => $person->id, 'status' => 40, 'tries' => 1, 'timecreated' => time(), 'timemodified' => time()]);
+        $this->assertSame(1, attempt_history::record_reopenings($other, [['verdict' => 'reopened', 'path' => $path,
+            'statuses' => [404], 'code' => 'ex_unabletolock', 'opened' => 2, 'waitedms' => 2000]]));
+        $said = $DB->get_field('local_catquizlab_attemptlog', 'detail', ['attemptid' => $other]);
+        $this->assertStringContainsString('HTTP 404, ex_unabletolock', $said);
         $row = $DB->get_record('local_catquizlab_attemptlog', ['attemptid' => $attemptid], '*', MUST_EXIST);
         $this->assertSame(attempt_history::RECOVERED, $row->outcome);
         $this->assertSame(attempt_history::PAGE_REOPENED, $row->reasoncode);

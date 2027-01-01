@@ -73,7 +73,9 @@ if ($action !== '' && (optional_param('confirm', 0, PARAM_BOOL) || !in_array($ac
     page_guard::require_post();
 }
 // A repair only after its plan was shown, and for exactly what was shown (Entwurf 01): anything else ends there.
-if (isset(repair_plan::GATED[$action]) && repair_plan::GATED[$action][1] === 'runs') {
+// The one that checks what was shown itself, under its lock, so that the same confirmation sent twice is answered: see below.
+$itself = $action === 'requeueincomplete' && $runid > 0 && optional_param('confirm', 0, PARAM_BOOL);
+if (!$itself && isset(repair_plan::GATED[$action]) && repair_plan::GATED[$action][1] === 'runs') {
     \local_catquizlab\output\diagnosis_page::require_shown($action, match (repair_plan::GATED[$action][0]) {
         repair_plan::SITTING => required_param('attemptid', PARAM_INT),
         repair_plan::RUN => $runid,
@@ -671,20 +673,38 @@ if ($action === 'restartattempt' && optional_param('attemptid', 0, PARAM_INT) > 
     );
 }
 
-// Every incomplete sitting of the run (#98): failed, stuck on an expired lease,
-// or waiting out a delay. Collected sittings are never touched, and a sitting
-// that keeps failing the same way is left for a deliberate single retry.
+// The incomplete sittings of the run that were shown (#98, #221): failed, held by a worker that has ended, or waiting out a
+// delay. Exactly those, each only as long as it is as it was shown; the answer says what was changed, what was left and why.
 if ($action === 'requeueincomplete' && $runid > 0) {
     require_sesskey();
     require_capability('local/catquizlab:execute', $context);
 
-    $done = \local_catquizlab\local\run_lifecycle::requeue_incomplete($runid);
+    $done = repair_plan::confirm_incomplete(
+        $runid,
+        optional_param('shown', '', PARAM_ALPHANUM),
+        optional_param('batch', '', PARAM_ALPHANUM)
+    );
+    if (!$done['ok']) {
+        // Nothing was done: how it stands now, to be looked at again.
+        redirect(
+            \local_catquizlab\output\diagnosis_page::url(repair_plan::RUN, $runid, $action),
+            get_string(match (true) {
+                str_starts_with($done['reason'], 'global-') => 'global:refused_' . $done['reason'],
+                $done['reason'] === 'busy' => 'recovery:busy',
+                default => 'repair:changed',
+            }, $component),
+            null,
+            \core\output\notification::NOTIFY_WARNING
+        );
+    }
+    $became = \local_catquizlab\local\incomplete_recovery::outcome($runid, $done['batch'])
+        ?? ['changed' => [], 'left' => [], 'waiting' => 0];
 
     redirect(
         new moodle_url('/local/catquizlab/runs.php', ['runid' => $runid]),
-        get_string('attempt:requeuedincomplete', $component, (object) $done),
+        \local_catquizlab\local\incomplete_recovery::in_words($became),
         null,
-        $done['skipped'] > 0
+        $became['left'] !== [] || $became['changed'] === []
             ? \core\output\notification::NOTIFY_WARNING
             : \core\output\notification::NOTIFY_SUCCESS
     );

@@ -34,7 +34,7 @@
 
 const {test, expect} = require('@playwright/test');
 const {needs} = require('./support/needs');
-const {follows, open, resized} = require('./support/page');
+const {follows, open, resized, traffic} = require('./support/page');
 
 const ADMIN = process.env.MOODLE_ADMIN || 'admin';
 const PASSWORD = process.env.MOODLE_ADMIN_PASSWORD || '';
@@ -47,28 +47,99 @@ const SETUP_MINUTES = Number(process.env.CONTINUE_SETUP_MINUTES ?? 8);
 const MINUTES = Number(process.env.CONTINUE_WAIT_MINUTES ?? 0);
 
 const login = async(page, user = ADMIN, password = PASSWORD) => {
-    await open(page, '/login/index.php');
     // Somebody signed in is sent on or asked whether to sign out: no form to fill, and none needed (#212).
-    if (await page.locator('#username').count() === 0) {
+    const form = await open(page, '/login/index.php', () => document.readyState !== 'loading' && document.body
+        ? (document.querySelector('#username') ? 'form' : 'signed in') : null);
+    if (form !== 'form') {
         return;
     }
+    await page.waitForLoadState('networkidle');
     await page.fill('#username', user);
     await page.fill('#password', password);
     await follows(page, () => page.click('#loginbtn'));
 };
 
-const progress = async(page) => {
-    await open(page, '/local/catquizlab/runs.php?experimentid=' + EXPERIMENT);
+const ADDRESS = '/local/catquizlab/runs.php?experimentid=' + EXPERIMENT;
+
+/**
+ * What the progress page says of one experiment, read at one moment in the page; null while it does not say it.
+ *
+ * @param {string} id The experiment.
+ * @returns {?object} phase, next, done and total of the sittings ("3 of 18 sittings (16 %)"), runs, reason, continues: how
+ *     many ways to continue it are offered.
+ */
+const shown = (id) => {
+    const bar = document.querySelector('section[data-region="catquizlab-status"]');
+    const chosen = document.querySelector('select[name="experimentid"]');
+    if (!bar || !chosen || document.readyState === 'loading' || chosen.value !== id) {
+        return null;
+    }
+    const text = (name) => (bar.querySelector(`[data-region="catquizlab-status-${name}"]`) || {innerText: ''}).innerText.trim();
+    const numbers = (text('sittings').match(/\d+/g) || []).map(Number);
+    return numbers.length < 2 ? null : {phase: bar.dataset.phase, next: bar.dataset.next, done: numbers[0], total: numbers[1],
+        runs: text('runs'), reason: text('reason'),
+        continues: [...document.querySelectorAll('#page button')].filter((button) =>
+            /^(Continue experiment|Experiment weiterführen)/.test(button.innerText.trim())).length};
 };
 
-// "3 of 18 sittings (16 %)" / "3 von 18 Testbearbeitungen …": done and total.
-const sittings = async(page) => {
-    const text = await page.locator('[data-region="catquizlab-status-sittings"]').innerText();
-    const numbers = text.match(/\d+/g).map(Number);
-    return {done: numbers[0], total: numbers[1]};
+/** What each page's traffic was made of, for the report. */
+const seen = new WeakMap();
+
+const progress = (page) => {
+    if (!seen.has(page)) {
+        seen.set(page, traffic(page));
+    }
+    return open(page, ADDRESS, shown, EXPERIMENT, seen.get(page));
 };
+
+/**
+ * Hold what a page asks for until it is let go: the moment at which two things meet is then the test's, not the machine's.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ * @param {RegExp} what The addresses.
+ * @param {function(import('@playwright/test').Route): Promise<*>} answer How a held one is let go.
+ * @returns {Promise<{asked: function(number): Promise<*>, free: function(): Promise<void>, hold: function(): void}>}
+ */
+const holding = async(page, what, answer = (route) => route.continue()) => {
+    let waiting = [];
+    let count = 0;
+    let free = false;
+    await page.route(what, async(route) => {
+        count++;
+        if (free) {
+            await answer(route);
+            return;
+        }
+        waiting.push(route);
+    });
+    return {
+        asked: (n) => expect.poll(() => count, {message: `asked ${n} time(s) for ${what}`}).toBeGreaterThanOrEqual(n),
+        free: async() => {
+            free = true;
+            // One that its page has given up meanwhile has nobody to answer.
+            await Promise.all(waiting.map((route) => answer(route).catch(() => null)));
+            waiting = [];
+        },
+        hold: () => {
+            free = false;
+            count = 0;
+        },
+    };
+};
+
+const POLL = /\/lib\/ajax\/service\.php\?.*local_catquizlab_live_status/;
+const DOCUMENT = /\/local\/catquizlab\/runs\.php\?experimentid=/;
 
 let going = false;
+
+// What the page's traffic was made of, each part for itself (#212), on the line of the report and in the log.
+test.afterEach(async({page}, testInfo) => {
+    if (seen.has(page)) {
+        const sum = JSON.stringify(seen.get(page).sum());
+        testInfo.annotations.push({type: 'traffic', description: sum});
+        process.stdout.write(`\nProgress page (#212): ${sum}\n`);
+    }
+});
 
 // Stopped through the interface if still under way: nothing set going here may hold the line for the next spec. In a
 // browser context of its own (#212): the test's page may stand in the middle of a navigation or be signed in, and what
@@ -99,6 +170,54 @@ test.afterEach(async({browser}, testInfo) => {
     }
 });
 
+/**
+ * The status changes while the page is asked for again, in both orders (#212): what stands afterwards is the experiment asked
+ * for, with the plan it had.
+ *
+ * @param {import('@playwright/test').Page} page A tab that still shows the state before the change; its poll is held.
+ * @param {object} polls Its polls.
+ * @param {object} before What it shows.
+ */
+const overlaps = async(page, polls, before) => {
+    const made = seen.get(page).navigations;
+    const documents = await holding(page, DOCUMENT);
+
+    // The page first: the answer tells it of the change, it reloads itself, and only then is it asked for.
+    let n = made.length;
+    await polls.free();
+    await documents.asked(1);
+    let looked = progress(page);
+    await documents.asked(2);
+    await documents.free();
+    let now = await looked;
+    expect(now.total).toBe(before.total);
+    expect(now.continues).toBe(0);
+    expect(made.slice(n).map((one) => one.by)).toEqual(['page', 'test']);
+
+    // The test first: while it is being left, the page does not reload itself, whatever its poll says.
+    await page.unroute(POLL);
+    const changed = await holding(page, POLL, async(route) => {
+        const response = await route.fetch();
+        const answer = await response.json();
+        answer[0].data.shape = 'another';
+        await route.fulfill({response, json: answer});
+    });
+    await progress(page);
+    await changed.asked(1);
+    documents.hold();
+    n = made.length;
+    looked = progress(page);
+    await documents.asked(1);
+    await changed.free();
+    await page.waitForTimeout(1000);
+    expect(made.slice(n).map((one) => one.by)).toEqual(['test']);
+    await page.unroute(POLL);
+    await documents.free();
+    now = await looked;
+    expect(now.total).toBe(before.total);
+    expect(now.phase).not.toBe('complete');
+};
+
 test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async({page}) => {
     needs(!EXPERIMENT, 'CONTINUE_EXPERIMENTID not set; seed it with cli/seed_setup_failure.php.');
     test.setTimeout((SETUP_MINUTES + MINUTES + 5) * 60 * 1000);
@@ -109,7 +228,7 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     const bar = page.locator('section[data-region="catquizlab-status"]');
     await expect(bar).toHaveAttribute('data-phase', 'blocked');
     await expect(bar).toHaveAttribute('data-next', 'continue');
-    const before = await sittings(page);
+    const before = await progress(page);
     expect(before.total).toBe(6 * before.done);
     // Runs apart from sittings: 1 of 6.
     await expect(page.locator('[data-region="catquizlab-status-runs"]'))
@@ -133,8 +252,7 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     const forged = await page.request.post('/local/catquizlab/runs.php', {form: {action: 'continueexperiment',
         experimentid: EXPERIMENT, confirm: '1'}});
     expect(forged.status()).toBeLessThan(500);
-    await progress(page);
-    expect(await sittings(page)).toEqual(before);
+    expect(await progress(page)).toEqual(before);
     await expect(bar).toHaveAttribute('data-phase', 'blocked');
 
     // The preview, run by run, by keyboard.
@@ -154,9 +272,18 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     expect(overflow).toBeLessThanOrEqual(1);
     await resized(page, 1440, 900);
 
+    // A second tab on the page as it is now, and a poll of it that is not answered yet: the page is there and says where the
+    // experiment stands, although its network is not quiet (#212; the wait for that never ended in the CI of 31.12.2026).
+    const other = await page.context().newPage();
+    const polls = await holding(other, POLL);
+    expect(await progress(other)).toEqual(before);
+    await polls.asked(1);
+    expect(await progress(other)).toEqual(before);
+    await polls.asked(2);
+
     // Confirmed: said so.
     going = true;
-    await follows(page, () => page.getByRole('button', {name: /^(Continue|Weiter)$/}).click());
+    await page.getByRole('button', {name: /^(Continue|Weiter)$/}).click();
     await expect(page.locator('body'))
         .toContainText(/Continued: 5 run\(s\) set up again|Weitergeführt: 5 Run\(s\) neu eingerichtet/);
     // A second press (a double click, a second tab): nothing is set up twice.
@@ -166,24 +293,23 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     expect(again.status()).toBeLessThan(500);
     const setupagain = /Continued: [1-9]\d* run\(s\) set up again|Weitergeführt: [1-9]\d* Run\(s\) neu eingerichtet/;
     expect(await again.text()).not.toMatch(setupagain);
-    await page.reload({waitUntil: 'networkidle'});
+
+    await overlaps(other, polls, before);
+    await other.close();
 
     // Set up by cron's tasks: polled until no run's setup is missing. The denominator never changes.
-    await progress(page);
+    let now = await progress(page);
     const deadline = Date.now() + SETUP_MINUTES * 60 * 1000;
-    let phase = '';
     while (Date.now() < deadline) {
-        await progress(page);
-        expect((await sittings(page)).total).toBe(before.total);
-        phase = await bar.getAttribute('data-phase');
-        const reason = await page.locator('[data-region="catquizlab-status-reason"]').innerText();
-        if (phase !== 'blocked' && !/being set up|werden noch eingerichtet/.test(reason)) {
+        now = await progress(page);
+        expect(now.total).toBe(before.total);
+        if (now.phase !== 'blocked' && !/being set up|werden noch eingerichtet/.test(now.reason)) {
             break;
         }
         await page.waitForTimeout(10 * 1000);
     }
-    expect(phase).not.toBe('blocked');
-    expect(phase).not.toBe('complete');
+    expect(now.phase).not.toBe('blocked');
+    expect(now.phase).not.toBe('complete');
     await expect(page.locator('#region-main')).not.toContainText(/planned, not created|geplant, (noch )?nicht angelegt/);
     // No second Continue is offered: nothing is left to continue.
     await expect(page.getByRole('button', {name: /^(Continue experiment|Experiment weiterführen)/})).toHaveCount(0);
@@ -193,12 +319,10 @@ test('#186 one Continue sets up what failed, from 1 of 6 runs to 6 of 6', async(
     }
     // Played by the workers, nobody clicking: up to 6 of 6 runs, every planned sitting collected, complete.
     const end = Date.now() + MINUTES * 60 * 1000;
-    let now = await sittings(page);
     while (Date.now() < end) {
-        await progress(page);
-        now = await sittings(page);
+        now = await progress(page);
         expect(now.total).toBe(before.total);
-        if (now.done >= now.total && await bar.getAttribute('data-phase') === 'complete') {
+        if (now.done >= now.total && now.phase === 'complete') {
             break;
         }
         await page.waitForTimeout(15 * 1000);

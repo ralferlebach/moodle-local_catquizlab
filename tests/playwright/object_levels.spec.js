@@ -239,6 +239,8 @@ test('who comes back finds the level open, the selection, the place and the focu
     const top = () => page.locator(`tr[data-sitting="${sitting}"] [data-action="catquizlab-log"]`)
         .evaluate((link) => link.getBoundingClientRect().top);
     const stood = await top();
+    const height = () => page.evaluate(() => document.documentElement.scrollHeight);
+    const geometry = {left: {top: Math.round(stood), height: await height()}};
     await follows(page, () => page.keyboard.press('Enter'));
     expect(page.url()).toContain('/logs.php');
     expect(page.url(), 'the log of exactly this sitting').toContain('attemptid=' + sitting);
@@ -250,7 +252,38 @@ test('who comes back finds the level open, the selection, the place and the focu
     await expect(view.locator('select[name="show"]')).toHaveValue('all');
     await expect(view.locator(`tr[data-sitting="${sitting}"]`)).toBeVisible();
     await expect(view.locator(`tr[data-sitting="${sitting}"] [data-action="catquizlab-log"]`)).toBeFocused();
+    geometry.back = {top: Math.round(await top()), height: await height()};
     expect(Math.abs(await top() - stood), 'where it stood in the window').toBeLessThan(150);
+
+    // What arrives late above it (#208; 183 pixels in the CI of 31.12.2026): more than the whole allowance, and the place stays.
+    await page.evaluate(() => {
+        const late = document.createElement('div');
+        late.style.height = '300px';
+        document.querySelector('#region-main').prepend(late);
+    });
+    await settled(page);
+    geometry.late = {top: Math.round(await top()), height: await height()};
+    expect(geometry.late.height - geometry.back.height).toBeGreaterThan(200);
+    expect(Math.abs(await top() - stood), 'where it stood, with more above it').toBeLessThan(150);
+
+    // And one more begins while the reader is back (#208): its process is put above by the next poll, and the place stays.
+    const processes = page.locator('[data-region="catquizlab-live-list"] > *');
+    const there = await processes.evaluateAll((items) => items.map((item) => item.dataset.process));
+    cli('seed_progress.php', '--state=running');
+    await expect.poll(() => processes.evaluateAll((items, known) => items.filter((item) => !known.includes(item.dataset.process))
+        .length, there), {message: 'the new process is shown'}).toBeGreaterThan(0);
+    await settled(page);
+    geometry.grown = {top: Math.round(await top()), height: await height()};
+    process.stdout.write(`\nWay back (#208): ${JSON.stringify(geometry)}\n`);
+    expect(Math.abs(await top() - stood), 'where it stood, with more above it').toBeLessThan(150);
+    // Whoever scrolls meanwhile stays where they went.
+    await page.mouse.wheel(0, -200);
+    await settled(page);
+    const went = await top();
+    cli('seed_progress.php', '--state=running');
+    await page.waitForTimeout(5000);
+    expect(Math.abs(await top() - went), 'the reader is not pulled back').toBeLessThan(150);
+    expect(Math.abs(await top() - stood)).toBeGreaterThan(150);
 
     // A new visit is not a way back: the page opens as it is made.
     await page.goto('/my/', {waitUntil: 'networkidle'});

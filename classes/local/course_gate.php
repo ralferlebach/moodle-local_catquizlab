@@ -196,6 +196,7 @@ class course_gate {
         $start = microtime(true);
         $reads = $DB->perf_get_queries();
         $gate = self::close($courseid, $what, $runid);
+        course_structure::misses();
         self::$mine[$courseid] = true;
         $line = ['generation' => (int) $gate->generation, 'what' => $what];
         $lock = null;
@@ -248,7 +249,10 @@ class course_gate {
             self::step($error === null ? 'changed' : 'undone', $gate);
             $seen = self::seen($courseid, $error === null && $expect !== null ? (array) $expect($result) : []);
             $line += ['checkms' => (int) round((microtime(true) - $begun) * 1000), 'queries' => $DB->perf_get_queries() - $reads,
-                'ok' => $error === null, 'seen' => $seen['ok']];
+                'ok' => $error === null, 'seen' => $seen['ok']] + course_structure::misses();
+            if (course_structure::is_only_locked($error)) {
+                $line['why'] = 'structure-locked';
+            }
             if (!$seen['ok']) {
                 // Not opened on a view that does not hold: the tick looks again (recover()).
                 $line['why'] = $seen['why'];
@@ -326,8 +330,14 @@ class course_gate {
                 if ($seen['ok']) {
                     $opened += (int) self::open($gate, (string) $gate->state, ['given' => 'owner', 'seen' => true]);
                     self::log((int) $gate->runid, ['generation' => (int) $gate->generation, 'what' => (string) $gate->what,
-                        'ok' => false, 'why' => 'owner-gone', 'seen' => true]);
+                        'ok' => false, 'why' => 'owner-gone', 'seen' => true] + course_structure::misses());
                 }
+            } catch (\moodle_exception $e) {
+                if (!course_structure::is_only_locked($e)) {
+                    throw $e;
+                }
+                // Looked at again with the next tick; the gates of other courses do not wait for this one.
+                continue;
             } finally {
                 $lock->release();
             }
@@ -384,8 +394,17 @@ class course_gate {
                 'course = ? AND deletioninprogress = 0',
                 [$courseid]
             ));
+            try {
+                $cms = course_structure::of($courseid)->get_cms();
+            } catch (\moodle_exception $e) {
+                if (!course_structure::is_only_locked($e)) {
+                    throw $e;
+                }
+                // Nobody could look: that is no view that holds, and none that does not (course_structure).
+                return ['ok' => false, 'why' => 'structure-locked'];
+            }
             $shown = array_map('intval', array_keys(array_filter(
-                \course_modinfo::instance($courseid)->get_cms(),
+                $cms,
                 static fn(\cm_info $cm): bool => (int) $cm->deletioninprogress === 0
             )));
             $why = array_diff($stored, $shown) !== [] ? 'module-not-shown'

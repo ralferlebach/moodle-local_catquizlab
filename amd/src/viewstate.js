@@ -27,7 +27,7 @@
 /** @type {number} Older than this, in milliseconds, a view is of another visit. */
 const FRESH = 3600000;
 
-/** @type {number} How long the parts of the page may take to come back before the reader is put where they were. */
+/** @type {number} How long the parts of the page may take to come back, and how long the reader is held after the last one. */
 const PATIENCE = 8000;
 
 /** @type {string[]} Pages under a level: whoever comes from one of them comes back. */
@@ -125,20 +125,109 @@ const apply = (view) => {
 };
 
 /**
- * Put the reader where they were: the element they left by where it stood in the window. What stands above it may have grown
- * or shrunk meanwhile - another experiment started or ended - and the page's own distance led to other rows then (CI of
- * 31.12.2026). Without such an element it is the distance.
+ * Put the reader where they were, and keep them there while the page is still being made: the element they left by where it
+ * stood in the window.
+ *
+ * What stands above it may have grown or shrunk meanwhile - another experiment started or ended - and goes on doing so after
+ * the page is there: the processes at work and the parts of open levels arrive on their own. Put back once, the reader was
+ * 183 pixels off when the last of it had come (CI of 31.12.2026). So the place is taken again whenever the element has been
+ * moved by the page. Whoever scrolls, types, points or takes the focus elsewhere is let go at once and for good: a window that
+ * has moved while the element kept its place in the page was moved by the reader.
  *
  * @param {object} view What was kept.
+ * @returns {object} put(): take the place, and say whether the reader is still held; more(): something was brought, hold on.
  */
-const putBack = (view) => {
-    const level = view.focus && document.querySelector(view.focus.level);
-    const target = level && level.querySelectorAll('a[href], button, input, select, summary')[view.focus.index];
-    if (target) {
+const holdPlace = (view) => {
+    let held = true;
+    let until = Date.now() + PATIENCE;
+    let target = null;
+    // Where the element stood in the page, and the window in it, when they were last put in place.
+    let offset = 0;
+    let at = 0;
+    const offsetOf = (node) => node.getBoundingClientRect().top + window.scrollY;
+    const scrollTo = (top) => window.scrollTo({left: window.scrollX, top, behavior: 'instant'});
+
+    const moves = ['wheel', 'touchmove', 'keydown', 'pointerdown', 'mousedown'];
+    let watcher = null;
+    const letGo = () => {
+        held = false;
+        moves.forEach((type) => window.removeEventListener(type, letGo));
+        window.removeEventListener('scroll', check);
+        document.removeEventListener('focusin', check);
+        if (watcher) {
+            watcher.disconnect();
+        }
+    };
+
+    const put = () => {
+        if (!held) {
+            return false;
+        }
+        if (!view.focus) {
+            scrollTo(view.y);
+            return true;
+        }
+        const level = document.querySelector(view.focus.level);
+        const found = level && level.querySelectorAll('a[href], button, input, select, summary')[view.focus.index];
+        if (!found) {
+            // Not there yet, or gone for good: the distance, as long as nothing better is known.
+            if (!target) {
+                scrollTo(view.y);
+            }
+            return true;
+        }
+        target = found;
         target.focus({preventScroll: true});
+        scrollTo(offsetOf(target) - view.focus.top);
+        offset = offsetOf(target);
+        at = window.scrollY;
+        return true;
+    };
+
+    /**
+     * After the page was laid out anew, scrolled, or the focus went somewhere.
+     */
+    function check() {
+        if (!held || !target) {
+            return;
+        }
+        if (Date.now() > until) {
+            letGo();
+            return;
+        }
+        if (!target.isConnected) {
+            // Drawn again: taken up when it is there.
+            put();
+            return;
+        }
+        if (![target, document.body].includes(document.activeElement)) {
+            letGo();
+            return;
+        }
+        const shifted = offsetOf(target) - offset;
+        const scrolled = window.scrollY - at;
+        // The window has moved: by as much as the page did, which is the browser's own way of holding the place, or because the
+        // page is too short now. Anything else was the reader, by the scroll bar for instance, which sends nothing else.
+        const end = document.documentElement.scrollHeight - window.innerHeight;
+        if (Math.abs(scrolled) >= 1 && Math.abs(scrolled - shifted) >= 1 && !(scrolled < 0 && window.scrollY >= end - 1)) {
+            letGo();
+        } else if (Math.abs(scrolled) >= 1 || Math.abs(shifted) >= 1) {
+            put();
+        }
     }
-    window.scrollTo(window.scrollX, target && view.focus.top !== undefined
-        ? window.scrollY + target.getBoundingClientRect().top - view.focus.top : view.y);
+
+    moves.forEach((type) => window.addEventListener(type, letGo, {passive: true}));
+    window.addEventListener('scroll', check, {passive: true});
+    document.addEventListener('focusin', check);
+    watcher = new ResizeObserver(check);
+    [document.body, ...document.querySelectorAll('#page, #region-main')].forEach((box) => watcher.observe(box));
+
+    return {
+        put,
+        more: () => {
+            until = Date.now() + PATIENCE;
+        },
+    };
 };
 
 /**
@@ -182,23 +271,18 @@ export const init = () => {
         // Not by the browser as well: it knows the distance only, and would go there after the page has loaded.
         window.history.scrollRestoration = 'manual';
     }
-    // The reader moved meanwhile: they are not pulled back.
-    let moved = false;
-    ['wheel', 'touchmove', 'keydown', 'pointerdown'].forEach((type) => window.addEventListener(type, () => {
-        moved = true;
-    }, {once: true, passive: true}));
+    const place = window.location.hash === '' ? holdPlace(view) : {put: () => false, more: () => undefined};
     const settle = () => {
         const waiting = [...document.querySelectorAll('details[open] [data-section]')].some((part) =>
             part.closest('details').open && part.offsetParent !== null && !part.dataset.sectionState);
-        if (!moved && window.location.hash === '') {
-            putBack(view);
-        }
+        place.put();
         return waiting;
     };
     if (settle()) {
         const until = Date.now() + PATIENCE;
         const later = () => {
             apply(view);
+            place.more();
             if (Date.now() > until || !settle()) {
                 document.removeEventListener('catquizlab:sectionloaded', later);
             }

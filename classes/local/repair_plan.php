@@ -123,24 +123,29 @@ final class repair_plan {
      *
      * @param string $action One of GATED.
      * @param int $id The object it is for; 0 for the site.
+     * @param mixed[]|null $found For requeueincomplete: what was found, where it is known.
      * @return array<string, mixed>
      */
-    public static function finding(string $action, int $id): array {
+    public static function finding(string $action, int $id, ?array $found = null): array {
+        global $USER;
+
         [$place, $page, $name] = self::GATED[$action];
-        $about = self::about($action, $id);
-        // Exactly what was looked at: the objects and their state, not when.
-        $seen = (string) json_encode([$action, $id, $about['basis'] ?? $about['ids'], $about['left']]);
+        $about = $found === null ? self::about($action, $id) : self::incomplete($id, $found);
+        // Exactly what was looked at, and by whom: the objects and their state, not when.
+        $seen = (string) json_encode([$action, $id, (int) $USER->id, $about['basis'] ?? $about['ids'], $about['left']]);
         $shown = substr(hash('sha256', $seen), 0, 32);
         $objects = $about['objects'] ?? array_map(static fn(int|string $i): string => '#' . $i, $about['ids']);
 
         return [
-            'action' => $action, 'place' => $place, 'affected' => count($about['ids']), 'unit' => $about['unit'],
+            'action' => $action, 'place' => $place, 'affected' => $about['n'] ?? count($about['ids']), 'unit' => $about['unit'],
             'objects' => array_slice($objects, 0, self::NAMED),
             'cause' => $about['cause'], 'left' => $about['left'], 'refused' => $about['refused'] ?? '', 'shown' => $shown,
-            'own' => false, 'note' => $action === 'stopattempt',
+            'own' => false, 'note' => $action === 'stopattempt', 'last' => $about['last'] ?? '',
             'url' => (new \moodle_url("/local/catquizlab/{$page}.php"))->out(false),
             'params' => ['action' => $action, 'sesskey' => sesskey(), 'confirm' => 1, 'shown' => $shown]
-                + ($name === '' ? [] : [$name => $id]),
+                + ($name === '' ? [] : [$name => $id])
+                // One confirmation, however often it is sent.
+                + ($action === 'requeueincomplete' ? ['batch' => random_string(20)] : []),
         ];
     }
 
@@ -345,36 +350,40 @@ final class repair_plan {
     }
 
     /**
-     * Sittings that failed, are held on a lease that has run out, or wait out a delay.
+     * Sittings that failed, are held on a lease that has run out, or wait out a delay (incomplete_recovery).
      *
      * @param int $runid The run.
+     * @param mixed[]|null $found What was found, where it is known (incomplete_recovery::assess()).
      * @return array<string, mixed>
      */
-    protected static function incomplete(int $runid): array {
-        global $DB;
-
-        $ids = [];
-        $errors = [];
-        $futile = 0;
-        foreach (run_lifecycle::incomplete($runid) as $row) {
-            if (
-                (int) $row->status !== attempt_scheduler::STATUS_QUEUED
-                && attempt_history::futile_retries((int) $row->id) >= run_lifecycle::MAX_FUTILE_RETRIES
-            ) {
-                $futile++;
-                continue;
-            }
-            $ids[] = (int) $row->id;
-            $errors[] = match ((int) $row->status) {
-                attempt_scheduler::STATUS_QUEUED => get_string('repair:cause_delay', self::C),
-                attempt_scheduler::STATUS_RUNNING => get_string('attempt:leaseexpired', self::C),
-                default => (string) $row->lasterror,
-            };
+    protected static function incomplete(int $runid, ?array $found = null): array {
+        $found ??= incomplete_recovery::assess($runid);
+        $left = [];
+        foreach ($found['left'] as $why => $n) {
+            $left[] = ['n' => $n, 'why' => incomplete_recovery::why($why)];
         }
+        $last = incomplete_recovery::outcome($runid);
 
-        return ['ids' => $ids, 'unit' => 'sittings', 'cause' => self::causes($errors),
-            'left' => $futile === 0 ? [] : [['n' => $futile,
-                'why' => get_string('repair:left_futile', self::C, run_lifecycle::MAX_FUTILE_RETRIES)]]];
+        return ['ids' => $found['first'], 'n' => $found['eligible'], 'basis' => $found['fingerprint'], 'unit' => 'sittings',
+            'cause' => self::most_frequent($found['causes']), 'left' => $left, 'refused' => self::held(),
+            'last' => $last === null ? '' : get_string('recovery:last', self::C, (object) [
+                'when' => userdate($last['when'], get_string('strftimedatetimeshort', 'langconfig')),
+                'what' => incomplete_recovery::in_words($last)])];
+    }
+
+    /**
+     * Put the incomplete sittings of a run back that were shown: the same ones, or none.
+     *
+     * @param int $runid The run.
+     * @param string $shown What the confirmation carries.
+     * @param string $batch Its own token.
+     * @return array{ok: bool, reason: string, batch: string}
+     */
+    public static function confirm_incomplete(int $runid, string $shown, string $batch): array {
+        global $USER;
+
+        return incomplete_recovery::accept($runid, static fn(array $now): bool => $shown !== ''
+            && hash_equals(self::finding('requeueincomplete', $runid, $now)['shown'], $shown), $batch, (int) $USER->id);
     }
 
     /**
@@ -524,10 +533,31 @@ final class repair_plan {
     protected static function causes(array $errors): string {
         $of = [];
         foreach ($errors as $error) {
-            $said = sitting_control::is_stopped($error) ? reason_catalog::label(sitting_control::REASON)
-                : attempt_history::redact(circuit_breaker::normalise((string) $error));
+            $said = self::cause_of($error);
             $of[$said] = ($of[$said] ?? 0) + 1;
         }
+
+        return self::most_frequent($of);
+    }
+
+    /**
+     * A recorded cause in words.
+     *
+     * @param string|null $error As the sitting or the run keeps it.
+     * @return string
+     */
+    public static function cause_of(?string $error): string {
+        return sitting_control::is_stopped($error) ? reason_catalog::label(sitting_control::REASON)
+            : attempt_history::redact(circuit_breaker::normalise((string) $error));
+    }
+
+    /**
+     * The three most frequent causes, each with how often.
+     *
+     * @param int[] $of How often, by cause.
+     * @return string
+     */
+    protected static function most_frequent(array $of): string {
         arsort($of);
         $more = count($of) - 3;
         $said = array_map(static fn(string $cause, int $n): string => $n . ' × ' . $cause, array_keys($of), $of);

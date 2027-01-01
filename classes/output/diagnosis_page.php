@@ -99,7 +99,8 @@ class diagnosis_page {
      * Let an action through only when it confirms what this page showed; anything else is shown first.
      *
      * Asked by the pages that carry the actions out, before anything else: an old address, a button elsewhere or a
-     * confirmation of what has changed meanwhile ends on the page, with nothing done.
+     * confirmation of what has changed meanwhile ends on the page, with nothing done. Who may not carry it out is refused
+     * as such: a confirmation holds for the person it was shown to, and to somebody else nothing has changed.
      *
      * @param string $action The action asked for; one that needs no plan goes through.
      * @param int $id The object it names.
@@ -110,7 +111,11 @@ class diagnosis_page {
             return;
         }
         $shown = optional_param('shown', '', PARAM_ALPHANUM);
-        if (optional_param('confirm', 0, PARAM_BOOL) && data_submitted() && repair_plan::is_shown($action, $id, $shown)) {
+        $confirmed = optional_param('confirm', 0, PARAM_BOOL);
+        if ($confirmed) {
+            require_capability('local/catquizlab:execute', \context_system::instance());
+        }
+        if ($confirmed && data_submitted() && repair_plan::is_shown($action, $id, $shown)) {
             return;
         }
         redirect(
@@ -194,7 +199,7 @@ class diagnosis_page {
             if ($f['affected'] === 0 && $f['action'] !== $about) {
                 // What it looks for, said where there is none of it, would read as a finding.
                 $quiet[] = ['name' => $name, 'why' => in_array($f['action'], self::SOUGHT, true) || $f['cause'] === ''
-                    ? get_string('repair:cause_none', self::C) : $f['cause']];
+                    ? trim(get_string('repair:cause_none', self::C) . ' ' . ($f['last'] ?? '')) : $f['cause']];
                 continue;
             }
             $refused = $f['refused'];
@@ -214,6 +219,7 @@ class diagnosis_page {
                 'kept' => get_string('repair:kept_' . $f['action'], self::C),
                 'left' => array_map(static fn(array $l): array => ['text' => $l['n'] . ' × ' . $l['why']], $f['left']),
                 'hasleft' => $f['left'] !== [],
+                'last' => $f['last'] ?? '',
                 'refused' => $refused,
                 'can' => $may && $refused === '' && $f['affected'] > 0,
                 'own' => $f['own'], 'link' => $f['own'] && $f['params'] === [], 'note' => $f['note'] ?? false,

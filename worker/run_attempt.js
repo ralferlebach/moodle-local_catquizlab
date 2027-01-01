@@ -453,7 +453,11 @@ function identityTag(reason) {
 async function reenter(page, job, watch, recorder, deps = {}) {
     const ask = deps.askServer || askServer;
     const go = deps.gotoActivity || gotoActivity;
-    const start = deps.startAttempt || startAttempt;
+    const activity = `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`;
+    const start = deps.startAttempt || ((...args) => startSitting(...args, async() => {
+        await go(page, activity, Number(job.quizcmid));
+        return false;
+    }));
     const params = {attemptid: job.attemptid, qubaid: watch.qubaid};
     const first = await ask('local_catquizlab_sitting_state', params);
     if (!first.found) {
@@ -467,7 +471,7 @@ async function reenter(page, job, watch, recorder, deps = {}) {
         throw new Error(`[identity:state-${first.state}] Before going back in, engine attempt ${first.engineattemptid} is `
             + `${first.state}: nothing started, nothing answered.`);
     }
-    await go(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
+    await go(page, activity, Number(job.quizcmid));
     const state = await start(page, recorder, false);
     if (state !== NO_CONTINUE && state !== nav.STATE.FINISH) {
         return {finished: false, server: first, state, source: ''};
@@ -593,7 +597,10 @@ async function playAttempt(browser, job) {
                 + `engine attempt (${before.reason}): nothing answered.`);
         } else {
             // A new attempt only where the sitting has none; one in progress is continued, never replaced (#173).
-            state = await startAttempt(page, recorder, !before.found);
+            state = await startSitting(page, recorder, !before.found, async() => {
+                await gotoActivity(page, `${BASE_URL}/mod/adaptivequiz/view.php?id=${job.quizcmid}`, Number(job.quizcmid));
+                return !(await askServer('local_catquizlab_sitting_state', {attemptid: job.attemptid})).found;
+            });
             if (state === NO_CONTINUE) {
                 const now = await askServer('local_catquizlab_sitting_state', {attemptid: job.attemptid});
                 if (now.found && now.state === 'complete') {
@@ -1629,8 +1636,86 @@ const REOPEN_WAITS = (process.env.CATQUIZLAB_REOPEN_WAITS || '2,5,10,20').split(
 // diagnosis. An error the worker got over is still one the server sent; it was only a line on standard error before.
 let reopenings = [];
 
+// Moodle's own errors that say nothing about the page, only that it could not be built just now (#217): the lock for
+// building the structure of a course was not given — to two pages at once while the cache directory is new or was purged,
+// although nobody holds it. Moodle answers them with HTTP 404 like an error that stays, so the code on the page decides.
+const PASSING_CODES = ['ex_unabletolock'];
+
 /**
- * Navigate to a URL, again after a server error (HTTP 5xx), and wait for the network to settle.
+ * Moodle's error code of the page shown, or '' where it is no error page or does not say.
+ *
+ * @param {object} page The Puppeteer page.
+ * @returns {Promise<string>}
+ */
+async function moodleErrorCode(page) {
+    return page.evaluate(() => {
+        if (!document.querySelector('.errorbox, [data-rel="fatalerror"], #page-error, body.path-error, .errorcode')) {
+            return '';
+        }
+        const more = document.querySelector('.errorcode a[href*="/error/"], a[href*="/error/"]');
+        const code = more ? (more.getAttribute('href') || '').split(/[?#]/)[0].split('/').pop() : '';
+        return /^[a-z0-9_]+$/i.test(code) ? code : '';
+    }).catch(() => '');
+}
+
+/**
+ * Note that a page failed on the server and is opened again (#216), or that it is open now.
+ *
+ * @param {?object} entry What was noted about this page before, or null.
+ * @param {string} url The page.
+ * @param {number} status Its HTTP status.
+ * @param {string} code Moodle's error code, or ''.
+ * @returns {object} The entry.
+ */
+function noteFailedPage(entry, url, status, code) {
+    if (!entry) {
+        entry = {verdict: 'failed', path: new URL(url).pathname, statuses: [], code: '', waitedms: 0, opened: 0,
+            firstat: new Date().toISOString()};
+        reopenings.push(entry);
+    }
+    entry.statuses.push(status);
+    entry.code = code || entry.code;
+    entry.opened = entry.statuses.length;
+    return entry;
+}
+
+/**
+ * Start or continue the sitting, again where the attempt's page could not be built just now (#217).
+ *
+ * The page is not loaded again: what was clicked may have started an attempt or not. The activity page is opened anew,
+ * the server is asked whether the sitting has an attempt, and only then is anything clicked.
+ *
+ * @param {object} page The Puppeteer page.
+ * @param {object} recorder The recorder.
+ * @param {boolean} mayStart Whether a new attempt may be started.
+ * @param {Function} again Opens the activity page and says whether a new attempt may be started now.
+ * @param {number[]} waits The waits before each further try.
+ * @returns {Promise<string>} The state reached, or NO_CONTINUE.
+ */
+async function startSitting(page, recorder, mayStart, again, waits = REOPEN_WAITS) {
+    let entry = null;
+    for (let round = 0; ; round++) {
+        const state = await startAttempt(page, recorder, mayStart);
+        const code = state === nav.STATE.ERROR ? await moodleErrorCode(page) : '';
+        if (!PASSING_CODES.includes(code)) {
+            if (entry && state !== nav.STATE.ERROR) {
+                Object.assign(entry, {verdict: 'reopened', opened: round + 1});
+            }
+            return state;
+        }
+        const status = await page.evaluate(() => (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0);
+        entry = noteFailedPage(entry, page.url(), status, code);
+        if (round >= waits.length) {
+            return state;
+        }
+        entry.waitedms += waits[round];
+        await new Promise((resolve) => setTimeout(resolve, waits[round]));
+        mayStart = await again();
+    }
+}
+
+/**
+ * Navigate to a URL, again after an error that passes (HTTP 5xx, PASSING_CODES), and wait for the network to settle.
  *
  * @param {object} page The Puppeteer page.
  * @param {string} url The destination URL.
@@ -1647,17 +1732,12 @@ async function gotoSettle(page, url, waits = REOPEN_WAITS) {
             }
             return opened;
         } catch (error) {
-            const status = Number((/^\[nav:http-(5\d\d)\]/.exec(String(error.message)) || [])[1] || 0);
-            if (status > 0) {
-                if (!entry) {
-                    entry = {verdict: 'failed', path: new URL(url).pathname, statuses: [], waitedms: 0, opened: 0,
-                        firstat: new Date().toISOString()};
-                    reopenings.push(entry);
-                }
-                entry.statuses.push(status);
-                entry.opened = round + 1;
+            const answered = Number((/^\[nav:http-(\d\d\d)\]/.exec(String(error.message)) || [])[1] || 0);
+            const passes = answered >= 500 || PASSING_CODES.includes(error.moodlecode || '');
+            if (passes) {
+                entry = noteFailedPage(entry, url, answered, error.moodlecode || '');
             }
-            if (round >= waits.length || status === 0) {
+            if (round >= waits.length || !passes) {
                 throw round === 0 ? error : new Error(`${error.message} Opened ${round + 1} times.`);
             }
             entry.waitedms += waits[round];
@@ -1696,9 +1776,11 @@ async function openOnce(page, url) {
     // The answer counts, not only where it landed (#187): an HTTP error with the right URL was taken as the page, and
     // the missing controls on Moodle's error page then as an attempt that was not there.
     const status = response ? response.status() : 0;
-    if (status >= 400) {
-        throw new Error(`[nav:http-${status}] Opening ${url.split('?')[0]} answered HTTP ${status}`
-            + (firstError ? ` (first attempt: ${firstError.message})` : '') + '. Nothing clicked.');
+    const moodlecode = await moodleErrorCode(page);
+    if (status >= 400 || PASSING_CODES.includes(moodlecode)) {
+        throw Object.assign(new Error(`[nav:http-${status}] Opening ${url.split('?')[0]} answered HTTP ${status}`
+            + (moodlecode ? ` (${moodlecode})` : '')
+            + (firstError ? ` (first attempt: ${firstError.message})` : '') + '. Nothing clicked.'), {moodlecode});
     }
 
     // Arriving somewhere else is its own failure: a redirect to the login page
@@ -2872,6 +2954,7 @@ module.exports = {
     reenter,
     gotoActivity,
     gotoSettle,
+    startSitting,
     pageReopenings: () => reopenings,
     injectFaults,
     activityOffer,

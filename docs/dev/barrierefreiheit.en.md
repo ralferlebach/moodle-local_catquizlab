@@ -34,6 +34,13 @@ Tables and charts may scroll sideways within a box of their own, because they ne
 reached with the keyboard and has a name. All tables come from `accessible_table::render()`; `tests/scrolling_boxes_test.php`
 allows no other way.
 
+## The place on coming back
+
+Whoever leaves a page and comes back finds the element they were at in the same place in the window, with selection and focus. This
+holds also while more arrives above it, for up to 8 seconds. As soon as somebody scrolls, types, clicks or moves the focus
+themselves, the page no longer steps in. Checked in `object_levels.spec.js` (more rows and a late part 300 pixels high above the
+place; less than 150 pixels of difference are allowed) and in `worker/test/amd.test.js`.
+
 ## Screen reader
 
 `tests/screenreader/orca/` runs Orca, the screen reader for Linux, with Chromium and real keys. After every Tab, what is said has
@@ -53,4 +60,6 @@ It is a tool of the development environment, not a required CI job. NVDA and Voi
 - Automatic checks do not find everything: whether a text is clear or an order makes sense is for a person to judge.
 - Orca was run with Chromium, not with Firefox. NVDA and VoiceOver have not read the paths of this page.
 - Right to left, the direction of the page is checked, not a translation: the texts exist in German and English.
+- When something arrives later than 8 seconds after the last part, the page no longer holds the place. Then only the browser's own
+  adjustment is left.
 - What Moodle itself shows around the page is not covered by these tests.

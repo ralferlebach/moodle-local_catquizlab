@@ -462,7 +462,7 @@ class experiment_container {
      * @return bool
      */
     protected static function is_unknown(int $courseid, int $sectionid): bool {
-        return get_fast_modinfo($courseid)?->get_section_info_by_id($sectionid) === null;
+        return course_structure::of($courseid)->get_section_info_by_id($sectionid) === null;
     }
 
     /**
@@ -505,6 +505,7 @@ class experiment_container {
             self::REASON_COURSE_MISSING => 'container:coursemissing',
             self::REASON_NO_SECTION     => 'container:nosection',
             self::REASON_BUSY           => 'container:sectionbusy',
+            course_structure::REASON    => 'container:structurelocked',
         ];
 
         return isset($keys[$reason]) ? get_string($keys[$reason], 'local_catquizlab') : $reason;

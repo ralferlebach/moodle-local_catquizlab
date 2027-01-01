@@ -19,7 +19,7 @@ Daten oder laufende Versuche hängen, steht das hier. Beide Ausgänge haben eine
 | Wer bekommt eine Testbearbeitung? | `external_test`, Worker-E2E | `claim_order_test`, `worker_admission_test`: zu früh, falsche Reihenfolge, veraltete Generation |
 | Zählt ein Ergebnis? | `host_reconciliation_test`, `golden_pairs_test` | `host_reconciliation_test`: Absturz an jeder Stelle, doppelte und späte Meldung |
 | Passt ein gespeichertes Ergebnis noch? | `result_snapshots_test` | `result_snapshots_test`: jede Änderung macht es ungültig, auch während des Aufbaus |
-| Nimmt die zentrale Installation einen Lauf an? | `hub_test`: vollständig, gleiche Zahlen | `hub_test`: falsche Rolle, beschädigt, widersprüchlich, unterbrochen |
+| Nimmt die zentrale Installation einen Lauf an? | `hub_test`: vollständig, gleiche Zahlen | `hub_test`: nicht angeboten, falsche Rolle, beschädigt, widersprüchlich, unterbrochen |
 | Auskunft und Löschung nach DSGVO | `privacy/provider_test` | dieselben: fremde Daten bleiben unverändert |
 | Darf eine Reparatur ausgeführt werden? | `repair_plan_test`, `actions_matrix.spec.js`: das Formular der Vorschau | `repair_plan_test`: veralteter Stand; `actions_matrix.spec.js`: jede der 74 Aktionen ohne Schlüssel, als Link, ohne Bestätigung und ohne Recht; danach ist nichts verändert |
 | Darf ein einzelner Versuch gestoppt werden? | `sitting_control_test`: wartend und in Bearbeitung, danach erneut angestellt | `sitting_control_test`: schon beendet, inzwischen andere Ausführung, späte Meldung |

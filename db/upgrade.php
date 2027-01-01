@@ -998,6 +998,12 @@ function xmldb_local_catquizlab_upgrade($oldversion): bool {
         upgrade_plugin_savepoint(true, 2026123100, 'local', 'catquizlab');
     }
 
+    if ($oldversion < 2027010100) {
+        // Incomplete sittings confirmed to be put back (#221).
+        local_catquizlab_upgrade_add_tables($dbman, ['local_catquizlab_recovery']);
+        upgrade_plugin_savepoint(true, 2027010100, 'local', 'catquizlab');
+    }
+
     // Every upgrade (#196): the worker runtime this release requires is
     // asked for once. Only a task is queued here — no npm, no network, nothing in this request or its transaction. A
     // request that cannot be queued now is asked for again by the next start or the setup.

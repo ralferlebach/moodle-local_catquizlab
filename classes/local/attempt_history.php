@@ -331,7 +331,7 @@ class attempt_history {
      * correlation id. A page that never opened ended the execution and is that failure, not a row here.
      *
      * @param int $attemptid The sitting.
-     * @param mixed[] $reopenings From the worker: verdict, path, statuses, opened, waitedms, firstat.
+     * @param mixed[] $reopenings From the worker: verdict, path, statuses, code, opened, waitedms, firstat.
      * @param mixed[] $detail workerid, tryno of the execution.
      * @return int Rows written.
      */
@@ -343,16 +343,19 @@ class attempt_history {
             }
             $statuses = array_slice(array_map('intval', (array) ($entry['statuses'] ?? [])), 0, 10);
             $path = clean_param((string) ($entry['path'] ?? ''), PARAM_PATH);
+            // Moodle's error code, where the page said one (#217): HTTP 404 alone would read like a page that is not there.
+            $code = clean_param((string) ($entry['code'] ?? ''), PARAM_ALPHANUMEXT);
             $written += self::record($attemptid, self::RECOVERED, [
                 'workerid' => $detail['workerid'] ?? null,
                 'tryno' => $detail['tryno'] ?? null,
                 'reasoncode' => self::PAGE_REOPENED,
                 'detail' => get_string('history:pagereopened', 'local_catquizlab', (object) [
-                    'path' => $path, 'statuses' => implode(', ', $statuses), 'opened' => (int) ($entry['opened'] ?? 0),
+                    'path' => $path, 'statuses' => implode(', ', $statuses) . ($code !== '' ? ', ' . $code : ''),
+                    'opened' => (int) ($entry['opened'] ?? 0),
                     'seconds' => format_float((int) ($entry['waitedms'] ?? 0) / 1000, 1),
                 ]),
                 'extra' => ['reopening' => [
-                    'path' => $path, 'statuses' => $statuses, 'opened' => (int) ($entry['opened'] ?? 0),
+                    'path' => $path, 'statuses' => $statuses, 'code' => $code, 'opened' => (int) ($entry['opened'] ?? 0),
                     'waitedms' => (int) ($entry['waitedms'] ?? 0),
                     'firstat' => clean_param((string) ($entry['firstat'] ?? ''), PARAM_TEXT),
                 ]],
@@ -633,20 +636,44 @@ class attempt_history {
      * @return int Retries that were followed by another failure.
      */
     public static function futile_retries(int $attemptid): int {
-        $futile = 0;
-        $afterrequeue = false;
+        return self::futile_retries_of([$attemptid])[$attemptid] ?? 0;
+    }
 
-        foreach (self::of_attempt($attemptid) as $row) {
-            if ($row['outcome'] === self::REQUEUED) {
-                $afterrequeue = true;
-            } else if ($row['outcome'] === self::FAILED && $afterrequeue) {
-                $futile++;
-                $afterrequeue = false;
-            } else if ($row['outcome'] === self::COLLECTED) {
-                $futile = 0;
-                $afterrequeue = false;
+    /**
+     * The same of many sittings, in one read (#219).
+     *
+     * @param int[] $attemptids The sittings, a packet of them at most.
+     * @return array<int, int> Sitting => retries that were followed by another failure; one without any is left out.
+     */
+    public static function futile_retries_of(array $attemptids): array {
+        global $DB;
+
+        if ($attemptids === [] || !$DB->get_manager()->table_exists('local_catquizlab_attemptlog')) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($attemptids, SQL_PARAMS_NAMED, 'sitting');
+        [$outsql, $outcomes] = $DB->get_in_or_equal([self::REQUEUED, self::FAILED, self::COLLECTED], SQL_PARAMS_NAMED, 'outcome');
+        $futile = [];
+        $again = [];
+        $rows = $DB->get_recordset_select(
+            'local_catquizlab_attemptlog',
+            "attemptid {$insql} AND outcome {$outsql}",
+            $params + $outcomes,
+            'attemptid, id',
+            'id, attemptid, outcome'
+        );
+        foreach ($rows as $row) {
+            $id = (int) $row->attemptid;
+            if ($row->outcome === self::REQUEUED) {
+                $again[$id] = true;
+            } else if ($row->outcome === self::COLLECTED) {
+                unset($futile[$id], $again[$id]);
+            } else if (isset($again[$id])) {
+                $futile[$id] = ($futile[$id] ?? 0) + 1;
+                unset($again[$id]);
             }
         }
+        $rows->close();
 
         return $futile;
     }

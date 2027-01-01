@@ -134,8 +134,9 @@ final class repair_plan_test extends \advanced_testcase {
         $this->assertNotSame('', $failed['cause']);
         $this->assertSame(1, $failed['left'][0]['n'], 'the collected one is named as staying');
 
-        // The failed one and the one whose lease has run out.
-        $this->assertSame(2, repair_plan::finding('requeueincomplete', $this->runid)['affected']);
+        // The failed one. That whose lease has run out is named, not taken: nobody has seen its worker end (#221).
+        $incomplete = repair_plan::finding('requeueincomplete', $this->runid);
+        $this->assertSame([1, 1], [$incomplete['affected'], $incomplete['left'][0]['n']]);
         $this->assertSame(1, repair_plan::finding('releaseorphans', 0)['affected']);
         $this->assertSame(['gone'], repair_plan::finding('reap', 0)['objects']);
 
@@ -280,5 +281,31 @@ final class repair_plan_test extends \advanced_testcase {
             '/local/catquizlab/diagnosis.php?runid=' . $this->runid . '&about=requeuefailed',
             diagnosis_page::url(repair_plan::RUN, $this->runid, 'requeuefailed')->out_as_local_url(false)
         );
+    }
+
+    /**
+     * Somebody who may only look and sends the form of somebody else is told so, for every action that needs a plan.
+     *
+     * @return void
+     */
+    public function test_a_confirmation_without_the_right_is_refused_as_such(): void {
+        $role = $this->getDataGenerator()->create_role();
+        assign_capability('local/catquizlab:view', CAP_ALLOW, $role, \context_system::instance());
+        $looker = $this->getDataGenerator()->create_user();
+        role_assign($role, $looker->id, \context_system::instance());
+        $ids = [repair_plan::SITE => 0, repair_plan::RUN => $this->runid,
+            repair_plan::SITTING => $this->sittings[attempt_scheduler::STATUS_FAILED]];
+        foreach (repair_plan::GATED as $action => [$place]) {
+            $this->setAdminUser();
+            $shown = repair_plan::finding($action, $ids[$place])['shown'];
+            $this->setUser($looker);
+            $_POST = ['confirm' => 1, 'shown' => $shown];
+            try {
+                diagnosis_page::require_shown($action, $ids[$place]);
+                $this->fail("{$action} went through");
+            } catch (\required_capability_exception $e) {
+                $this->assertSame('nopermissions', $e->errorcode, $action);
+            }
+        }
     }
 }

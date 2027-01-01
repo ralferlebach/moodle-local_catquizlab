@@ -308,6 +308,7 @@ class run_orchestrator {
         // never resolved, and bury the real cause under the consequences.
         $stages = [];
         $failedstage = null;
+        $within = $DB->is_transaction_started();
         foreach (self::plan_stages() as $stage) {
             // Stopped while being set up (0.7.49): the next stage is not built, and the run keeps the status the stop
             // gave it — "failed" would call a decision a defect.
@@ -331,7 +332,19 @@ class run_orchestrator {
                 return ['ok' => false, 'reason' => self::REASON_PARTIAL, 'stages' => $stages, 'concurrent' => true,
                     'partial' => true];
             }
-            $stages[$stage] = self::run_stage($stage, $context);
+            try {
+                $stages[$stage] = self::run_stage($stage, $context);
+            } catch (\moodle_exception $e) {
+                if (!course_structure::is_only_locked($e)) {
+                    throw $e;
+                }
+                // The course's structure could not be built just now (#217). Nothing of this stage is left, and the setup
+                // comes back for it: no run is failed for a lock that nobody held.
+                if (!$within && $DB->is_transaction_started()) {
+                    $DB->force_transaction_rollback();
+                }
+                $stages[$stage] = ['failed' => true, 'ok' => false, 'reason' => course_structure::REASON];
+            }
             if (is_array($stages[$stage]) && !empty($stages[$stage]['partial'])) {
                 return ['ok' => false, 'reason' => self::REASON_PARTIAL, 'stages' => $stages, 'concurrent' => true,
                     'partial' => true];
@@ -378,7 +391,11 @@ class run_orchestrator {
                 && self::only_transient((array) ($stages[$failedstage]['diagnostics'] ?? [])))
                 // The section's lock held by another run's setup (#186): retried within the same bound, nothing created.
                 || (is_array($stages[$failedstage])
-                    && (string) ($stages[$failedstage]['reason'] ?? '') === experiment_container::REASON_BUSY);
+                    && in_array(
+                        (string) ($stages[$failedstage]['reason'] ?? ''),
+                        [experiment_container::REASON_BUSY, course_structure::REASON],
+                        true
+                    ));
             if ($transient) {
                 $busy = (string) ($stages[$failedstage]['reason'] ?? '') === experiment_container::REASON_BUSY;
                 // A course that is in use is no failure (#217, #218): many runs set up in one course take turns there.
@@ -898,10 +915,11 @@ class run_orchestrator {
                 // terms. Checked afterwards it arrives as "no question was
                 // presented", which is true and three steps from the cause.
                 $access = access_readiness::check((int) $context['runid']);
+                $reason = $access['code'] === course_structure::REASON ? course_structure::REASON : $access['summary'];
 
                 return [
                     'ok'     => $access['ok'],
-                    'reason' => $access['ok'] ? '' : $access['summary'],
+                    'reason' => $access['ok'] ? '' : $reason,
                     'facts'  => ['code' => $access['code']],
                 ];
 

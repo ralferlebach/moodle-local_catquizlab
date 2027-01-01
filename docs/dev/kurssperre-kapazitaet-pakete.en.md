@@ -44,6 +44,29 @@ Courses that earlier versions made per run are deleted as a whole: nobody is lef
   time-out decides this.
 - Each change is in the run's log with its waiting time, duration, check time and number of holding sittings, without people.
 
+### When Moodle cannot lock its structure cache
+
+A change empties the course's structure cache. The first request after it builds the cache again and takes one of Moodle's locks for
+that. With file locks Moodle creates a subfolder on the way. When two processes create the same folder at the same moment, one of
+them gets `ex_unabletolock`, although nobody holds the lock and without waiting. This concerns the cold cache only; with a warm one
+Moodle takes no lock.
+
+| Who gets the error | What happens |
+|---|---|
+| The gate's check of the course, the setup | `course_structure` looks again after 50, 200 and 800 ms. Other errors are passed on at once. |
+| A change that still cannot check after that | The course stays closed, with the reason `structure-locked`. The next tick checks and opens it; other courses' gates do not wait for that. |
+| The setup of a run | counts as passing: 3 more tries at most, no failure, reason `course-structure-locked` |
+| The worker | opens the page again. Moodle answers with HTTP 404, and the worker knows the error code. Any other 404 stays final. |
+
+The change's line in the run's log says how often and how long it looked again (`missed`, `missedms`, `missedcold`).
+
+`tests/course_gate_test.php` plays two sittings and a course change in processes of their own, with a cold and a warm cache, committed
+and rolled back, and prints a time line of each round: sittings without people (`A`, `B`), wait for the lock, duration, database
+queries, release.
+
+**What this does not explain:** exactly this error was produced in the lab. That it is behind the HTTP 500 on CLARA is not shown.
+Moodle answers it with 404, and CLARA has logs of its own that are not available here. The two stay apart.
+
 "Invalid course module ID" ends an execution, not the sitting: person, engine attempt and answers stay and the sitting goes on.
 Only an activity that is proven to be gone, or to belong to something else, is a final failure.
 
@@ -92,6 +115,7 @@ never skipped; after six failures the chain stands still, with the reason, until
 | Accounts and enrolments | packets of the setup | 200 people |
 | Plan the sittings | indivisible: one SQL statement | one run |
 | Queue failed sittings again | chain `requeue_failed` | 500 sittings |
+| Queue incomplete sittings again | chain `requeue_incomplete` | 500 sittings; 2,500 per confirmation at most |
 | Release held runs | chain `release_held_runs` | 10 runs |
 | The sittings of a released run | chain `release_failed` | 500 sittings |
 | Resume stopped sittings | chain `resume_cancelled` | 500 sittings |
@@ -103,5 +127,20 @@ never skipped; after six failures the chain stands still, with the reason, until
 | Fill in trace digests and engine measures | packets with a cursor, as before | a fixed number per task |
 | Look for missing traces | bounded per tick, as before | a fixed number per tick |
 | Delete an experiment | packets | one run or 200 accounts |
+
+### A confirmed selection (`incomplete_recovery`, #221)
+
+"Put all incomplete sittings back" changes only the sittings that the preview showed.
+
+1. The preview reads 2,500 sittings at most, 500 at a time, and makes a fingerprint of each sitting's state, execution, lease and
+   account. What is beyond that is counted and named for the next confirmation.
+2. The confirmation reads again under a lock of the run. Only when the fingerprint is the same is each sitting written down in
+   `local_catquizlab_recovery`. Otherwise nothing changes and the preview is shown again. The same confirmation a second time
+   changes nothing.
+3. Each packet reads every sitting once more under lock. One that has changed stays as it is, and its row says why. Change, history
+   and row are one commit.
+
+A lease that has run out does not prove that its worker has ended. Such a sitting is taken back only when its process is known to
+have ended. The preview names the others; the automatic recovery takes care of them.
 
 What fits into one packet is done at once, as before. A page takes on one packet at most; the rest runs in the background.

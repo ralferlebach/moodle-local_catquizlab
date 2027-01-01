@@ -44,6 +44,7 @@ require_once($cqlautoload);
 require(dirname(__DIR__, 4) . '/lib/phpunit/bootstrap.php');
 
 use local_catquizlab\local\course_gate;
+use local_catquizlab\local\course_structure;
 use local_catquizlab\local\experiment_container;
 use local_catquizlab\local\experiment_runner;
 use local_catquizlab\local\experiment_service;
@@ -56,6 +57,8 @@ use local_catquizlab\local\test_provisioner;
 
 [, $role, $go, $experimentid] = $argv + [null, '', '', 0];
 $experimentid = (int) $experimentid;
+// Moodle is loaded: who waits for that waits for this marker.
+touch($go . '.up.' . getmypid());
 $until = microtime(true) + 30;
 while (!file_exists($go)) {
     if (microtime(true) > $until) {
@@ -133,11 +136,39 @@ try {
                 return (int) $section->id;
             });
             break;
+        case 'looktogether':
+            // Wants the structure of a course at the same moment as others, round after round (#217): first as a page of Moodle
+            // does, then as the plugin does. What is noted: whether Moodle refused, after which time, and what was seen.
+            for ($round = 0; $round < (int) getenv('CQL_ROUNDS'); $round++) {
+                touch($go . '.ready' . $round . '.' . getmypid());
+                for ($i = 0; !file_exists($go . '.round' . $round) && $i < 20000; $i++) {
+                    usleep(1000);
+                    clearstatcache();
+                }
+                \course_modinfo::clear_instance_cache($experimentid);
+                time_sleep_until(max(microtime(true) + 0.0001, (float) file_get_contents($go . '.round' . $round)));
+                $from = microtime(true);
+                $refused = 0;
+                try {
+                    get_fast_modinfo($experimentid);
+                } catch (\moodle_exception $e) {
+                    if (!course_structure::is_only_locked($e)) {
+                        throw $e;
+                    }
+                    $refused = 1;
+                }
+                $waited = (int) round((microtime(true) - $from) * 1000);
+                \course_modinfo::clear_instance_cache($experimentid);
+                $sections = count(course_structure::of($experimentid)->get_section_info_all());
+                $out['rounds'][$round] = [$refused, $refused ? $waited : 0, $sections];
+            }
+            break;
         case 'gateplay':
             // A worker playing a sitting: it asks before every page, and opens the course's structure as a page does.
             $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
             $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $sitting->runid]);
-            $out += ['pages' => [], 'held' => 0, 'errors' => 0];
+            $out += ['pages' => [], 'held' => 0, 'errors' => 0, 'refused' => [], 'inarow' => 0];
+            $inarow = 0;
             for ($i = 0; !file_exists($go . '.stop') && $i < 3000; $i++) {
                 clearstatcache();
                 if (course_gate::holds((int) $sitting->runid, (int) $sitting->id, (int) $sitting->executionid)) {
@@ -147,7 +178,20 @@ try {
                 }
                 $from = microtime(true);
                 \course_modinfo::clear_instance_cache($courseid);
-                $modinfo = get_fast_modinfo($courseid);
+                try {
+                    $modinfo = get_fast_modinfo($courseid);
+                } catch (\moodle_exception $e) {
+                    if (!course_structure::is_only_locked($e)) {
+                        throw $e;
+                    }
+                    // Moodle's error page (#217): the worker asks again whether it may, and opens the page anew.
+                    $out['refused'][] = [$from, microtime(true)];
+                    $out['inarow'] = max($out['inarow'], ++$inarow);
+                    touch($go . '.refused' . $experimentid);
+                    usleep(20000);
+                    continue;
+                }
+                $inarow = 0;
                 usleep(30000);
                 $stored = $DB->count_records('course_sections', ['course' => $courseid]);
                 $out['errors'] += (int) (count($modinfo->get_section_info_all()) > $stored);
@@ -176,10 +220,17 @@ try {
             $out['held'] = [$asked, $from, microtime(true)];
             work_budget::give($kind, 'probe:' . $experimentid);
             break;
+        case 'setup':
+            // Sets a run up as its tasks do, packet after packet, until it is killed (#219).
+            \local_catquizlab\local\run_orchestrator::$people = (int) getenv('CQL_LIMIT');
+            do {
+                $out = \local_catquizlab\local\run_orchestrator::setup($experimentid) + $out;
+            } while (!empty($out['more']));
+            break;
         case 'packet':
             // The packet of a chain its task was queued for, and nothing after a step where the process is killed (#219).
             $die = (string) getenv('CQL_DIE');
-            mass_chain::$limit = 3;
+            mass_chain::$limit = (int) (getenv('CQL_LIMIT') ?: 3);
             mass_chain::$step = static function (string $name) use ($die, $go): void {
                 if ($name === $die) {
                     touch($go . '.dead');
@@ -210,8 +261,41 @@ try {
                 '',
                 (string) $sitting->leaseowner,
                 '',
-                (int) $sitting->executionid
+                (int) $sitting->executionid,
+                \local_catquizlab\local\worker_registry::generation_of((string) $sitting->leaseowner)
             );
+            break;
+        case 'finish':
+            // A worker's report that it has finished the sitting, as the engine has it (#221).
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
+            $worker = (string) (getenv('CQL_WORKER') ?: $sitting->leaseowner);
+            $out += \local_catquizlab\external\job_complete::execute(
+                $experimentid,
+                'finished',
+                1000,
+                (int) getenv('CQL_ENGINE'),
+                '',
+                '',
+                $worker,
+                '',
+                (int) $sitting->executionid,
+                \local_catquizlab\local\worker_registry::generation_of($worker)
+            );
+            break;
+        case 'renew':
+            // A heartbeat that was sent before the lease ran out, and is dealt with only now (#221).
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
+            $out['renewed'] = \local_catquizlab\local\attempt_scheduler::renew_lease(
+                (string) $sitting->leaseowner,
+                $experimentid,
+                (int) $sitting->executionid,
+                (int) $sitting->leaseexpires - 1
+            );
+            break;
+        case 'incomplete':
+            // Confirms that the incomplete sittings of a run are put back, as the page does with what it was shown (#221).
+            $batch = (string) (getenv('CQL_BATCH') ?: random_string(20));
+            $out += \local_catquizlab\local\repair_plan::confirm_incomplete($experimentid, (string) getenv('CQL_SHOWN'), $batch);
             break;
         case 'forget':
             // A data request about an account (#206).

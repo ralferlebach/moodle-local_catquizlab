@@ -112,6 +112,7 @@ class hub_client {
      * @throws \moodle_exception When there is none, this installation is one itself, or the way there is not encrypted.
      */
     protected static function hub(): array {
+        hub::require_offered();
         if ((string) get_config('local_catquizlab', 'instancerole') === 'hub') {
             throw new \moodle_exception('hub:notanode', 'local_catquizlab');
         }

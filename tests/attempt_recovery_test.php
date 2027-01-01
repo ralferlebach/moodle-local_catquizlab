@@ -25,7 +25,9 @@ use local_catquizlab\external\job_claim;
 use local_catquizlab\external\job_complete;
 use local_catquizlab\local\attempt_history;
 use local_catquizlab\local\attempt_scheduler;
+use local_catquizlab\local\incomplete_recovery;
 use local_catquizlab\local\registry;
+use local_catquizlab\local\repair_plan;
 use local_catquizlab\local\run_lifecycle;
 use local_catquizlab\local\worker_registry;
 
@@ -79,6 +81,20 @@ final class attempt_recovery_test extends \advanced_testcase {
         }
 
         return [(int) $run->id, $ids];
+    }
+
+    /**
+     * Confirm the plan that puts the incomplete sittings back.
+     *
+     * @param int $runid The run.
+     * @return mixed[] What became of it.
+     */
+    protected function put_back(int $runid): array {
+        $plan = repair_plan::finding('requeueincomplete', $runid);
+        $done = repair_plan::confirm_incomplete($runid, $plan['shown'], $plan['params']['batch']);
+        $this->assertTrue($done['ok']);
+
+        return incomplete_recovery::outcome($runid, $done['batch']);
     }
 
     /**
@@ -184,8 +200,7 @@ final class attempt_recovery_test extends \advanced_testcase {
             );
         };
         $collectedbefore = $collected();
-        $done = run_lifecycle::requeue_incomplete($runid);
-        $this->assertSame(1, $done['requeued']);
+        $this->assertSame(['requeued' => 1], $this->put_back($runid)['changed']);
         $this->assertEquals($collectedbefore, $collected());
 
         // Success on the retry.
@@ -239,15 +254,14 @@ final class attempt_recovery_test extends \advanced_testcase {
             ]);
             attempt_history::record($stubborn, attempt_history::FAILED, ['detail' => self::FAILURE]);
 
-            $done = run_lifecycle::requeue_incomplete($runid);
-
             if ($cycle <= run_lifecycle::MAX_FUTILE_RETRIES) {
-                $this->assertSame(1, $done['requeued'], 'cycle ' . $cycle . ' was not retried');
+                $this->assertSame(['requeued' => 1], $this->put_back($runid)['changed'], 'cycle ' . $cycle . ' was not retried');
             } else {
                 // Three retries, three identical failures: a fourth changes
                 // nothing, and a bulk action must not loop on it.
-                $this->assertSame(0, $done['requeued']);
-                $this->assertSame(1, $done['skipped']);
+                $plan = repair_plan::finding('requeueincomplete', $runid);
+                $this->assertSame([0, 1], [$plan['affected'], $plan['left'][0]['n']]);
+                $this->assertFalse(repair_plan::confirm_incomplete($runid, $plan['shown'], $plan['params']['batch'])['ok']);
                 $status = (int) $DB->get_field('local_catquizlab_attempt', 'status', ['id' => $stubborn]);
                 $this->assertSame(attempt_scheduler::STATUS_FAILED, $status);
             }

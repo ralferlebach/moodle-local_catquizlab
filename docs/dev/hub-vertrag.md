@@ -4,10 +4,17 @@
 
 Eine Installation, die Experimente durchführt (Knoten), kann einen fertigen Lauf an eine zentrale Installation (Hub) übergeben. Der Hub berechnet alle Kennzahlen neu und nennt jede Abweichung. Ab Werk ist beides aus.
 
+## Anbieten oder aus lassen
+
+Der Schalter *Versuchsdurchläufe an eine zentrale Installation übergeben* (`hub_offered`, Website-Administration, Hub-Verbindung) entscheidet für die ganze Installation. Solange er aus ist, lehnen Annahme, Abfrage, Senden und Berechnen ab, mit derselben Begründung. Rolle, Adresse, Schlüssel, Webservice, Token und Fähigkeit ändern daran nichts.
+
+**Nach einem Upgrade** von einer Version vor 2027010100 ist er aus, auch auf einer Installation, die vorher Hub war oder einen hatte. Die alten Einstellungen bleiben stehen und wirken erst wieder, wenn du den Schalter einschaltest. Bereits empfangene Läufe bleiben erhalten. `--list` und `--remove` funktionieren weiter, damit du aufräumen kannst.
+
 ## Rollen und Rechte
 
 | | Knoten (Voreinstellung) | Hub |
 |---|---|---|
+| Schalter `hub_offered` | ein | ein |
 | Einstellung *Rolle der Instanz* | `node` | `hub` |
 | Nimmt Läufe an | nein, auch nicht mit Token und Fähigkeit | ja |
 | Sendet Läufe | nur mit `cli/hub_transfer.php --submit=RUNID` | nein |

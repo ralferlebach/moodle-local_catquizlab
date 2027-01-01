@@ -134,7 +134,7 @@ Die Dateien liegen im System-Kontext (Dateibereich `export`) und werden über
 ## 6. Optional: Hub-Modus (instanzübergreifend)
 
 Auf einem Node mit konfigurierter Hub-Verbindung (Einstellungen *Hub-Verbindung*:
-URL + Token):
+URL + Token) und eingeschalteter Übergabe (`hub_offered`, ab Werk aus):
 
 ```bash
 php local/catquizlab/cli/hub_transfer.php --submit=RUNID   # fertigen Lauf übergeben

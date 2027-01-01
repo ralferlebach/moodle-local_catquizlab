@@ -70,11 +70,15 @@ class user_provisioner {
 
         $created = 0;
         foreach ($persons as $person) {
+            // The account and whose it is are one commit: a process that ends between the two would leave an account nobody has,
+            // and its person would be given a second one (#219).
+            $transaction = $DB->start_delegated_transaction();
             $userid = self::create_user($person, $runid, $prefix, $domain);
             $DB->set_field('local_catquizlab_person', 'moodleuserid', $userid, ['id' => $person->id]);
             if ($cohortid > 0) {
                 self::add_to_cohort($cohortid, $userid);
             }
+            $transaction->allow_commit();
             $created++;
         }
 

@@ -34,6 +34,13 @@ Tabellen und Diagramme dürfen in ihrem eigenen Kasten seitlich scrollen, weil s
 Der Kasten ist mit der Tastatur erreichbar und benannt. Alle Tabellen kommen aus `accessible_table::render()`;
 `tests/scrolling_boxes_test.php` lässt keinen anderen Weg zu.
 
+## Die Stelle beim Zurückkommen
+
+Wer eine Seite verlässt und zurückkommt, findet das Element, an dem er war, an derselben Stelle im Fenster, mit Auswahl und Fokus.
+Das gilt auch, wenn darüber noch bis zu 8 Sekunden lang Inhalte eintreffen. Sobald jemand selbst scrollt, tippt, klickt oder den
+Fokus bewegt, greift die Seite nicht mehr ein. Geprüft in `object_levels.spec.js` (weitere Zeilen und ein 300 Pixel hoher
+Nachzügler über der Stelle; erlaubt sind weniger als 150 Pixel Abweichung) und in `worker/test/amd.test.js`.
+
 ## Screenreader
 
 `tests/screenreader/orca/` lässt Orca, den Screenreader für Linux, mit Chromium über echte Tasten laufen. Nach jedem Tab muss
@@ -53,4 +60,6 @@ Das ist ein Werkzeug der Entwicklungsumgebung, kein Pflichtlauf der CI. NVDA und
 - Automatische Prüfungen finden nicht alles: Ob ein Text verständlich ist oder eine Reihenfolge sinnvoll, beurteilt ein Mensch.
 - Orca ist mit Chromium geprüft, nicht mit Firefox. NVDA und VoiceOver haben die Wege dieser Seite nicht gelesen.
 - Rechts nach links ist die Richtung der Seite geprüft, nicht eine Übersetzung: Texte gibt es auf Deutsch und Englisch.
+- Trifft Inhalt später als 8 Sekunden nach dem letzten Teil ein, hält die Seite die Stelle nicht mehr. Dann bleibt nur, was der
+  Browser selbst ausgleicht.
 - Was Moodle selbst um die Seite herum zeigt, prüfen diese Tests nicht.

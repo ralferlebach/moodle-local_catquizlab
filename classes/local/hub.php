@@ -50,12 +50,28 @@ class hub {
     public static ?\Closure $beforecommit = null;
 
     /**
+     * That the operator offers the handing on of runs here at all (#203): off unless the site says so, whatever else is set.
+     *
+     * An installation that was a hub or had one before this switch existed has no value for it, and is off after the upgrade:
+     * its role, address, key and service stay as they are and do nothing.
+     *
+     * @return void
+     * @throws \moodle_exception
+     */
+    public static function require_offered(): void {
+        if (!get_config('local_catquizlab', 'hub_offered')) {
+            throw new \moodle_exception('hub:notoffered', 'local_catquizlab');
+        }
+    }
+
+    /**
      * That this installation is a hub at all: off unless the site says so.
      *
      * @return void
      * @throws \moodle_exception
      */
     public static function require_role(): void {
+        self::require_offered();
         if ((string) get_config('local_catquizlab', 'instancerole') !== 'hub') {
             throw new \moodle_exception('hub:notahub', 'local_catquizlab');
         }

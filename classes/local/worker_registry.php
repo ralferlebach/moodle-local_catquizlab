@@ -594,6 +594,18 @@ class worker_registry {
     }
 
     /**
+     * Whether the process of a registry row is known to be over: it says so (ended()), or it is gone from this host and nobody
+     * has written that down yet.
+     *
+     * @param \stdClass $worker The row: status, workerstate, pid, hostname.
+     * @return bool
+     */
+    public static function is_over(\stdClass $worker): bool {
+        return self::ended($worker) || ((int) $worker->pid > 0 && self::host() !== null && $worker->hostname === self::host()
+            && function_exists('posix_kill') && !self::process_alive((int) $worker->pid));
+    }
+
+    /**
      * Release slots whose process no longer exists on this host.
      *
      * Only this host, and only where a pid was recorded: a pid from another

@@ -21,6 +21,7 @@ defined('MOODLE_INTERNAL') || die();
 global $CFG;
 require_once(__DIR__ . '/fixtures/cross_process.php');
 require_once(__DIR__ . '/fixtures/other_processes.php');
+require_once(__DIR__ . '/fixtures/cold_cache.php');
 
 use local_catquizlab\external\job_claim;
 use local_catquizlab\external\job_complete;
@@ -45,6 +46,7 @@ use local_catquizlab\local\worker_registry;
  * @covers     \local_catquizlab\external\job_claim
  */
 final class course_gate_test extends \advanced_testcase {
+    use cold_cache;
     use other_processes;
 
     /** @var int[] The course that is changed, and the control course. */
@@ -80,6 +82,7 @@ final class course_gate_test extends \advanced_testcase {
     protected function tearDown(): void {
         course_gate::$wait = null;
         course_gate::$step = null;
+        $this->locks_again();
         $this->end_processes();
         parent::tearDown();
     }
@@ -150,18 +153,35 @@ final class course_gate_test extends \advanced_testcase {
     /**
      * Two sittings of two runs are played in the course and one in another, while the course is changed: before the commit
      * nobody of the course opens a page, afterwards everybody goes on; the other course never notices. Then the same with a
-     * change that is undone.
+     * change that is undone. Both with a warm cache and with a cold one, whose lock directories are made at that moment (#217,
+     * CI of 31.12.2026), and once with a cache that gives no lock at first: a page that Moodle refuses there counts as opened,
+     * and the worker opens it again.
      *
      * @return void
      */
     public function test_nobody_opens_a_page_while_the_course_is_changed(): void {
         global $DB;
 
-        foreach (['commit', 'rollback'] as $round => $end) {
+        $rounds = [['commit', 'cold'], ['rollback', 'cold'], ['commit', 'warm'], ['rollback', 'warm'], ['commit', 'refused']];
+        foreach ($rounds as $round => [$end, $cache]) {
             $before = $DB->count_records('course_sections', ['course' => $this->courses[0]]);
             $players = array_map(fn(int $id): int => $this->begin('gateplay', $id), $this->sittings);
             $change = $this->begin('gatechange', $this->courses[0]);
+            $this->until(fn(): bool => count(glob($this->go . '.up.*')) === 4, 'all of them are up');
+            if ($cache === 'cold') {
+                $this->cool();
+            } else if ($cache === 'refused') {
+                $this->no_locks();
+            } else {
+                array_map(static fn(int $id) => get_fast_modinfo($id), $this->courses);
+            }
             touch($this->go);
+            if ($cache === 'refused') {
+                foreach ($this->sittings as $id) {
+                    $this->until(fn(): bool => file_exists($this->go . '.refused' . $id), 'sitting ' . $id . ' refused');
+                }
+                $this->locks_again();
+            }
             foreach ($this->sittings as $id) {
                 $this->until(fn(): bool => file_exists($this->go . '.playing' . $id), 'sitting ' . $id . ' played');
             }
@@ -191,7 +211,7 @@ final class course_gate_test extends \advanced_testcase {
             foreach ([0, 1] as $n) {
                 $this->assertGreaterThan(0, $played[$n]['held'], 'sitting ' . $n . ' held');
                 $inside = array_filter(
-                    $played[$n]['pages'],
+                    [...$played[$n]['pages'], ...$played[$n]['refused']],
                     static fn(array $p): bool => $p[1] > $at['changing'] && $p[0] < $at['opening']
                 );
                 $this->assertSame([], array_values($inside), 'no page of the course while it is changed: ' . json_encode($at));
@@ -205,6 +225,14 @@ final class course_gate_test extends \advanced_testcase {
             );
             $this->assertNotSame([], $during, 'the control sitting was played meanwhile');
             $this->assertSame([0, 0, 0], array_column($played, 'errors'), 'nobody saw a section that is not there');
+            $refused = array_map('count', array_column($played, 'refused'));
+            if ($cache === 'refused') {
+                $this->assertNotContains(0, $refused, 'every sitting was refused at first, and played');
+            } else {
+                // The worker opens a page up to five times (REOPEN_WAITS); with a warm cache no lock is asked for.
+                $this->assertLessThan(5, max(array_column($played, 'inarow')), 'a refused page opens when opened again');
+            }
+            $this->say($end, $cache, $at, $played);
 
             $this->assertSame(course_gate::OPEN, $this->state());
             course_gate::recover();
@@ -218,6 +246,31 @@ final class course_gate_test extends \advanced_testcase {
             );
             array_map('unlink', glob($this->go . '*'));
         }
+    }
+
+    /**
+     * The time line of a round in the log of the test run: milliseconds from the closing, sittings by their place alone.
+     *
+     * @param string $end commit or rollback.
+     * @param string $cache cold, warm or refused.
+     * @param float[] $at The steps of the change and when they were.
+     * @param mixed[] $played What the sittings did.
+     * @return void
+     */
+    protected function say(string $end, string $cache, array $at, array $played): void {
+        global $DB;
+
+        $line = $DB->get_field_sql('SELECT MAX(id) FROM {local_catquizlab_coursegate} WHERE courseid = ?', [$this->courses[0]]);
+        $line = json_decode((string) $DB->get_field('local_catquizlab_coursegate', 'detail', ['id' => $line]), true);
+        $since = $at['closed'];
+        fwrite(STDOUT, "\nCourse gate (#217): " . json_encode(['end' => $end, 'cache' => $cache,
+            'steps' => array_map(static fn(float $t): int => (int) round(1000 * ($t - $since)), $at),
+            'gate' => array_intersect_key((array) $line, array_flip(['waitms', 'lockms', 'changems', 'checkms', 'queries',
+                'missed', 'missedms', 'missedcold'])),
+            'sittings' => array_map(static fn(array $p): array => ['pages' => count($p['pages']), 'held' => $p['held'],
+                'refused' => count($p['refused']), 'refusedms' => $p['refused'] === [] ? 0
+                    : (int) round(1000 * max(array_map(static fn(array $r): float => $r[1] - $r[0], $p['refused'])))], $played),
+        ]) . "\n");
     }
 
     /**

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="local/catquizlab/db" VERSION="20261231" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
+<XMLDB PATH="local/catquizlab/db" VERSION="2027010100" COMMENT="XMLDB file for local_catquizlab — the lab store of the CAT experiment suite."
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -525,6 +525,31 @@
         <INDEX NAME="runid-state" UNIQUE="false" FIELDS="runid, state"/>
         <INDEX NAME="experimentid-state" UNIQUE="false" FIELDS="experimentid, state"/>
         <INDEX NAME="batch" UNIQUE="false" FIELDS="batch"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="local_catquizlab_recovery" COMMENT="Incomplete sittings a person confirmed to be put back (#221): one row per confirmation and sitting, with how it stood when it was shown and what became of it.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="runid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The run."/>
+        <FIELD NAME="attemptid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting."/>
+        <FIELD NAME="batch" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="The confirmation; one sent twice has the same."/>
+        <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Who confirmed it."/>
+        <FIELD NAME="oldstatus" TYPE="int" LENGTH="2" NOTNULL="true" SEQUENCE="false" COMMENT="The sitting's status when shown."/>
+        <FIELD NAME="oldexecutionid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="Its last execution when shown."/>
+        <FIELD NAME="oldleaseexpires" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="When its lease had run out."/>
+        <FIELD NAME="mark" TYPE="char" LENGTH="40" NOTNULL="true" SEQUENCE="false" COMMENT="The start of a SHA-256 over its status, tries, execution, lease, due time, error, engine attempt, last change and account: another one leaves it as it is."/>
+        <FIELD NAME="state" TYPE="char" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="approved, changed or left."/>
+        <FIELD NAME="outcome" TYPE="char" LENGTH="20" NOTNULL="false" SEQUENCE="false" COMMENT="How it was changed, or why it was left."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false"/>
+        <FIELD NAME="timedone" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="batch-attemptid" UNIQUE="true" FIELDS="batch, attemptid"/>
+        <INDEX NAME="runid-state" UNIQUE="false" FIELDS="runid, state"/>
+        <INDEX NAME="attemptid" UNIQUE="false" FIELDS="attemptid"/>
       </INDEXES>
     </TABLE>
     <TABLE NAME="local_catquizlab_coursegate" COMMENT="Who may be in a course while its structure is changed (#217): one row per course, compared and set at every step.">

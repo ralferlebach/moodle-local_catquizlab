@@ -87,6 +87,8 @@ class provider implements
             'shown' => ['attemptid', 'reason', 'note', 'timecreated']],
         'local_catquizlab_remeasure' => ['by' => ['userid'], 'notes' => ['note'],
             'shown' => ['attemptid', 'state', 'note', 'timecreated']],
+        'local_catquizlab_recovery' => ['by' => ['userid'], 'notes' => [],
+            'shown' => ['attemptid', 'state', 'outcome', 'timecreated']],
         'local_catquizlab_chain' => ['by' => ['userid'], 'notes' => [],
             'shown' => ['phase', 'object', 'state', 'timecreated']],
         'local_catquizlab_globalop' => ['by' => ['userid'], 'notes' => ['reason'],

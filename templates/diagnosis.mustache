@@ -28,7 +28,7 @@
         "findings": [{"action": "requeuefailed", "name": "Put failed sittings back", "current": true, "none": false,
             "affected": "3 sittings", "objects": "#12, #15, #24", "cause": "3 × net::ERR_TIMED_OUT",
             "effect": "They are played again, with three tries each.", "kept": "Answers, engine attempts and history.",
-            "hasleft": true, "left": [{"text": "997 × collected already"}], "refused": "", "can": true, "own": false, "link": false,
+            "hasleft": true, "left": [{"text": "997 × collected already"}], "last": "", "refused": "", "can": true, "own": false, "link": false,
             "note": false, "button": "Put failed sittings back: 3 sittings", "url": "#",
             "params": [{"name": "action", "value": "requeuefailed"}], "destructive": false}],
         "hasquiet": true, "quiet": [{"name": "Repair access", "why": "Everybody reaches the test."}]
@@ -70,6 +70,10 @@
                         <dt class="col-sm-3">{{#str}}repair:left, local_catquizlab{{/str}}</dt>
                         <dd class="col-sm-9 text-break" data-region="left">{{#left}}<div>{{text}}</div>{{/left}}</dd>
                     {{/hasleft}}
+                    {{#last}}
+                        <dt class="col-sm-3">{{#str}}recovery:lastlabel, local_catquizlab{{/str}}</dt>
+                        <dd class="col-sm-9 text-break" data-region="last">{{.}}</dd>
+                    {{/last}}
                 </dl>
                 {{#none}}<p class="mb-0">{{#str}}repair:nothinghere, local_catquizlab{{/str}}</p>{{/none}}
                 {{^none}}{{#refused}}<p class="mb-0 text-warning" role="status" data-region="refused">{{.}}</p>{{/refused}}{{/none}}

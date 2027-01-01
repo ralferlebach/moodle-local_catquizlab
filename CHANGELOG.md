@@ -6,15 +6,56 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2026-12-31 — Version 2026123101. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2027-01-01 — Version 2027010100. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty-three builds, newest first: 2026123101 (this one), 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-four builds, newest first: 2027010100 (this one), 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2027010100 — 2027-01-01 (one round for the open issues)
+
+#### Changed
+
+- Handing runs to a central installation is switched off by default, and has a switch of its own in the site administration
+  (`hub_offered`). After the upgrade it is off everywhere, also where the role, the address, the key and the web service are still set:
+  nothing is sent, accepted or computed until somebody switches it on. What was received stays.
+  [Hub contract](docs/dev/hub-vertrag.en.md) (#203)
+
+#### Fixed
+
+- "Put all incomplete sittings back" changes only the sittings that the preview showed. Before, it chose them again when it was
+  carried out: a sitting whose worker had just reported its end, or had renewed its lease, could be put back or set to failed. Now the
+  selection is written down when it is confirmed, each sitting is read again under lock right before it is changed, and one that is no
+  longer as it was shown stays as it is. A sitting whose lease has run out is taken back only when its worker is known to have
+  ended. What was shown holds for the person it was shown to; somebody without the right to carry it out is told so. (#221)
+- The same work runs in packets of 500, at most 2,500 sittings per confirmation, and goes on after a crash where it was. (#219)
+- Creating simulated people: the account and its record in the plugin are one step. When the process died between the two, an account
+  without a record was left over, and the next try created one more. (#219)
+- When Moodle could not lock the structure cache of a course right after a change, a setup was set to failed and a sitting ended
+  with a page error, although nobody held that lock. Setup, course change and worker now look again after a moment, and a course whose
+  check has to wait no longer keeps other courses waiting. (#217)
+- Whoever comes back to a page keeps their place also when something arrives above it later. As soon as they scroll, type or click
+  themselves, the page no longer steps in. (#208)
+
+#### Tests and CI
+
+- The test of "Continue" from 1 of 6 runs to 6 of 6 waits for what the page says about the experiment, not for the network to be quiet.
+  Both ways in which a reload and a new address can overlap are forced, and the test prints what the pages and the background requests
+  did. (#212)
+- The browser of the tests asks no other site than the Moodle under test. (#212)
+- The course gate is tested with a cold and a warm cache, with the change committed and undone, and prints a time line of both
+  sittings and the change. (#217)
+- A run of 1,000 people whose works were killed again and again is compared with one that went through: the same people, answers,
+  figures and export. (#219)
+
+#### Documentation
+
+- [Course gate, capacity and packets](docs/dev/kurssperre-kapazitaet-pakete.en.md): the confirmed selection, its limits, and the
+  structure cache. [Accessibility](docs/dev/barrierefreiheit.en.md): the place on coming back, and what is still open.
 
 ### Build 2026123101 — 2026-12-31 (follow-up of the CI of 2026123100)
 

@@ -58,6 +58,7 @@ final class mass_chain {
         run_packets::START_DRAFTS => run_packets::class,
         run_packets::COLLECT => run_packets::class,
         remeasure::PHASE => remeasure::class,
+        incomplete_recovery::PHASE => incomplete_recovery::class,
         log_cleanup::PHASE => log_cleanup::class,
     ];
 

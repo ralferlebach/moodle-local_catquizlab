@@ -48,7 +48,7 @@ Whatever changes something is accepted as a POST with the session key only. A li
 | Where to | What | Requires |
 |---|---|---|
 | npm registry and browser download | nothing about the site; pinned packages with checksums are fetched | setup or an upgrade of the plugin |
-| Central installation (hub) | a finished run, see the [hub contract](hub-vertrag.en.md) | `cli/hub_transfer.php --submit`, by hand |
+| Central installation (hub) | a finished run, see the [hub contract](hub-vertrag.en.md) | `cli/hub_transfer.php --submit`, by hand; switched off by default |
 | Downloads | CSV, JSON, research package | the right `export` |
 
 ## Files beside the pages

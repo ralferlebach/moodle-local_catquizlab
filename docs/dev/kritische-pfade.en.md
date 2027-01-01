@@ -19,7 +19,7 @@ running experiments depend on. Both outcomes have a test. Tests without a note a
 | Who gets a sitting? | `external_test`, worker end-to-end | `claim_order_test`, `worker_admission_test`: too early, wrong order, an old generation |
 | Does a result count? | `host_reconciliation_test`, `golden_pairs_test` | `host_reconciliation_test`: a crash at every point, double and late reports |
 | Is a stored result still right? | `result_snapshots_test` | `result_snapshots_test`: every change ends it, also during its building |
-| Does the central installation take a run? | `hub_test`: whole, the same figures | `hub_test`: wrong role, damaged, contradictory, interrupted |
+| Does the central installation take a run? | `hub_test`: whole, the same figures | `hub_test`: not offered, wrong role, damaged, contradictory, interrupted |
 | Data requests under the GDPR | `privacy/provider_test` | the same: other people's data stay as they are |
 | May a repair be carried out? | `repair_plan_test`, `actions_matrix.spec.js`: the form of the preview | `repair_plan_test`: a state that is out of date; `actions_matrix.spec.js`: each of the 74 actions without a key, as a link, without the confirmation and without the right; nothing is changed afterwards |
 | May one sitting be stopped? | `sitting_control_test`: waiting and being played, put back afterwards | `sitting_control_test`: over already, another execution meanwhile, a late report |

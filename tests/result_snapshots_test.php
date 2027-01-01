@@ -731,7 +731,9 @@ final class result_snapshots_test extends \advanced_testcase {
             'job_claim.php:claim_next' => 'queued to playing: an open sitting keeps its run from being final before and after',
             'job_complete.php:apply' => 'the lease', 'attempt_scheduler.php:release_held' => 'the lease',
             'attempt_scheduler.php:record_error' => 'an error text', 'attempt_scheduler.php:reclaim_one' => 'the lease',
-            'attempt_scheduler.php:renew_lease' => 'the lease', 'queue_deferral.php:defer_others' => 'a retry time',
+            'attempt_scheduler.php:renew_lease' => 'the lease', 'attempt_scheduler.php:collect_ended' => 'the lease',
+            'incomplete_recovery.php:change' => 'raised just after by its one caller, in the same transaction',
+            'queue_deferral.php:defer_others' => 'a retry time',
             'queue_deferral.php:restore' => 'a retry time', 'attempt_collector.php:finalised' => 'the cleanup mark',
             'attempt_collector.php:cleanup_params' => 'the clock of the cleanup', 'circuit_breaker.php:check' => 'an error text',
             // Before a run has a sitting: its status, raised when it is set, follows.

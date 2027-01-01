@@ -58,6 +58,7 @@ final class hub_test extends \advanced_testcase {
         $this->resetAfterTest();
         $this->setAdminUser();
         $this->preventResetByRollback();
+        set_config('hub_offered', 1, 'local_catquizlab');
     }
 
     protected function tearDown(): void {
@@ -337,6 +338,72 @@ final class hub_test extends \advanced_testcase {
         } catch (\moodle_exception $e) {
             $this->assertSame('hub:notahub', $e->errorcode);
         }
+    }
+
+    /**
+     * Not offered (#203): an installation upgraded with the role, the address, the key, the service, a token and the capability
+     * of before neither sends nor takes nor computes, and its other settings stay as they are. Offered, the same one does.
+     *
+     * @return void
+     */
+    public function test_not_offered_nothing_is_sent_or_taken_whatever_is_left_from_before(): void {
+        global $CFG, $DB;
+        require_once($CFG->libdir . '/filelib.php');
+
+        $run = $this->run_of();
+        $package = run_package::build((int) $run->id);
+        $left = ['instancerole' => 'hub', 'hub_url' => 'https://hub.example', 'hub_token' => 'abc'];
+        foreach ($left as $name => $value) {
+            set_config($name, $value, 'local_catquizlab');
+        }
+        set_config('enablewebservices', 1);
+        $DB->set_field('external_services', 'enabled', 1, ['shortname' => 'local_catquizlab_hub']);
+        // One taken while it was offered, whose figures are still to come.
+        $this->setUser($this->node());
+        hub_submit_run::execute($package['payload'], $package['hash']);
+        $before = $this->held();
+        $this->assertSame(1, $before[0]);
+
+        // As after the upgrade: nobody has answered the new question.
+        unset_config('hub_offered', 'local_catquizlab');
+        \curl::mock_response(json_encode(['accepted' => true, 'verified' => true, 'state' => 'pending', 'message' => 'ok']));
+        $calls = [
+            static fn() => hub_submit_run::execute($package['payload'], $package['hash']),
+            static fn() => hub_fetch_results::execute($package['runref']),
+            static fn() => hub::receive($package['payload'], $package['hash'], 1),
+            static fn() => hub::find($package['runref'], 1),
+            static fn() => hub_client::submit((int) $run->id),
+            static fn() => hub_client::fetch((int) $run->id),
+        ];
+        foreach (['hub', 'node'] as $role) {
+            set_config('instancerole', $role, 'local_catquizlab');
+            foreach ($calls as $n => $call) {
+                try {
+                    $call();
+                    $this->fail("call $n went through as $role");
+                } catch (\moodle_exception $e) {
+                    $this->assertSame('hub:notoffered', $e->errorcode, "call $n as $role");
+                }
+            }
+        }
+        set_config('instancerole', 'hub', 'local_catquizlab');
+        $this->work();
+        $this->assertSame($before[0], $this->held()[0], 'nothing taken, nothing lost');
+        $this->assertSame(0, $DB->count_records('local_catquizlab_transfer', ['direction' => hub_client::SENT]), 'nothing sent');
+        $this->assertSame(0, $DB->count_records_select('local_catquizlab_transfer', 'resultjson IS NOT NULL'), 'nothing computed');
+        foreach ($left as $name => $value) {
+            $this->assertSame($value, get_config('local_catquizlab', $name));
+        }
+        $this->setAdminUser();
+        require_once($CFG->libdir . '/adminlib.php');
+        $settings = admin_get_root(true, true)->locate('local_catquizlab_settings')->settings;
+        $this->assertEquals(0, $settings->local_catquizlabhub_offered->get_defaultsetting(), 'off by default');
+        $this->setUser($this->node());
+
+        set_config('hub_offered', 1, 'local_catquizlab');
+        $this->assertTrue(hub_submit_run::execute($package['payload'], $package['hash'])['accepted']);
+        set_config('instancerole', 'node', 'local_catquizlab');
+        $this->assertTrue(hub_client::submit((int) $run->id)['accepted']);
     }
 
     /**

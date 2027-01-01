@@ -54,6 +54,12 @@ class hub_compute extends \core\task\adhoc_task {
      * @return void
      */
     public function execute(): void {
+        if (!get_config('local_catquizlab', 'hub_offered')) {
+            // Switched off since it was queued (#203). What was received stays, and is computed when it is sent again.
+            mtrace('local_catquizlab: ' . get_string('hub:notoffered', 'local_catquizlab'));
+
+            return;
+        }
         // A share of the site's capacity for it (#218); without one the task asks again later.
         \local_catquizlab\local\work_budget::task(
             $this,

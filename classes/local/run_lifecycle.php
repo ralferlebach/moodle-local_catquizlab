@@ -370,92 +370,6 @@ class run_lifecycle {
     public const MAX_FUTILE_RETRIES = 3;
 
     /**
-     * The incomplete sittings of a run: failed, being played on a lease that has run out, or waiting out a delay.
-     *
-     * @param int $runid The run.
-     * @return array<int, \stdClass> id, status and lasterror.
-     */
-    public static function incomplete(int $runid): array {
-        global $DB;
-
-        $now = time();
-
-        return $DB->get_records_select(
-            'local_catquizlab_attempt',
-            'runid = :runid AND (status = :failed
-                OR (status = :running AND leaseexpires < :now1)
-                OR (status = :queued AND nextruntime > :now2))',
-            [
-                'runid'   => $runid,
-                'failed'  => attempt_scheduler::STATUS_FAILED,
-                'running' => attempt_scheduler::STATUS_RUNNING,
-                'queued'  => attempt_scheduler::STATUS_QUEUED,
-                'now1'    => $now,
-                'now2'    => $now,
-            ],
-            'id ASC',
-            'id, status, lasterror'
-        );
-    }
-
-    /**
-     * Put every incomplete sitting of a run back, and leave the finished ones.
-     *
-     * Incomplete means failed, being played on an expired lease, or waiting
-     * out a retry delay. Collected sittings are not touched — their results
-     * are the experiment. A sitting that has already been put back and failed
-     * again three times is left where it is: the failure is deterministic, and
-     * requeueing it would only turn a bulk action into an endless loop. It can
-     * still be retried on its own, deliberately.
-     *
-     * @param int $runid The run.
-     * @return array{requeued: int, released: int, hurried: int, skipped: int}
-     */
-    public static function requeue_incomplete(int $runid): array {
-        global $DB;
-
-        $now = time();
-        $done = ['requeued' => 0, 'released' => 0, 'hurried' => 0, 'skipped' => 0];
-
-        foreach (self::incomplete($runid) as $row) {
-            $status = (int) $row->status;
-
-            if ($status === attempt_scheduler::STATUS_QUEUED) {
-                // Waiting out a delay: brought forward, nothing else changes.
-                $DB->set_field('local_catquizlab_attempt', 'nextruntime', 0, ['id' => $row->id]);
-                $done['hurried']++;
-                continue;
-            }
-
-            if (attempt_history::futile_retries((int) $row->id) >= self::MAX_FUTILE_RETRIES) {
-                $done['skipped']++;
-                continue;
-            }
-
-            attempt_history::record((int) $row->id, attempt_history::REQUEUED, [
-                'detail' => $status === attempt_scheduler::STATUS_RUNNING
-                    ? get_string('attempt:leaseexpired', 'local_catquizlab')
-                    : (string) $row->lasterror,
-            ]);
-            $DB->update_record('local_catquizlab_attempt', (object) [
-                'id' => $row->id,
-                'status' => attempt_scheduler::STATUS_QUEUED,
-                'tries' => 0, 'nextruntime' => 0, 'lasterror' => null,
-                'leaseowner' => null, 'leaseexpires' => 0, 'timemodified' => $now,
-            ]);
-            run_revision::bump($runid);
-            $done[$status === attempt_scheduler::STATUS_RUNNING ? 'released' : 'requeued']++;
-        }
-
-        if ($done['requeued'] + $done['released'] > 0) {
-            self::reopen_for_work($runid);
-            run_log::record($runid, run_log::RUN_RESUMED, $done);
-        }
-
-        return $done;
-    }
-
-    /**
      * Whether a run holds every sitting it was planned with.
      *
      * The one rule for "complete", used wherever completeness is shown or
@@ -555,7 +469,7 @@ class run_lifecycle {
 
         // Sittings approved to be measured again are not all back yet (#215). Asked first: one put back between the two
         // questions is open, one that is not is still approved.
-        if (remeasure::waiting($runid)) {
+        if (remeasure::waiting($runid) || incomplete_recovery::waiting($runid)) {
             return null;
         }
         if (self::has_open_attempts($runid)) {
@@ -807,6 +721,7 @@ class run_lifecycle {
             'local_catquizlab_twinclaim' => 'twinclaims',
             'local_catquizlab_attemptlog' => 'history',
             'local_catquizlab_remeasure' => 'remeasured',
+            'local_catquizlab_recovery' => 'confirmed',
         ];
 
         foreach ($tables as $table => $label) {
@@ -1014,6 +929,7 @@ class run_lifecycle {
             // The history of sittings that no longer exist (the inventory found 8 such rows).
             'local_catquizlab_attemptlog' => 'history',
             'local_catquizlab_remeasure' => 'remeasured',
+            'local_catquizlab_recovery' => 'confirmed',
             ] as $table => $label
         ) {
             if (!$DB->get_manager()->table_exists($table)) {

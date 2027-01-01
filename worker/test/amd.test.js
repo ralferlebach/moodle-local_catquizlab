@@ -599,6 +599,55 @@ test('viewstate: what stood open, what was searched for, the focus and the place
     });
 });
 
+test('viewstate: what arrives above the reader later does not move them, and whoever moves themselves is let go', async() => {
+    await lab.open(LEVELS, async(page) => {
+        // Back at the link, 200 pixels below the window's upper edge; the browser's own anchoring is off, so this is ours.
+        const back = async() => {
+            await lab.leave(page, () => page.evaluate(() => window.location.reload()));
+            await page.evaluate(() => {
+                window.performance.getEntriesByType = () => [{type: 'reload'}];
+                document.documentElement.style.overflowAnchor = 'none';
+                document.querySelector('details[data-keep="exp-8"]').style.marginBottom = '900px';
+                window.sessionStorage.setItem('local_catquizlab/view:/page:0:0', JSON.stringify({at: Date.now(), y: 0, filters: {},
+                    open: {'exp-7': true}, focus: {level: '[data-region="other"]', index: 0, top: 200}}));
+            });
+            await load(page, 'section');
+            await answer(page, 0, PART);
+        };
+        const top = () => page.$eval('#elsewhere', (button) => Math.round(button.getBoundingClientRect().top));
+        const grow = (by) => page.evaluate(async(height) => {
+            const more = document.createElement('div');
+            more.style.height = `${height}px`;
+            document.body.prepend(more);
+            const frame = () => new Promise((done) => requestAnimationFrame(done));
+            await frame();
+            await frame();
+            await frame();
+        }, by);
+        await back();
+        assert.strictEqual(await top(), 200);
+        await grow(183);
+        assert.strictEqual(await top(), 200, 'an experiment inserted above');
+        await grow(40);
+        assert.strictEqual(await top(), 200, 'and a line more');
+        assert.strictEqual(await page.evaluate(() => document.activeElement.id), 'elsewhere');
+        // By the scroll bar: no wheel, no key, no pointer, only the window has moved.
+        await page.evaluate(() => window.scrollBy(0, 100));
+        await grow(50);
+        assert.strictEqual(await top(), 150, 'the scroll bar');
+        for (const [how, move] of Object.entries({
+            wheel: () => window.dispatchEvent(new Event('wheel')),
+            key: () => window.dispatchEvent(new KeyboardEvent('keydown', {key: 'PageDown'})),
+            focus: () => document.querySelector('details[data-keep="exp-8"] > summary').focus({preventScroll: true}),
+        })) {
+            await back();
+            await page.evaluate(move);
+            await grow(50);
+            assert.strictEqual(await top(), 250, how);
+        }
+    });
+});
+
 test('viewstate: a page opened anew is as it is drawn; a reader who moves is not pulled back; a link opens its part', async() => {
     await lab.open(LEVELS, async(page) => {
         const come = async(kept, type = 'reload') => {

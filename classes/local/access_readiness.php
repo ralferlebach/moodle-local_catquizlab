@@ -67,6 +67,9 @@ class access_readiness {
     /** @var string There are no people to check. */
     public const NO_PEOPLE = 'no-people';
 
+    /** @var string Moodle could not build the structure of the course just now: whether the test is visible was not seen. */
+    public const STRUCTURE_LOCKED = course_structure::REASON;
+
     /**
      * Check one run, through one of its simulated people.
      *
@@ -151,14 +154,14 @@ class access_readiness {
         $uservisible = false;
         $availability = '';
         try {
-            $modinfo = get_fast_modinfo($course, $user->id);
-            if ($modinfo === null) {
-                throw new \coding_exception('No course information for course ' . $course->id);
-            }
-            $cminfo = $modinfo->get_cm($cm->id);
+            $cminfo = course_structure::of((int) $course->id, (int) $user->id)->get_cm($cm->id);
             $uservisible = (bool) $cminfo->uservisible;
             $availability = (string) $cminfo->availableinfo;
         } catch (\Throwable $e) {
+            if (course_structure::is_only_locked($e)) {
+                // Nobody could look: that is not the answer that the activity is hidden (#217).
+                $code = $code ?: self::STRUCTURE_LOCKED;
+            }
             $uservisible = false;
         }
 

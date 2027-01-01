@@ -4,10 +4,17 @@
 
 An installation that runs experiments (node) can hand a finished run to a central installation (hub). The hub computes every figure anew and names each difference. Both are off by default.
 
+## Offer it or leave it off
+
+The switch *Hand runs to a central installation* (`hub_offered`, site administration, Hub connection) decides for the whole installation. While it is off, accepting, asking, sending and computing all refuse, with the same reason. Role, address, key, web service, token and capability do not change that.
+
+**After an upgrade** from a version before 2027010100 it is off, also on an installation that was a hub or had one before. The old settings stay and take effect again only when you switch it on. Runs already received are kept. `--list` and `--remove` go on working so that you can tidy up.
+
 ## Roles and rights
 
 | | Node (default) | Hub |
 |---|---|---|
+| Switch `hub_offered` | on | on |
 | Setting *Instance role* | `node` | `hub` |
 | Takes runs | no, not even with a token and the capability | yes |
 | Sends runs | only with `cli/hub_transfer.php --submit=RUNID` | no |

@@ -599,11 +599,44 @@ class attempt_scheduler {
         $DB->set_field('local_catquizlab_attempt', 'leaseowner', null, ['id' => $attempt->id]);
         $DB->set_field('local_catquizlab_attempt', 'leaseexpires', 0, ['id' => $attempt->id]);
 
+        $state = \local_catquizlab\external\sitting_state::state((int) $attempt->id);
+        if (self::collect_ended($attempt, $state)) {
+            return;
+        }
+        // The code first, for whoever counts causes; what the engine knew in words.
+        $why = 'lease_expired ' . ($state['found']
+            ? get_string('history:leaseengine', 'local_catquizlab', (object) [
+                'worker' => (string) ($attempt->leaseowner ?? '?'), 'state' => $state['state'],
+                'answered' => (int) $state['questionsattempted'], 'presented' => (int) $state['slots'],
+            ])
+            : get_string('history:leasenoengine', 'local_catquizlab', (object) [
+                'worker' => (string) ($attempt->leaseowner ?? '?'), 'reason' => $state['reason'],
+            ]));
+        self::record_lost_execution(
+            (int) $attempt->id,
+            (int) $attempt->tries,
+            (string) ($attempt->leaseowner ?? ''),
+            self::LEASE_LAPSED
+        );
+        self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, $why);
+    }
+
+    /**
+     * Collect a sitting nobody plays any more, with its lock held, where the engine has completed it.
+     *
+     * @param \stdClass $attempt The sitting (id, tries, leaseowner, runid).
+     * @param mixed[] $state What the engine has of it now (sitting_state::state()).
+     * @return bool Whether it was complete: it is collected, or waits for its trace.
+     */
+    public static function collect_ended(\stdClass $attempt, array $state): bool {
+        global $DB;
+
         // Not handed blindly to the next execution (#133): the server says
         // first what became of it. An attempt the engine has completed is
         // collected, not played again.
-        $state = \local_catquizlab\external\sitting_state::state((int) $attempt->id);
         if (($state['found'] || engine_identity::ended_without_usage($state)) && $state['state'] === 'complete') {
+            $DB->update_record('local_catquizlab_attempt', (object) ['id' => $attempt->id, 'leaseowner' => null,
+                'leaseexpires' => 0]);
             // The engine attempt is written with the status the collector sets, in one update: collected only
             // with a trace (#138), otherwise waiting for it.
             $collected = self::collect_or_hold(
@@ -626,24 +659,11 @@ class attempt_scheduler {
                 'extra' => ['server' => engine_identity::snapshot((int) $attempt->id, 'lease-recovery')],
             ]);
             run_lifecycle::attempt_finished((int) $attempt->runid);
-            return;
+
+            return true;
         }
-        // The code first, for whoever counts causes; what the engine knew in words.
-        $why = 'lease_expired ' . ($state['found']
-            ? get_string('history:leaseengine', 'local_catquizlab', (object) [
-                'worker' => (string) ($attempt->leaseowner ?? '?'), 'state' => $state['state'],
-                'answered' => (int) $state['questionsattempted'], 'presented' => (int) $state['slots'],
-            ])
-            : get_string('history:leasenoengine', 'local_catquizlab', (object) [
-                'worker' => (string) ($attempt->leaseowner ?? '?'), 'reason' => $state['reason'],
-            ]));
-        self::record_lost_execution(
-            (int) $attempt->id,
-            (int) $attempt->tries,
-            (string) ($attempt->leaseowner ?? ''),
-            self::LEASE_LAPSED
-        );
-        self::apply_retry((int) $attempt->id, (int) $attempt->tries, $now, $why);
+
+        return false;
     }
 
     /**
@@ -721,7 +741,7 @@ class attempt_scheduler {
      * @param string $tag WORKER_GONE or LEASE_LAPSED; reason_catalog reads it as worker_timeout.
      * @return void
      */
-    protected static function record_lost_execution(int $attemptid, int $tries, string $workerid, string $tag): void {
+    public static function record_lost_execution(int $attemptid, int $tries, string $workerid, string $tag): void {
         attempt_history::record($attemptid, attempt_history::FAILED, [
             'tryno' => $tries,
             'workerid' => $workerid !== '' ? $workerid : null,
