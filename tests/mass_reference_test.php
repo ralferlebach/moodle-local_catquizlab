@@ -48,7 +48,7 @@ require_once(__DIR__ . '/fixtures/remeasure_world.php');
  *
  * Two experiments of one definition go the whole way: set up in packets, its failed sittings put back, its sittings played, their
  * traces collected, its results computed. Of the second one the process of each of the three mass works is killed on the way.
- * The number of people is CQL_PEOPLE, for the comparison with a thousand.
+ * The number of people is CQL_PEOPLE, for the comparison with a thousand. What each work took at its most is in the log.
  *
  * @package    local_catquizlab
  * @copyright  2027 Ralf Erlebach
@@ -72,6 +72,9 @@ final class mass_reference_test extends \advanced_testcase {
 
     /** @var int How many of them in a packet. */
     protected int $packet = 0;
+
+    /** @var array<string, int[]> What each work took at its most: milliseconds, queries, kilobytes above where it began. */
+    protected array $took = [];
 
     /**
      * Committed, outside the suite's test transaction.
@@ -121,7 +124,8 @@ final class mass_reference_test extends \advanced_testcase {
         $definition['pool']['scales'] = ['categories' => 2, 'subcategories' => 2, 'itemspersubscale' => 4];
         $definition['budgets'] = ['global' => ['minitems' => 4, 'maxitems' => 20],
             'subscale' => ['minitems' => 1, 'maxitems' => 5], 'se' => ['min' => 0.35, 'max' => 1.0]];
-        $runid = (int) experiment_service::create_sweep((int) experiment_service::save($definition)['id'])['runs'][0];
+        $experimentid = (int) experiment_service::save($definition)['id'];
+        $runid = (int) $this->measured('sweep', static fn(): array => experiment_service::create_sweep($experimentid))['runs'][0];
 
         run_orchestrator::$people = $this->packet;
         $this->assertTrue(run_lifecycle::start($runid)['started']);
@@ -136,7 +140,7 @@ final class mass_reference_test extends \advanced_testcase {
         [$insql, $params] = $DB->get_in_or_equal(array_slice($ids, 0, $this->packet * 3));
         $DB->execute("UPDATE {local_catquizlab_attempt} SET status = 40, tries = 3, lasterror = 'net::ERR_TIMED_OUT'
             WHERE id {$insql}", $params);
-        $plan = repair_plan::finding('requeueincomplete', $runid);
+        $plan = $this->measured('recovery preview', static fn(): array => repair_plan::finding('requeueincomplete', $runid));
         $this->assertTrue(repair_plan::confirm_incomplete($runid, $plan['shown'], $plan['params']['batch'])['ok']);
         if ($killed) {
             $this->killed_in_packet($runid, incomplete_recovery::PHASE, 1);
@@ -165,7 +169,44 @@ final class mass_reference_test extends \advanced_testcase {
         $this->assertSame($this->people, $DB->count_records_select('user', $DB->sql_like('username', '?'), [
             $DB->sql_like_escape('catlab_r' . $runid . '_') . '%']), 'no account that nobody has');
 
-        return $this->comes_to($runid);
+        // Of every work in packets: it is over, every record was counted once, and what its largest packet took.
+        foreach ($DB->get_records('local_catquizlab_chain', ['runid' => $runid], 'id') as $chain) {
+            $this->assertSame([mass_chain::DONE, (int) $chain->total], [$chain->state, (int) $chain->done], $chain->phase);
+            $this->noted($chain->phase . ', packet', [(int) $chain->maxms, (int) $chain->maxqueries,
+                intdiv((int) $chain->maxmemory, 1024)]);
+        }
+
+        return $this->measured('figures and export', fn(): array => $this->comes_to($runid));
+    }
+
+    /**
+     * Do something, and note what it took.
+     *
+     * @param string $what What.
+     * @param callable $work The work.
+     * @return mixed What it returned.
+     */
+    protected function measured(string $what, callable $work): mixed {
+        global $DB;
+
+        memory_reset_peak_usage();
+        [$memory, $queries, $since] = [memory_get_usage(), $DB->perf_get_queries(), microtime(true)];
+        $result = $work();
+        $this->noted($what, [(int) round(1000 * (microtime(true) - $since)), $DB->perf_get_queries() - $queries,
+            intdiv(memory_get_peak_usage() - $memory, 1024)]);
+
+        return $result;
+    }
+
+    /**
+     * Note the most of what a work took.
+     *
+     * @param string $what What.
+     * @param int[] $took Milliseconds, queries, kilobytes.
+     * @return void
+     */
+    protected function noted(string $what, array $took): void {
+        $this->took[$what] = array_map('max', $took, $this->took[$what] ?? [0, 0, 0]);
     }
 
     /**
@@ -178,9 +219,11 @@ final class mass_reference_test extends \advanced_testcase {
         global $DB;
 
         for ($i = 0; $i < 50 && $DB->record_exists('task_adhoc', ['classname' => '\\local_catquizlab\\task\\' . $name]); $i++) {
-            ob_start();
-            $this->runAdhocTasks('\\local_catquizlab\\task\\' . $name);
-            ob_end_clean();
+            $this->measured($name, function () use ($name): void {
+                ob_start();
+                $this->runAdhocTasks('\\local_catquizlab\\task\\' . $name);
+                ob_end_clean();
+            });
         }
     }
 
@@ -355,16 +398,15 @@ final class mass_reference_test extends \advanced_testcase {
         foreach (['people', 'answers', 'figures', 'export'] as $what) {
             $this->assertSame($left[$what], $killed[$what], $what);
         }
-        if (getenv('CQL_PEOPLE')) {
-            $sums = static fn(array $of): array => array_map(static fn(array $a): string => hash('sha256', json_encode($a)), $of);
-            fwrite(STDERR, "\n" . json_encode([
-                'people' => $this->people,
-                'answers' => array_sum(array_map('count', $left['answers'])) - $this->people,
-                'figures' => count($left['figures']),
-                'export rows' => array_map('count', $left['export']),
-                'sha256' => $sums($left),
-                'sha256 after the kills' => $sums($killed),
-            ], JSON_PRETTY_PRINT) . "\n");
-        }
+        // In the log of every run of the suite (#219 DoD02): what was compared, and what the largest packet of each work took.
+        $sums = static fn(array $of): array => array_map(static fn(array $a): string => substr(
+            hash('sha256', json_encode($a)),
+            0,
+            16
+        ), $of);
+        fwrite(STDOUT, "\nMass work (#219): " . json_encode(['people' => $this->people, 'packet' => $this->packet,
+            'answers' => array_sum(array_map('count', $left['answers'])) - $this->people, 'figures' => count($left['figures']),
+            'export' => array_map('count', $left['export']), 'left alone' => $sums($left), 'killed three times' => $sums($killed),
+            'most [ms, queries, kB]' => $this->took], JSON_UNESCAPED_SLASHES) . "\n");
     }
 }

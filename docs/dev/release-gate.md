@@ -24,9 +24,10 @@ Push auf `main`, wöchentlich und bei Änderungen an Branch-Schutzregeln; **Cove
 lädt nach jeder grünen Release-CI eines Pushs auf `main` die PHP-Coverage zu Coveralls. Beide entscheiden nicht über die
 Freigabe; ihr Ausfall ist in ihrem eigenen Workflow rot sichtbar (Abschnitt 8).
 
-Pflicht-Checks des Rulesets für `main` (Ruleset 29006012, vom Betreiber aktiviert am 08.12.2026: kein direkter Push,
-kein Force-Push, kein Löschen, Änderungen nur per Pull Request, „Require status checks to pass“). Die einzutragenden
-Namen stehen in `.github/required-checks.json`, jeweils mit Quelle „GitHub Actions“:
+Ruleset für `main` (29006012, vom Betreiber aktiviert am 08.12.2026): kein direkter Push, kein Force-Push, kein Löschen,
+Änderungen nur per Pull Request, „Require status checks to pass“. **Die Liste der Checks ist leer (gelesen am 02.01.2027, #234):
+Solange das so ist, hält GitHub keinen Pull Request mit roter CI auf.** Eintragen kann sie nur der Betreiber, siehe „Die Checks zur
+Pflicht machen“. Die Namen stehen in `.github/required-checks.json`, jeweils mit Quelle „GitHub Actions“:
 „CI complete (release)“, „Static analysis (MOODLE_405_STABLE / PHP 8.2)“, „Static analysis (MOODLE_503_STABLE / PHP 8.3)“,
 „Worker toolchain and unit tests“, „Worker end-to-end (legacy, release engine set)“, „Worker end-to-end (moodle5, release
 engine set)“, „Worker end-to-end (moodle53, release engine set)“, „Interface end-to-end (legacy, release engine set)“,
@@ -37,6 +38,28 @@ Screen Reader, Scorecard, Coveralls und die Acceptance-Kampagnen sind bewusst ke
 bei jedem Pull Request. `moodle-ci.yml` läuft auf Pull Requests nach `main` nicht (`branches-ignore: [main]`); denselben
 Umfang prüft dort `moodle-release.yml`. Über die Freigabe eines Releases entscheidet weiterhin der Release-Bericht
 (Abschnitt 6).
+
+### Die Checks zur Pflicht machen (#234, nur der Betreiber)
+
+Im Verzeichnis des Repositories, mit einer `gh`-Anmeldung, die das Repository verwalten darf:
+
+```bash
+R=repos/ralferlebach/moodle-local_catquizlab/rulesets/29006012
+gh api $R > /tmp/ruleset-vorher.json                                                  # Stand sichern
+python3 .github/scripts/ruleset_check.py body < /tmp/ruleset-vorher.json > /tmp/body.json
+gh api -X PUT $R --input /tmp/body.json > /dev/null                                   # ändert die Einstellung
+gh api $R | python3 .github/scripts/ruleset_check.py check                            # „ruleset: 10 checks required“
+```
+
+`body` ändert allein die Regel der Checks; Ziel, Ausnahmen und die übrigen Regeln bleiben, wie sie sind. Zurück geht es mit
+`python3 -c "import json;d=json.load(open('/tmp/ruleset-vorher.json'));print(json.dumps({k:d[k] for k in ('name','target','enforcement','bypass_actors','conditions','rules')}))" | gh api -X PUT $R --input -`.
+
+Gegenprobe, einmal nach dem Eintragen: einen Pull Request nach `main` öffnen, dessen Zweig einen Syntaxfehler in einer PHP-Datei hat.
+„CI complete (release)“ wird rot, und `gh api repos/ralferlebach/moodle-local_catquizlab/pulls/<Nummer> --jq .mergeable_state` muss
+`blocked` melden. Danach den Pull Request schließen und den Zweig löschen, ohne ihn zu mergen.
+
+`ruleset_check.py check` liest nur. Es meldet fehlende und zusätzliche Namen, eine andere Quelle als GitHub Actions, Ausnahmen
+(„bypass“) und ein Ruleset, das nicht für `main` gilt oder nicht aktiv ist. Seine Tests laufen in `gate-selftest`.
 
 ## 2. Engine-Set: Zweig und Commit
 

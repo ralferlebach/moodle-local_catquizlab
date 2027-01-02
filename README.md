@@ -11,11 +11,11 @@
   self-assessment is the owner's, see docs/dev/betreiberaufgaben-190.md). It is not a passing certification by itself.
   Badges that exist only after a first successful publication (#190) are left out until then rather than shown as a
   placeholder:
-  - OpenSSF Scorecard, after the first published run of .github/workflows/scorecard.yml on main
-    (api.scorecard.dev answered 404 on 08.12.2026):
+  - OpenSSF Scorecard: the first run on main was green on 01.01.2027 (run 53203265813). The badge goes in as soon as
+    api.scorecard.dev answers for this project (404 on 08.12.2026):
     [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/ralferlebach/moodle-local_catquizlab/badge)](https://scorecard.dev/viewer/?uri=github.com/ralferlebach/moodle-local_catquizlab)
-  The Coverage badge reads what coverage-publish.yml sent for main; it says "unknown" until the first green release CI
-  on main after the merge.
+  The Coverage badge reads what coverage-publish.yml sent for main; it says "unknown" until the first upload. Measured and
+  checked in the release CI is the coverage whether it is published or not (docs/dev/testabdeckung.en.md).
 -->
 
 The **CAT experiment suite** (`local_catquizlab`) is a Moodle local plugin
@@ -99,8 +99,10 @@ identical definition expands to identical cells either way.
   | 5.2 | 8.3 | 10.11 | 16 |
   | 5.3 | 8.3, 8.4 | 11.4 | 17 |
 
-  Moodle 5.0 and 5.1 lie within the declared range and are not tested. PHP 8.1, which Moodle 4.5 still accepts, is no
-  longer tested: it has been out of support since 31.12.2025.
+  Only these combinations are supported. **Unconfirmed: Moodle 5.0, Moodle 5.1, PHP 8.1**, and every other database than
+  these two, MySQL included. Moodle installs the plugin there all the same, because `supported` in `version.php` can only
+  name a range from one version to another; nobody has checked what it does. The
+  [support contract](docs/dev/supportvertrag.en.md) says what that means.
 - The CAT engine: three plugins are **hard dependencies**, declared in `version.php`. Moodle does not install or upgrade
   this plugin without them, in at least these versions:
 

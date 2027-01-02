@@ -17,8 +17,9 @@ Solange ein Kurs umgebaut wird, ist keine simulierte Person darin. Die Sperre gi
 
 Ein Versuch hält dort, wo der Worker keine Seite offen hat: beim Abruf der Antwort (`oracle_answer`, Antwort `hold`). Das
 Halten wird je Versuch und Ausführung in `local_catquizlab_gatehold` vermerkt; erst wenn jeder laufende Versuch des Kurses
-hält oder beendet ist, beginnt der Umbau. Hält einer binnen 45 s nicht, wird nichts geändert und die Einrichtung später
-wiederholt.
+hält oder beendet ist, beginnt der Umbau. Ein Versuch, dessen Lease abgelaufen ist, zählt noch 5 s mit: Ein Lebenszeichen des
+Workers kann in der letzten Sekunde unterwegs sein. Danach lässt sich die Lease nicht mehr verlängern. Hält einer
+binnen 45 s nicht, wird nichts geändert und die Einrichtung später wiederholt.
 
 Die Zeile der Kurssperre wird überall über ihre Nummer gefunden, auch dort, wo zugleich ihr Zustand verglichen wird
 (`COALESCE(state, '')`). MariaDB nahm sonst den Index auf dem Zustand und sperrte dort zuerst; von zwei Einrichtungen im selben
@@ -66,6 +67,12 @@ Die Laufprotokollzeile der Änderung nennt, wie oft und wie lange nachgesehen wu
 `tests/course_gate_test.php` spielt zwei Versuche und eine Kursänderung in getrennten Prozessen, mit kaltem und warmem Cache, mit
 Bestätigung und mit Zurückrollen, und gibt je Durchgang eine Zeitachse aus: Versuche ohne Personen (`A`, `B`), Wartezeit auf die
 Sperre, Dauer, Datenbankabfragen, Freigabe.
+
+`tests/course_race_test.php` hält die Änderung vor dem Commit, nach dem Commit und nach dem Zurückrollen an. Währenddessen
+geschieht in eigenen Prozessen alles andere: ein Lauf wird angehalten und fortgesetzt, alles wird pausiert und fortgesetzt, ein
+Lebenszeichen verlängert eine Lease, eine abgelaufene bleibt verloren, zwei Personen bestätigen dieselbe Wiederaufnahme, und ein
+verspäteter Bericht trifft ein. Zwei Läufe im Kurs und einer in einem anderen werden dabei gespielt; jeder öffnet die Seite seiner
+eigenen Aktivität. Beide Tests laufen in der CI auf MariaDB und PostgreSQL.
 
 **Was das nicht erklärt:** Im Labor wurde genau dieser Fehler erzeugt. Dass er hinter den HTTP 500 auf CLARA steckt, ist nicht
 belegt. Moodle beantwortet ihn mit 404, und CLARA hat eigene Protokolle, die hier nicht vorliegen. Beides bleibt getrennt.
@@ -131,6 +138,35 @@ und nie übersprungen; nach sechs Fehlern bleibt die Kette mit Grund stehen, bis
 | Trace-Übersichten und Engine-Messwerte nachtragen | Pakete mit Cursor, schon vorher | feste Anzahl je Aufgabe |
 | Spurensuche nach fehlenden Traces | je Takt begrenzt, schon vorher | feste Anzahl je Takt |
 | Löschen eines Experiments | Pakete | ein Lauf oder 200 Konten |
+| Zurücksetzen eines Laufs | unteilbar: Die Engine-Objekte eines Laufs gehören zusammen; der Lauf ist vorher gestoppt | ein Lauf |
+| Erneut messen | Kette `remeasure` | 25 Versuche |
+| Log-Einträge löschen | Kette `logcleanup` | 20.000 Zeilen oder 5 s |
+| Alles stoppen | ein Commit je Versuch, der gerade gespielt wird | so viele, wie Worker laufen; der Stopp gilt sofort |
+| Auskunft und Löschung nach DSGVO | unteilbar: ein Konto, ein Commit | ein Konto, 500 Testpersonen je Anweisung |
+| Snapshots in Ordnung halten | nach Zeit | 300 s je Durchgang, ein Experiment nach dem anderen |
+| Übergebenen Lauf berechnen (zentrale Installation, ab Werk aus) | unteilbar: ein Paket, ein Commit | ein Lauf |
+
+Seiten nehmen höchstens ein Paket an, der Rest ist Hintergrundarbeit. Kein Paket liest den ganzen Bestand: Jedes beginnt hinter dem
+Cursor und liest höchstens so viele Datensätze, wie es bearbeitet. `test_docs_contract.py` prüft, dass jede Kette in dieser
+Tabelle und in der englischen steht.
+
+### Gemessen
+
+`tests/mass_reference_test.php` führt dasselbe Experiment zweimal durch. Beim zweiten Mal wird der Prozess dreimal getötet: beim
+Anlegen der Konten, beim Wiedereinreihen und beim Einsammeln. Personen, Antworten, Kennzahlen und Export sind danach gleich. Jeder
+Lauf der CI schreibt die Prüfsummen und den jeweils größten Aufwand in sein Protokoll („Mass work (#219)“), auf beiden Datenbanken.
+
+Mit 1.000 Personen in Paketen zu 200 (Testrechner, 02.01.2027; Speicher über dem Stand davor):
+
+| Vorgang | PostgreSQL | MariaDB | Abfragen | Speicher |
+|---|---|---|---|---|
+| Sweep anlegen | 13 ms | 10 ms | 20 | 1 MB |
+| Einrichten, größtes Paket | 2,9 s | 2,2 s | 7.227 | 9 MB |
+| Vorschau der unvollständigen Versuche | 14 ms | 11 ms | 14 | 1 MB |
+| Wieder einreihen, größtes Paket | 19 ms | 34 ms | 26 | unter 1 MB |
+| Einsammeln, größtes Paket (200 statt 50 Versuche) | 5,9 s | 2,0 s | 12.210 | 2 MB |
+| Auswerten, ganzer Lauf | 0,6 s | 0,4 s | 4.148 | 7 MB |
+| Kennzahlen und Export lesen, ganzer Lauf | 2,7 s | 2,1 s | 13.100 | 32 MB |
 
 ### Bestätigte Auswahl (`incomplete_recovery`, #221)
 
@@ -138,7 +174,8 @@ und nie übersprungen; nach sechs Fehlern bleibt die Kette mit Grund stehen, bis
 
 1. Die Vorschau liest höchstens 2.500 Versuche, je 500 auf einmal, und bildet eine Prüfsumme aus Zustand, Ausführung, Lease und
    Konto jedes Versuchs. Was darüber liegt, wird gezählt und für die nächste Bestätigung genannt.
-2. Die Bestätigung liest unter einer Sperre je Lauf noch einmal. Nur bei gleicher Prüfsumme wird jeder Versuch in
+2. Die Bestätigung liest unter einer Sperre je Lauf noch einmal: zuerst, was schon bestätigt ist, dann die Versuche. So gilt keine
+   Auswahl ein zweites Mal, die inzwischen erledigt ist. Nur bei gleicher Prüfsumme wird jeder Versuch in
    `local_catquizlab_recovery` eingetragen. Sonst wird nichts geändert und die Vorschau neu gezeigt. Dieselbe Bestätigung ein
    zweites Mal ändert nichts.
 3. Jedes Paket liest jeden Versuch unter Sperre noch einmal. Hat sich einer geändert, bleibt er, wie er ist, und seine Zeile

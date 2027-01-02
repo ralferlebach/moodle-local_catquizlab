@@ -6,15 +6,46 @@ versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.8.0] — 2027-01-01 — Version 2027010101. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
+## [0.8.0] — 2027-01-02 — Version 2027010200. Consolidated release 0.8.0 (restart order of 09.12.2026, follow-up Rev. 5)
 
-The release is 0.8.0. It is made of twenty-five builds, newest first: 2027010101 (this one), 2027010100, 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
+The release is 0.8.0. It is made of twenty-six builds, newest first: 2027010200 (this one), 2027010101, 2027010100, 2026123101, 2026123100, 2026123000, 2026122901, 2026122900, 2026122800, 2026122500, 2026122400, 2026122301, 2026122201, 2026122200, 2026122100, 2026121800, 2026121703, 2026121702, 2026121701, 2026121700, 2026121600, 2026121500,
 2026120902, 2026120901, 2026120900 and 2026120802. Build
 2026120900 was pushed with the release string "0.8.1"; there is no release 0.8.1, and no further release designation is
 taken without the operator's approval. The build number goes on from 2026120900 because that build is installed on
 development sites with another release string: the same number must not name two states (Moodle would neither run the
 upgrade step nor drop its plugin caches, and the site would go on showing "0.8.1"). Historical evidence keeps the
 version it was taken on.
+
+### Build 2027010200 — 2027-01-02 (what the audit of 2027010101 left open)
+
+#### Fixed
+
+- A number in an imported design that is too large for a computer is refused in every field, also where nothing uses the field and
+  where the number stands in quotes, and the message names the field. Names and other texts stay as they were. (#231)
+- The list of answers and the submissions inside a worker's report have a form as well. What has another one is left out, also in rows
+  written before; all that today's and earlier workers write is kept. (#233)
+- Confirming the same recovery a second time while the first is carried out is refused. Before, it could be accepted with the message of
+  a success although nothing was left to do. Nothing was done twice. (#221)
+- A change of a course also waits for a sitting whose lease runs out in this very second: its worker may have renewed it just now. (#217)
+- The coverage of a green release CI on `main` reaches Coveralls. The first run looked for the report in the wrong directory and sent
+  nothing. (#190, #205)
+
+#### Documentation
+
+- [Support contract](docs/dev/supportvertrag.en.md): what is tested, and that Moodle 5.0, Moodle 5.1 and PHP 8.1 are unconfirmed. The CI
+  compares it with the README, `version.php` and its own matrix. (#204)
+- [All mass work](docs/dev/kurssperre-kapazitaet-pakete.en.md): the remaining kinds of work, each with its packet or the reason why it
+  cannot be divided, and time, memory and queries measured with 1,000 people. (#219)
+- The ruleset of `main` does not require the checks yet. [The release gate](docs/dev/release-gate.md) says so now and gives the
+  operator's commands. (#234)
+
+#### Tests and CI
+
+- `course_race_test`: a course change stopped before its commit, after it and after a rollback, while runs are stopped and continued,
+  leases are renewed and lost, and reports arrive late, all in processes of their own on MariaDB and PostgreSQL. (#217, #221)
+- The worker's tests compare what it reports with a recording that the server's tests read too. (#233)
+- `mass_reference_test` prints checksums, time, queries and memory of each work, left alone and killed three times. (#219)
+- `ruleset_check.py` reads whether `main` requires the named checks, each from GitHub Actions. (#234)
 
 ### Build 2027010101 — 2027-01-01 (what a caller may reach, checked on running sites)
 

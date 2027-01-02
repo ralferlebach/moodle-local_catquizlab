@@ -46,12 +46,15 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
+      # One step per expected report, by its name, into the directory that is checked. By a pattern (coverage-*) the action
+      # puts a single artifact straight into the path, without a directory of its name: the first run on main (run
+      # 53225926837, 01.01.2027) found no report where it looked, and published nothing.
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
-          pattern: coverage-*
-          path: reports
+          name: coverage-php
+          path: reports/coverage-php
 
       - name: Every expected report there, of this commit
         env:

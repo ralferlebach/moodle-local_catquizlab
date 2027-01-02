@@ -115,12 +115,30 @@ try {
             course_gate::$step = static function (string $name, \stdClass $gate) use ($go): void {
                 $line = json_encode([$name, microtime(true), (int) $gate->generation]) . "\n";
                 file_put_contents($go . '.steps', $line, FILE_APPEND);
+                if ($name === getenv('CQL_HOLDAT')) {
+                    // Held between two steps, until the marker says to go on.
+                    touch($go . '.at');
+                    for ($i = 0; !file_exists($go . '.on') && $i < 3000; $i++) {
+                        usleep(10000);
+                        clearstatcache();
+                    }
+                }
             };
             $transaction = null;
             $out['section'] = course_gate::change($experimentid, 'addsection', static function () use ($experimentid, $go): int {
-                global $DB;
+                global $CFG, $DB;
                 $transaction = $DB->start_delegated_transaction();
                 $section = course_create_section($experimentid);
+                if (getenv('CQL_MODULE')) {
+                    // And an activity like the one given, as a setup adds one to the section.
+                    require_once($CFG->dirroot . '/course/modlib.php');
+                    [$course, $cm] = get_course_and_cm_from_cmid((int) getenv('CQL_MODULE'));
+                    [, , , $info] = get_moduleinfo_data($cm->get_course_module_record(true), $course);
+                    unset($info->id, $info->instance, $info->coursemodule, $info->update);
+                    $info->section = $section->section;
+                    $info->frontend = true;
+                    add_moduleinfo($info, $course);
+                }
                 // As Moodle's grade recalculation does: the structure is read while the change is uncommitted.
                 get_fast_modinfo($experimentid);
                 touch($go . '.inside');
@@ -166,7 +184,8 @@ try {
         case 'gateplay':
             // A worker playing a sitting: it asks before every page, and opens the course's structure as a page does.
             $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
-            $courseid = (int) $DB->get_field('local_catquizlab_run', 'courseid', ['id' => $sitting->runid]);
+            $run = $DB->get_record('local_catquizlab_run', ['id' => $sitting->runid], 'courseid, testcmid', MUST_EXIST);
+            $courseid = (int) $run->courseid;
             $out += ['pages' => [], 'held' => 0, 'errors' => 0, 'refused' => [], 'inarow' => 0];
             $inarow = 0;
             for ($i = 0; !file_exists($go . '.stop') && $i < 3000; $i++) {
@@ -192,9 +211,15 @@ try {
                     continue;
                 }
                 $inarow = 0;
+                if ((int) $run->testcmid > 0) {
+                    // The page of the sitting's own activity: "Invalid course module ID" ends the process, and the test.
+                    get_course_and_cm_from_cmid((int) $run->testcmid);
+                }
                 usleep(30000);
                 $stored = $DB->count_records('course_sections', ['course' => $courseid]);
                 $out['errors'] += (int) (count($modinfo->get_section_info_all()) > $stored);
+                $stored = $DB->count_records('course_modules', ['course' => $courseid]);
+                $out['errors'] += (int) (count($modinfo->get_cms()) > $stored);
                 $out['pages'][] = [$from, microtime(true)];
                 touch($go . '.playing' . $experimentid);
                 usleep(20000);
@@ -292,9 +317,35 @@ try {
                 (int) $sitting->leaseexpires - 1
             );
             break;
+        case 'renewnow':
+            // A heartbeat, by the clock.
+            $sitting = $DB->get_record('local_catquizlab_attempt', ['id' => $experimentid], '*', MUST_EXIST);
+            $out['renewed'] = \local_catquizlab\local\attempt_scheduler::renew_lease(
+                (string) $sitting->leaseowner,
+                $experimentid,
+                (int) $sitting->executionid
+            );
+            break;
+        case 'pauserun':
+        case 'resumerun':
+            // A person holds a run back, or lets it go on.
+            $out['changed'] = \local_catquizlab\local\run_lifecycle::set_paused($experimentid, $role === 'pauserun', 'test');
+            break;
+        case 'stopall':
+        case 'continueall':
+            // A person stops everything, or has it go on; the administrator's id is given.
+            $out += $role === 'stopall' ? \local_catquizlab\local\global_control::pause($experimentid, 'test')
+                : \local_catquizlab\local\global_control::resume($experimentid, 'test');
+            break;
         case 'incomplete':
             // Confirms that the incomplete sittings of a run are put back, as the page does with what it was shown (#221).
             $batch = (string) (getenv('CQL_BATCH') ?: random_string(20));
+            \local_catquizlab\local\incomplete_recovery::$step = static function (string $name) use ($go): void {
+                if ($name === getenv('CQL_DIE')) {
+                    touch($go . '.dead');
+                    posix_kill(getmypid(), 9);
+                }
+            };
             $out += \local_catquizlab\local\repair_plan::confirm_incomplete($experimentid, (string) getenv('CQL_SHOWN'), $batch);
             break;
         case 'forget':

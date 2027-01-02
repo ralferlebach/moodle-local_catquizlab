@@ -36,6 +36,13 @@ no comments.
 - **Branches** exist for the worker only; pcov does not measure them for PHP. Decisions that rights, deletion, control or closed
   accounts depend on therefore have tests of their own for both outcomes.
 
+## Publication
+
+After a green release CI on `main`, `coverage-publish.yml` sends the report of the delivered lines to Coveralls; the badge of the
+README reads it there. That is publication only: measured and checked is in the release CI, and a report that Coveralls did not take
+changes nothing about the 90 %. The OpenSSF Scorecard is another thing altogether: it rates how the repository is run, not how much
+is tested.
+
 ## Limits
 
 A line that was executed is not yet a line that was checked. The site's steps therefore check state and answer, not only the

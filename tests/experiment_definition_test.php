@@ -159,6 +159,24 @@ final class experiment_definition_test extends \advanced_testcase {
             'a number without end' => [function (array &$d): void {
                 $d['budgets']['se']['min'] = INF;
             }],
+            'an endless number as text, read by the strategy' => [function (array &$d): void {
+                $d['budgets']['global']['maxitems'] = '1e999';
+            }],
+            'an endless number as text, read by nobody' => [function (array &$d): void {
+                $d['budgets']['subscale']['maxitems'] = '1e999';
+            }],
+            'an endless error bound as text' => [function (array &$d): void {
+                $d['budgets']['se']['max'] = '-1e999';
+            }],
+            'an endless cell budget as text' => [function (array &$d): void {
+                $d['budgetsbycell'] = ['classic' => ['subscale' => ['maxitems' => '1e999']]];
+            }],
+            'an endless factor as text' => [function (array &$d): void {
+                $d['sweep'] = ['factors' => ['globalbudget' => [10, '1e400']]];
+            }],
+            'an endless delay as text' => [function (array &$d): void {
+                $d['timing']['spacingseconds'] = ' 1e999';
+            }],
             'more runs than can be' => [function (array &$d): void {
                 $d['replications'] = experiment_definition::MAX_RUNS + 1;
             }],
@@ -181,6 +199,68 @@ final class experiment_definition_test extends \advanced_testcase {
         $data['replications'] = experiment_definition::MAX_RUNS;
         $data['budgets']['subscale'] = ['minitems' => '', 'maxitems' => experiment_definition::UNLIMITED];
         $this->assertSame([], (new experiment_definition($data))->validate()['errors']);
+    }
+
+    /**
+     * What a number may look like: finite, as number or as text, empty, unlimited; and a name that reads like an endless one.
+     *
+     * @return array<string, array{mixed, mixed, mixed}>
+     */
+    public static function finite_values(): array {
+        return [
+            'whole numbers'   => [3, 4, 1.0],
+            'numbers as text' => ['3', '4', '0.9'],
+            'the largest there is, as text' => ['3', '1e308', '1.0'],
+            'the largest there is' => [3, PHP_INT_MAX, 1],
+            'empty'           => ['', '', ''],
+            'nothing'         => [null, null, null],
+            'unlimited'       => ['', experiment_definition::UNLIMITED, '1.0'],
+            'unlimited as the engine says it' => [1, experiment_definition::ENGINE_UNLIMITED, '1.0'],
+        ];
+    }
+
+    /**
+     * Every finite, empty or unlimited value of a budget nobody reads stays what it was (#231).
+     *
+     * @dataProvider finite_values
+     * @param mixed $min The smallest number of questions per subscale.
+     * @param mixed $max The largest.
+     * @param mixed $error The largest standard error.
+     * @return void
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('finite_values')]
+    public function test_finite_values_are_taken(mixed $min, mixed $max, mixed $error): void {
+        $data = experiment_definition::example_baseline();
+        $data['name'] = '1e999';
+        $data['tags'] = ['1e999'];
+        $data['courses'][0]['shortname'] = '1e999';
+        $data['budgets']['subscale'] = ['minitems' => $min, 'maxitems' => $max];
+        $data['budgets']['se']['max'] = $error;
+        $definition = new experiment_definition($data);
+        $this->assertSame([], $definition->validate()['errors']);
+        $this->assertSame($data, $definition->get_raw());
+        $this->assertIsString(json_encode($definition->get_normalised(), JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * An endless number is named with its field, whether it came as a number or as text, and once.
+     *
+     * @return void
+     */
+    public function test_an_endless_number_is_said_with_its_field(): void {
+        foreach (['1e999', '-1e999', '1E+400', INF, NAN] as $endless) {
+            $data = experiment_definition::example_baseline();
+            $data['budgets']['subscale']['maxitems'] = $endless;
+            $this->assertSame(
+                [get_string('def:numeric', 'local_catquizlab', 'budgets.subscale.maxitems')],
+                (new experiment_definition($data))->validate()['errors']
+            );
+        }
+        // And as a file brings it.
+        $data = json_decode('{"budgets":{"se":{"max":1e999},"subscale":{"maxitems":"1e999"}}}', true);
+        $said = (new experiment_definition(array_replace_recursive(experiment_definition::example_baseline(), $data)))
+            ->validate()['errors'];
+        $this->assertCount(2, $said);
     }
 
     /**

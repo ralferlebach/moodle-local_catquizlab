@@ -334,7 +334,7 @@ final class course_gate_test extends \advanced_testcase {
                 $this->assertTrue(course_gate::holds($runid, $this->sittings[0], 1000));
             }
         };
-        $DB->set_field('local_catquizlab_attempt', 'leaseexpires', time() - 1, ['id' => $this->sittings[1]]);
+        $DB->set_field('local_catquizlab_attempt', 'leaseexpires', time() - course_gate::LAPSED - 1, ['id' => $this->sittings[1]]);
         $this->assertSame('change 1', course_gate::change($this->courses[0], 'addsection', $change, $runid));
         $this->assertFalse(course_gate::holds($runid, $this->sittings[0], 1000), 'and goes on');
 

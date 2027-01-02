@@ -266,6 +266,46 @@ final class incomplete_recovery_race_test extends \advanced_testcase {
     }
 
     /**
+     * Confirmed once more by somebody who was shown the same, while the first confirmation is done: between the look at the
+     * sittings and the look at what is confirmed. It is not taken a second time, and nobody is told that it was.
+     *
+     * @return void
+     */
+    public function test_confirmed_again_while_the_first_is_done(): void {
+        global $DB;
+
+        $shown = repair_plan::finding('requeueincomplete', $this->runid)['shown'];
+        // The first confirmation is recorded, and nothing is changed yet.
+        putenv('CQL_SHOWN=' . $shown);
+        putenv('CQL_DIE=read');
+        touch($this->go);
+        $which = $this->begin('incomplete', $this->runid);
+        $this->until(fn(): bool => file_exists($this->go . '.dead'), 'confirmed');
+        $this->kill($which);
+        $this->assertSame(4, $DB->count_records('local_catquizlab_recovery', ['state' => incomplete_recovery::APPROVED]));
+        $chain = (int) $DB->get_field('local_catquizlab_chain', 'id', ['phase' => incomplete_recovery::PHASE], MUST_EXIST);
+
+        putenv('CQL_DIE');
+        putenv('CQL_PACKET=0');
+        putenv('CQL_LIMIT=500');
+        incomplete_recovery::$step = function (string $name) use ($chain): void {
+            if ($name === 'looked') {
+                incomplete_recovery::$step = null;
+                $this->other('packet', $chain);
+            }
+        };
+        $again = repair_plan::confirm_incomplete($this->runid, $shown, random_string(20));
+        putenv('CQL_LIMIT');
+        $this->assertNull(incomplete_recovery::$step);
+        $this->assertSame([false, 'changed'], [$again['ok'], $again['reason']]);
+        $this->assertSame(4, $DB->count_records('local_catquizlab_recovery', ['state' => incomplete_recovery::CHANGED]));
+        $this->assertSame(4, $DB->count_records('local_catquizlab_recovery'));
+        foreach (['failed', 'second', 'ended'] as $one) {
+            $this->assertSame([attempt_scheduler::STATUS_QUEUED, 1], [$this->state_of($one), $this->put_back($this->is[$one])]);
+        }
+    }
+
+    /**
      * Killed between the work of a packet and its cursor: the packet comes again, and nothing is done twice.
      *
      * @return void

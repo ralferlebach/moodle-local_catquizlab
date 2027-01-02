@@ -59,7 +59,9 @@ against the database, and the sitting's status and the end of the lease with the
   worker learns a reason as a code and the class of the error. Message, file, line and trace stay in the history on the server. PHP
   code of the plugin calls `engine_dryrun` itself and is not affected.
 - **Reports:** the message is limited to 4000 characters, the diagnosis to 60 000 bytes and to the fields a worker knows.
-  Each field has its form (`worker_report`): what has another one is left out, when it is stored and when an older row is read. What only
+  Each field has its form (`worker_report`): what has another one is left out, when it is stored and when an older row is read. That holds
+  inside what the browser saw as well: `browser.statuses` is a list of answers (`status`, `url`, `at`), `browser.submits` holds counts
+  by name and the last submissions. What only
   the server finds out cannot be set by a worker. A late report is noted once per execution and reason, a report on somebody else's
   sitting not at all.
 

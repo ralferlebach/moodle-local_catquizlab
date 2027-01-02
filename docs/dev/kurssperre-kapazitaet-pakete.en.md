@@ -17,7 +17,9 @@ While a course is being changed no simulated person is in it. The gate is per co
 
 A sitting holds where its worker has no page open: when it asks for the answer (`oracle_answer`, reply `hold`). Each hold is
 noted per sitting and execution in `local_catquizlab_gatehold`; the change begins only when every sitting being played in the
-course holds or has ended. If one does not within 45 s, nothing is changed and the setup is tried again later.
+course holds or has ended. A sitting whose lease has run out still counts for 5 s: a heartbeat of its worker may be on its way in
+the last second. After that the lease cannot be renewed. If one does not hold within 45 s, nothing is changed and the setup is
+tried again later.
 
 The gate's row is found by its number everywhere, also where its state is compared at the same time (`COALESCE(state, '')`).
 Otherwise MariaDB took the index on the state and locked there first; of two setups at the same moment one ended in a deadlock. The
@@ -63,6 +65,12 @@ The change's line in the run's log says how often and how long it looked again (
 `tests/course_gate_test.php` plays two sittings and a course change in processes of their own, with a cold and a warm cache, committed
 and rolled back, and prints a time line of each round: sittings without people (`A`, `B`), wait for the lock, duration, database
 queries, release.
+
+`tests/course_race_test.php` stops the change before its commit, after its commit and after it was rolled back. Meanwhile
+everything else happens in processes of its own: a run is stopped and continued, everything is paused and continued, a heartbeat
+renews a lease, one that has run out stays lost, two people confirm the same recovery, and a late report arrives. Two runs in the
+course and one in another are played meanwhile; each opens the page of its own activity. Both tests run in the CI on MariaDB and
+PostgreSQL.
 
 **What this does not explain:** exactly this error was produced in the lab. That it is behind the HTTP 500 on CLARA is not shown.
 Moodle answers it with 404, and CLARA has logs of its own that are not available here. The two stay apart.
@@ -127,6 +135,36 @@ never skipped; after six failures the chain stands still, with the reason, until
 | Fill in trace digests and engine measures | packets with a cursor, as before | a fixed number per task |
 | Look for missing traces | bounded per tick, as before | a fixed number per tick |
 | Delete an experiment | packets | one run or 200 accounts |
+| Reset a run | indivisible: the engine's objects of a run belong together; the run is stopped before | one run |
+| Measure again | chain `remeasure` | 25 sittings |
+| Delete log entries | chain `logcleanup` | 20,000 rows or 5 s |
+| Stop everything | one commit per sitting being played | as many as there are workers; the stop is in force at once |
+| Information and deletion under the GDPR | indivisible: one account, one commit | one account, 500 simulated people per statement |
+| Keep snapshots in order | by time | 300 s per run of the task, one experiment after the other |
+| Compute a run that was handed over (central installation, off by default) | indivisible: one package, one commit | one run |
+
+Pages take on one packet at most, the rest is background work. No packet reads all there is: each begins behind the cursor and
+reads at most as many records as it works on. `test_docs_contract.py` checks that every chain stands in this table and in the German
+one.
+
+### Measured
+
+`tests/mass_reference_test.php` takes the same experiment through twice. The second time its process is killed three times: while
+accounts are made, while sittings are put back, and while they are collected. People, answers, figures and export are the same
+afterwards. Every run of the CI writes the checksums and the largest effort of each work to its log ("Mass work (#219)"), on both
+databases.
+
+With 1,000 people in packets of 200 (test machine, 02.01.2027; memory above what was in use before):
+
+| Work | PostgreSQL | MariaDB | Queries | Memory |
+|---|---|---|---|---|
+| Create the sweep | 13 ms | 10 ms | 20 | 1 MB |
+| Setup, largest packet | 2.9 s | 2.2 s | 7,227 | 9 MB |
+| Preview of the incomplete sittings | 14 ms | 11 ms | 14 | 1 MB |
+| Put back, largest packet | 19 ms | 34 ms | 26 | below 1 MB |
+| Collect, largest packet (200 sittings, not 50) | 5.9 s | 2.0 s | 12,210 | 2 MB |
+| Aggregate, whole run | 0.6 s | 0.4 s | 4,148 | 7 MB |
+| Read figures and export, whole run | 2.7 s | 2.1 s | 13,100 | 32 MB |
 
 ### A confirmed selection (`incomplete_recovery`, #221)
 
@@ -134,7 +172,8 @@ never skipped; after six failures the chain stands still, with the reason, until
 
 1. The preview reads 2,500 sittings at most, 500 at a time, and makes a fingerprint of each sitting's state, execution, lease and
    account. What is beyond that is counted and named for the next confirmation.
-2. The confirmation reads again under a lock of the run. Only when the fingerprint is the same is each sitting written down in
+2. The confirmation reads again under a lock of the run: first what is confirmed already, then the sittings. So no choice counts a
+   second time that has been carried out meanwhile. Only when the fingerprint is the same is each sitting written down in
    `local_catquizlab_recovery`. Otherwise nothing changes and the preview is shown again. The same confirmation a second time
    changes nothing.
 3. Each packet reads every sitting once more under lock. One that has changed stays as it is, and its row says why. Change, history

@@ -61,6 +61,10 @@ class experiment_definition {
     /** @var int The most runs a definition can plan: every preview lays them out. */
     public const MAX_RUNS = 50000;
 
+    /** @var string[] What holds text, at any level: a name may read like a number. */
+    private const TEXTS = ['name', 'description', 'experimentkey', 'version', 'tags', 'blanks', 'pattern', 'shortname',
+        'fullname', 'reference'];
+
     /** @var string[] Allowed experiment tiers. */
     public const TIERS = ['baseline', 'main', 'robustness', 'operational'];
 
@@ -195,7 +199,9 @@ class experiment_definition {
      * What no plan can mean: more runs than a site can hold, and numbers that are none (#223).
      *
      * Every preview lays all planned runs out in memory; a file that asked for a billion ended the request instead of being
-     * refused. JSON knows numbers beyond what PHP can count (1e999): they arrive as infinite and cannot be written back.
+     * refused. JSON knows numbers beyond what PHP can count (1e999): they arrive as infinite and cannot be written back. The
+     * same number as text ("1e999") becomes infinite where it is first calculated with, so it is refused here too, in every
+     * field but the ones that hold text, whether the strategy reads it or not (#231).
      *
      * @param mixed[] $def The normalised definition.
      * @param string[] $errors Error accumulator (by reference).
@@ -215,16 +221,17 @@ class experiment_definition {
                 'planned' => number_format(max($planned, $cells), 0, '', ' '),
                 'most' => number_format(self::MAX_RUNS, 0, '', ' ')]);
         }
-        $finite = static function (array $part, string $path) use (&$finite, &$errors): void {
+        $finite = static function (array $part, string $path, bool $text) use (&$finite, &$errors): void {
             foreach ($part as $key => $value) {
+                $words = $text || in_array($key, self::TEXTS, true);
                 if (is_array($value)) {
-                    $finite($value, $path . $key . '.');
-                } else if (is_float($value) && !is_finite($value)) {
+                    $finite($value, $path . $key . '.', $words);
+                } else if (is_numeric($value) && !is_finite((float) $value) && !($words && is_string($value))) {
                     $errors[] = self::msg('def:numeric', $path . $key);
                 }
             }
         };
-        $finite($def, '');
+        $finite($def, '', false);
     }
 
     /**

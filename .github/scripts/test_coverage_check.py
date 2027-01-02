@@ -6,6 +6,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+
+import yaml  # noqa: E402
 
 import coverage_check as cc  # noqa: E402
 
@@ -252,6 +255,26 @@ class PublishReady(Base):
     def test_all_expected_reports_of_the_commit(self):
         self.artifact('php')
         self.assertEqual(self.ready('php'), 0)
+
+    def test_a_report_without_its_directory_is_not_found(self):
+        # As download-artifact lays out one artifact fetched by a pattern: the files themselves, in the path (#190).
+        flat = self.artifact('php')
+        for name in os.listdir(flat):
+            os.rename(os.path.join(flat, name), os.path.join(os.path.dirname(flat), name))
+        self.assertEqual(self.ready('php'), 1)
+
+    def test_the_workflow_puts_each_report_where_it_is_looked_for(self):
+        with open(os.path.join(HERE, '..', 'workflows', 'coverage-publish.yml'), encoding='utf-8') as f:
+            steps = yaml.safe_load(f)['jobs']['coveralls']['steps']
+        run = ' '.join(step.get('run', '') for step in steps)
+        expected = re.findall(r'--expect (\S+)', run)
+        self.assertEqual(expected, ['php'])
+        self.assertIn('--dir reports ', run)
+        fetched = [step['with'] for step in steps if 'download-artifact' in step.get('uses', '')]
+        self.assertEqual([(w.get('name'), w.get('path'), w.get('pattern')) for w in fetched],
+                         [(f'coverage-{flag}', f'reports/coverage-{flag}', None) for flag in expected])
+        sent = [step['with']['file'] for step in steps if 'file' in step.get('with', {})]
+        self.assertEqual(sent, [f'reports/coverage-{flag}/clover-delivered.xml' for flag in expected])
 
     def test_an_incomplete_parallel_set_is_not_published(self):
         self.artifact('php')

@@ -36,6 +36,13 @@ mit Code, keine Kommentare.
 - **Zweige** (Branches) gibt es nur für den Worker; pcov misst sie für PHP nicht. Entscheidungen, an denen Rechte, Löschung,
   Steuerung oder Kontosperren hängen, haben deshalb eigene Tests für beide Ausgänge.
 
+## Veröffentlichung
+
+Nach einer grünen Release-CI auf `main` sendet `coverage-publish.yml` den Bericht der ausgelieferten Zeilen an Coveralls; dort liest
+ihn das Badge der README. Das ist nur die Veröffentlichung: Gemessen und geprüft wird in der Release-CI, und ein Bericht, den
+Coveralls nicht annahm, ändert nichts an den 90 %. Die OpenSSF Scorecard ist etwas anderes: Sie bewertet, wie das Repository geführt
+wird, nicht wie viel getestet ist.
+
 ## Grenzen
 
 Eine ausgeführte Zeile ist nicht schon eine geprüfte. Deshalb prüfen die Schritte der eigenen Site Zustand und Antwort, nicht nur

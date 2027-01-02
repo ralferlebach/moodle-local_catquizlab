@@ -1,5 +1,5 @@
 {
-    "comment": "The required status checks of the ruleset of main (operator: ruleset 29006012), exact GitHub Actions check names. Every name is a mandatory cell of release-policy.json that runs on each pull request to main (checked by test_release_policy.py, test_the_required_checks_of_main_run_on_every_pull_request); docs/dev/release-gate.md section 1 lists them.",
+    "comment": "The status checks that main is to require (operator: ruleset 29006012), exact GitHub Actions check names. Whether it does is read with ruleset_check.py (#234). Every name is a mandatory cell of release-policy.json that runs on each pull request to main (checked by test_release_policy.py, test_the_required_checks_of_main_run_on_every_pull_request); docs/dev/release-gate.md section 1 lists them.",
     "source": "GitHub Actions",
     "checks": [
         "CI complete (release)",

@@ -61,6 +61,9 @@ class course_gate {
     /** @var int Seconds a change waits for the sittings of the course to hold. */
     public const WAIT = 45;
 
+    /** @var int Seconds a sitting still counts after its lease has run out: a heartbeat may have read its clock just before. */
+    public const LAPSED = 5;
+
     /** @var int Seconds after which a closing that changed nothing is given up for its owner. */
     public const GIVE_UP = 120;
 
@@ -522,7 +525,8 @@ class course_gate {
      * Wait until every sitting being played in the course holds or has ended.
      *
      * A sitting whose lease has run out does not count: the server refuses whatever its execution asks from then on, and
-     * applies nothing it reports (#173).
+     * applies nothing it reports (#173). Renewed is a lease in its last second too, and by a process that read the clock a
+     * moment before it writes; so it counts for some seconds more (LAPSED), and a renewal is never overlooked (#217).
      *
      * @param \stdClass $gate The gate.
      * @return int[] The sittings that do neither when the time is over.
@@ -538,9 +542,9 @@ class course_gate {
                    JOIN {local_catquizlab_run} r ON r.id = a.runid
               LEFT JOIN {local_catquizlab_gatehold} h
                      ON h.courseid = r.courseid AND h.generation = :generation AND h.executionid = a.executionid
-                  WHERE r.courseid = :courseid AND a.status = :running AND a.leaseexpires > :now AND h.id IS NULL',
+                  WHERE r.courseid = :courseid AND a.status = :running AND a.leaseexpires >= :now AND h.id IS NULL',
                 ['generation' => $gate->generation, 'courseid' => $gate->courseid,
-                    'running' => attempt_scheduler::STATUS_RUNNING, 'now' => time()]
+                    'running' => attempt_scheduler::STATUS_RUNNING, 'now' => time() - self::LAPSED]
             );
             if ($waiting === []) {
                 return [];

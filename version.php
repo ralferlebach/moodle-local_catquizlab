@@ -25,9 +25,11 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component    = 'local_catquizlab';
-$plugin->version      = 2027010101;
+$plugin->version      = 2027010200;
 $plugin->requires     = 2024100700;   // Moodle 4.5.0 — hard minimum.
-$plugin->supported    = [405, 503];   // Moodle 5.3 in CI acceptance; release only after all matrix gates pass.
+// A range is all that can be said here. Tested, and so supported, are 4.5, 5.2 and 5.3; 5.0 and 5.1 lie in between and are
+// unconfirmed (docs/dev/supportvertrag.en.md).
+$plugin->supported    = [405, 503];
 // Beta since 0.6.0: the whole chain — definition, provisioning, engine
 // materialisation, played attempt, trace, evaluation, export — has been
 // exercised end to end against a real CAT engine, and a study of 90 attempts

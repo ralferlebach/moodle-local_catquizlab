@@ -284,6 +284,8 @@ Pull Request, „Require status checks to pass“ mit „strict“, die Liste de
 stehen in `.github/required-checks.json` und in `release-gate.md` §1; sie einzutragen ist eine Repository-Einstellung
 des Betreibers.
 
+Am 02.01.2027 ist die Liste noch leer (#234). Die Befehle zum Eintragen und Prüfen stehen in `release-gate.md` §1.
+
 ## 7. Nachweise (DoD01–DoD03)
 
 - **DoD02:** `test_release_policy.py`, 62 Fälle, in `gate-selftest` (Release-CI und `moodle-ci.yml`), Ausgabe

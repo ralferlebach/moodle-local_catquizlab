@@ -33,6 +33,7 @@ use local_catquizlab\local\sitting_recovery;
 use local_catquizlab\local\log_view;
 use local_catquizlab\local\request_trace;
 use local_catquizlab\local\worker_registry;
+use local_catquizlab\local\worker_report;
 
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\log_view::class)]
 #[\PHPUnit\Framework\Attributes\CoversClass(\local_catquizlab\local\request_trace::class)]
@@ -603,5 +604,54 @@ final class lifecycle_export_test extends \advanced_testcase {
         $this->assertFalse($meta['complete']);
         $this->assertSame(gmdate('Y-m-d\TH:i:s\Z', $start - 1), $meta['requested']['from']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/', (string) $meta['covered']['first']);
+    }
+
+    /**
+     * What a worker said of its browser changes no line of the export, whatever form it has (#233): a report taken today, and a
+     * row that an earlier version wrote as it came. The rows themselves are only read.
+     */
+    public function test_the_browser_part_of_a_report_leaves_the_export_whole(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $recorded = json_decode((string) file_get_contents(__DIR__ . '/fixtures/worker_browser.json'), true);
+        $odd = ['MARK', ['MARK' => ['x']]];
+        $said = array_values($recorded);
+        $right = count($said);
+        foreach (['MARK', 7, null, $odd, ['MARK' => $odd], [$odd], [['status' => $odd, 'url' => $odd, 'at' => 'MARK']]] as $wrong) {
+            $said[] = ['statuses' => $wrong] + $recorded['ok'];
+            $said[] = ['submits' => $wrong] + $recorded['ok'];
+            $said[] = ['submits' => ['counts' => $wrong, 'last' => $wrong]] + $recorded['ok'];
+            $said[] = ['submits' => ['last' => [['chain' => $wrong, 'state' => $odd, 'context' => $wrong]]]] + $recorded['ok'];
+        }
+        $said[] = ['events' => []];
+        $progress = ['progress' => ['baseline' => 3, 'baselinesource' => 'confirmed', 'answered' => 5]];
+        foreach ($said as $i => $browser) {
+            $report = ['browser' => $browser] + $progress;
+            $taken = worker_report::of($report);
+            $this->assertStringNotContainsString('MARK', json_encode(array_diff_key($taken['browser'], ['events' => 1])));
+            if ($i < $right) {
+                $this->assertSame($report, $taken, 'a real report is kept whole');
+            }
+            // Even sittings as they are kept today, odd ones as an earlier version kept them.
+            foreach ([$taken, $report] as $old => $diagnosis) {
+                $DB->insert_record('local_catquizlab_attemptlog', (object) ['attemptid' => 2 * $i + $old, 'runid' => 7,
+                    'tryno' => 1, 'outcome' => attempt_history::FAILED, 'reasoncode' => 'navigation_error',
+                    'timecreated' => time() - 60, 'diagnosis' => json_encode($diagnosis)]);
+            }
+        }
+        $before = $DB->get_records('local_catquizlab_attemptlog', null, 'id');
+
+        $lines = [];
+        $all = ['since' => time() - 3600, 'runid' => 7];
+        $end = log_view::stream_lifecycle($all, static function (array $line) use (&$lines): void {
+            $lines[] = $line;
+        });
+        $this->assertSame([2 * count($said), null], [$end['count'], $end['nextcursor']], 'every row, to the end');
+        foreach ($lines as $line) {
+            $this->assertSame($progress['progress'], $line['worker'], 'the other parts of the report');
+            $this->assertStringContainsString(' baseline=3(confirmed) answered(worker)=5', $line['text']);
+            $this->assertStringNotContainsString('MARK', json_encode($line, JSON_THROW_ON_ERROR));
+        }
+        $this->assertEquals($before, $DB->get_records('local_catquizlab_attemptlog', null, 'id'), 'only read');
     }
 }

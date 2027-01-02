@@ -65,9 +65,15 @@ cells = matrix('moodle-ci.yml')
 check('both CI workflows run the same PHPUnit matrix', cells, matrix('moodle-release.yml'))
 image = images('moodle-ci.yml')
 check('both CI workflows use the same database versions', image, images('moodle-release.yml'))
-table = {}
-for moodle, php, maria, postgres in re.findall(r'^\s*\| (\d\.\d) \| ([\d., ]+) \| ([\d.]+) \| ([\d.]+) \|', readme, re.M):
-    table[moodle] = (php, maria, postgres)
+
+
+def support_table(text):
+    """Moodle => PHP, MariaDB, PostgreSQL, as a page has them."""
+    rows = re.findall(r'^\s*\| (\d\.\d) \| ([\d., ]+) \| ([\d.]+) \| ([\d.]+) \|', text, re.M)
+    return {moodle: (php, maria, postgres) for moodle, php, maria, postgres in rows}
+
+
+table = support_table(readme)
 expected = {}
 for moodle in sorted({c[0] for c in cells}):
     expected[moodle] = (', '.join(sorted({c[1] for c in cells if c[0] == moodle})),
@@ -75,6 +81,18 @@ for moodle in sorted({c[0] for c in cells}):
     check(f'Moodle {moodle}: every PHP version on both databases', set(),
           {(moodle, c[1], db) for c in cells if c[0] == moodle for db in ('mariadb', 'pgsql')} - cells)
 check('README names the PHPUnit matrix', expected, table)
+# What lies in the declared range and is not played is said to be unconfirmed, and nothing else is (#204 AK05).
+RELEASES = ['4.5', '5.0', '5.1', '5.2', '5.3']
+inrange = RELEASES[RELEASES.index(f'{low[0]}.{int(low[1:])}'):RELEASES.index(f'{high[0]}.{int(high[1:])}') + 1]
+unconfirmed = [f'Moodle {moodle}' for moodle in inrange if moodle not in expected] + ['PHP 8.1']
+check('no PHP version is played that is said to be unconfirmed', False, any(c[1] == '8.1' for c in cells))
+check('README names what is unconfirmed', unconfirmed,
+      re.search(r'\*\*Unconfirmed: ([^*]+)\*\*', readme).group(1).split(', '))
+for name in ('docs/dev/supportvertrag.md', 'docs/dev/supportvertrag.en.md'):
+    page = read(name)
+    check(f'{name} names the PHPUnit matrix', expected, support_table(page))
+    check(f'{name} names what is unconfirmed', unconfirmed, re.findall(r'^\| ((?:Moodle|PHP) [\d.]+) \| [^\d|]', page, re.M))
+    check(f'{name} names the declared range', True, f'`[{low}, {high}]`' in page)
 matrixline = ', '.join(f"{moodle} × {row[0].replace(', ', '/')}" for moodle, row in expected.items())
 check("docs/dev/ci-inventar.md names the PHPUnit matrix and its cells", True, bool(re.search(
     r'^\| PHPUnit \(Moodle / PHP / DB\) \| ' + str(len(cells)) + r' .*' + re.escape(matrixline) + r', je mariadb/pgsql',
@@ -88,6 +106,17 @@ check('README names the release engine set of engine-pins.env', {
 line = ', '.join(f"{moodle} × {'' if n else 'PHP '}{expected[moodle][0].replace(', ', '/')}" for n, moodle in enumerate(expected))
 check("moodle-ci.yml's header names the PHPUnit matrix", True,
       f'# PHPUnit matrix: Moodle {line}; each on MariaDB and PostgreSQL\n' in read('.github/workflows/moodle-ci.yml'))
+
+# Every kind of mass work in packets stands in both tables of the inventory (#219 AK01).
+constants = {}
+for path in (ROOT / 'classes' / 'local').glob('*.php'):
+    for name, value in re.findall(r"const (\w+) = '([\w]+)';", path.read_text(encoding='utf-8')):
+        constants[(path.stem, name)] = value
+chains = re.search(r'const PHASES = \[(.*?)\];', read('classes/local/mass_chain.php'), re.S).group(1)
+chains = sorted(constants[of] for of in re.findall(r'(\w+)::(\w+) =>', chains))
+check('there are chains to look for', True, len(chains) >= 10)
+for name, word in (('docs/dev/kurssperre-kapazitaet-pakete.md', 'Kette'), ('docs/dev/kurssperre-kapazitaet-pakete.en.md', 'chain')):
+    check(f'{name} names every chain', chains, sorted(re.findall(r'^\| [^|]+ \| ' + word + r' `(\w+)` \|', read(name), re.M)))
 
 # Statements from the time before the dependencies were declared (the session logs are history and stay as written).
 gone = re.compile(r'no hard plugin dependencies|not declared as hard|installs? stand-?alone|still installs without them'

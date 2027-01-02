@@ -118,13 +118,23 @@ final class incomplete_recovery implements chain_work {
         $lastid = 0;
         $now = time();
         $most = self::MOST;
+        // What is confirmed already, read before the sittings are. The other way round a packet that was done in between had its
+        // sittings read as they stood before it and no longer as waiting: the same selection was confirmed once more, and the
+        // second person was told that it was taken, although all of it was done (#221).
+        $waiting = array_flip($DB->get_fieldset_select(
+            'local_catquizlab_recovery',
+            'attemptid',
+            'runid = ? AND state = ?',
+            [$runid, self::APPROVED]
+        ));
         do {
             $rows = self::candidates($runid, $now, $lastid, self::LIMIT);
+            self::step('looked', $runid);
             $more = count($rows) === self::LIMIT;
             $lastid = $rows === [] ? $lastid : array_key_last($rows);
             $before = $out['eligible'];
             $offered = [];
-            foreach (self::classified($rows) as $row) {
+            foreach (self::classified($rows, $waiting) as $row) {
                 if ($row->why === '' && $before + count($offered) >= $most) {
                     $row->why = self::BEYOND;
                 }
@@ -666,14 +676,13 @@ final class incomplete_recovery implements chain_work {
     }
 
     /**
-     * Sittings, each with why it is not offered ('' where it is). Three reads, however many they are.
+     * Sittings, each with why it is not offered ('' where it is). Two reads, however many they are.
      *
      * @param \stdClass[] $rows The sittings of one run, by id.
+     * @param int[] $waiting The run's sittings that were confirmed already when these were read, as keys.
      * @return array<int, \stdClass>
      */
-    protected static function classified(array $rows): array {
-        global $DB;
-
+    protected static function classified(array $rows, array $waiting): array {
         if ($rows === []) {
             return [];
         }
@@ -681,13 +690,6 @@ final class incomplete_recovery implements chain_work {
         $over = array_filter($rows, static fn(\stdClass $r): bool => (int) $r->status !== attempt_scheduler::STATUS_QUEUED);
         $futile = attempt_history::futile_retries_of(array_keys($over));
         $proven = self::proven($rows);
-        [$insql, $params] = $DB->get_in_or_equal(array_keys($rows), SQL_PARAMS_NAMED, 'sitting');
-        $waiting = array_flip($DB->get_fieldset_select(
-            'local_catquizlab_recovery',
-            'attemptid',
-            "attemptid {$insql} AND state = :approved",
-            $params + ['approved' => self::APPROVED]
-        ));
         foreach ($rows as $id => $row) {
             $row->why = match (true) {
                 isset($waiting[$id]) => self::WAITING,

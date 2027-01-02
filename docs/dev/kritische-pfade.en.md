@@ -23,6 +23,8 @@ running experiments depend on. Both outcomes have a test. Tests without a note a
 | Data requests under the GDPR | `privacy/provider_test` | the same: other people's data stay as they are |
 | May a repair be carried out? | `repair_plan_test`, `actions_matrix.spec.js`: the form of the preview | `repair_plan_test`: a state that is out of date; `actions_matrix.spec.js`: each of the 74 actions without a key, as a link, without the confirmation and without the right; nothing is changed afterwards |
 | May one sitting be stopped? | `sitting_control_test`: waiting and being played, put back afterwards | `sitting_control_test`: over already, another execution meanwhile, a late report |
+| May all incomplete sittings be put back? | `incomplete_recovery_test`, `incomplete_recovery_race_test` | `incomplete_recovery_race_test`: a crash at every point, a late report, a second confirmation while the first is carried out |
+| May a course be changed while it is played in? | `course_gate_test`: every sitting goes on afterwards | `course_gate_test`, `course_race_test`: before and after the commit, rolled back; two runs in one course; stop, continue, a renewed and a lost lease, a late report |
 | May something be measured again? | `remeasure_test`, real worker | `remeasure_test`: each obstacle by itself; `remeasure_race_test`: four confirmations at once, a crash, a stop in between |
 | May the course be changed now? | `course_gate_test`: when no sitting opens a page; then they go on | `course_gate_test`: a sitting does not hold, then nothing changes; a crashed change is undone; a late holder changes nothing |
 | How much background work at once? | `work_budget_test`: up to the limit | `work_budget_test`: no work beyond it, shares of crashed processes become free |

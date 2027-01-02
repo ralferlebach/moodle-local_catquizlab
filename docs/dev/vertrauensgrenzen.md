@@ -60,6 +60,8 @@ prüft alle drei gegen die Datenbank, dazu den Status und die Frist der Lease. F
   bleiben in der Historie auf dem Server. PHP-Code des Plugins ruft `engine_dryrun` direkt auf und ist davon nicht betroffen.
 - **Berichte:** Die Meldung ist auf 4000 Zeichen begrenzt, die Diagnose auf 60 000 Bytes und auf die Felder, die ein Worker kennt.
   Jedes Feld hat seine Form (`worker_report`): Was eine andere hat, fehlt, beim Speichern und beim Lesen älterer Zeilen.
+  Das gilt auch innerhalb dessen, was der Browser sah: `browser.statuses` ist eine Liste von Antworten (`status`, `url`, `at`),
+  `browser.submits` enthält Zähler nach Namen und die letzten Absendungen.
   Was nur der Server feststellt, kann ein Worker nicht setzen. Ein verspäteter Bericht wird je Ausführung und Grund einmal vermerkt,
   ein Bericht zu einer fremden Testbearbeitung gar nicht.
 

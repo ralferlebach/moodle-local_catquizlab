@@ -29,7 +29,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const http = require('http');
+const path = require('path');
 const nav = require('../navigation.js');
 
 const QUESTIONS = ['.que'];
@@ -186,6 +188,28 @@ test('back in after "not stored": the answer that reached the server late is cou
     assert.strictEqual(nav.reconcileLate(4, null), 'unknown');
 });
 
+/** What the browser's part of a report looks like, recorded here; tests/worker_report_test.php reads the same file (#233). */
+const REPORTED = path.join(__dirname, '..', '..', 'tests', 'fixtures', 'worker_browser.json');
+
+/**
+ * Every value of a report by its place and kind: "submits.last[].ms number".
+ *
+ * @param {*} value The report.
+ * @param {string} at Its place.
+ * @returns {string[]}
+ */
+function kinds(value, at = '') {
+    if (Array.isArray(value)) {
+        return value.flatMap((entry) => kinds(entry, at + '[]'));
+    }
+    if (value && typeof value === 'object') {
+        // The classes that are counted are names of their own.
+        return Object.entries(value).flatMap(([name, entry]) => kinds(entry, at === 'submits.counts' ? at + '.*'
+            : (at ? at + '.' : '') + name));
+    }
+    return [`${at} ${value === null ? 'null' : typeof value}`];
+}
+
 test('in a browser: every answer the server gives is told apart (#134)', async(t) => {
     const browser = await browserOrNull();
     if (!browser) {
@@ -204,6 +228,7 @@ test('in a browser: every answer the server gives is told apart (#134)', async(t
         dropped: nav.SUBMIT.CONNECT_FAILED,
         hang: nav.SUBMIT.CDP_TIMEOUT,
     };
+    const reported = {};
     try {
         for (const [scenario, wanted] of Object.entries(expected)) {
             const page = await browser.newPage();
@@ -231,8 +256,16 @@ test('in a browser: every answer the server gives is told apart (#134)', async(t
                 assert.ok(submit.chain[0].location.includes('/mod/adaptivequiz/'), nav.describeSubmit(submit));
             }
             assert.strictEqual(recorder.summary().submits.counts[wanted], 1);
+            reported[scenario] = JSON.parse(JSON.stringify(recorder.summary()));
             await page.close();
         }
+        // The server keeps what has this shape and drops the rest: a field added here has to be added there
+        // (classes/local/worker_report.php). WRITE_REPORTED=1 records the file anew.
+        if (process.env.WRITE_REPORTED) {
+            fs.writeFileSync(REPORTED, JSON.stringify(reported, null, 1).replaceAll(base, 'http://site.invalid') + '\n');
+        }
+        const all = (reports) => [...new Set(Object.values(reports).flatMap((report) => kinds(report)))].sort();
+        assert.deepStrictEqual(all(reported), all(JSON.parse(fs.readFileSync(REPORTED, 'utf8'))));
     } finally {
         srv.close();
         await browser.close();
