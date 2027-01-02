@@ -97,6 +97,7 @@ final class query_growth_test extends \advanced_testcase {
     protected function reads(callable $call): int {
         global $DB;
 
+        $this->getDataGenerator()->get_plugin_generator('local_catquizlab')->settle_load_guard();
         $before = $DB->perf_get_reads();
         $call();
 

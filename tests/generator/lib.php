@@ -237,9 +237,10 @@ class local_catquizlab_generator extends component_generator_base {
     }
 
     /**
-     * Have the load guard checked just now: for a test that compares numbers of queries. The guard counts its window again
-     * every fifteen seconds of the clock, eight queries more in whatever is measured then, and a comparison was red when that
-     * came between its two sides (gate of 25.12.2026).
+     * Have what is kept for some seconds read just now: for a test that compares numbers of queries. Whatever is measured
+     * when it runs out pays for the next reading, and a comparison is red when that is one of its two sides. The load guard
+     * counts its window again every 30 seconds (gate of 25.12.2026), and the share of database connections is read again
+     * after 10: two queries more on MariaDB (CI of 02.01.2027).
      *
      * @return void
      */
@@ -247,5 +248,7 @@ class local_catquizlab_generator extends component_generator_base {
         set_config('loadguard', json_encode(['checked' => time()]), 'local_catquizlab');
         // Moodle reads the changed settings again: here, and not in what is measured.
         get_config('local_catquizlab');
+        (new \ReflectionProperty(\local_catquizlab\local\work_budget::class, 'reading'))->setValue(null, null);
+        \local_catquizlab\local\work_budget::limits();
     }
 }

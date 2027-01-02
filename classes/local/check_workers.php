@@ -118,7 +118,9 @@ class check_workers {
     /**
      * Ask those workers to stop and wait until they have.
      *
-     * One whose faults are not known is asked when it is met a second time: one just being started shows them by then.
+     * One whose faults are not known is asked when it is met a second time: one just being started shows them by then. That
+     * second look is taken even where the first used up the time: finding out that an environment stays unreadable takes a
+     * second by itself, and a check ended without ever having asked (CI of 01.01.2027).
      *
      * @param int $seconds How long to wait: a sitting in play is finished first.
      * @param string|null $own The check's faults; null: those of this process.
@@ -144,7 +146,7 @@ class check_workers {
                 break;
             }
             sleep(1);
-        } while (time() < $until);
+        } while (time() < $until || array_diff_key($foreign, $asked) !== []);
 
         return ['stopped' => array_diff_key($asked, $foreign), 'left' => $foreign];
     }

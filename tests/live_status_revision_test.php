@@ -78,6 +78,8 @@ final class live_status_revision_test extends \advanced_testcase {
         $memo = new \ReflectionProperty(\local_catquizlab\local\worker_capacity::class, 'viewverdict');
         $memo->setAccessible(true);
         $memo->setValue(null, []);
+        // Nor is the share of database connections, which a process keeps for ten seconds: two queries on MariaDB.
+        (new \ReflectionProperty(\local_catquizlab\local\work_budget::class, 'reading'))->setValue(null, null);
         $before = $DB->perf_get_reads();
         $answer = live_status::execute($experimentid, 0, $revision);
         $reads = $DB->perf_get_reads() - $before;
@@ -106,8 +108,9 @@ final class live_status_revision_test extends \advanced_testcase {
         $this->assertTrue($again['unchanged']);
         $this->assertSame($full['revision'], $again['revision']);
         $this->assertArrayNotHasKey('runs', $again, 'the view is not computed');
-        // Twelve for the scope, and nine at most for what the installation does beside it (#220): neither grows.
-        $this->assertLessThanOrEqual(12 + 9, $againreads, 'a few counts: what a request of its own takes, at any time');
+        // Twelve for the scope, nine at most for what the installation does beside it (#220), and two for the connections of
+        // the database: none grows.
+        $this->assertLessThanOrEqual(12 + 9 + 2, $againreads, 'a few counts: what a request of its own takes, at any time');
         $this->assertGreaterThan($againreads * 1.5, $fullreads, 'against the full view');
 
         // Without its revision (a first load, a reload): the full answer.

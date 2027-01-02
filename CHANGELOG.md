@@ -35,6 +35,8 @@ version it was taken on.
 - A change of a course also waits for a sitting whose lease runs out in this very second: its worker may have renewed it just now. (#217)
 - The README links the support contract on GitHub: the document is not part of the delivered archive, and the check of the archive
   refused the link.
+- A check with injected faults asks a worker whose faults nobody can read to stop, also where finding that out took all the time it
+  waits. Before, it could end without having asked.
 - The coverage of a green release CI on `main` reaches Coveralls. The first run looked for the report in the wrong directory and sent
   nothing. (#190, #205)
 
@@ -54,6 +56,8 @@ version it was taken on.
 - The worker's tests compare what it reports with a recording that the server's tests read too. (#233)
 - `mass_reference_test` prints checksums, time, queries and memory of each work, left alone and killed three times. (#219)
 - `ruleset_check.py` reads whether `main` requires the named checks, each from GitHub Actions. (#234)
+- Tests that compare numbers of queries have everything that is kept for some seconds read before they count. On MariaDB the share of
+  database connections was read again in the middle of a comparison, and one of ten PHPUnit jobs was red.
 
 ### Build 2027010101 — 2027-01-01 (what a caller may reach, checked on running sites)
 

@@ -194,8 +194,10 @@ final class check_workers_test extends \advanced_testcase {
         $this->assertNull(check_workers::faults_of($pid));
         $this->assertSame(['unknown' => null], check_workers::foreign('slowresponse@7'));
 
-        // One just met may only be starting: asked to stop when it is still unknown the next time.
-        $this->assertSame(['stopped' => [], 'left' => ['unknown' => null]], check_workers::send_away(1, 'slowresponse@7'));
+        // One just met may only be starting: asked to stop when it is still unknown the next time, and there is a next time even
+        // where the first look took all the time there was.
+        $this->assertSame(['stopped' => [], 'left' => ['unknown' => null]], check_workers::send_away(0, 'slowresponse@7'));
+        $this->assertTrue(worker_registry::stop_requested('unknown'));
         $this->assertFalse(worker_registry::stop_requested('own'));
         try {
             putenv(check_workers::VARIABLE . '=slowresponse@7');

@@ -195,6 +195,7 @@ final class live_overview_test extends \advanced_testcase {
             }
             experiment_status::reset();
             $status = experiment_status::snapshot((int) $experiment->id);
+            $this->generator->settle_load_guard();
             $before = $DB->perf_get_reads();
             $view = live_overview::build((int) $experiment->id, $status);
             $queries[] = $DB->perf_get_reads() - $before;
