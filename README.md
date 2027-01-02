@@ -102,7 +102,7 @@ identical definition expands to identical cells either way.
   Only these combinations are supported. **Unconfirmed: Moodle 5.0, Moodle 5.1, PHP 8.1**, and every other database than
   these two, MySQL included. Moodle installs the plugin there all the same, because `supported` in `version.php` can only
   name a range from one version to another; nobody has checked what it does. The
-  [support contract](docs/dev/supportvertrag.en.md) says what that means.
+  [support contract](https://github.com/ralferlebach/moodle-local_catquizlab/blob/main/docs/dev/supportvertrag.en.md) says what that means.
 - The CAT engine: three plugins are **hard dependencies**, declared in `version.php`. Moodle does not install or upgrade
   this plugin without them, in at least these versions:
 

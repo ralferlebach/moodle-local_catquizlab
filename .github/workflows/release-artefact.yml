@@ -1,0 +1,227 @@
+##############################################################################
+# Release artefact – local_catquizlab
+#
+# The ZIP of a tag: built from the tagged commit, installed from exactly that ZIP into new Moodle 4.5 and 5.3 sites, and
+# attached to the GitHub release with its SHA-256 and its bill of materials. Started by release-orchestrator.yml. On a tag
+# it first asks the release gate itself, so a start by hand publishes nothing that is not proven either. Started on a
+# branch it is a rehearsal: built and installed, never published. docs/dev/release-orchestrator.md
+#
+# The upgrade from 0.7.60, backup, restore and uninstallation of the same archive are tested in moodle-release.yml
+# (job upgrade), which has to be green on the commit.
+##############################################################################
+
+name: Release artefact
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release-artefact-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  MOODLE_CI: '4.5.12'   # as in moodle-release.yml
+  COMPOSER_NO_INTERACTION: 1
+  COMPOSER_PROCESS_TIMEOUT: 0
+  COMPOSER_NO_AUDIT: 1
+
+jobs:
+  artefact:
+    name: "Build and check the ZIP"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      release: ${{ steps.package.outputs.release }}
+      version: ${{ steps.package.outputs.version }}
+      prerelease: ${{ steps.package.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The release gate, on this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" = "$GITHUB_SHA"
+          python3 -I .github/scripts/release_orchestrator.py gate "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+
+      - name: Build and check the archive
+        run: |
+          set -o pipefail
+          python3 tools/release_archive.py --out="$RUNNER_TEMP/archive" --ref="$GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Name the files of the release
+        id: package
+        run: |
+          set -euo pipefail
+          mkdir package
+          value() { jq -re ".plugin.$1" "$RUNNER_TEMP/archive/manifest.json"; }
+          release=$(value release) version=$(value version) maturity=$(value maturity)
+          name="moodle-local_catquizlab-$release-$version"
+          cp "$RUNNER_TEMP/archive/catquizlab.zip" "package/$name.zip"
+          cp "$RUNNER_TEMP/archive/sbom.cdx.json" "package/$name.cdx.json"
+          cp "$RUNNER_TEMP/archive/manifest.json" package/manifest.json
+          (cd package && sha256sum "$name.zip" > "$name.zip.sha256" && sha256sum "$name.cdx.json" > "$name.cdx.json.sha256")
+          {
+            echo "name=$name"
+            echo "sha256=$(cut -d' ' -f1 "package/$name.zip.sha256")"
+            echo "release=$release"
+            echo "version=$version"
+            echo "prerelease=$([ "$maturity" = MATURITY_STABLE ] && echo false || echo true)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          overwrite: true
+          name: release-package
+          path: package
+          retention-days: 30
+          if-no-files-found: error
+
+  install:
+    name: "Install the ZIP (${{ matrix.moodle }})"
+    needs: [artefact]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        moodle: [MOODLE_405_STABLE, MOODLE_503_STABLE]
+    services:
+      pgsql:
+        image: ${{ matrix.moodle == 'MOODLE_503_STABLE' && 'postgres:17' || 'postgres:16' }}
+        env:
+          POSTGRES_USER: moodle
+          POSTGRES_PASSWORD: moodle
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd="pg_isready -U moodle -d postgres"
+          --health-interval=10s --health-retries=5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: plugin
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-package
+          path: package
+
+      - name: The ZIP that was built, unpacked
+        env:
+          NAME: ${{ needs.artefact.outputs.name }}
+          EXPECTED: ${{ needs.artefact.outputs.sha256 }}
+        run: |
+          echo "$EXPECTED  package/$NAME.zip" | sha256sum -c -
+          unzip -q "package/$NAME.zip" -d unpacked
+          test "$(ls unpacked)" = catquizlab
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo, pdo_pgsql, gd, xml, zip, intl
+          ini-values: max_input_vars=5000
+          coverage: none
+
+      - name: Install en_AU.UTF-8 locale
+        run: sudo locale-gen en_AU.UTF-8 && sudo update-locale
+
+      - name: Install moodle-plugin-ci
+        run: |
+          bash plugin/.github/scripts/install-plugin-ci.sh "$MOODLE_CI"
+          echo "$GITHUB_WORKSPACE/ci/bin"        >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the CAT engine (pinned set)
+        run: bash plugin/.github/scripts/fetch-engine.sh
+        env:
+          ENGINE_DIR: ${{ github.workspace }}/engine
+          ENGINE_MANIFEST: ${{ github.workspace }}/engine-manifest.txt
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+
+      - name: Moodle and the engine, the plugin from the ZIP
+        env:
+          DB: pgsql
+          MOODLE_BRANCH: ${{ matrix.moodle }}
+        run: |
+          # --no-init: code and configuration, no site yet. The checkout it puts in place is replaced by the ZIP's files.
+          moodle-plugin-ci install --plugin ./plugin --extra-plugins "$GITHUB_WORKSPACE/engine" \
+            --db-host 127.0.0.1 --db-port 5432 --db-user moodle --db-pass moodle --db-name moodle --no-init
+          target=moodle/local/catquizlab
+          [ ! -d moodle/public/local/catquizlab ] || target=moodle/public/local/catquizlab
+          echo "PLUGIN=$target" >> "$GITHUB_ENV"
+          rsync -a --checksum --delete unpacked/catquizlab/ "$target/"
+          python3 plugin/tools/release_archive.py --check="$target" --manifest=package/manifest.json
+
+      - name: A new site with it
+        env:
+          VERSION: ${{ needs.artefact.outputs.version }}
+        run: |
+          set -o pipefail
+          php moodle/admin/cli/install_database.php --agree-license --adminpass='Release-1!' \
+            --adminemail=admin@example.com --fullname=Release --shortname=release
+          php moodle/admin/cli/adhoc_task.php --execute > adhoc.txt || { tail -30 adhoc.txt; exit 1; }
+          php moodle/admin/cli/upgrade.php --non-interactive 2>&1 | tee upgrade.txt
+          grep -qi 'no upgrade needed' upgrade.txt
+          php moodle/admin/cli/check_database_schema.php
+          test "$(php moodle/admin/cli/cfg.php --component=local_catquizlab --name=version)" = "$VERSION"
+          python3 plugin/tools/release_archive.py --check="$PLUGIN" --manifest=package/manifest.json
+
+  publish:
+    name: "Publish the release"
+    needs: [artefact, install]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The only job of the repository that may write to it, and it runs no code of the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-package
+          path: package
+
+      - name: Publish what was installed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.artefact.outputs.name }}
+          EXPECTED: ${{ needs.artefact.outputs.sha256 }}
+          RELEASE: ${{ needs.artefact.outputs.release }}
+          VERSION: ${{ needs.artefact.outputs.version }}
+          PRERELEASE: ${{ needs.artefact.outputs.prerelease }}
+        working-directory: package
+        run: |
+          set -euo pipefail
+          echo "$EXPECTED  $NAME.zip" | sha256sum -c -
+          sha256sum -c "$NAME.zip.sha256" "$NAME.cdx.json.sha256"
+          files=("$NAME.zip" "$NAME.zip.sha256" "$NAME.cdx.json" "$NAME.cdx.json.sha256")
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A release made by hand gets the files; a file it already has is never replaced.
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY"
+          else
+            {
+              echo "local_catquizlab $RELEASE, build $VERSION, commit \`$GITHUB_SHA\`."
+              echo
+              echo "The ZIP was built from this commit after every release check had passed on it, and was installed on new"
+              echo "Moodle 4.5 and 5.3 sites before it was published. Changes: CHANGELOG.md in the archive."
+              echo
+              echo "SHA-256 \`$EXPECTED\`"
+            } > ../notes.md
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "local_catquizlab $RELEASE" --notes-file ../notes.md --prerelease="$PRERELEASE"
+          fi

@@ -263,7 +263,8 @@ Manifesten.
 
 - **Eine Pin-Freeze je Runde:**
   - `engine-pins.env` ändert nur ein Mensch, in einem Commit.
-  - Kein Workflow schreibt eine Pin-Datei, committet, pusht oder hat `contents: write`
+  - Kein Workflow schreibt eine Pin-Datei, committet oder pusht; `contents: write` hat allein der Job `publish` von
+    `release-artefact.yml`, der das GitHub-Release anlegt
     (`test_no_workflow_promotes_pins_or_writes_to_the_repository`).
 - **Candidate-Beine:**
   - Sie laufen nur, wenn die Heads ihrer Linie abweichen (`engine-sets.py`, Tests `EngineSets`).

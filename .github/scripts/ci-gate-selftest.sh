@@ -55,6 +55,7 @@ negative() {
 policy() {
     python3 .github/scripts/test_release_policy.py 2>&1 | tee "$out/ci-policy.txt"
     python3 .github/scripts/test_ruleset_check.py 2>&1 | tee "$out/ruleset-check.txt"
+    python3 .github/scripts/test_release_orchestrator.py 2>&1 | tee "$out/release-orchestrator.txt"
 }
 preflight() {
     bash .github/scripts/test_preflight.sh | tee "$out/preflight-smoke.txt"

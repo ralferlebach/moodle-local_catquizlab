@@ -1,0 +1,31 @@
+{
+  "comment": "What a release of this plugin needs, read by .github/scripts/release_orchestrator.py (docs/dev/release-orchestrator.md). stages: workflows that have to be green on the tag's commit, one stage after the other. inputs: how a missing run is started; {run:FILE} is the id of the run chosen in an earlier stage. jobs: the jobs that must be among the green ones; a green run that left them out counts as not run. judge: 'jobs' where the jobs named decide and not the conclusion of the whole run. title: a run counts only when its title holds every one of these texts. assets: what the release has to carry; commit_asset names the one that has to name the commit.",
+  "component": "local_catquizlab",
+  "tag": "v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.]*)?",
+  "stages": [
+    [
+      {"workflow": "moodle-release.yml", "jobs": ["CI complete (release)"]},
+      {"workflow": "worker-e2e.yml", "inputs": {"run_e2e": "true"}, "judge": "jobs",
+       "jobs": ["Worker toolchain and unit tests",
+                "Worker end-to-end (legacy, release engine set)",
+                "Worker end-to-end (moodle5, release engine set)",
+                "Worker end-to-end (moodle53, release engine set)"]},
+      {"workflow": "ui-e2e.yml",
+       "jobs": ["Interface end-to-end (legacy, release engine set)",
+                "Interface end-to-end (moodle5, release engine set)",
+                "Interface end-to-end (moodle53, release engine set)"]}
+    ],
+    [
+      {"workflow": "acceptance.yml",
+       "inputs": {"campaign": "release-report",
+                  "release_runs": "moodle-release.yml={run:moodle-release.yml} worker-e2e.yml={run:worker-e2e.yml} ui-e2e.yml={run:ui-e2e.yml}"},
+       "title": ["campaign=release-report ", "gate=release ",
+                 "release_runs=\"moodle-release.yml={run:moodle-release.yml} worker-e2e.yml={run:worker-e2e.yml} ui-e2e.yml={run:ui-e2e.yml}\""],
+       "jobs": ["Release report (every mandatory cell of this commit, one file)"]}
+    ]
+  ],
+  "artefact": {"workflow": "release-artefact.yml", "jobs": ["Publish the release"]},
+  "assets": ["moodle-local_catquizlab-.+\\.zip", "moodle-local_catquizlab-.+\\.zip\\.sha256",
+             "moodle-local_catquizlab-.+\\.cdx\\.json", "moodle-local_catquizlab-.+\\.cdx\\.json\\.sha256"],
+  "commit_asset": "moodle-local_catquizlab-.+\\.cdx\\.json"
+}

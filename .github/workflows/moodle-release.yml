@@ -18,6 +18,8 @@ on:
   pull_request:
     branches:
       - main
+  # On a release tag, started by release-orchestrator.yml when the tag's commit has no green run.
+  workflow_dispatch:
 
 concurrency:
   group: ci-release-${{ github.ref }}
@@ -132,6 +134,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages pyyaml
           python3 .github/scripts/test_release_policy.py 2>&1 | tee gate-selftest/ci-policy.txt
           python3 .github/scripts/test_ruleset_check.py 2>&1 | tee gate-selftest/ruleset-check.txt
+          python3 .github/scripts/test_release_orchestrator.py 2>&1 | tee gate-selftest/release-orchestrator.txt
 
       - name: "Issue 188 — resource preflight and owned cleanup (ENOSPC, OOM simulated)"
         run: |

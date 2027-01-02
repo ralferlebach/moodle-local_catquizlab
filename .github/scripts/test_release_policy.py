@@ -1021,7 +1021,8 @@ class Triggers(unittest.TestCase):
         self.assertNotIn('--event', script, 'push and pull request runs count as well')
 
     def test_no_workflow_promotes_pins_or_writes_to_the_repository(self):
-        """One pin freeze per round, by hand (#188 AK03): no job writes a pins file, commits, pushes or may write."""
+        """One pin freeze per round, by hand (#188 AK03): no job writes a pins file, commits, pushes or may write. One job
+        may, to create the GitHub release: it checks nothing out and runs no code of the repository."""
         names = sorted(f for f in os.listdir(os.path.join(GITHUB, 'workflows')) if f.endswith('.yml'))
         writes = re.compile(r'>>?\s*\S*engine-pins\S*\.env|\b(cp|mv|tee|install|sed\s+-i)\b[^\n]*engine-pins\S*\.env')
         for name in names:
@@ -1029,7 +1030,16 @@ class Triggers(unittest.TestCase):
             self.assertIsNone(writes.search(text), name)
             self.assertNotIn('git push', text, name)
             self.assertNotIn('git commit', text, name)
-            self.assertNotRegex(text, r'contents:\s*write', name)
+            if name != 'release-artefact.yml':
+                self.assertNotRegex(text, r'contents:\s*write', name)
+        artefact = load('release-artefact.yml')
+        self.assertEqual({}, artefact['permissions'])
+        self.assertEqual(['publish'], [name for name, job in artefact['jobs'].items()
+                                       if job['permissions'].get('contents') == 'write'])
+        publish = artefact['jobs']['publish']
+        self.assertEqual("github.ref_type == 'tag'", publish['if'])
+        self.assertEqual(['artefact', 'install'], publish['needs'])
+        self.assertNotIn('actions/checkout', str(publish['steps']))
 
     def test_screen_readers_run_only_when_asked_for(self):
         self.assertEqual(started('ui-e2e.yml', 'push'), ['ui-e2e'])

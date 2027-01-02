@@ -1,0 +1,47 @@
+##############################################################################
+# Release orchestrator – local_catquizlab
+#
+# One start for a release, by hand, with the tag alone: it makes sure that every gate workflow is green on exactly the
+# tag's commit (reusing what is green, starting what is missing), has the release report made, and only then starts
+# release-artefact.yml, which builds, installs and publishes the ZIP. It holds no test logic of its own and waits for
+# nothing but the runs named in .github/release-orchestrator.json. docs/dev/release-orchestrator.md
+#
+# It can be started from the Actions page once this file is on the default branch, and only for tags that hold it.
+##############################################################################
+
+name: Release orchestrator
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release tag, e.g. v0.8.0 (must exist and be $plugin->release of version.php)'
+        required: true
+        type: string
+
+# One at a time per tag; a second start waits and then finds the first one's results.
+concurrency:
+  group: release-orchestrator-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  orchestrate:
+    name: "Prove the tag and release it"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write   # start the workflows; nothing is written to the repository here
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0   # the tags
+          persist-credentials: false
+
+      - name: Gate workflows, release report, artefact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: python3 -I .github/scripts/release_orchestrator.py run "$GITHUB_REPOSITORY" "$TAG"

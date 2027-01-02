@@ -7,11 +7,14 @@ nur noch auf ausdrücklichen Auftrag. Dazu je
 Job ein Release-Manifest aller Komponenten (Abschnitt 6), die geprüften Skips (Abschnitt 3) und die eine lesende
 SQL-Inventur (Abschnitt 7). Welche Abnahme welches Issue belegt: `abnahme-messungen.md`.
 
+Ein Release entsteht mit einem Start: der Release-Orchestrator ([release-orchestrator.md](release-orchestrator.md)) stellt diese
+Läufe auf dem Commit des Tags sicher, lässt den Release-Bericht erstellen und veröffentlicht danach das geprüfte ZIP.
+
 ## 1. Die Prüfungen und wann sie laufen
 
 | Workflow | Jobs | Push/PR auf `main` | Push auf andere Zweige | von Hand |
 |---|---|---|---|---|
-| Moodle Plugin Release CI (`moodle-release.yml`) | **Statische Analyse** (#190, vor PHPUnit/Behat/Upgrade; Moodle 4.5/PHP 8.2 und 5.3/PHP 8.3): Fixtures, PHPStan 8, Psalm 2, Psalm-Taint, Semgrep, fail closed (Abschnitt 8); Lint/PHPDoc/Struktur (PHP 8.2, 8.3); PHPUnit in 10 Zellen (4.5 mit PHP 8.2/8.3, 5.2 mit 8.3, 5.3 mit 8.3/8.4, je PostgreSQL und MariaDB); Behat (4.5, 5.2, 5.3); Upgrade 0.7.60 → dieser Commit in 6 Zellen (4.5/5.2/5.3 × PostgreSQL/MariaDB); alles **mit der gepinnten Engine** und mit R | ja | – | – |
+| Moodle Plugin Release CI (`moodle-release.yml`; von Hand auf einem Tag, für den Orchestrator) | **Statische Analyse** (#190, vor PHPUnit/Behat/Upgrade; Moodle 4.5/PHP 8.2 und 5.3/PHP 8.3): Fixtures, PHPStan 8, Psalm 2, Psalm-Taint, Semgrep, fail closed (Abschnitt 8); Lint/PHPDoc/Struktur (PHP 8.2, 8.3); PHPUnit in 10 Zellen (4.5 mit PHP 8.2/8.3, 5.2 mit 8.3, 5.3 mit 8.3/8.4, je PostgreSQL und MariaDB); Behat (4.5, 5.2, 5.3); Upgrade 0.7.60 → dieser Commit in 6 Zellen (4.5/5.2/5.3 × PostgreSQL/MariaDB); alles **mit der gepinnten Engine** und mit R | ja | – | – |
 | Moodle Plugin CI (`moodle-ci.yml`) | dasselbe plus informative Linter | – | ja | – |
 | Interface end-to-end (`ui-e2e.yml`) | je Stack (4.5, 5.2, 5.3) ein Experiment über die Oberfläche, **alle** Playwright-Specs, danach das tiefe Löschen (#161); Webserver mit `memory_limit=512M` | ja | – | ja |
 | Interface end-to-end (`ui-e2e.yml`), Jobs `screen-reader` (NVDA) und `screen-reader-voiceover` | NVDA (Windows) und VoiceOver (macOS), siehe `screenreader-ci.md` | – (seit 0.7.98, #188) | – | nur mit `screenreader` = nvda/voiceover/both |

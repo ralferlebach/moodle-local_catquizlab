@@ -18,6 +18,12 @@ version it was taken on.
 
 ### Build 2027010200 — 2027-01-02 (what the audit of 2027010101 left open)
 
+#### Added
+
+- A release with one start: the [release orchestrator](docs/dev/release-orchestrator.md) takes the tag, makes sure that every release check
+  is green on exactly its commit, and then has the ZIP built, installed on new Moodle 4.5 and 5.3 sites and published with its SHA-256 and
+  its bill of materials, which now names the ZIP's checksum.
+
 #### Fixed
 
 - A number in an imported design that is too large for a computer is refused in every field, also where nothing uses the field and
@@ -27,6 +33,8 @@ version it was taken on.
 - Confirming the same recovery a second time while the first is carried out is refused. Before, it could be accepted with the message of
   a success although nothing was left to do. Nothing was done twice. (#221)
 - A change of a course also waits for a sitting whose lease runs out in this very second: its worker may have renewed it just now. (#217)
+- The README links the support contract on GitHub: the document is not part of the delivered archive, and the check of the archive
+  refused the link.
 - The coverage of a green release CI on `main` reaches Coveralls. The first run looked for the report in the wrong directory and sent
   nothing. (#190, #205)
 

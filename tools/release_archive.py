@@ -123,7 +123,7 @@ def check_content(directory):
     return wrong
 
 
-def sbom(directory, commit):
+def sbom(directory, commit, archive):
     """The inventory of what is delivered and what the delivered worker installs. Returns it and what is wrong."""
     directory = Path(directory)
     version = version_of(directory)
@@ -156,6 +156,7 @@ def sbom(directory, commit):
     return {'bomFormat': 'CycloneDX', 'specVersion': '1.5', 'version': 1,
             'metadata': {'component': {'type': 'application', 'name': version['component'], 'version': version['version'],
                                        'licenses': [{'license': {'id': 'GPL-3.0-or-later'}}],
+                                       'hashes': [{'alg': 'SHA-256', 'content': sha256(archive)}],
                                        'properties': [{'name': 'commit', 'value': commit},
                                                       {'name': 'release', 'value': version['release']}]}},
             'components': components}, wrong
@@ -186,7 +187,7 @@ def build(ref, out):
             mode = (entry.external_attr >> 16) & 0o777
             os.chmod(path, mode or (0o755 if entry.is_dir() else 0o644))
     wrong = check_content(target)
-    bill, more = sbom(target, commit)
+    bill, more = sbom(target, commit, archive)
     wrong += more
     files = describe(target)
     manifest = {'commit': commit, 'tree': git('rev-parse', commit + '^{tree}'), 'archive': {
